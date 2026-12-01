@@ -1,0 +1,23 @@
+/// Page structure shared by every page of the site.
+use std.html.*
+
+Page :: {
+    slug: String                // "tour/definitions" is served at /tour/definitions.html
+    title: String
+    body: List Html
+}
+
+layout (page: Page) (all: List Page) -> Html =
+    document "$(page.title) · Milo" [stylesheet "/style.css"] [
+        nav { class := $sidebar } [
+            a { href := "/index.html"; class := $brand } "Milo",
+            ul {} (all |> map (nav_item page _)),      // a hole: calls are n-ary, never curried
+        ],
+        article { class := $content } page.body,
+    ]
+
+@private
+nav_item (current: Page) (target: Page) -> Html =
+    li { class := if target.slug == current.slug then $current else $other } [
+        a { href := "/$(target.slug).html" } target.title,
+    ]

@@ -1,0 +1,115 @@
+/// (Constructors variant: see experiments/constructors/README.md.)
+/// The compiler as a library. This is the same incremental query engine the CLI and the
+/// language server use, exposed to every Milo program on every target (including WebAssembly).
+@module.doc = "Load, check, and query Milo programs"
+@module.since = "phase 2"
+
+// ---- Positions -------------------------------------------------------------
+
+Span :: {
+    file: String
+    start: Int                  // byte offsets
+    end: Int
+}
+
+// ---- Diagnostics -----------------------------------------------------------
+
+// Severity and token classes stay atoms (see the guideline in the experiment's README):
+// tools use them directly as CSS classes and in logs, so they are labels that become text.
+Severity :: $error | $warning | $info
+
+Diagnostic :: {
+    code: Atom                  // e.g. $ambiguousImplicit: the atoms `@expect_error` names
+    severity: Severity
+    message: String
+    span: Span
+}
+
+// ---- Metadata --------------------------------------------------------------
+
+/// What `x.@meta` returns for any declaration.
+Meta :: {
+    path: String                // fully qualified name
+    source: String
+    span: Span
+    type: String
+    doc: Option String
+    diagnostics: List Diagnostic
+    attributes: List (String * String)    // name and source text of every attribute
+}
+
+// ---- Semantic queries ------------------------------------------------------
+
+TokenClass ::
+    | $keyword | $operator | $punctuation | $comment | $literal
+    | $atom | $typeName | $typeVariable | $module | $function | $value
+    | $implicit | $metadata
+
+Token :: {
+    text: String
+    span: Span
+    class: TokenClass
+}
+
+/// How one implicit argument was resolved, including producers applied along the way.
+Resolution :: {
+    required: String            // e.g. "Showable (List Int)"
+    chosen: String              // e.g. "std.prelude.showable_list"
+    scope: String               // where the candidate came from, e.g. "prelude"
+    via: List Resolution        // implicit arguments of the chosen producer
+}
+
+Hover :: {
+    type: String
+    doc: Option String
+    resolutions: List Resolution
+}
+
+/// Facts the compiler knows about a span. Tools render them as overlays.
+Fact ::=
+    | InferredType Span String                // the type of a `:=` binding or expression
+    | Resolved Span Resolution                // an implicit inserted at a call
+    | Propagates Span String                  // a loose statement or `?` that can exit, with its error type
+    | Unreachable Span
+
+// ---- Programs ----------------------------------------------------------------
+
+/// A loaded, checked program. Abstract; queries are incremental and cached.
+@builtin
+Program: Type
+
+LoadError ::= FileNotFound String | Unreadable String
+
+/// Load and check a file or a directory of files.
+@builtin
+load: String -> Fallible Program LoadError
+
+/// The program that is currently running, with its own sources.
+@builtin
+load_self: () -> Program
+
+/// Replace the source text in a span and re-check, reusing every unaffected result.
+@builtin
+edit: (Program, Span, String) -> Program
+
+@builtin
+tokens: (Program, Span) -> List Token
+
+@builtin
+hover: (Program, Span) -> Option Hover
+
+@builtin
+diagnostics: (Program, Span) -> List Diagnostic
+
+@builtin
+facts: (Program, Span) -> List Fact
+
+/// The source of a span with every implicit argument the compiler inserted written out as `.{…}`.
+@builtin
+elaborate: (Program, Span) -> String
+
+RunError ::= DoesNotCheck (List Diagnostic) | UnknownPath String | Panicked String
+
+/// Evaluate a declaration by path in development mode, collecting its trace.
+@builtin
+run: (Program, String) -> Fallible (Any * std.trace.Trace) RunError

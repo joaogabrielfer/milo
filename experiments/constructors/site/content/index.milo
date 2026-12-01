@@ -1,0 +1,25 @@
+/// The landing page. (Constructors variant: no changes needed.)
+use std.html.*
+use "../lib/layout.milo" { Page }
+use "../lib/snippet.milo" { snippet }
+
+examples := {
+    greet .{S: Showable 'T} (who: 'T) := "hello, $(S.show who)!"
+
+    @expect = "hello, 42!"
+    greeting := greet 42
+}
+
+page: Page = {
+    slug = "index"
+    title = "Milo"
+    body = [
+        h1 {} "Milo",
+        p {} "A strict, immutable, module-oriented functional language with structural types, modular implicits, and errors as values.",
+        snippet examples.greet.@meta,
+        p {} [
+            "This site is a Milo program. Every example on it is type-checked when the site is built, ",
+            "and every page can be edited live in the browser.",
+        ],
+    ]
+}

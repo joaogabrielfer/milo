@@ -1,0 +1,30 @@
+/// Live mode: the same pages, compiled to WebAssembly and running in the browser.
+///
+///     milo build --target wasm site/live.milo
+///
+/// Stage 1 (below) mounts the pages. Later stages map the DOM back to source and make
+/// snippets editable; they need `Cell` and `std.web` events (Phase 2). See site/README.md.
+use std.web
+use std.milo
+use "./lib/layout.milo" { Page, layout }
+use "./pages.milo"
+
+find_page (path: String) -> Option Page =
+    pages.all |> std.list.find (\p => "/$(p.slug).html" == path)
+
+main () := (
+    page := find_page (web.current_path ()) ?? pages.all |> std.list.head !!;
+    web.mount (web.document_body ()) (layout page pages.all)
+
+    // Stage 2, click to source: alt-clicking an element looks up
+    //     web.source_of element
+    // and opens that span in a source panel, highlighted with milo.tokens.
+    //
+    // Stage 3, editable snippets: each snippet's source becomes an editor. On input:
+    //     edited := milo.edit program span new_text        (incremental re-check)
+    //     (value, trace) := milo.run edited path ?          (dev-mode evaluation)
+    // then re-render the snippet with its diagnostics, the probes in `trace`, and its value.
+    //
+    // Stage 4, exercises: running into `todo` records a `$hole` event in the trace.
+    // The reader fills the hole, and the solution's `@expect` grades the result.
+)

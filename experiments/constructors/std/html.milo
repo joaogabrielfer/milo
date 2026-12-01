@@ -1,0 +1,92 @@
+/// HTML as plain data. Building a page has no effects: `render` turns it into text,
+/// and `std.web.mount` shows the same value in a browser.
+/// (Constructors variant: see experiments/constructors/README.md.)
+@module.doc = "HTML values and rendering"
+@module.since = "phase 2"
+
+/// Attributes shared by every element. `name?: T` marks an optional field:
+/// it may be left out of a literal, and reading it gives `Option T`.
+/// CSS classes stay atoms: an open vocabulary that becomes text.
+Attrs :: {
+    class?: Atom
+    id?: String
+    href?: String
+    title?: String
+    lang?: String
+}
+
+/// `::=` introduces the type and its three constructors in one definition.
+Html ::=
+    | Element (tag: String) (attrs: Attrs) (children: List Html)
+    | Text String                           // escaped when rendered
+    | Raw String                            // trusted markup, inserted as is
+
+/// What an element accepts as children: text, one element, or any nesting of lists.
+Content :: String | Html | List Content
+
+element (tag: String) (attrs: Attrs) (content: Content) -> Html =
+    Element tag attrs (flatten content)
+
+flatten: Content -> List Html
+flatten (s: String) = [Text s]
+flatten (h: Html) = [h]
+flatten (xs: List Content) = xs |> std.list.flat_map flatten
+
+// Elements. Each takes attributes first, then content: `p { class := $note } "hi"`.
+html_root attrs content := element "html" attrs content
+head attrs content := element "head" attrs content
+body attrs content := element "body" attrs content
+title attrs content := element "title" attrs content
+nav attrs content := element "nav" attrs content
+article attrs content := element "article" attrs content
+section attrs content := element "section" attrs content
+div attrs content := element "div" attrs content
+span attrs content := element "span" attrs content
+p attrs content := element "p" attrs content
+h1 attrs content := element "h1" attrs content
+h2 attrs content := element "h2" attrs content
+a attrs content := element "a" attrs content
+ul attrs content := element "ul" attrs content
+li attrs content := element "li" attrs content
+pre attrs content := element "pre" attrs content
+code attrs content := element "code" attrs content
+
+/// `<link rel="stylesheet">`, which has no children.
+stylesheet (url: String) -> Html = Raw "<link rel=\"stylesheet\" href=\"$(escape url)\">"
+
+/// A complete document with doctype, title, and extra head elements.
+document (page_title: String) (head_extra: List Html) (content: Content) -> Html =
+    Element "html" { lang := "en" } [
+        Raw "<!doctype html>",
+        head {} [title {} page_title, ..head_extra],
+        body {} content,
+    ]
+
+render: Html -> String
+render (Text s) = escape s
+render (Raw s) = s
+render (Element tag attrs children) =
+    "<$(tag)$(render_attrs attrs)>$(children |> std.list.map render |> join "")</$(tag)>"
+
+@private
+render_attrs (a: Attrs) -> String = (
+    pairs: List (String * Option String) = [
+        ("class", a.class with Some c => Some (std.atom.name c)),
+        ("id", a.id),
+        ("href", a.href),
+        ("title", a.title),
+        ("lang", a.lang),
+    ];
+    pairs
+        |> std.list.map (\(name, value) => case value of
+            | None => ""
+            | Some v => " $(name)=\"$(escape v)\"")
+        |> join ""
+)
+
+escape (s: String) -> String =
+    s
+        |> std.string.replace "&" "&amp;"
+        |> std.string.replace "<" "&lt;"
+        |> std.string.replace ">" "&gt;"
+        |> std.string.replace "\"" "&quot;"

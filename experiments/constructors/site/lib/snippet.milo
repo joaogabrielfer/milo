@@ -1,0 +1,79 @@
+,/// Renders a declaration as a code block, straight from its compiler-provided metadata.
+///
+/// The code on the page *is* the declaration: building the site type-checks it.
+/// Highlighting and hover cards come from the same queries the language server uses.
+/// (Constructors variant: see experiments/constructors/README.md.)
+use std.html.*
+use std.milo
+
+/// A closed set the page author picks from, so it gets constructors: a typo is a compile error.
+Overlay ::=
+    | Types            // inferred types next to `:=` bindings
+    | Implicits        // which implicit each call resolved
+    | Propagation      // loose statements and `?` that can exit, with their error types
+
+SnippetOptions :: {
+    overlays: List Overlay
+}
+
+/// The common case: highlighted code with hover cards, no overlays.
+snippet (m: milo.Meta) -> Html = snippet_with { overlays := [] } m
+
+snippet_with (options: SnippetOptions) (m: milo.Meta) -> Html = (
+    // The site can't be built without its own sources, so failing here is a bug.
+    program := milo.load m.span.file !!;
+    code_block := pre { class := $snippet } [
+        code {} (milo.tokens program m.span |> map (render_token program _)),
+    ];
+    facts := milo.facts program m.span |> std.list.filter (shown_by options.overlays _);
+    notes := (facts |> map render_fact) <> (m.diagnostics |> map render_diagnostic);
+    case notes of
+        | [] => code_block
+        | _ => div { class := $annotated } [code_block, ul { class := $notes } notes]
+)
+
+/// A token, with a hover card if the compiler knows anything about it.
+/// The card is shown with CSS `:hover`, so static pages need no script.
+/// Token classes are atoms, so they work directly as CSS classes.
+@private
+render_token (program: milo.Program) (t: milo.Token) -> Html =
+    case milo.hover program t.span of
+        | None => span { class := t.class } t.text
+        | Some h => span { class := t.class } [t.text, span { class := $hoverCard } (hover_card h)]
+
+@private
+hover_card (h: milo.Hover) -> List Html =
+    [code { class := $hoverType } h.type]
+        <> (case h.doc of | Some d => [p {} d] | None => [])
+        <> (h.resolutions |> map render_resolution)
+
+@private
+render_resolution (r: milo.Resolution) -> Html =
+    div { class := $resolution } [
+        "$(r.required) ← ",
+        code {} r.chosen,
+        " (from $(r.scope))",
+        ..(r.via |> map render_resolution),
+    ]
+
+@private
+shown_by (overlays: List Overlay) (f: milo.Fact) -> Bool =
+    // `.Name` finds each constructor through `milo.Fact`, so none of them need importing.
+    case f of
+        | .InferredType _ _ => std.list.contains overlays Types
+        | .Resolved _ _ => std.list.contains overlays Implicits
+        | .Propagates _ _ | .Unreachable _ => std.list.contains overlays Propagation
+
+@private
+render_fact (f: milo.Fact) -> Html =
+    case f of
+        | .InferredType _ t => li { class := $factType } ["inferred: ", code {} t]
+        | .Resolved _ r => li { class := $factImplicit } [render_resolution r]
+        | .Propagates _ e => li { class := $factPropagates } ["may exit with ", code {} e]
+        | .Unreachable _ => li { class := $factUnreachable } "unreachable"
+
+/// For `@expect_error` snippets this is the compiler's real message, so the docs
+/// always show exactly what users will see.
+@private
+render_diagnostic (d: milo.Diagnostic) -> Html =
+    li { class := d.severity } [code {} "$(d.code)", " ", d.message]
