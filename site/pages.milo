@@ -1,0 +1,12 @@
+/// Every page of the site, in navigation order. Shared by the static build (main.milo)
+/// and live mode (live.milo).
+use "./lib/layout.milo" { Page }
+use "./content/index.milo"
+use "./content/tour/definitions.milo"
+use "./content/tour/errors.milo"
+
+all: List Page = [
+    index.page,
+    definitions.page,
+    errors.page,
+]

@@ -1,0 +1,60 @@
+/// Tour, chapter 1: definitions.
+///
+/// Everything inside `examples` is real Milo: building the site type-checks it,
+/// `milo test` checks each `@expect`, and each `@expect_error` must fail with that code.
+use std.html.*
+use "../../lib/layout.milo" { Page }
+use "../../lib/snippet.milo" { snippet, snippet_with }
+use "../../lib/exercise.milo" { exercise }
+
+examples := {
+    @expect = 10
+    x := 10
+
+    @expect = 7
+    y: Int = 3 + 4
+
+    @expect = [2, 4, 6]
+    doubled := [1, 2, 3] |> map (_ * 2)
+
+    // Shown with the compiler's real message under it.
+    @expect_error = $wrongDefinitionOperator
+    z: Int := 10
+
+    describe: Option Int -> String
+    describe ($some 0) = "zero"
+    describe ($some n) = "number $(n)"
+    describe $none = "nothing"
+
+    double_four := (
+        double n := todo;
+        double 4
+    )
+
+    @hidden
+    @expect = 8
+    double_four_solution := (
+        double n := n * 2;
+        double 4
+    )
+}
+
+page: Page = {
+    slug = "tour/definitions"
+    title = "Definitions"
+    body = [
+        h1 {} "Definitions",
+        p {} ["Milo has three definition operators. ", code {} ":=", " infers a type:"],
+        snippet examples.x.@meta,
+        p {} [code {} "=", " checks the binding against a type it carries:"],
+        snippet examples.y.@meta,
+        p {} "Using the wrong one is an error. This is the compiler's actual message:",
+        snippet examples.z.@meta,
+        p {} "Hover over any name to see its type. Turn on overlays to see what the compiler inferred:",
+        snippet_with { overlays := [$types, $implicits] } examples.doubled.@meta,
+        h2 {} "Functions by cases",
+        p {} "A function can be defined clause by clause, like a match:",
+        snippet examples.describe.@meta,
+        exercise examples.double_four.@meta examples.double_four_solution.@meta,
+    ]
+}

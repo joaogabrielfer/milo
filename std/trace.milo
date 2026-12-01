@@ -1,0 +1,37 @@
+/// Development-mode tracing. In release builds every function here compiles to nothing
+/// (`probe` becomes the identity), so traced code costs nothing in production.
+@module.doc = "Probes, provenance, and evaluation traces"
+@module.since = "phase 2"
+
+use std.milo { Span }
+
+/// One recorded event, in evaluation order.
+Event ::
+    | $probe (Span * Any)                     // a value passed through `probe`
+    | $effect (Span * String)                 // I/O performed, e.g. a `println`
+    | $propagated (Span * Any)                // an error leaving a block through `;` or `?`
+    | $hole (Span * String)                   // a `todo` reached, with its expected type
+
+/// One rewrite step of evaluation, for step-by-step views: `square (1 + 2)` → `square 3`.
+Step :: {
+    span: Span
+    before: String
+    after: String
+}
+
+Trace :: {
+    events: List Event
+    steps: List Step
+}
+
+/// The identity function, which also records the value and its source span.
+@builtin
+probe: 'T -> 'T
+
+/// Run a thunk and collect everything it did.
+@builtin
+traced: (() -> 'T) -> ('T * Trace)
+
+/// Where a value was produced: the source span of the expression that built it.
+@builtin
+origin: 'T -> Option Span

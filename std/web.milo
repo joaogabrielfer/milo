@@ -1,0 +1,34 @@
+/// Browser runtime for the WebAssembly target. It mounts the same `std.html` values that
+/// `std.html.render` turns into text, so a page can be built statically or live.
+@module.doc = "Running Milo programs in a browser"
+@module.since = "phase 2"
+
+use std.html { Html }
+use std.milo { Span }
+
+/// A live DOM node. Abstract.
+@builtin
+Element: Type
+
+@builtin
+document_body: () -> Element
+
+@builtin
+current_path: () -> String
+
+/// Replace the contents of an element with an `Html` value. Re-mounting the same element
+/// patches only what changed.
+@builtin
+mount: (Element, Html) -> ()
+
+/// Which `Html` node, and therefore which source span, a DOM node was built from.
+/// Works in development builds, through `std.trace.origin`.
+@builtin
+source_of: Element -> Option Span
+
+// Event handlers and editable regions need mutable state, so they arrive with
+// `Cell` (Phase 2). Planned shape:
+//
+//     on_click: (Element, () -> ()) -> ()
+//     on_input: (Element, String -> ()) -> ()
+//     editable: (Element, String) -> Element

@@ -1,0 +1,41 @@
+/// Tour, chapter 2: errors are values.
+use std.html.*
+use "../../lib/layout.milo" { Page }
+use "../../lib/snippet.milo" { snippet, snippet_with }
+
+examples := {
+    ParseError :: $notANumber String
+    FileError :: $fileNotFound String
+
+    @hidden
+    read (path: String) -> Fallible String FileError =
+        if path == "numbers.txt" then "42" else $err ($fileNotFound path)
+
+    @hidden
+    parse (s: String) -> Fallible Int ParseError =
+        std.int.parse s with $none => $err ($notANumber s)    // std.int.parse: String -> Nullable Int
+
+    load path := (
+        contents := read path ?;
+        parse contents ?
+    )
+
+    @expect = 42
+    loaded := load "numbers.txt"
+
+    @expect = 0
+    recovered := load "missing.txt" with $err ($fileNotFound _) => 0
+}
+
+page: Page = {
+    slug = "tour/errors"
+    title = "Errors are values"
+    body = [
+        h1 {} "Errors are values",
+        p {} ["A failure is an ordinary value tagged ", code {} "$err", ". ", code {} "?", " unwraps a success or leaves the block with the failure."],
+        p {} "The propagation overlay marks every place where an error can leave, and with which type:",
+        snippet_with { overlays := [$propagation, $types] } examples.load.@meta,
+        p {} ["Recovering is a partial match: ", code {} "with", " handles the cases you name and passes the rest through."],
+        snippet examples.recovered.@meta,
+    ]
+}

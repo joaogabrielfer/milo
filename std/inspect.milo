@@ -1,0 +1,24 @@
+/// How tools display values: the REPL, the debugger, probes, and the live environment
+/// all ask for `Inspect` through ordinary implicit resolution.
+@module.doc = "Displaying values in tools"
+@module.since = "phase 2"
+
+use std.html { Html }
+
+Inspect T :: {
+    inspect: T -> Html
+}
+
+/// Forwarding wrapper. The compiler derives a structural default `Inspect` for every
+/// type with a runtime representation (like `Eq`), so implementing one is only needed
+/// for a custom view.
+inspect .{I: Inspect 'T} (x: 'T) := I.inspect x
+
+// A custom view is an ordinary implicit. For example, a color shows as a swatch:
+//
+//     Color :: { r: Int; g: Int; b: Int }
+//
+//     @implicit
+//     color_swatch: Inspect Color = {
+//         inspect c = std.html.span { class := $swatch; title := "rgb($(c.r), $(c.g), $(c.b))" } ""
+//     }
