@@ -1,47 +1,56 @@
-Op ::
-	| $add
-	| $push
-	| $print
+/// A tiny stack machine, written in Core v0.
+/// The stack is an immutable list threaded through a recursive loop (no `Cell` needed).
+@module.doc = "Stack-machine example"
 
-ops: List(Op | Int) = [
+Instr ::
+    | $add
+    | $push
+    | $print
+
+/// Instructions with inline operands: `$push` is followed by the Int to push.
+program: List (Instr | Int) = [
     $push, 1,
-	$push, 2,
-	$add,
-	$print,
+    $push, 2,
+    $add,
+    $print,
 ]
 
-VmError :: fn{T: Showable} =>
-	| $stackUnderflow
-	| $expectedInt T
+VmError ::
+    | $stackUnderflow
+    | $expectedInt (Instr | $end)
+    | $unexpectedOperand Int
 
-instance Error VmError {
-	error $stackUnderflow = "stack underflow"
-	error $expectedInt got = "expected Int, got $(got)"
+@implicit
+vm_error_printer: Error VmError = {
+    error $stackUnderflow = "stack underflow"
+    error ($expectedInt got) = "expected an Int operand, got $(got)"
+    error ($unexpectedOperand n) = "operand $(n) appears where an instruction was expected"
 }
 
-main := (
-	stack := cell [];
-    for op in ops =>
-	    case op with
-			| $add => (
-			    a := modify stack (s => s |> pop) with
-						| $none => $err $stackUnderflow ?;
-			    b := modify stack (s => s |> pop) with
-						| $none => $err $stackUnderflow ?;
+Stack :: List Int
 
-				modify stack (s => s |> (push a + b))
-			)
-		    | $push => (
-			    i := ops |> next with
-						| got: Op => $err expectedInt got
-						| $none => $err expectedInt $none
+run (code: List (Instr | Int)) (stack: Stack) -> Fallible Stack VmError =
+    case code of
+        | [] => stack
+        | [$push, (n: Int), ..rest] => run rest [n, ..stack]
+        | [$push, (got: Instr), .._] => $err ($expectedInt got)
+        | [$push] => $err ($expectedInt $end)
+        | [$add, ..rest] => (case stack of
+            | [a, b, ..s] => run rest [a + b, ..s]
+            | _ => $err $stackUnderflow)
+        | [(n: Int), .._] => $err ($unexpectedOperand n)
+        | [$print, ..rest] => case stack of
+            | [top, .._] => (println top; run rest stack)
+            | [] => $err $stackUnderflow
 
-				modify stack (s => s |> (push i))
-			)
-			| $print => (
-			    a := modify stack (s => s |> pop) with
-						| $none => $err $stackUnderflow ?;
+/// A test follows main's result protocol: `$true` passes, `$false` or an error fails.
+@test
+leaves_three_on_the_stack () := (
+    stack := run program [] ?;
+    stack == [3]
+)
 
-				println a
-			)
+main () := (
+    _ := run program [] ?;
+    ()
 )
