@@ -1,0 +1,47 @@
+Op ::
+	| $add
+	| $push
+	| $print
+
+ops: List(Op | Int) = [
+    $push, 1,
+	$push, 2,
+	$add,
+	$print,
+]
+
+VmError :: fn{T: Showable} =>
+	| $stackUnderflow
+	| $expectedInt T
+
+instance Error VmError {
+	error $stackUnderflow = "stack underflow"
+	error $expectedInt got = "expected Int, got $(got)"
+}
+
+main := (
+	stack := cell [];
+    for op in ops =>
+	    case op with
+			| $add => (
+			    a := modify stack (s => s |> pop) with
+						| $none => $err $stackUnderflow ?;
+			    b := modify stack (s => s |> pop) with
+						| $none => $err $stackUnderflow ?;
+
+				modify stack (s => s |> (push a + b))
+			)
+		    | $push => (
+			    i := ops |> next with
+						| got: Op => $err expectedInt got
+						| $none => $err expectedInt $none
+
+				modify stack (s => s |> (push i))
+			)
+			| $print => (
+			    a := modify stack (s => s |> pop) with
+						| $none => $err $stackUnderflow ?;
+
+				println a
+			)
+)
