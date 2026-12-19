@@ -1,0 +1,146 @@
+==================
+Modules, sealing, option modules, and implicits
+==================
+
+use std.io { println, self }
+use std.list.* except { head }
+
+module :> Public = {
+    implicit Showable Int = { show n = "$(n)" }
+
+    connect (host: String) { port ?: Int = 8080; tls ?: Bool = True } :=
+        (host, port, tls)
+}
+
+---
+
+(source_file
+  (use_statement
+    target: (module_path
+      (identifier)
+      (identifier))
+    (use_pick
+      name: (identifier))
+    (use_pick
+      (self_keyword)))
+  (use_statement
+    target: (module_path
+      (identifier)
+      (identifier))
+    (identifier))
+  (module_definition
+    (module_keyword)
+    signature: (qualified_upper
+      (upper_identifier))
+    value: (module_expression
+      (module_member
+        (implicit_definition
+          type: (type_named
+            (qualified_upper
+              (upper_identifier))
+            (qualified_upper
+              (upper_identifier)))
+          body: (module_expression
+            (module_member
+              (definition
+                name: (identifier)
+                param: (identifier)
+                body: (string
+                  (string_interpolation
+                    (identifier))))))))
+      (module_member
+        (definition
+          name: (identifier)
+          param: (typed_pattern
+            pattern: (identifier)
+            type: (qualified_upper
+              (upper_identifier)))
+          param: (module_pattern
+            (module_pattern_field
+              name: (identifier)
+              type: (qualified_upper
+                (upper_identifier))
+              default: (integer))
+            (module_pattern_field
+              name: (identifier)
+              type: (qualified_upper
+                (upper_identifier))
+              default: (upper_identifier)))
+          body: (tuple_expression
+            (identifier)
+            (identifier)
+            (identifier)))))))
+
+==================
+Patterns, with, is, ranges, and for
+==================
+
+classify x :=
+    if x is Int and x > 0 then "pos"
+    else case x of
+        | 0..=9 => "digit"
+        | [h, ..t] => "$(h)"
+        | _ => "other"
+
+recover r := r with Err _ => 0
+
+run n := for i in 1..=n => println i
+
+---
+
+(source_file
+  (definition
+    name: (identifier)
+    param: (identifier)
+    body: (if_expression
+      condition: (binary_expression
+        left: (is_expression
+          value: (identifier)
+          target: (qualified_upper
+            (upper_identifier)))
+        right: (binary_expression
+          left: (identifier)
+          right: (integer)))
+      consequence: (string
+        (string_content))
+      alternative: (case_expression
+        scrutinee: (identifier)
+        (branch
+          pattern: (range_pattern
+            (integer)
+            (integer))
+          body: (string
+            (string_content)))
+        (branch
+          pattern: (list_pattern
+            (identifier)
+            (identifier))
+          body: (string
+            (string_interpolation
+              (identifier))))
+        (branch
+          pattern: (hole)
+          body: (string
+            (string_content))))))
+  (definition
+    name: (identifier)
+    param: (identifier)
+    body: (with_expression
+      scrutinee: (identifier)
+      (branch
+        pattern: (constructor_pattern
+          constructor: (qualified_upper
+            (upper_identifier))
+          (hole))
+        body: (integer))))
+  (definition
+    name: (identifier)
+    param: (identifier)
+    body: (for_expression
+      pattern: (identifier)
+      source: (range_expression
+        start: (integer)
+        end: (identifier))
+      body: (call_expression
+        function: (identifier)
+        argument: (identifier)))))

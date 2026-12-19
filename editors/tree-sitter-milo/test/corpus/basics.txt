@@ -1,0 +1,95 @@
+==================
+Definitions and constructors
+==================
+
+Bool ::= True | False
+Shape ::=
+    | Circle (radius: Float)
+    | Rect (width: Float) (height: Float)
+
+area s := case s of
+    | .Circle r => 3.14159 * r * r
+    | .Rect w h => w * h
+
+---
+
+(source_file
+  (quick_enum_definition
+    name: (upper_identifier)
+    (constructor_variant
+      name: (upper_identifier))
+    (constructor_variant
+      name: (upper_identifier)))
+  (quick_enum_definition
+    name: (upper_identifier)
+    (constructor_variant
+      name: (upper_identifier)
+      (constructor_param
+        name: (identifier)
+        type: (qualified_upper
+          (upper_identifier))))
+    (constructor_variant
+      name: (upper_identifier)
+      (constructor_param
+        name: (identifier)
+        type: (qualified_upper
+          (upper_identifier)))
+      (constructor_param
+        name: (identifier)
+        type: (qualified_upper
+          (upper_identifier)))))
+  (definition
+    name: (identifier)
+    param: (identifier)
+    body: (case_expression
+      scrutinee: (identifier)
+      (branch
+        pattern: (constructor_pattern
+          constructor: (upper_identifier)
+          (identifier))
+        body: (binary_expression
+          left: (binary_expression
+            left: (float)
+            right: (identifier))
+          right: (identifier)))
+      (branch
+        pattern: (constructor_pattern
+          constructor: (upper_identifier)
+          (identifier)
+          (identifier))
+        body: (binary_expression
+          left: (identifier)
+          right: (identifier))))))
+
+==================
+Blocks, pipes, interpolation, and nested comments
+==================
+
+/* outer /* inner */ still comment */
+load path := (
+    text := read path ?;
+    "got: $(text |> trim)"
+)
+
+---
+
+(source_file
+  (block_comment)
+  (definition
+    name: (identifier)
+    param: (identifier)
+    body: (block_expression
+      (block_statement
+        (definition
+          name: (identifier)
+          body: (postfix_expression
+            expr: (call_expression
+              function: (identifier)
+              argument: (identifier)))))
+      (block_statement
+        (string
+          (string_content)
+          (string_interpolation
+            (binary_expression
+              left: (identifier)
+              right: (identifier))))))))

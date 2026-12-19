@@ -1,0 +1,12 @@
+{
+  "name": "tree-sitter-milo",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for the Milo programming language",
+  "license": "MIT",
+  "main": "bindings/node",
+  "files": [
+    "grammar.js",
+    "src/*",
+    "queries/*"
+  ]
+}
