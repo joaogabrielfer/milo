@@ -35,29 +35,33 @@
 (module_attribute path: (attr_path) @attribute)
 (meta_expression ".@" @attribute path: (attr_path) @attribute)
 
-; Types, Constructors, Type Variables
+; Types, Constructors, Type Variables (general fallbacks first; specific rules override)
+(upper_identifier) @type
+(type_variable) @type.parameter
 (type_definition name: (upper_identifier) @type.definition)
 (quick_enum_definition name: (upper_identifier) @type.definition)
 (constructor_head name: (upper_identifier) @constructor)
 (constructor_variant name: (upper_identifier) @constructor)
 (constructor_pattern constructor: (_) @constructor)
-(type_variable) @type.parameter
-(upper_identifier) @type
+(call_expression function: (upper_identifier) @constructor)
+((upper_identifier) @boolean
+  (#any-of? @boolean "True" "False"))
 
-; Functions & Fields
+; Functions, Fields & Parameters
+(field_expression field: (identifier) @property)
+(signature_member name: (identifier) @property)
+(module_pattern_field name: (identifier) @variable.parameter)
 (definition name: (identifier) @function)
 (declaration name: (identifier) @function)
 (call_expression function: (identifier) @function.call)
 (call_expression function: (field_expression field: (identifier) @function.call))
-(field_expression field: (identifier) @property)
-(signature_member name: (identifier) @property)
-(module_pattern_field name: (identifier) @variable.parameter)
 
 ; Literals & Atoms
 (integer) @number
 (float) @number.float
 (string) @string
 (escape_sequence) @string.escape
+(string_interpolation) @none
 (string_interpolation "$(" @punctuation.special ")" @punctuation.special)
 (atom) @string.special.symbol
 (hole) @variable.builtin
