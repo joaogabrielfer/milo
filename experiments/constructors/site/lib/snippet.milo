@@ -1,4 +1,4 @@
-,/// Renders a declaration as a code block, straight from its compiler-provided metadata.
+/// Renders a declaration as a code block, straight from its compiler-provided metadata.
 ///
 /// The code on the page *is* the declaration: building the site type-checks it.
 /// Highlighting and hover cards come from the same queries the language server uses.

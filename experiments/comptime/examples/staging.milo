@@ -1,0 +1,185 @@
+/// Examples for inferred comptime, Lispy typed macros (`Code 'T`), untyped `Syntax` DSLs,
+/// `ComptimeRoot`, `Quotable`, and `Pure (A -> B)`.
+/// Syntax: Core v0 (`docs/`) plus proposed `` `(…) `` / `` `{…} `` / `` `[…] `` quotes.
+@module.doc = "Inferred comptime and Lispy macro examples"
+
+// ---- 1. Stage-polymorphic pure functions & `@comptime` --------------------------
+
+pow (base: Int) (exp: Int) -> Int =
+    if exp == 0 then 1 else base * pow base (exp - 1)
+
+// Opportunistic folding: compiler may fold pure static expressions within budget.
+@expect = 1024
+kib := pow 2 10
+
+// Guaranteed comptime: compile error if runtime values creep in or step budget trips.
+@comptime
+pow_table := 0..=15 |> to_list |> map (pow 2 _)
+
+// Same function with runtime input: runs at runtime.
+dynamic_pow (x: Int) (n: Int) -> Int = pow x n
+
+// ---- 2. Mixed-stage macro: comptime `n`, runtime `base: Code Int` ---------------
+
+unroll_pow (base: Code Int) (n: Int) -> Code Int =
+    if n == 0 then `(1)
+    else if n == 1 then base
+    else if n % 2 == 0 then
+        // `half` is hygienic: never captures a caller's variable named `half`.
+        `(half := $(unroll_pow base (n / 2)); half * half)
+    else
+        `($(base) * $(unroll_pow base (n - 1)))
+
+// Auto-quotes `x` into `Code Int`, runs `unroll_pow` at stage 0 with `n = 5`,
+// and auto-splices the resulting `Code Int` back into `Int`:
+fifth (x: Int) -> Int = unroll_pow x 5
+
+@expect = 32
+two_to_five := fifth 2
+
+// Incompatible staging: splicing requires stage 0, but `n` is only known at runtime.
+@expect_error = $stagingConflict
+bad_unroll (x: Int) (n: Int) -> Int = unroll_pow x n
+
+// ---- 3. Quoted patterns (`Code 'T`) & runtime `Code -> Code` use ----------------
+
+simplify: Code Int -> Code Int
+simplify `(0 + $(x)) = simplify x
+simplify `($(x) + 0) = simplify x
+simplify `(1 * $(x)) = simplify x
+simplify `($(a) + $(b)) = `($(simplify a) + $(simplify b))
+simplify other = other
+
+// Caller passes `Code Int` and expects `Code Int` -> NO splicing (works at runtime).
+preview_unrolled (base: Code Int) (n: Int) -> String =
+    unroll_pow base n |> simplify |> std.code.render
+
+// ---- 4. Untyped `Syntax` lane for lightweight host-grammar DSLs -----------------
+
+/// Parses under Milo's normal grammar without pre-expansion type checking, then
+/// expands into valid Milo that type-checks at the splice site.
+pipe_opt: Syntax -> Syntax
+pipe_opt `($(fst) and_then $(snd)) = `($(fst) |> std.option.and_then $(snd))
+
+parsed_ten := pipe_opt ((Some "10") and_then std.int.parse_option)
+
+// ---- 5. `dbg`, `timed`, stage-1 effects inside `Code`, and `?` hygiene ----------
+
+/// Inferred (`:=`): stage-1 effects are inferred automatically and shown in LSP hovers:
+///   (Code 'T) -> Code (.{S: Showable 'T; W: Writes $err} -> 'T)
+dbg expr := (
+    src := std.code.source expr;
+    `(
+        v := $(expr);
+        _ := eprintln ($(src) <> " = $(v)");
+        v
+    )
+)
+
+/// Inferred stage-1 effects: `Code (.{C: Clock; L: Logs} -> 'T)`.
+/// Control-flow hygiene ensures a `?` inside `body` exits the caller's block,
+/// never `timed`'s internal `( start := … )` block.
+timed label body := `(
+    start := std.clock.now ();
+    result := $(body);
+    elapsed := std.clock.now () - start;
+    _ := std.log.info ($(label) <> " took $(elapsed)ms");
+    result
+)
+
+load_user (id: Int) := (
+    // `?` exits `load_user`'s block cleanly, not `timed`'s internal block:
+    user := timed "fetch" (fetch_user id ?);
+    process user
+)
+
+/// `assert` matches `==` via a quoted pattern and prints both sides on failure.
+assert (cond: Code Bool) -> Code () =
+    case cond of
+        | `($(lhs) == $(rhs)) => (
+            src := std.code.source cond;
+            `(
+                l := $(lhs);
+                r := $(rhs);
+                if l != r then
+                    panic ("assertion failed: " <> $(src)
+                        <> "\n  left:  " <> std.inspect.text l
+                        <> "\n  right: " <> std.inspect.text r)
+            )
+        )
+        | _ => (
+            src := std.code.source cond;
+            `(if not $(cond) then panic ("assertion failed: " <> $(src)))
+        )
+
+// ---- 6. Unquote-splicing (`..$(…)`, Lisp's `,@xs`) ------------------------------
+
+sequence_all (stmts: List (Code ())) -> Code () =
+    `(..$(stmts); ())
+
+with_zero (xs: List (Code Int)) -> Code (List Int) =
+    `[0, ..$(xs)]
+
+// ---- 7. Compile-time effects via `ComptimeRoot` (`Diagnostics`, no IO) ----------
+
+checked_port .{D: Diagnostics} (port: Code Int) -> Code Int = (
+    p := std.code.eval_int port;
+    if p < 1 or p > 65535 then (
+        D.error (std.code.span port) "port $(p) must be in 1..=65535";
+        `(0)
+    ) else
+        port
+)
+
+http_port := checked_port 8080
+
+// Runtime effects (`Writes $out`) fail at stage 0: `ComptimeRoot` does not provide them.
+@expect_error = $unresolvedImplicit
+impure_macro (x: Code Int) -> Code Int = (
+    _ := println "expanding!";
+    x
+)
+
+// ---- 8. Derivation & `std.cli.parse` (no `#[derive]` syntax needed) -------------
+
+Person :: {
+    name: String
+    age: Int
+}
+
+implicit Showable Person = std.derive.showable Person
+
+@expect = "{ name = \"Ana\"; age = 30 }"
+shown_person := show { name := "Ana"; age := 30 }
+
+// CLI schema with derived `FromArg` for enums and module-pattern defaults:
+Format ::= Json | Csv | Table
+
+implicit FromArg Format = std.derive.from_arg Format
+
+CliOptions :: {
+    input: String
+    limit?: Int
+    format?: Format
+    verbose?: Bool
+}
+
+run_cli () := (
+    { input; limit = 20; format = Table; verbose = False } :=
+        std.cli.parse CliOptions (args ()) ?;
+    if verbose then println "reading $(input) (limit=$(limit))";
+    run_report input limit format
+)
+
+// ---- 9. Higher-order purity: `A -> B` vs. `Pure (A -> B)` -----------------------
+
+// Normal `A -> B` accepts effectful closures (zero effect-row noise):
+//   map: (List 'A, 'A -> 'B) -> List 'B
+//
+// `Pure (A -> B)` demands zero captured capabilities:
+//   memoize: Pure ('A -> 'B) -> ('A -> 'B)
+//   run_isolated: Pure (.{L: Logs} -> () -> 'T) -> 'T
+fast_double := memoize (\x => x * 2)
+
+@expect_error = $impureClosure
+bad_memo := memoize (\x => (_ := println x; x * 2))

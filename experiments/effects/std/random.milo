@@ -1,0 +1,33 @@
+/// (Effects experiment: see experiments/effects/README.md.)
+/// Random numbers as an effect: real entropy at the root, a fixed seed in tests.
+@module.doc = "Random numbers, as an effect"
+
+/// Raw entropy, a base effect (part of the root).
+Entropy :: {
+    entropy: () -> Int
+}
+
+/// Random numbers, derived from entropy.
+Random :: {
+    int_in: Range -> Int
+}
+
+int_in .{R: Random} (range: Range) := R.int_in range
+
+/// The default. It needs only `Entropy`, which the root is.
+@implicit
+system_random .{e: Entropy} -> Random = {
+    int_in r = r.first + e.entropy () % (r.last - r.first + 1)
+}
+
+/// The same sequence of numbers every time, for tests and reproducible runs.
+seeded (seed: Int) -> Random = (
+    state := cell seed
+    {
+        int_in r := (
+            next := (read state * 1103515245 + 12345) % 2147483648
+            modify state (\_ => next)
+            r.first + next % (r.last - r.first + 1)
+        )
+    }
+)

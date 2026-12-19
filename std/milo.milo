@@ -13,6 +13,7 @@ Span :: {
 
 // ---- Diagnostics -----------------------------------------------------------
 
+// Severity and token classes stay atoms: tools use them directly as CSS classes and in logs.
 Severity :: $error | $warning | $info
 
 Diagnostic :: {
@@ -63,11 +64,11 @@ Hover :: {
 }
 
 /// Facts the compiler knows about a span. Tools render them as overlays.
-Fact ::
-    | $inferredType (Span * String)           // the type of a `:=` binding or expression
-    | $resolved (Span * Resolution)           // an implicit inserted at a call
-    | $propagates (Span * String)             // a loose statement or `?` that can exit, with its error type
-    | $unreachable Span
+Fact ::=
+    | InferredType Span String                // the type of a `:=` binding or expression
+    | Resolved Span Resolution                // an implicit inserted at a call
+    | Propagates Span String                  // a loose statement or `?` that can exit, with its error type
+    | Unreachable Span
 
 // ---- Programs ----------------------------------------------------------------
 
@@ -75,7 +76,7 @@ Fact ::
 @builtin
 Program: Type
 
-LoadError :: $notFound String | $unreadable String
+LoadError ::= FileNotFound String | Unreadable String
 
 /// Load and check a file or a directory of files.
 @builtin
@@ -105,7 +106,34 @@ facts: (Program, Span) -> List Fact
 @builtin
 elaborate: (Program, Span) -> String
 
-RunError :: $doesNotCheck (List Diagnostic) | $notFound String | $panicked String
+// ---- Syntax (Phase 2 views) --------------------------------------------------
+
+/// A node of a loaded program's syntax tree. Abstract, so the compiler can change how it
+/// stores syntax without breaking tools: tools match on nodes through the `syntax` view.
+@builtin
+Node: Type
+
+/// What a node looks like. `Other` covers forms this version doesn't describe yet, so
+/// adding syntax to the language never breaks a tool's exhaustive match.
+Syntax ::=
+    | Apply (function: Node) (arguments: List Node)
+    | Lambda (parameters: List Node) (body: Node)
+    | Ident (name: String)
+    | Lit (text: String)
+    | Other (children: List Node)
+
+/// Declared next to `Node`, so once Phase 2 views arrive it travels with the type.
+@builtin
+@view
+syntax: Node -> Syntax
+
+@builtin
+node_at: (Program, Span) -> Option Node
+
+@builtin
+span_of: Node -> Span
+
+RunError ::= DoesNotCheck (List Diagnostic) | UnknownPath String | Panicked String
 
 /// Evaluate a declaration by path in development mode, collecting its trace.
 @builtin

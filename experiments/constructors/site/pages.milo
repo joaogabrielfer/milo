@@ -4,9 +4,11 @@ use "./lib/layout.milo" { Page }
 use "./content/index.milo"
 use "./content/tour/definitions.milo"
 use "./content/tour/errors.milo"
+use "./content/tour/views.milo"
 
 all: List Page = [
     index.page,
     definitions.page,
     errors.page,
+    views.page,
 ]

@@ -6,12 +6,13 @@
 use std.html { Html }
 use std.milo { Span }
 
-/// A live DOM node. Abstract.
+/// A live DOM node. Abstract. (Named `DomNode`, not `Element`: constructors share the type
+/// namespace, and `std.html` already has an `Element` constructor.)
 @builtin
-Element: Type
+DomNode: Type
 
 @builtin
-document_body: () -> Element
+document_body: () -> DomNode
 
 @builtin
 current_path: () -> String
@@ -19,16 +20,21 @@ current_path: () -> String
 /// Replace the contents of an element with an `Html` value. Re-mounting the same element
 /// patches only what changed.
 @builtin
-mount: (Element, Html) -> ()
+mount: (DomNode, Html) -> ()
 
 /// Which `Html` node, and therefore which source span, a DOM node was built from.
 /// Works in development builds, through `std.trace.origin`.
 @builtin
-source_of: Element -> Option Span
+source_of: DomNode -> Option Span
+
+/// What is on screen under a node, read back as `Html` data (Phase 2 `@view`).
+@builtin
+@view
+snapshot: DomNode -> Html
 
 // Event handlers and editable regions need mutable state, so they arrive with
 // `Cell` (Phase 2). Planned shape:
 //
-//     on_click: (Element, () -> ()) -> ()
-//     on_input: (Element, String -> ()) -> ()
-//     editable: (Element, String) -> Element
+//     on_click: (DomNode, () -> ()) -> ()
+//     on_input: (DomNode, String -> ()) -> ()
+//     editable: (DomNode, String) -> DomNode

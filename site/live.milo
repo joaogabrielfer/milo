@@ -13,7 +13,7 @@ find_page (path: String) -> Option Page =
     pages.all |> std.list.find (\p => "/$(p.slug).html" == path)
 
 main () := (
-    page := find_page (web.current_path ()) ?? pages.all |> std.list.head !!;
+    page := find_page (web.current_path ()) ?? (pages.all |> std.list.head !!);
     web.mount (web.document_body ()) (layout page pages.all)
 
     // Stage 2, click to source: alt-clicking an element looks up
@@ -22,9 +22,9 @@ main () := (
     //
     // Stage 3, editable snippets: each snippet's source becomes an editor. On input:
     //     edited := milo.edit program span new_text        (incremental re-check)
-    //     (value, trace) := milo.run edited path ?          (dev-mode evaluation)
+    //     (value, trace) := milo.run edited path ?         (dev-mode evaluation)
     // then re-render the snippet with its diagnostics, the probes in `trace`, and its value.
     //
-    // Stage 4, exercises: running into `todo` records a `$hole` event in the trace.
+    // Stage 4, exercises: running into `todo` records a `Hole` event in the trace.
     // The reader fills the hole, and the solution's `@expect` grades the result.
 )

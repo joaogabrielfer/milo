@@ -1,0 +1,46 @@
+/// (Constructors variant, views: see experiments/constructors/README.md#views.)
+/// Generic functions over any `Sequence`, plus a second view on lists. `Sequence`,
+/// `Cons` and the instances for `List`, `Range` and `String` are in the prelude,
+/// because `for` depends on them.
+@module.doc = "Generic sequence functions and list views"
+@module.since = "phase 2"
+
+// ---- Generic functions -------------------------------------------------------
+// `.Nil` and `.Cons` resolve through `Q`, the implicit that constrains 'S.
+
+fold .{Q: Sequence 'S} (xs: 'S) (init: 'A) (f: ('A, Q.Item) -> 'A) -> 'A =
+    case xs of
+        | .Nil => init
+        | .Cons x rest => fold rest (f init x) f
+
+length .{Q: Sequence 'S} (xs: 'S) -> Int = fold xs 0 (\n _ => n + 1)
+
+to_list .{Q: Sequence 'S} (xs: 'S) -> List Q.Item =
+    case xs of
+        | .Nil => []
+        | .Cons x rest => [x, ..to_list rest]
+
+/// Equality through the view: two sequences are equal when they yield equal items,
+/// however each one stores them.
+equal .{Q: Sequence 'S; E: Eq Q.Item} (a: 'S) (b: 'S) -> Bool =
+    case (a, b) of
+        | (.Nil, .Nil) => True
+        | (.Cons x xs, .Cons y ys) => x == y and equal xs ys
+        | _ => False
+
+// ---- A second view on lists ----------------------------------------------------
+
+/// A list seen from its end.
+Snoc (init: 'S) (last: 'T)
+
+/// List patterns only allow a rest at the end (`[x, ..rest]`), so this view is how a
+/// match reaches the last item: `| .Snoc init last => …`. It is used once imported
+/// (`use std.sequence { unsnoc }`). It builds `init` even when a pattern ignores it,
+/// because view results are computed eagerly.
+@view
+unsnoc (xs: List 'T) -> Nil | Snoc (List 'T) 'T =
+    case xs of
+        | [] => Nil
+        | [x, ..rest] => case unsnoc rest of
+            | .Nil => Snoc [] x
+            | .Snoc init last => Snoc [x, ..init] last

@@ -1,0 +1,25 @@
+/// Booleans encoded as functions, and `flip` applied 2^n times. Nobody writes Milo like
+/// this, and that is the point: optimal sharing only pays off for code in this style.
+
+/// A boolean is a 2-argument function that returns one of its arguments.
+Church T :: (T, T) -> T
+
+yes: Church 'T
+yes t _ = t
+
+/// One argument: `flip` takes a boolean and returns a boolean, and a boolean is itself a
+/// 2-argument function, so the result is a lambda.
+flip: Church 'T -> Church 'T
+flip b = \t f => b f t
+
+twice g x := g (g x)
+
+/// `twice h _` is `\x => twice h x`, with `h` evaluated once, when the lambda is made.
+pow2: (Int, 'X -> 'X) -> ('X -> 'X)
+pow2 0 g = g
+pow2 n g = twice (pow2 (n - 1) g) _
+
+/// A strict backend calls `flip` 2^24 times. HVM4 does it in 392 interactions, because
+/// copies of the same function share the work of reducing its body.
+@expect = 1
+result := ((pow2 24 flip) yes) 1 0

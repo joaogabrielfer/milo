@@ -1,0 +1,25 @@
+// Fill a hole `f x = ?` from examples, by superposing every candidate expression.
+// Expr ::= x | 1 | 2 | e + e | e * e. Each choice point gets its own label, derived
+// from a node id (root 1, children 2l and 2l+1), so independent choices don't pair up.
+@eval = λ{
+  #X:   λx. x
+  #One: λx. 1
+  #Two: λx. 2
+  #Add: λa. λb. λ&x. (@eval(a, x) + @eval(b, x))
+  #Mul: λa. λb. λ&x. (@eval(a, x) * @eval(b, x))
+}
+@leaf = λ&l. &(l * 4){#X, &(l * 4 + 1){#One, #Two}}
+@gen = λ{
+  0: λl. @leaf(l)
+  λ&d. λ&l. &(l * 4 + 2){
+    @leaf(l),
+    &(l * 4 + 3){
+      #Add{@gen(d - 1, l * 2), @gen(d - 1, l * 2 + 1)},
+      #Mul{@gen(d - 1, l * 2), @gen(d - 1, l * 2 + 1)}
+    }
+  }
+}
+// Keep a candidate only if it passes every example (the hole's `@expect`s).
+@keep = λ{ 0: λe. &{}; λk. λe. e }
+@check = λ&e. @keep(((@eval(e, 2) == 13) .&. ((@eval(e, 3) == 34) .&. (@eval(e, 4) == 73))), e)
+@main = @check(@gen(3, 1))

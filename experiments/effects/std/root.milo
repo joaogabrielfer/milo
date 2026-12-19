@@ -1,0 +1,24 @@
+/// (Effects experiment: see experiments/effects/README.md.)
+/// The root capability: what the runtime supplies below `main` (and the test runner, as a
+/// fake, below each `@test`). No file can make one.
+@module.doc = "The root capability"
+
+use "./io.milo" { Terminal, Reads, Args }
+use "./clock.milo" { Clock }
+use "./random.milo" { Entropy }
+use "./fs.milo" { Files }
+
+/// The root is a composition of base effects, not a separate thing.
+///
+/// - **Intersection (`&`) composes effects with distinct members.** The root has every
+///   member of every part, so by width subtyping it *is* a `Terminal`, a `Reads`, an
+///   `Args`, a `Clock` and an `Entropy`. Requirements on any of them resolve to the root
+///   directly.
+/// - **Nesting composes effects whose members would clash.** `Files` has its own
+///   `read_line`, which would collide with `Reads.read_line`, so it sits in a field.
+///   `std.fs.system_files` takes it out.
+///
+/// Ordinary code never asks for `Interacts`. Operations ask for small effects (`Writes $out`,
+/// `Reads`, `Files`), and inferred functions forward exactly the ones they use. `Interacts`
+/// only appears here, at the place where the outside world enters.
+Interacts :: Terminal & Reads & Args & Clock & Entropy & { files: Files }

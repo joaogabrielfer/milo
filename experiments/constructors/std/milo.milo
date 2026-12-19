@@ -108,6 +108,44 @@ facts: (Program, Span) -> List Fact
 @builtin
 elaborate: (Program, Span) -> String
 
+// ---- Syntax ------------------------------------------------------------------
+
+/// A node of a loaded program's syntax tree. Abstract, so the compiler can change how it
+/// stores syntax without breaking tools: tools match on nodes through the `syntax` view.
+@builtin
+Node: Type
+
+/// What a node looks like. `Other` covers forms this version doesn't describe yet, so
+/// adding syntax to the language never breaks a tool's exhaustive match.
+Syntax ::=
+    | Apply (function: Node) (arguments: List Node)
+    | Lambda (parameters: List Node) (body: Node)
+    | Ident (name: String)
+    | Lit (text: String)
+    | Other (children: List Node)
+
+/// Declared next to `Node`, so it travels with the type: `case n of | .Apply f args => …`
+/// needs no import.
+@builtin
+@view
+syntax: Node -> Syntax
+
+@builtin
+node_at: (Program, Span) -> Option Node
+
+@builtin
+span_of: Node -> Span
+
+// For example, every call inside a declaration:
+//
+//     calls_in (n: Node) -> List Node = case n of
+//         | .Apply _ args as call => [call, ..std.list.flat_map args calls_in]
+//         | .Lambda _ body => calls_in body
+//         | .Other children => std.list.flat_map children calls_in
+//         | .Ident _ | .Lit _ => []
+//
+// `as call` binds the matched `Node`, not the intermediate `Apply` value.
+
 RunError ::= DoesNotCheck (List Diagnostic) | UnknownPath String | Panicked String
 
 /// Evaluate a declaration by path in development mode, collecting its trace.

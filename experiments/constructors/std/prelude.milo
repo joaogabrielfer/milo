@@ -1,0 +1,120 @@
+/// (Constructors variant: see experiments/constructors/README.md.)
+/// The prelude: in scope in every file, in a scope outside it, so a file's own names
+/// shadow it. Only the parts this experiment changes are drafted here.
+///
+/// Not drafted: Showable, Error, Eq, Ord (whose `compare` returns `Less | Equal | Greater`),
+/// Hash, Functor, Applicative, the operator signatures, `println`, `eprintln`, `panic`, and
+/// the implicits for built-in types.
+@module.doc = "The names every file starts with"
+
+// ---- Standard constructors and types -------------------------------------------
+
+Bool ::= True | False                       // open question 2: confirmed?
+
+Some (value: 'T)
+None
+Option T :: Some T | None
+Nullable T :: T | None
+
+Ok
+Ok (value: 'T)
+Err (error: 'E)
+Result T E :: Ok T | Err E
+Status E :: Ok | Err E
+Fallible T E :: T | Err E
+// The error set is `$err | Err Any` (open question 3: keep the bare `$err`?).
+
+Nil
+List T :: Nil | (T * List T)                // [1, 2] is (1, (2, Nil))
+
+Range :: { first: Int; last: Int }          // built by `a..=b` and `a..<b`
+
+// ---- Sequences ----------------------------------------------------------------
+// `Sequence` replaces Core v0's `Iterator`. Its `uncons` is a view, so any sequence
+// matches with `.Nil` and `.Cons`. `for x in xs => body` is a loop over that match:
+//
+//     loop s := case s of
+//         | .Nil => ()
+//         | .Cons x rest => (body; loop rest)
+
+Cons (head: 'T) (rest: 'S)
+
+/// `@view` on a signature member makes it a view for everyone who sees an implementation
+/// through this signature. Implementations don't repeat the attribute.
+Sequence S :: {
+    Item: Type
+    @view uncons: S -> Nil | Cons Item S
+}
+
+@implicit
+list_sequence: Sequence (List 'T) = {
+    Item :: 'T
+    uncons xs = case xs of
+        | [] => Nil
+        | [x, ..rest] => Cons x rest
+}
+
+@implicit
+range_sequence: Sequence Range = {
+    Item :: Int
+    uncons r = if r.first > r.last then Nil else Cons r.first { ..r; first := r.first + 1 }
+}
+
+/// Strings are taken apart one grapheme at a time, each as a `String`.
+@implicit
+string_sequence: Sequence String = {
+    Item :: String
+    uncons s = case std.string.split_first s of
+        | None => Nil
+        | Some (first, rest) => Cons first rest
+}
+
+// ---- Error propagation --------------------------------------------------------
+// `x ?` is `case split x of | .Continue v => v | .Break f => (leave the block with f)`.
+// `split` gets its own constructors, as the vocabulary guideline asks of single-purpose
+// views: with `Ok`/`Err` here, a `Result` would be split into `Err (Err e)`.
+
+Continue (value: 'T)
+Break (failure: 'F)
+
+Try T :: {
+    Value: Type                             // what a success unwraps to
+    Failure: Type                           // what leaves the block, unchanged
+    @view split: T -> Continue Value | Break Failure
+}
+
+@implicit
+try_result: Try (Result 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split r = case r of
+        | .Ok v => Continue v
+        | .Err e => Break (Err e)
+}
+
+@implicit
+try_fallible: Try (Fallible 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split x = case x of
+        | .Err e => Break (Err e)
+        | v => Continue v                   // v: 'T, by difference
+}
+
+@implicit
+try_status: Try (Status 'E) = {
+    Value :: Ok
+    Failure :: Err 'E
+    split s = case s of
+        | .Ok => Continue Ok
+        | .Err e => Break (Err e)
+}
+
+@implicit
+try_option: Try (Option 'T) = {
+    Value :: 'T
+    Failure :: None
+    split o = case o of
+        | .Some v => Continue v
+        | .None => Break None
+}

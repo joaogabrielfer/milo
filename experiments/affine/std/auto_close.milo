@@ -1,0 +1,14 @@
+/// (Affine experiment: see experiments/affine/README.md.)
+/// `std.fs.auto_close`: `use` it to make files affine in a scope. A file left open at a
+/// scope exit is closed there, and the close's result is ignored.
+///
+/// It's a module of its own, so opting in is one visible line, never a side effect of
+/// `use std.fs`.
+@module.doc = "Close files automatically at scope exit"
+
+use std.fs { Files }
+
+@implicit
+close_on_drop .{F: Files} -> Drop F.File = {
+    drop f = (_ := F.close f; ())
+}

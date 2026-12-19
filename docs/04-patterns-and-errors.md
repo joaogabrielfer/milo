@@ -8,29 +8,30 @@ Matching comes in two forms with different keywords: `case x of` is **total**, a
 
 ```text
 describe value := case value of
-    | $none => "nothing"
-    | $some (x: Int) => "integer: $(x)"
-    | $some _ => "something else"
+    | None => "nothing"
+    | Some (x: Int) => "integer: $(x)"
+    | Some _ => "something else"
     | _ => "unknown"
 ```
 
 - Branches are tested top-to-bottom.
 - `case … of` requires exhaustiveness over the scrutinee's type.
+- **Unreachable branches are compile errors (`$unreachableBranch`):** a branch whose pattern can never match the scrutinee's static type is rejected, catching typos in atoms and constructors alike (`with Err $timout =>` against `$timeout | $offline`). Only open scrutinee types (`Any`, `Atom`) accept arbitrary atoms.
 
 ### Patterns
 
 | Pattern | Example |
 |---|---|
 | Binder, wildcard | `x`, `_` |
-| Literal, atom | `0`, `"hi"`, `$none` |
+| Literal, atom | `0`, `"hi"`, `$timeout` |
 | Tuple | `(a, b)` |
-| Tagged value | `$some x`, `$err ($notFound path)` |
+| Constructor (lexical, qualified, contextual) | `Some x`, `fs.NotFound path`, `.Circle r` |
 | Typed binder (parenthesized) | `(x: Int)` |
-| Module fields | `{ x, y }` |
+| Module fields (with `;`, defaults, `?:`) | `{ x; y }`, `{ port: Int = 80; host?: String }` |
 | List | `[]`, `[a, b]`, `[x, ..rest]` |
 | Integer range | `0..=9`, `10..<100` |
 | Or-pattern | `$timeout \| $connectionLost` |
-| Whole-value binding | `$some x as whole` |
+| Whole-value binding | `Some x as whole` |
 
 ```text
 classify n := case n of
@@ -42,10 +43,14 @@ classify n := case n of
 
 retry_delay err := case err of
     | $timeout | $connectionLost => 100
-    | ($rateLimited ms) as e if ms < 5000 => (eprintln "retrying after $(e)"; ms)
+    | (RateLimited ms) as e if ms < 5000 => (eprintln "retrying after $(e)"; ms)
     | _ => 0
 ```
 
+- **Constructor resolution in patterns:**
+  - A `PascalCase` name is **always** a constructor, never a binder; an unbound `PascalCase` name is a compile error.
+  - **`.Name`** resolves through the scrutinee's type at that position, so matching on `foo.Shape` needs no import (`| .Circle r => …`).
+  - Bare `Name` and qualified `foo.Name` resolve through lexical scope.
 - **Or-patterns:** a branch pattern followed by `|` instead of `=>` is another alternative of the same branch. All alternatives must bind the same names with compatible types. Typed binders must be parenthesized, so `| (x: Int) | (x: Float) =>` is two alternatives, not a union type.
 - **`as`:** `pattern as name` binds the whole matched value; `as` applies to the entire pattern on its left (parenthesize to bind part of one).
 - **Guards:** `if condition` after a pattern is a guard; for an or-pattern it applies to the whole group. Guarded branches don't count toward exhaustiveness.
@@ -57,15 +62,15 @@ A `|` branch belongs to the innermost open `case … of` or `with`. A match nest
 
 ```text
 step op stack := case op of
-    | $pop => (case stack of
-        | [] => $err $stackUnderflow
+    | Pop => (case stack of
+        | [] => Err $stackUnderflow
         | [_, ..rest] => rest)
-    | $clear => []
+    | Clear => []
 ```
 
 ### Runtime Type Tests
 
-Typed binder patterns check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (tuples, tagged values, lists, module fields). Testing `List Int` checks every element. Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.T)` would break the abstraction) and are rejected in patterns.
+Typed binder patterns (and `is` tests) check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (constructors, tuples, lists, module fields). Testing `List Int` checks every element. Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.Counter)` would break the abstraction) and are rejected in patterns.
 
 ### Partial Matching (`expr with`)
 
@@ -73,17 +78,17 @@ Partial matching transforms only the branches you specify and passes all unmatch
 
 ```text
 // Single-branch inline (leading `|` omitted):
-x := maybe_number with $none => 0
+x := maybe_number with None => 0
 
 // Selective error recovery:
 foo: Fallible Int ($notFound | $permissionDenied)
-recovered := foo with $err $notFound => 0
+recovered := foo with Err $notFound => 0
 // Type: Fallible Int $permissionDenied
 
 // Multi-branch recovery:
 clean := foo with
-    | $err $notFound => 0
-    | $err $permissionDenied => -1
+    | Err $notFound => 0
+    | Err $permissionDenied => -1
 // Type: Int
 ```
 
@@ -91,32 +96,79 @@ Semantics of `subject with | p1 => e1 | p2 => e2`:
 1. Evaluate `subject` once.
 2. Test patterns in order; return the first matching branch's result.
 3. If no pattern matches, return `subject` unchanged.
-4. The result type is `(subject type \ matched patterns) | (branch result types)`, using type difference ([§2](./02-types-and-modules.md#tuples-tagged-values-unions-intersections-and-differences)). With a generic subject the difference stays symbolic: `f x := x with $none => 0` has type `'T -> ('T \ $none) | Int`.
+4. The result type is `(subject type \ matched patterns) | (branch result types)`, using type difference ([§2](./02-types-and-modules.md#labelled-values-constructors-tuples-unions-intersections-and-differences)). With a generic subject the difference stays symbolic: `f x := x with None => 0` has type `'T -> ('T \ None) | Int`.
    - Note: if a handler returns `()` (e.g., logging only), `()` is part of the result union unless the branch diverges (`Void`) or returns a replacement value.
 
-### Conditionals (`if`)
+### Conditionals (`if`) and Pattern Testing (`is`)
 
 ```text
-if flag then $ok else $err
-if flag then (println "yes"; $ok) else (println "no"; $err)
+if flag then "yes" else "no"
+if verbose then println "done"             // Status IoError: omitted `else` is ()
 ```
 
-`if` accepts `Bool` (`$true | $false`) and the payload-free status `$ok | $err`, never arbitrary truthiness. `else` may be omitted when the `then` branch is a statement (its value is `()` or an error); the missing branch is `()`.
+`if` accepts only `Bool` (`True | False`)—never arbitrary truthiness and never statuses. `else` may be omitted when the `then` branch is a statement (`()` or `Status E`); the missing branch is `()`. Because `Status E` is `() | Err E`, `if verbose then println "done"` has exact type `Status IoError`.
+
+#### Pattern and Type Testing (`expr is target`)
+
+`expr is target` tests at runtime whether `expr` matches a pattern or belongs to a runtime-testable type (precedence level 7, alongside `==`, non-chaining; union/or-pattern `|` binds inside `target` until `and`, `or`, `then`, or `)`):
+
+```text
+// Type-narrowing shorthand (`x is Int` acts as `x is (x: Int)`):
+x: Nullable Int = lookup k
+if x is Int then println "got $(x + 1)"    // x: Int; whole `if` has type Status IoError
+
+// Negated branch narrows via type difference (Type(x) \ Int = None):
+label := if x is Int then "$(x)" else "none"
+
+// Pattern binding chained with `and`:
+if lookup k is Some user and user.active then
+    greet user
+
+// Contextual constructor pattern:
+if shape is .Circle r then println "radius $(r)"
+
+// Binder-free `is` is a plain Bool expression usable anywhere:
+has_int := values |> any (\v => v is Int)
+ints := values |> filter_map (\v => if v is Int then Some v else None)
+```
+
+- **Types and patterns are unambiguous:** `PascalCase` names are never binders, tuple types use `*` while tuple patterns use `,`, and signatures use `:` while module patterns use `;`/`=`. Nullary constructors (`None`) and atoms (`$timeout`) denote the same value set as a pattern or a singleton type.
+- **Runtime-testable subset only:** the same restriction as [Runtime Type Tests](#runtime-type-tests).
+- **Static checks:** if `expr`'s static type is already a subtype of `target` (or `target` is an irrefutable pattern like `x is a`), the compiler reports `$irrefutablePattern`. If `expr` and `target` are disjoint, the compiler reports `$unreachableBranch`.
+- **Expression vs. `if` condition:**
+  - **Without new binders** (`x is Int`, `opt is Some _`, `res is Err $timeout`): an ordinary `Bool` expression usable anywhere.
+  - **With binders** (`opt is Some v`, `shape is .Circle r`, `x is (n: Int)`): allowed only in the positive condition of `if` (alone or chained with `and`, never under `or` or `not`). Bindings are in scope to the right of `and` and throughout `then`.
+- **The `x is T` narrowing shorthand:**
+  - Applies when the left-hand side is a **plain local identifier `x`** (not `f ()` or `m.field`) and the right-hand side is a **type with no explicit binders**.
+  - Inside `then` (and to the right of `and`), `x` narrows to `Type(x) & T` without triggering the `shadowing` lint.
+  - Because bindings are immutable, a single-test `if x is T then … else …` also narrows `x` in `else` to `Type(x) \ T` (and `if not (x is T) then …` narrows `then` to `Type(x) \ T`). Compound `and` conditions narrow `then` only, since `else` could have failed a later clause.
+  - Arbitrary expressions (`if lookup k is Int`) are valid boolean tests without introducing a binding; write `lookup k is (n: Int)` to bind one.
+- **Narrowing lists:** use `filter_map` with `is` or a multi-clause lambda (`values |> filter_map (\ | (v: Int) => Some v | _ => None)`) to turn `List (Int | String)` into `List Int`.
 
 ---
 
-## Standard Error & Optional Types
+## Standard Error & Absence Types
 
 ```text
-Nullable T   :: T       | $none     // untagged absence
-Option T     :: $some T | $none     // tagged absence (safe when T may contain $none)
+Option T     ::= Some T | None             // tagged absence (safe when T may contain None)
+Nullable T   ::  T | None                  // untagged absence (default)
 
-Status E     :: $ok     | $err E    // effect-only operations reporting failure
-Fallible T E :: T       | $err E    // preferred default for value-producing fallible ops
-Result T E   :: $ok T   | $err E    // tagged alternative for unconstrained generic composition
+Ok (value: 'T)
+Err (error: 'E)
+
+Fallible T E ::  T | Err E                 // preferred default for value-producing fallible ops
+Status E     ::  Fallible () E             // () | Err E — effect-only operations reporting failure
+Result T E   ::  Ok T | Err E              // tagged alternative for unconstrained generic composition
 ```
 
-Bare `$err` is a payload-free error, and `$ok | $err` is a payload-free status, useful for simple checks with `if` and as a result of `main`. Together, `$err | $err Any` form the **error set**: the values that loose propagation reacts to.
+- **One success and one failure per type:** `Ok` and `Err` are unary-only constructors (never overloaded with a nullary arity), so `Ok` and `Err` are always first-class functions (`[1, 2] |> map Ok`).
+- **The error set is `Err Any`:** every failure across `Fallible`, `Status`, and `Result` uses `Err`, so one generic `map_err` works on all of them:
+  ```text
+  map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
+      x with Err e => Err (f e)
+  ```
+- **Error payloads come in three sizes:** an atom for a simple error (`Err $timeout`), a constructor for a structured error (`Err (NotFound path)`), and `Err ()` when there is nothing to say (`Status ()`, carrying zero runtime payload bits).
+- **`Status E` is an alias for `Fallible () E`:** making `()` the sole success of `Status` reduces the error taxonomy to two shapes (untagged `Fallible` and tagged `Result`) and lets `if cond then action` widen directly to `Status E`.
 
 ### `Fallible` Disjointness (`NonError`)
 
@@ -126,7 +178,7 @@ Because success in `Fallible T E` is untagged, `T <: Fallible T E` and error uni
 Fallible Int FileError <: Fallible Int (FileError | ParseError)
 ```
 
-To prevent a value from representing both success and failure simultaneously, `Fallible T E` enforces an automatic well-formedness constraint: **`NonError T`** (`T` must be disjoint from the error set).
+To prevent a value from representing both success and failure simultaneously, `Fallible T E` enforces an automatic well-formedness constraint: **`NonError T`** (`T & Err Any = Void`).
 
 - `Fallible Any E` and `Fallible (Fallible Int E1) E2` are rejected statically.
 - Any generic function mentioning `Fallible 'A 'E` automatically carries the `NonError 'A` constraint:
@@ -145,45 +197,47 @@ Errors are ordinary values. Propagation happens only at explicit syntactic posit
 |---|---|
 | `x := foo;` | Captures the entire union (no propagation). |
 | `_ := foo;` | Explicitly discards the value (no propagation). |
-| `foo;` | **Loose statement:** if `foo`'s value is in the error set, exits the enclosing block with it; otherwise discards the value. |
+| `foo;` | **Loose statement:** if `foo`'s value is in `Err Any`, exits the enclosing block with it; otherwise discards the value. |
 | `expr ?` | **Block propagate:** unwraps success; on failure, exits the enclosing block with the failure. |
 | `expr ?!` | **Function propagate:** unwraps success; on failure, exits the innermost enclosing function (lambdas included), skipping inner blocks. |
 | `expr !!` | **Panic unwrap:** unwraps success; panics (`Void`) on failure. |
 | `expr ?? fallback` | **Fallback unwrap:** returns the unwrapped success, or lazily evaluates `fallback` on failure. |
 
-What counts as success and failure for `?`, `?!`, `!!` and `??` is defined by the [`Try` signature](#the-try-signature).
+What counts as success and failure for `?`, `?!`, `!!`, and `??` is defined by the [`Try` signature](#the-try-signature).
 
 ### Propagation Follows the Static Type
 
-Whether a loose statement can propagate is decided by its **static type**: only statements whose type overlaps the error set can exit the block. A statement of generic type `'T` never propagates, even if `'T` is later instantiated with an error type, so generic code behaves the same at every instantiation. Code that wants to propagate generic failures says so in its type (`Fallible 'A 'E`) or uses `?`.
+Whether a loose statement can propagate is decided by its **static type**: only statements whose type overlaps `Err Any` can exit the block. A statement of generic type `'T` never propagates, even if `'T` is later instantiated with an error type, so generic code behaves the same at every instantiation. Code that wants to propagate generic failures says so in its type (`Fallible 'A 'E`) or uses `?`.
 
-Discarding a value with a loose statement is flagged by the `unused_value` lint when the value's non-error part is anything other than `()` or `$ok`. Write `_ := expr;` to discard on purpose.
+Discarding a value with a loose statement is flagged by the `unused_value` lint when the value's non-error part is anything other than `()`. Write `_ := expr;` to discard on purpose.
 
 ### The `Try` Signature
 
 ```text
+Continue (value: 'V)
+Break (failure: 'F)
+
 Try T :: {
-    Ok: Type                         // what a successful value unwraps to
-    Failure: Type                    // what propagates on failure
-    split: T -> $ok Ok | $fail Failure
+    Value: Type                            // what a successful value unwraps to
+    Failure: Type                          // what propagates on failure
+    split: T -> Continue Value | Break Failure
 }
 ```
 
 The postfix operators and `??` resolve a `Try` implementation for their operand's type, like any implicit. The prelude provides:
 
-| Operand type | Unwraps to | Failure |
+| Operand type | Unwraps to (`Value`) | Propagates (`Failure`) |
 |---|---|---|
-| `Fallible T E` | `T` | `$err E` |
-| `Status E` | `$ok` | `$err E` |
-| `Result T E` | `T` (strips `$ok`) | `$err E` |
-| `Option T` | `T` (strips `$some`) | `$none` |
-| `Nullable T` | `T` | `$none` |
-| any other type | itself minus the error set | its error-set part |
+| `Fallible T E` (including `Status E`) | `T` | `Err E` |
+| `Result T E` | `T` (strips `Ok`) | `Err E` |
+| `Option T` | `T` (strips `Some`) | `None` |
+| `Nullable T` | `T` | `None` |
+| any other type | `T \ Err Any` | `T & Err Any` |
 
-- **Matching is by name**, as with higher-kinded variables ([§2](./02-types-and-modules.md#generic-type-variables)). An instance is chosen by the named type function that the operand's type applies, so `Result Int E` unwraps `$ok` even though, structurally, it could also be read as a `Fallible`. The named instances therefore never overlap, and the ambiguity rule ([§3](./03-implicits.md#resolution-rules)) needs no exceptions.
-- **Unnamed types** (raw unions, inferred types) use the last row: the error set fails and everything else passes through unchanged. Applying `?` to a type with no failure part is flagged by a lint.
+- **Matching is by name**, as with higher-kinded variables ([§2](./02-types-and-modules.md#generic-type-variables)). An instance is chosen by the named type function that the operand's type applies, so `Result Int E` unwraps `Ok` even though, structurally, it could also be read as a `Fallible`. The named instances therefore never overlap, and the ambiguity rule ([§3](./03-implicits.md#resolution-rules)) needs no exceptions.
+- **Unnamed types** (raw unions, inferred types) use the last row: `Err Any` fails and everything else passes through unchanged. Applying `?` to a type with no failure part is flagged by a lint.
 - **Libraries** can implement `Try` for their own named types.
-- **Loose statements don't use `Try`:** they react only to the error set, so `$none` never propagates by accident.
+- **Loose statements don't use `Try`:** they react only to `Err Any`, so `None` never propagates by accident.
 
 ### Spacing & Precedence
 
@@ -194,21 +248,20 @@ read: String -> Fallible String FileError
 parse: String -> Fallible Int ParseError
 
 load path := (
-    contents := read path ?;          // (read path) ?
-    parse contents ?                  // (parse contents) ?
+    contents := read path ?;               // (read path) ?
+    parse contents ?                       // (parse contents) ?
 )
 // Type: String -> Fallible Int (FileError | ParseError)
 
-n := input |> trim |> parse ?;        // (input |> trim |> parse) ?
-total := price + (parse s ?);         // parenthesize to unwrap one operand
+n := input |> trim |> parse ?;             // (input |> trim |> parse) ?
+total := price + (parse s ?);              // parenthesize to unwrap one operand
 
 // Loose propagation for Status-returning statements:
 save config := (
-    write_config config;              // propagates $err FileError if it fails
-    println "Saved";
-    $ok
+    write_config config;                   // propagates Err FileError if it fails
+    println "Saved"                        // Status IoError; () is the success value
 )
-// Type: Config -> Status FileError
+// Inferred: .{W: Writes $out} -> Config -> Status (FileError | IoError)
 ```
 
 ### Block-Scoped `?` vs. Function-Scoped `?!`
@@ -220,9 +273,9 @@ save config := (
       contents := read_from path ?;
       parse_config contents
   ) with
-      | $err $fileNotFound => default_config
-      | $err $wrongFormat => (
-          eprintln "bad config format";
+      | Err $fileNotFound => default_config
+      | Err $wrongFormat => (
+          _ := eprintln "bad config format";
           default_config
       )
   ```
@@ -242,12 +295,12 @@ save config := (
 
 ### Unconditional Propagation & Reachability
 
-If a loose statement or `?` operand is statically known to always be in the error set, it has type `Void` (it never falls through), so subsequent expressions in that block are unreachable:
+If a loose statement or `?` operand is statically known to always be in `Err Any`, it has type `Void` (it never falls through), so subsequent expressions in that block are unreachable:
 
 ```text
 user := case S.get from ? of
-    | $some u => u
-    | $none => $err $userNotFound ?    // exits block -> type Void; `user` has type `User`
+    | Some u => u
+    | None => Err $userNotFound ?          // exits block -> type Void; `user` has type `User`
 ```
 
 ---
@@ -261,43 +314,41 @@ Error E :: {
     error: E -> String
 }
 
-MyError :: $foo | $bar Int | $baz (String * Bool)
+MyError ::= Foo | Bar Int | Baz String Bool
 
-@implicit
-my_error_printer: Error MyError = {
-    error $foo = "foo error"
-    error ($bar x) = "bar error $(x)"
-    error ($baz (s, b)) =
+implicit Error MyError = {
+    error Foo = "foo error"
+    error (Bar x) = "bar error $(x)"
+    error (Baz s b) =
         if b then "baz error with $(s)"
         else "baz error without $(s)"
 }
 ```
 
-An `Error E` implementation formats payloads only—it never causes a bare `$foo` to act as an error without `$err`.
+An `Error E` implementation formats payloads only—it never causes a bare `Foo` to act as an error without `Err`.
 
 ### Errors From Several Sources
 
-Errors widen into unions (`FileError | ParseError`). When every member of a union has an `Error` implementation and their values don't overlap, the compiler derives `Error` for the union by dispatching on the value at runtime. If two members can produce the same value, derivation fails and you write the union's implementation yourself.
+Errors widen into unions (`FileError | ParseError`). When every member of a union has an `Error` implementation and their values don't overlap, the compiler derives `Error` for the union by dispatching on the value at runtime. Because constructors are disjoint by declaration identity, unions of constructor error types across libraries never collide. If two members can produce the same value, derivation fails and you write the union's implementation yourself.
 
 ### Program Entry Point
 
 ```text
-main () -> Fallible () MyError = (
+main () := (
     initialize;
-    run_application;
-    ()
+    run_application
 )
 ```
 
-`main` may be a unit-argument function (idiomatic) or a plain value, `main := ( … )`. The value form is evaluated while the entry file initializes ([§2](./02-types-and-modules.md#module-initialization)), so it also runs whenever another file loads the entry file. Prefer `main ()`.
+`main` is resolved against the real root scope (`Interacts`, [§3](./03-implicits.md#the-root-scope-interacts)). Because top-level value bindings cannot have effects, `main` is always a unit-argument function (`main ()`).
 
-Its result may be any subtype of `() | $ok | $true | $false | $err | $err Any`:
+Its result may be any subtype of `() | True | False | Err Any`:
 
 | Result | Exit |
 |---|---|
-| `()`, `$ok`, `$true` | Success (exit code 0). |
-| `$false` | Failure (exit code 1), no message. |
-| `$err` | Failure (exit code 1) with a generic `error` message. |
-| `$err e` | Failure (exit code 1). The message comes from `e`'s `Error` implementation (derived for unions); without one, the default rendering of the value is shown (`error: $fooBar`). |
+| `()`, `True` | Success (exit code 0). |
+| `False` | Failure (exit code 1), no message. |
+| `Err ()` | Failure (exit code 1) with a generic `error` message. |
+| `Err e` | Failure (exit code 1). The message comes from `e`'s `Error` implementation (derived for unions); without one, the default rendering of the value is shown (`error: Foo` or `error: $fooBar`). |
 
-Tests marked `@test` ([§1](./01-syntax-and-basics.md#built-in-attributes)) follow the same protocol: a test passes when it returns a success value.
+Tests marked `@test` ([§1](./01-syntax-and-basics.md#built-in-attributes)) follow the same result protocol and are always resolved against a **fake** root scope so they never touch the real machine.

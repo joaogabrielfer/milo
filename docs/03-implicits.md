@@ -1,6 +1,6 @@
-# 3. Modular Implicits
+# 3. Modular Implicits and Effects
 
-Modular implicits provide ad-hoc polymorphism, generic programming, dependency injection, and operator overloading using the same module system—with zero separate trait or typeclass mechanism.
+Modular implicits provide ad-hoc polymorphism, generic programming, dependency injection, operator overloading, and tracked effects using the same module system—with zero separate trait, typeclass, or algebraic-effect mechanism.
 
 ## Core Model
 
@@ -11,10 +11,11 @@ Modular implicits provide ad-hoc polymorphism, generic programming, dependency i
 
 ## Declaring and Registering Implicits
 
-Two complementary forms keep both named and anonymous implicits clean:
+Three forms cover named definitions, anonymous definitions, and activating existing modules:
 
-1. **`@implicit`** — attribute on a definition (named or anonymous `_`). It registers the definition throughout its scope (order does not matter, as with any sibling) and exports it at public module boundaries, unless the definition is marked `@private`.
-2. **`implicit expr`** — a statement that activates an existing module expression from that point to the end of the enclosing block or module (for re-exports or scoped overrides).
+1. **`@implicit`** — attribute on a **named** definition. It registers the definition throughout its scope (order does not matter, as with any sibling) and exports it at public module boundaries unless marked `@private`.
+2. **`implicit T = { … }`** (or **`implicit .{…} -> T = { … }`**) — defines an **anonymous** implicit instance or generic producer. At module level it is order-independent and exported (attach `@private` to keep it local).
+3. **`implicit expr`** — a statement that activates an existing module expression from that point to the end of the enclosing block or module (for re-exports or scoped overrides). **`implicit e` resolves `e` before activating it**, just as value bindings never see themselves, so a wrapper can wrap the active handler it replaces (`implicit at_least Warn`).
 
 ```text
 Showable T :: {
@@ -34,24 +35,22 @@ local_show: Showable Int = {
     show _ = "local"
 }
 
-// 3. Anonymous implicit (using wildcard `_`):
-@implicit
-_: Error $timeout = {
+// 3. Anonymous implicit:
+implicit Error $timeout = {
     error _ = "operation timed out"
 }
 
-// 4. Generic implicit producer (LHS style, no signature repetition):
+// 4. Generic implicit producer (named, LHS style):
 @implicit
 showable_list .{S: Showable 'Item} -> Showable (List 'Item) = {
     show xs = "[" <> (xs |> map S.show |> join ", ") <> "]"
 }
 
-// 5. Anonymous generic implicit:
-@implicit
-_ .{S: Showable 'T} -> Showable (Option 'T) = {
+// 5. Anonymous generic implicit producer:
+implicit .{S: Showable 'T} -> Showable (Option 'T) = {
     show = \
-        | $some x => "some($(S.show x))"
-        | $none => "none"
+        | Some x => "Some $(S.show x)"
+        | None => "None"
 }
 
 // 6. Activating / re-exporting an existing module:
@@ -60,19 +59,20 @@ implicit std.list.showable_list
 
 ## Implicit Parameters and Explicit Arguments (`.{...}`)
 
-Implicit parameters are declared with `.{…}` after the function name, and supplied explicitly with the same token at call sites. The `.{` token is recognized with or without surrounding whitespace and never conflicts with a module literal argument (`div { class := $card }`):
+Implicit parameters are declared with `.{…}` after the function name, and supplied explicitly with the same token at call sites. The `.{` token is recognized with or without surrounding whitespace and never conflicts with a module literal argument (`div { class = $card }`):
 
 ```text
 show .{S: Showable 'T} (x: 'T) := S.show x
 
-show 42                              // resolves show_int automatically
-show.{alt_show_int} 42               // positional explicit argument
-show.{S = alt_show_int} 42           // named explicit argument
+show 42                                    // resolves show_int automatically
+show.{alt_show_int} 42                     // positional explicit argument
+show.{S = alt_show_int} 42                 // named explicit argument
+show.{=S} 42                               // field pun: .{S = S}
 show.{showable_list.{alt_show_int}} [1, 2, 3]
 ```
 
 - **A parameter list is a signature.** `.{S: KvStore 'K 'V; SK: Showable 'K}` reads like a signature with two members, and the function's type is written the same way: `.{S: Showable 'T} -> 'T -> String`.
-- **An explicit argument is a module literal** that implements part of that signature. Names refer to declared parameters, so they use `=`: `logged_store.{S = postgres_users}`.
+- **An explicit argument is a module literal** that implements part of that signature. Names refer to declared parameters, so they use `=` (and support `=name` punning): `logged_store.{S = postgres_users}`.
 - **The positional form** `.{m1, m2}` fills parameters in order.
 - **Parameters you leave out** are resolved implicitly as usual.
 
@@ -80,14 +80,93 @@ show.{showable_list.{alt_show_int}} [1, 2, 3]
 
 1. **Structural subsumption:** A candidate `C` is eligible for required signature `Req` if `C`'s signature is a structural subtype of `Req` (`Sig(C) <: Req`).
    - Example: registering `option_ops: Applicative Option` automatically satisfies `Functor Option`, since `Applicative Option <: Functor Option`.
-2. **Recursive derivation:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., deriving `Showable (List (List Int))` from `showable_list` and `show_int`). Search must detect cycles and terminate.
+   - **Intersection requirements:** an intersection requirement (such as `.{C: Terminal & Reads}`) must be satisfied by a **single** candidate; the compiler never stitches two separate candidates together.
+2. **Recursive derivation:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., deriving `Showable (List (List Int))` from `showable_list` and `show_int`). Search detects cycles and terminates.
 3. **Ambiguity & shadowing:**
    - **Same lexical level:** Two distinct eligible candidates are always a compile-time ambiguity error (`$ambiguousImplicit`). There is no ranking by specificity, and a direct implementation does not beat a producer. Resolve with an explicit `.{...}` or by moving one candidate into a narrower scope.
    - **Inner lexical scope:** A candidate registered in an inner scope shadows outer candidates matching the same requirement.
    - **The prelude is the outermost scope,** so any candidate in a file shadows a prelude candidate instead of conflicting with it.
-   - **Idempotency:** Using the same module more than once does not create duplicate conflicting candidates (tracked by module identity; each evaluation of a `:>` seal is a new identity, [§2](./02-types-and-modules.md#sealing-is-generative)).
+   - **Idempotency:** Using the same module more than once does not create duplicate conflicting candidates (tracked by module identity; each evaluation of a `:>` seal is a new identity, [§2](./02-types-and-modules.md#sealing-and-constructor-identity-are-generative)).
+   - **Shadowing a used module:** Shadowing or rebinding a module name introduced by `use` does **not** deactivate the implicits that `use` activated; implicit eligibility tracks lexical activation, not the variable name.
 4. **Higher-kinded requirements match by name:** `Functor 'F` is matched against named type-function applications only ([§2](./02-types-and-modules.md#generic-type-variables)).
 5. **Definition-site checking:** A polymorphic function is checked against its own declared implicit parameters, never against arbitrary unresolved call-site names.
+
+## Effects Through Implicit Forwarding
+
+Milo tracks side effects using the exact same modular implicit machinery—no separate effect-row syntax or `perform` keyword:
+
+- **An effect is a signature**, named in the third person: `Writes $out`, `Reads`, `Args`, `Clock`, `Entropy`, `Terminal`, `Files`, `Logs`. Type parameters or type members (like `Channel :: $out` vs. `$err`) distinguish separate channels of the same effect.
+- **An operation is an ordinary forwarding wrapper:** `println .{S: Showable 'T; W: Writes $out} (x: 'T) -> Status IoError`.
+- **A handler is an ordinary module** that ends an effect (`std.io.discard`), wraps the active handler (`std.log.at_least Warn`), or scopes a block (`std.io.section`).
+- **Purity is a type fact:** a binding with no remaining effect requirements is pure, so `@expect`, docs, and the live environment can run and re-run it safely.
+
+### Forwarding Rules
+
+An **inferred definition (`:=`)** forwards every implicit requirement it cannot resolve locally—**concrete requirements (`Writes $out`, `Logs`) as well as generic ones (`Add 'A 'B`)**—by taking them as implicit parameters of its own. Mutually recursive inferred functions in a module infer their combined requirements over each strongly connected component (SCC).
+
+| Construct | Unresolved implicit requirement |
+|---|---|
+| Inferred function (`:=`) | Forwarded as an implicit parameter of the function. |
+| Inferred lambda (`\ … => …`) | **Bidirectional:** if the lambda's expected type declares a matching implicit parameter (as in `section`), the lambda **receives** it; otherwise (as in `map`), the lambda resolves it in the enclosing scope and **forwards** it to the enclosing function. |
+| Checked definition (`-> R =`, `: T =`, or declared first) | Compile error unless listed in its declared `.{…}` parameters. Checked signatures explicitly state their effects. |
+| Value binding (including top-level values) | Compile error: there are no parameters to forward to. Top-level effects are impossible, not just discouraged. |
+| `main` and `@test` | Resolved against the root scope (`Interacts`). Error if the root cannot satisfy it (e.g. a missing `Showable Foo`). |
+
+```text
+greet name := println "hello, $(name)"
+// Inferred: .{W: Writes $out} -> String -> Status IoError
+
+// Lambda captures W and forwards it to `greet_all`:
+greet_all names := names |> map (\n => greet n)
+
+// Lambda receives W from `section`'s expected type (so `section` can pass an indented writer):
+report () := std.io.section "Users" (\() => println "ana")
+
+// Ending an effect locally makes `quiet` pure (no `Writes $out` requirement):
+quiet () := (
+    implicit std.io.discard;
+    greet "ana"
+)
+
+// Wrapping the active handler (`implicit` resolves `at_least Warn` before activating it):
+quiet_save path := (
+    implicit std.log.at_least Warn;
+    save path
+)
+```
+
+- **Accidental forwarding:** if you forget a `use` for a concrete implicit (such as `Showable Foo`) inside an inferred function, it forwards upward until it hits a checked signature or `main`. The compiler's unresolved-implicit diagnostic reports the full forwarding chain so the missing import is easy to locate.
+
+### The Root Scope (`Interacts`)
+
+The real world enters at the root, organized in three layers so ordinary functions only depend on the narrow effects they actually use:
+
+| Layer | Signatures | Who names them |
+|---|---|---|
+| **Root** | `Interacts :: Terminal & Reads & Args & Clock & Entropy & { files: Files }` | Only `std.root` and the runtime / test runner. |
+| **Base** | `Terminal`, `Reads`, `Args`, `Clock`, `Entropy`, `Files` | Default handlers (e.g. `terminal_out .{T: Terminal} -> Writes $out`), and tests that fake one base capability. |
+| **Derived** | `Writes $out`, `Writes $err`, `Random`, `Logs`, library effects | Operations (`println`, `warn`) and ordinary code via forwarding. |
+
+- **`main ()`** is resolved against the real root `Interacts`.
+- **`@test`** bindings are always resolved against a **fake** root (in-memory filesystem, fixed clock, captured streams), so tests never touch the real machine.
+
+### Higher-Order Purity (`Pure`)
+
+Because effects travel as lexical capabilities, an ordinary function type **`A -> B` allows captured effects**—so higher-order functions like `map: (List 'A, 'A -> 'B) -> List 'B` automatically accept both pure and effectful closures without effect-row variables.
+
+When a callee *requires* a genuinely pure callback (safe to cache, parallelize, reorder, or run at compile time), it constrains the function type with **`Pure`**:
+
+```text
+memoize: Pure ('A -> 'B) -> ('A -> 'B)
+parallel_map: (List 'A, Pure ('A -> 'B)) -> List 'B
+
+// Capability-isolated callback: captures zero outer effects, may ONLY use `Logs` passed in:
+run_isolated: Pure (.{L: Logs} -> () -> 'T) -> 'T
+```
+
+- **Subtyping:** `Pure (A -> B) <: A -> B`, so any pure function fits where a normal function is expected.
+- **What counts as pure:** a closure that captures **zero effect capabilities** (nothing transitively derived from `Interacts` or mutable `Cell`/`Slot`). Capturing plain values, pure typeclass implicits (`Showable Int`), or pure handlers (`std.io.discard`) remains `Pure`.
+- **No clash with `.{…}` typeclasses:** `map_show .{S: Showable 'T} (xs: List 'T) (f: String -> 'R) -> List 'R` still accepts effectful `f`, while `Pure` restricts `f` only when explicitly asked.
 
 ## Generic Forwarding Wrappers
 
@@ -108,10 +187,10 @@ When a generic wrapper (such as `show` or `(+)`) is passed where a plain non-imp
 
 ```text
 xs: List Int = [1, 2, 3]
-xs |> map show                       // elaborates `show` to `show.{show_int}`
+xs |> map show                             // elaborates `show` to `show.{show_int}`
 
-a: Option Int = $some 10
-a |> lift2 (+) ($some 20)            // elaborates `(+)` to `(+).{int_add}`; result $some 30
+a: Option Int = Some 10
+a |> lift2 (+) (Some 20)                   // elaborates `(+)` to `(+).{int_add}`; result Some 30
 ```
 
 When bound without a concrete expected type (`f := show`), the binding remains polymorphic (`.{S: Showable 'T} -> 'T -> String`) until called or instantiated.
@@ -142,7 +221,7 @@ int_list_scaling: Mul (List Int) Int = {
     mul xs n = xs |> map (\x => x * n)
 }
 
-[1, 2, 3] * 2                        // [2, 4, 6]
+[1, 2, 3] * 2                              // [2, 4, 6]
 ```
 
 Because `int_mul` and `int_list_scaling` use transparent checking (`:`), `S.R` resolves to `Int` and `List Int` at call sites.
@@ -159,22 +238,24 @@ Because `int_mul` and `int_list_scaling` use transparent checking (`:`), `S.R` r
 | `<>` | `Concat A B` | `concat: (A, B) -> R` |
 | prefix `-` | `Neg T` | `neg: T -> T` |
 | `==`, `!=` | `Eq T` | `eq: (T, T) -> Bool` |
-| `<`, `<=`, `>`, `>=` | `Ord T` | `compare: (T, T) -> $lt \| $eq \| $gt` |
+| `<`, `<=`, `>`, `>=` | `Ord T` | `compare: (T, T) -> Ordering` (`Less \| Equal \| Greater`) |
 | `?`, `?!`, `!!`, `??` | `Try T` | see [§4](./04-patterns-and-errors.md#the-try-signature) |
 
-The binary arithmetic signatures all carry an associated result type `R`, like `Mul`. `and`, `or`, `not`, pipes and composition, matching, and definitions are not overloadable.
+The binary arithmetic signatures all carry an associated result type `R`, like `Mul`. `and`, `or`, `not`, `is`, pipes and composition, matching, and definitions are not overloadable.
 
 ### Equality, Ordering, and Hashing
 
 ```text
+Ordering ::= Less | Equal | Greater
+
 Eq T   :: { eq: (T, T) -> Bool }
-Ord T  :: Eq T & { compare: (T, T) -> $lt | $eq | $gt }
+Ord T  :: Eq T & { compare: (T, T) -> Ordering }
 Hash T :: Eq T & { hash: T -> Int }
 ```
 
-- `==` is structural. The compiler derives `Eq`, `Ord` and `Hash` for primitives, atoms, tuples, tagged values, lists, and modules whose fields all have them, comparing component by component. Ints and floats order numerically; strings, atoms (by name), tuples and lists order lexicographically.
+- `==` is structural. The compiler derives `Eq`, `Ord`, and `Hash` for primitives, atoms, tuples, constructors, lists, and modules whose fields all have them, comparing component by component. Ints and floats order numerically; strings, atoms (by name), tuples, and lists order lexicographically.
 - Functions have no `Eq`, so comparing them is a compile error.
-- An abstract type sealed with `:>` only has `Eq`, `Ord` or `Hash` if its signature exports an implementation, so sealing never leaks the representation through comparisons.
+- An abstract type sealed with `:>` only has `Eq`, `Ord`, or `Hash` if its signature exports an implementation, so sealing never leaks the representation through comparisons.
 
 ### Coherence: Store the Evidence
 
@@ -199,7 +280,7 @@ insert (s: SortedSet 'T) (x: 'T) -> SortedSet 'T =
 Combining first-class modules, `..S` spread, LHS producers, and scoped `implicit` activation provides composable middleware/decorator layers with explicit ordering and full static typing:
 
 ```text
-StoreError :: $connectionLost | $readOnly
+StoreError ::= ConnectionLost | ReadOnly
 
 KvStore K V :: {
     get: K -> Fallible (Option V) StoreError
@@ -208,17 +289,17 @@ KvStore K V :: {
 }
 
 // Before/after logging wrapper:
-logged_store .{S: KvStore 'K 'V; SK: Showable 'K} -> KvStore 'K 'V = {
+logged_store .{S: KvStore 'K 'V; SK: Showable 'K; W: Writes $out} -> KvStore 'K 'V = {
     get k = (
-        println "GET $(SK.show k)";
+        _ := println "GET $(SK.show k)";
         S.get k
     )
     put k v = (
-        println "PUT $(SK.show k)";
+        _ := println "PUT $(SK.show k)";
         S.put k v
     )
     delete k = (
-        println "DEL $(SK.show k)";
+        _ := println "DEL $(SK.show k)";
         S.delete k
     )
 }
@@ -226,25 +307,25 @@ logged_store .{S: KvStore 'K 'V; SK: Showable 'K} -> KvStore 'K 'V = {
 // Selective override using `..S` spread (result annotation optional):
 read_only_store .{S: KvStore 'K 'V} := {
     ..S
-    put _ _ := $err $readOnly
-    delete _ := $err $readOnly
+    put _ _ := Err ReadOnly
+    delete _ := Err ReadOnly
 }
 
-// Explicit composition (`SK` is still resolved implicitly):
+// Explicit composition (`SK` and `W` are still resolved implicitly):
 prod_users := logged_store.{S = postgres_users}
 test_users := read_only_store.{memory_users}
 
 // Scoped instrumentation using lexical implicits:
 transfer_user .{S: KvStore String User} (from: String) (to: String) := (
     user := case S.get from ? of
-        | $some u => u
-        | $none => $err $userNotFound ?;
+        | Some u => u
+        | None => Err $userNotFound ?;
     S.put to user;
     S.delete from
 )
 
 debug_transfer () := (
     implicit logged_store.{S = postgres_users};
-    transfer_user "alice" "bob"      // logged only inside this block
+    transfer_user "alice" "bob"            // logged only inside this block
 )
 ```

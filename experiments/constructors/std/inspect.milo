@@ -14,7 +14,13 @@ Inspect T :: {
 /// for a custom view.
 inspect .{I: Inspect 'T} (x: 'T) := I.inspect x
 
-// A custom view is an ordinary implicit. For example, a color shows as a swatch:
+// Abstract types: the representation is hidden, so the derived default can't show it.
+// If the type has exactly one view declared next to it, values are shown through that
+// view: a sealed queue appears as its items, in order. Otherwise the value shows as
+// opaque until its module provides an `Inspect`. Development tools can still offer
+// "show representation" inside the module that owns the type.
+//
+// A custom display is an ordinary implicit. For example, a color shows as a swatch:
 //
 //     Color :: { r: Int; g: Int; b: Int }
 //

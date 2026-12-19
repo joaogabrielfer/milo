@@ -1,5 +1,6 @@
 /// Page structure shared by every page of the site.
 use std.html.*
+use std.css.*
 
 Page :: {
     slug: String                // "tour/definitions" is served at /tour/definitions.html
@@ -18,6 +19,17 @@ layout (page: Page) (all: List Page) -> Html =
 
 @private
 nav_item (current: Page) (target: Page) -> Html =
-    li { class := if target.slug == current.slug then $current else $other } [
-        a { href := "/$(target.slug).html" } target.title,
+    li {} [
+        a {
+            href := "/$(target.slug).html"
+            css := link_style <> (if target.slug == current.slug then current_style else [])
+        } target.title,
     ]
+
+/// Utility styles are values, so shared ones are ordinary bindings (`::` constants must be
+/// types). In `link_style <> current_style`, the later `FontWeight` wins.
+@private
+link_style := [Block, PadX 2, PadY 1, Rounded $md, FontWeight $normal, On $hover [Bg $slate 100], On $dark [On $hover [Bg $slate 800]]]
+
+@private
+current_style := [FontWeight $semibold, Fg $violet 600]

@@ -1,0 +1,106 @@
+/// Opaque measurement units: `Duration` and `ByteSize`.
+/// Built with smart-constructor functions (`seconds 5`, `ms 5000`, `mib 5`) behind `:>`
+/// sealing rather than raw constructors, so `seconds 5 == ms 5000` is `True` in O(1)
+/// and raw `Int` is never accepted where a unit is expected.
+@module.doc = "Opaque time and memory size units"
+
+DurationSig :: {
+    Duration: Type
+    ns: Int -> Duration
+    us: Int -> Duration
+    ms: Int -> Duration
+    seconds: Int -> Duration
+    minutes: Int -> Duration
+    to_ns: Duration -> Int
+    to_ms: Duration -> Int
+    @implicit eq_duration: Eq Duration
+    @implicit ord_duration: Ord Duration
+    @implicit add_duration: Add Duration Duration & { R :: Duration }
+    @implicit sub_duration: Sub Duration Duration & { R :: Duration }
+    @implicit show_duration: Showable Duration
+}
+
+duration :> DurationSig = {
+    Duration :: Int                         // canonical nanoseconds; unboxed single Int at runtime
+
+    ns n = n
+    us n = n * 1_000
+    ms n = n * 1_000_000
+    seconds n = n * 1_000_000_000
+    minutes n = n * 60_000_000_000
+
+    to_ns d = d
+    to_ms d = d / 1_000_000
+
+    @implicit
+    eq_duration = { eq a b = a == b }
+
+    @implicit
+    ord_duration = {
+        eq a b = a == b
+        compare a b = if a < b then Less else if a > b then Greater else Equal
+    }
+
+    @implicit
+    add_duration = { R :: Duration; add a b = a + b }
+
+    @implicit
+    sub_duration = { R :: Duration; sub a b = a - b }
+
+    @implicit
+    show_duration = {
+        show d =
+            if d % 1_000_000_000 == 0 then "$(d / 1_000_000_000)s"
+            else if d % 1_000_000 == 0 then "$(d / 1_000_000)ms"
+            else "$(d)ns"
+    }
+}
+
+ByteSizeSig :: {
+    ByteSize: Type
+    bytes: Int -> ByteSize
+    kib: Int -> ByteSize
+    mib: Int -> ByteSize
+    gib: Int -> ByteSize
+    to_bytes: ByteSize -> Int
+    @implicit eq_size: Eq ByteSize
+    @implicit ord_size: Ord ByteSize
+    @implicit add_size: Add ByteSize ByteSize & { R :: ByteSize }
+    @implicit show_size: Showable ByteSize
+}
+
+byte_size :> ByteSizeSig = {
+    ByteSize :: Int                         // canonical bytes
+
+    bytes n = n
+    kib n = n * 1024
+    mib n = n * 1024 * 1024
+    gib n = n * 1024 * 1024 * 1024
+
+    to_bytes b = b
+
+    @implicit
+    eq_size = { eq a b = a == b }
+
+    @implicit
+    ord_size = {
+        eq a b = a == b
+        compare a b = if a < b then Less else if a > b then Greater else Equal
+    }
+
+    @implicit
+    add_size = { R :: ByteSize; add a b = a + b }
+
+    @implicit
+    show_size = {
+        show b =
+            if b % (1024 * 1024) == 0 then "$(b / (1024 * 1024)) MiB"
+            else if b % 1024 == 0 then "$(b / 1024) KiB"
+            else "$(b) B"
+    }
+}
+
+// Examples:
+//   duration.seconds 5 == duration.ms 5000     // True
+//   duration.seconds 5 + duration.ms 500       // 5500ms
+//   byte_size.mib 5                            // 5 MiB

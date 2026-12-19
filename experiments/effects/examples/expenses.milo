@@ -1,0 +1,191 @@
+/// (Effects experiment: see experiments/effects/README.md.)
+/// End to end: a small CLI that reads expenses from a file, logs problems, and prints a
+/// report or saves it to another file.
+///
+///     expenses data.txt              report on the terminal
+///     expenses data.txt report.txt   report saved to report.txt
+///
+/// The program code names no handler, terminal, clock or filesystem. The same functions
+/// run in four worlds: the real machine (`main`), a quieter run (`quiet_main`), the website
+/// (`sample_report`), and tests over an in-memory disk.
+use std.io { section, captured, discard, recorder, err_to_out, args_from }
+use std.log { info, warn, within, at_least, collected }
+use std.clock { fixed }
+
+Entry :: { category: String; amount: Int }
+
+// ---- The program ----------------------------------------------------------------------
+
+/// What can be wrong with a line. A typed error, like `IoError`, instead of a string.
+EntryError :: $shape String | $amount String
+
+/// How an `EntryError` reads in a log line (`"$(reason)"`). Anonymous: nothing calls it by name.
+@implicit
+_: Showable EntryError = {
+    show = \
+        | $shape line => "expected `category amount`, got `$(line)`"
+        | $amount text => "not a number: $(text)"
+}
+
+/// `food 12` → an entry; anything else → what's wrong with it.
+@effects.allowed = []                       // pure: any effect is a compile error
+parse_entry (line: String) -> Fallible Entry EntryError = case std.string.split line " " of
+    | [category, amount] => (
+        case std.int.parse amount of
+            | (n: Int) => { category := category; amount := n }
+            | _ => $err ($amount amount)
+    )
+    | _ => $err ($shape line)
+
+/// Reads every entry of a file. A bad line is logged and skipped. The file handle never
+/// appears: `fold_lines` opens, threads and closes it.
+///
+/// Inferred: .{F: Files; L: Logs} -> String -> Fallible (List Entry) IoError
+read_entries (path: String) := (
+    (_, entries) := std.fs.fold_lines path (1, []) (\(line_no, acc) line =>
+        case parse_entry line of
+            | $err reason => (
+                warn.{within "$(path):$(line_no)"} "$(reason)"     // this one entry gets the context
+                (line_no + 1, acc)
+            )
+            | entry => (line_no + 1, [entry, ..acc])
+    ) ?
+    std.list.reverse entries
+)
+
+sum_of (entries: List Entry) -> Int = entries |> map (\e => e.amount) |> std.list.sum
+
+/// Totals per category, each with its amounts indented under it.
+/// Rendering never reads input or touches the disk; the compiler holds it to that.
+@effects.forbidden = [Reads, Files]
+/// Inferred: .{W: Writes $out} -> List Entry -> Status IoError
+print_report (entries: List Entry) := (
+    categories := entries |> map (\e => e.category) |> std.list.unique
+    section "Expenses" (\() =>
+        for c in categories => (
+            items := entries |> std.list.filter (\e => e.category == c)
+            section "$(c): $(sum_of items)" (\() =>
+                for e in items => println e.amount
+            )
+        )
+    )
+    println "total: $(sum_of entries)"
+)
+
+/// The same report, into a file. `print_report` doesn't change: only the writer under it
+/// does. If printing fails partway, the block exits and the writer's slot closes the file.
+///
+/// Inferred: .{F: Files} -> (List Entry, String) -> Status IoError
+/// No `Writes $out` in its type: `print_report`'s requirement is met inside, by the file.
+save_report (entries: List Entry) (path: String) := (
+    out := std.fs.file_writer path [$write, $create, $truncate] ?
+    implicit out.writes
+    print_report entries
+    out.finish ()
+)
+
+/// Inferred: .{A: Args; F: Files; L: Logs; W: Writes $out} -> () -> Status IoError
+///
+/// At the root, each requirement resolves to the root or to a default built from part of it:
+/// - `Args` → the root itself;
+/// - `Files` → `system_files`, from the root's `files` field;
+/// - `Writes $out` → `terminal_out`, from the root as `Terminal`;
+/// - `Logs` → `stderr_log`, from `terminal_err` (the root as `Terminal`) and the root as
+///   `Clock`.
+main () := (
+    paths := args ()
+    input := std.list.first paths ?? "expenses.txt"
+    info "reading $(input)"
+    entries := read_entries input ?
+    info "read $(std.list.length entries) entries"
+    case std.list.get paths 1 of
+        | $none => print_report entries
+        | $some output => save_report entries output
+)
+
+/// The same program with only warnings and errors logged. `at_least $warn` is made from
+/// the logger active here (forwarded, so the root's `stderr_log`) before it is activated.
+quiet_main () := (
+    implicit at_least $warn
+    main ()
+)
+
+// ---- The website: output as a value --------------------------------------------------------
+
+sample := [
+    { category := "food"; amount := 12 },
+    { category := "food"; amount := 23 },
+    { category := "rent"; amount := 900 },
+]
+
+/// `captured` ends `Writes $out`, so this is a plain String: a page can show it, and
+/// `milo test` checks it.
+@expect = "Expenses\n  food: 35\n    12\n    23\n  rent: 900\n    900\ntotal: 935\n"
+sample_report := captured (\() => print_report sample)
+
+// ---- Tests -----------------------------------------------------------------------------
+// `Args` is left to the test root (no arguments) unless a test sets it.
+
+/// Swap the logger for one that keeps entries, and look at exactly what was logged.
+@test
+skips_bad_lines () := (
+    disk := std.fs.memory_files [("expenses.txt", "food 12\noops\nrent 900\nfood x\n")]
+    logs := collected ()
+    implicit disk.files
+    implicit logs.logs
+    implicit discard
+    main ()
+    logs.entries () == [
+        ($info, "reading expenses.txt"),
+        ($warn, "expenses.txt:2 › expected `category amount`, got `oops`"),
+        ($warn, "expenses.txt:4 › not a number: x"),
+        ($info, "read 2 entries"),
+    ]
+)
+
+/// The report goes to a file on the in-memory disk. Nothing reaches the terminal.
+@test
+saves_the_report () := (
+    disk := std.fs.memory_files [("in.txt", "food 12\nrent 900\n")]
+    logs := collected ()
+    implicit disk.files
+    implicit logs.logs
+    implicit args_from ["in.txt", "out.txt"]
+    main ()
+    expected := "Expenses\n  food: 12\n    12\n  rent: 900\n    900\ntotal: 912\n"
+    std.list.contains (disk.snapshot ()) ("out.txt", expected)
+)
+
+/// Keep the real logger and swap only what it stands on. `stderr_log` becomes eligible
+/// here, because this block provides a `Writes $err` (`err_to_out`, so into the recorder)
+/// and a `Clock`. The result is one interleaved transcript of both streams.
+@test
+transcript () := (
+    disk := std.fs.memory_files [("expenses.txt", "food 12\noops\n")]
+    out := recorder ()
+    implicit disk.files
+    implicit out.writes
+    implicit err_to_out
+    implicit fixed 0
+    main ()
+    expected := std.string.join [
+        "0 info reading expenses.txt",
+        "0 warn expenses.txt:2 › expected `category amount`, got `oops`",
+        "0 info read 1 entries",
+        "Expenses",
+        "  food: 12",
+        "    12",
+        "total: 12",
+        "",
+    ] "\n"
+    out.text () == expected
+)
+
+/// A missing file is an `IoError`, and `main`'s result protocol turns it into an exit code
+/// with the message from `Error IoError`: "not found: expenses.txt".
+@test
+missing_file () := (
+    logs := collected ()
+    implicit logs.logs
+    main () == $err ($notFound "expenses.txt")         // the test root's disk is empty
+)

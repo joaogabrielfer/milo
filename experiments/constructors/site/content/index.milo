@@ -1,5 +1,6 @@
-/// The landing page. (Constructors variant: no changes needed.)
+/// The landing page. (Constructors variant: the heading uses std.css utilities.)
 use std.html.*
+use std.css.*
 use "../lib/layout.milo" { Page }
 use "../lib/snippet.milo" { snippet }
 
@@ -14,7 +15,7 @@ page: Page = {
     slug = "index"
     title = "Milo"
     body = [
-        h1 {} "Milo",
+        h1 { css := [FontSize $xl, FontWeight $bold, Fg $violet 600] } "Milo",
         p {} "A strict, immutable, module-oriented functional language with structural types, modular implicits, and errors as values.",
         snippet examples.greet.@meta,
         p {} [

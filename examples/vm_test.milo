@@ -1,49 +1,34 @@
 /// A tiny stack machine, written in Core v0.
-/// The stack is an immutable list threaded through a recursive loop (no `Cell` needed).
+/// The operand travels inside `Push`, so the program is a plain list of instructions.
+/// The stack is an immutable list threaded through a tail-recursive loop (no `Cell` needed).
 @module.doc = "Stack-machine example"
 
-Instr ::
-    | $add
-    | $push
-    | $print
+Instr ::=
+    | Push Int
+    | Add
+    | Print
 
-/// Instructions with inline operands: `$push` is followed by the Int to push.
-program: List (Instr | Int) = [
-    $push, 1,
-    $push, 2,
-    $add,
-    $print,
-]
+program: List Instr = [Push 1, Push 2, Add, Print]
 
-VmError ::
-    | $stackUnderflow
-    | $expectedInt (Instr | $end)
-    | $unexpectedOperand Int
+/// Which instruction found the stack too short.
+VmError ::= StackUnderflow Instr
 
-@implicit
-vm_error_printer: Error VmError = {
-    error $stackUnderflow = "stack underflow"
-    error ($expectedInt got) = "expected an Int operand, got $(got)"
-    error ($unexpectedOperand n) = "operand $(n) appears where an instruction was expected"
+implicit Error VmError = {
+    error (.StackUnderflow instr) = "stack underflow at $(instr)"
 }
 
 Stack :: List Int
 
-run (code: List (Instr | Int)) (stack: Stack) -> Fallible Stack VmError =
-    case code of
-        | [] => stack
-        | [$push, (n: Int), ..rest] => run rest [n, ..stack]
-        | [$push, (got: Instr), .._] => $err ($expectedInt got)
-        | [$push] => $err ($expectedInt $end)
-        | [$add, ..rest] => (case stack of
-            | [a, b, ..s] => run rest [a + b, ..s]
-            | _ => $err $stackUnderflow)
-        | [(n: Int), .._] => $err ($unexpectedOperand n)
-        | [$print, ..rest] => case stack of
-            | [top, .._] => (println top; run rest stack)
-            | [] => $err $stackUnderflow
+run .{W: Writes $out} (code: List Instr) (stack: Stack) -> Fallible Stack (VmError | IoError) =
+    case (code, stack) of
+        | ([], _) => stack
+        | ([.Push n, ..rest], _) => run rest [n, ..stack]
+        | ([.Add, ..rest], [a, b, ..s]) => run rest [a + b, ..s]
+        | ([.Print, ..rest], [top, .._]) => (println top; run rest stack)
+        | ([instr, .._], _) => Err (StackUnderflow instr)
 
-/// A test follows main's result protocol: `$true` passes, `$false` or an error fails.
+/// A test follows main's result protocol and runs against a fake effect root:
+/// `True` passes, `False` or `Err e` fails.
 @test
 leaves_three_on_the_stack () := (
     stack := run program [] ?;

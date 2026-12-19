@@ -1,0 +1,199 @@
+/// (Constructors variant: see experiments/constructors/README.md#styling-stdcss.)
+/// Utility-first styling, Tailwind-style, as typed data. Utilities are constructors, so a
+/// typo is a compile error and a list of styles is an ordinary value: `card <> [Pad 2]`
+/// is Tailwind's `@apply`, with no special feature. Class names match Tailwind's, so the
+/// output reads the same in devtools.
+///
+///     div { css := [Flex, Gap 4, Pad 4, At $md [Gap 8], On $hover [Bg $blue 600]] } […]
+///
+/// `std.html` collects the styles a page uses and emits only those rules, so there is no
+/// source scanning: the page is a value, and it knows its own styles.
+@module.doc = "Typed utility styles"
+@module.since = "phase 2"
+
+// ---- Vocabulary ---------------------------------------------------------------
+// Scales and variants are atoms: they become text (`$md` → `md:`).
+
+TextSize :: $xs | $sm | $base | $lg | $xl
+Weight :: $normal | $medium | $semibold | $bold
+Radius :: $none | $sm | $md | $lg | $full
+Depth :: $none | $sm | $md | $lg
+Hue :: $slate | $gray | $red | $amber | $green | $blue | $indigo | $violet | $pink
+Plain :: $white | $black | $transparent | $current
+Variant :: $hover | $focus | $active | $disabled | $first | $last | $dark
+Breakpoint :: $sm | $md | $lg | $xl
+
+/// Names avoid `std.html`'s constructors (`Text`, `Raw`), since both modules are often
+/// opened with `*`. `Bg` and `Fg` have two arities: `Bg $blue 500` and `Bg $white`.
+Style ::=
+    | Flex | Grid | Block | Inline | Hidden
+    | Gap Int | Pad Int | PadX Int | PadY Int | Margin Int | Cols Int
+    | FontSize TextSize | FontWeight Weight
+    | Bg Hue Int | Bg Plain
+    | Fg Hue Int | Fg Plain
+    | Rounded Radius | Shadow Depth | Ring Int
+    | On Variant (List Style)                   // hover:, focus:, dark:, …
+    | At Breakpoint (List Style)                // md:, lg:, …
+    | Decl (property: String) (value: String)   // any CSS declaration, as [property:value]
+
+/// A style without variant wrappers: a difference type.
+Base :: Style \ (On Any Any | At Any Any)
+
+/// One utility after its variants are flattened: `hover:md:` and `Bg $blue 600`.
+Utility :: {
+    prefixes: List (Variant | Breakpoint)
+    base: Base
+}
+
+// ---- Flattening and names -------------------------------------------------------
+
+utilities (s: Style) -> List Utility =
+    case s of
+        | .On v inner => inner |> flat_map utilities |> map (\u => { ..u; prefixes := [v, ..u.prefixes] })
+        | .At b inner => inner |> flat_map utilities |> map (\u => { ..u; prefixes := [b, ..u.prefixes] })
+        | base => [{ prefixes := []; base := base }]
+
+class_name (u: Utility) -> String =
+    (u.prefixes |> map (\p => "$(std.atom.name p):") |> join "") <> (info u.base).name
+
+/// Later utilities win over earlier ones that set the same property under the same
+/// variants, so `card <> [Pad 2]` replaces the card's `Pad 4` instead of shipping both.
+/// (Tailwind needs the separate tailwind-merge library for this, because its classes are
+/// strings.) Overlapping properties such as `padding` and `padding-inline` are kept.
+normalize (styles: List Style) -> List Utility =
+    styles
+        |> flat_map utilities
+        |> std.list.reverse
+        |> std.list.dedupe_by conflict_key
+        |> std.list.reverse
+
+@private
+conflict_key (u: Utility) -> String =
+    (u.prefixes |> map std.atom.name |> join ":") <> "/" <> (info u.base).property
+
+// ---- Stylesheets ----------------------------------------------------------------
+
+/// One rule per distinct utility. Rules without media queries come first, then each
+/// breakpoint in ascending order, because a `md:` rule must come after the rule it
+/// overrides.
+sheet (styles: List Style) -> String =
+    styles
+        |> flat_map utilities
+        |> std.list.dedupe_by class_name
+        |> std.list.sort_by media_rank
+        |> map rule
+        |> join "\n"
+
+@private
+rule (u: Utility) -> String = (
+    pseudo := u.prefixes |> flat_map (\p => case p of
+        | $hover => [":hover"]
+        | $focus => [":focus"]
+        | $active => [":active"]
+        | $disabled => [":disabled"]
+        | $first => [":first-child"]
+        | $last => [":last-child"]
+        | _ => []);
+    media := u.prefixes |> flat_map (\p => case p of
+        | $dark => ["(prefers-color-scheme: dark)"]
+        | $sm => ["(min-width: 640px)"]
+        | $md => ["(min-width: 768px)"]
+        | $lg => ["(min-width: 1024px)"]
+        | $xl => ["(min-width: 1280px)"]
+        | _ => []);
+    i := info u.base;
+    body := ".$(escape (class_name u))$(join "" pseudo) { $(i.property): $(i.value) }";
+    media |> std.list.reverse |> std.list.fold body (\inner m => "@media $(m) { $(inner) }")
+)
+
+@private
+media_rank (u: Utility) -> Int =
+    u.prefixes
+        |> map (\p => case p of | $sm => 1 | $md => 2 | $lg => 3 | $xl => 4 | _ => 0)
+        |> std.list.fold 0 std.int.max
+
+/// Class names contain `:`, `[` and other characters that must be escaped in selectors.
+@private
+escape (name: String) -> String =
+    name
+        |> std.string.replace ":" "\\:"
+        |> std.string.replace "[" "\\["
+        |> std.string.replace "]" "\\]"
+        |> std.string.replace "(" "\\("
+        |> std.string.replace ")" "\\)"
+        |> std.string.replace "," "\\,"
+        |> std.string.replace "." "\\."
+
+// ---- The table --------------------------------------------------------------------
+// One clause per utility: its class name, and the property and value it sets.
+// Colors use the theme's custom properties (`--color-blue-500`), as Tailwind 4 does.
+
+@private
+Info :: { name: String; property: String; value: String }
+
+@private
+info: Base -> Info
+info .Flex = { name := "flex"; property := "display"; value := "flex" }
+info .Grid = { name := "grid"; property := "display"; value := "grid" }
+info .Block = { name := "block"; property := "display"; value := "block" }
+info .Inline = { name := "inline"; property := "display"; value := "inline" }
+info .Hidden = { name := "hidden"; property := "display"; value := "none" }
+info (.Gap n) = { name := "gap-$(n)"; property := "gap"; value := spacing n }
+info (.Pad n) = { name := "p-$(n)"; property := "padding"; value := spacing n }
+info (.PadX n) = { name := "px-$(n)"; property := "padding-inline"; value := spacing n }
+info (.PadY n) = { name := "py-$(n)"; property := "padding-block"; value := spacing n }
+info (.Margin n) = { name := "m-$(n)"; property := "margin"; value := spacing n }
+info (.Cols n) = { name := "grid-cols-$(n)"; property := "grid-template-columns"; value := "repeat($(n), minmax(0, 1fr))" }
+info (.FontSize s) = { name := "text-$(std.atom.name s)"; property := "font-size"; value := text_size s }
+info (.FontWeight w) = { name := "font-$(std.atom.name w)"; property := "font-weight"; value := weight w }
+info (.Bg h shade) = { name := "bg-$(std.atom.name h)-$(shade)"; property := "background-color"; value := palette h shade }
+info (.Bg c) = { name := "bg-$(std.atom.name c)"; property := "background-color"; value := plain c }
+info (.Fg h shade) = { name := "text-$(std.atom.name h)-$(shade)"; property := "color"; value := palette h shade }
+info (.Fg c) = { name := "text-$(std.atom.name c)"; property := "color"; value := plain c }
+info (.Rounded r) = { name := "rounded-$(std.atom.name r)"; property := "border-radius"; value := radius r }
+info (.Shadow d) = { name := "shadow-$(std.atom.name d)"; property := "box-shadow"; value := shadow d }
+info (.Ring n) = { name := "ring-$(n)"; property := "outline"; value := "$(n)px solid currentColor" }
+info (.Decl p v) = { name := "[$(p):$(v)]"; property := p; value := v }
+
+@private
+spacing (n: Int) -> String = "$(std.float.from_int n / 4.0)rem"
+
+@private
+palette (h: Hue) (shade: Int) -> String = "var(--color-$(std.atom.name h)-$(shade))"
+
+@private
+plain: Plain -> String
+plain $white = "#fff"
+plain $black = "#000"
+plain $transparent = "transparent"
+plain $current = "currentColor"
+
+@private
+text_size: TextSize -> String
+text_size $xs = "0.75rem"
+text_size $sm = "0.875rem"
+text_size $base = "1rem"
+text_size $lg = "1.125rem"
+text_size $xl = "1.25rem"
+
+@private
+weight: Weight -> String
+weight $normal = "400"
+weight $medium = "500"
+weight $semibold = "600"
+weight $bold = "700"
+
+@private
+radius: Radius -> String
+radius $none = "0"
+radius $sm = "0.125rem"
+radius $md = "0.375rem"
+radius $lg = "0.5rem"
+radius $full = "9999px"
+
+@private
+shadow: Depth -> String
+shadow $none = "none"
+shadow $sm = "0 1px 2px rgb(0 0 0 / 0.05)"
+shadow $md = "0 4px 6px rgb(0 0 0 / 0.1)"
+shadow $lg = "0 10px 15px rgb(0 0 0 / 0.1)"

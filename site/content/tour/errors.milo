@@ -1,19 +1,19 @@
 /// Tour, chapter 2: errors are values.
 use std.html.*
 use "../../lib/layout.milo" { Page }
-use "../../lib/snippet.milo" { snippet, snippet_with }
+use "../../lib/snippet.milo" { snippet, Types, Propagation }
 
 examples := {
-    ParseError :: $notANumber String
-    FileError :: $fileNotFound String
+    ParseError ::= NotANumber String
+    FileError ::= FileNotFound String
 
     @hidden
     read (path: String) -> Fallible String FileError =
-        if path == "numbers.txt" then "42" else $err ($fileNotFound path)
+        if path == "numbers.txt" then "42" else Err (FileNotFound path)
 
     @hidden
     parse (s: String) -> Fallible Int ParseError =
-        std.int.parse s with $none => $err ($notANumber s)    // std.int.parse: String -> Nullable Int
+        std.int.parse s with None => Err (NotANumber s)    // std.int.parse: String -> Nullable Int
 
     load path := (
         contents := read path ?;
@@ -24,7 +24,37 @@ examples := {
     loaded := load "numbers.txt"
 
     @expect = 0
-    recovered := load "missing.txt" with $err ($fileNotFound _) => 0
+    recovered := load "missing.txt" with Err (.FileNotFound _) => 0
+
+    // A misspelled constructor is an error, not a branch that silently never matches.
+    @expect_error = $unboundConstructor
+    misspelled := load "missing.txt" with Err (FileNotFund _) => 0
+
+    /// `Fallible`, `Result` and `Status` share the prelude's `Err`, so one `map_err` works on all three.
+    explain: (FileError | ParseError) -> String
+    explain (.FileNotFound path) = "no such file: $(path)"
+    explain (.NotANumber text) = "not a number: $(text)"
+
+    @expect = Err "no such file: missing.txt"
+    explained := load "missing.txt" |> map_err explain
+
+    /// Simple errors don't need constructors: a union of atoms is enough.
+    fetch (url: String) -> Fallible String ($timeout | $offline) =
+        if url == "" then Err $offline else Err $timeout
+
+    @expect = "cached copy"
+    with_fallback := fetch "https://example.com" with Err $timeout => "cached copy"
+
+    // The subject's type is known, so a branch that can never match is an error too.
+    @expect_error = $unreachableBranch
+    misspelled_atom := fetch "https://example.com" with Err $timout => "cached copy"
+
+    /// `is` narrows a local variable in `then` and to the remaining union in `else`.
+    describe_port (p: Nullable Int) -> String =
+        if p is Int then "port $(p)" else "default port"
+
+    @expect = "port 8080"
+    described := describe_port 8080
 }
 
 page: Page = {
@@ -32,10 +62,28 @@ page: Page = {
     title = "Errors are values"
     body = [
         h1 {} "Errors are values",
-        p {} ["A failure is an ordinary value tagged ", code {} "$err", ". ", code {} "?", " unwraps a success or leaves the block with the failure."],
+        p {} ["A failure is an ordinary value built with ", code {} "Err", ". ", code {} "?", " unwraps a success or leaves the block with the failure."],
         p {} "The propagation overlay marks every place where an error can leave, and with which type:",
-        snippet_with { overlays := [$propagation, $types] } examples.load.@meta,
+        snippet examples.load.@meta { overlays = [Propagation, Types] },
         p {} ["Recovering is a partial match: ", code {} "with", " handles the cases you name and passes the rest through."],
         snippet examples.recovered.@meta,
+        p {} "Constructors are declared, so a typo in a pattern is caught at compile time:",
+        snippet examples.misspelled.@meta,
+        h2 {} "One constructor, many types",
+        p {} [
+            code {} "Fallible", ", ", code {} "Result", " and ", code {} "Status",
+            " (", code {} "Fallible () E", ") share the prelude's ", code {} "Err",
+            ", so ", code {} "map_err", " works on all three:",
+        ],
+        snippet examples.explained.@meta,
+        h2 {} "Simple errors",
+        p {} ["Not every error needs constructors. A union of atoms works well for small, local failures, raised as ", code {} "Err $timeout", ":"],
+        snippet examples.fetch.@meta,
+        snippet examples.with_fallback.@meta,
+        p {} "Atom typos are still caught when the type is known, because the branch could never match:",
+        snippet examples.misspelled_atom.@meta,
+        h2 {} "Narrowing with is",
+        p {} [code {} "if p is Int", " narrows ", code {} "p", " inside ", code {} "then", " (and removes ", code {} "Int", " in ", code {} "else", "):"],
+        snippet examples.describe_port.@meta,
     ]
 }

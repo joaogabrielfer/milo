@@ -1,0 +1,648 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Milo Merge Review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600;7..72,700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --paper: #eef1ec;
+  --ink: #1f2c33;
+  --muted: #56646b;
+  --rule: #cdd4cc;
+  --code-bg: #e2e7e0;
+  --adopt: #2d6a4c;
+  --phase: #3a57a0;
+  --wait: #93701c;
+  --cut: #983a3a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #182025; --ink: #dfe6e2; --muted: #9aa8a4; --rule: #2f3b40; --code-bg: #212c31;
+    --adopt: #6fbf93; --phase: #8ea8ec; --wait: #d6b05a; --cut: #e08a8a;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #182025; --ink: #dfe6e2; --muted: #9aa8a4; --rule: #2f3b40; --code-bg: #212c31;
+  --adopt: #6fbf93; --phase: #8ea8ec; --wait: #d6b05a; --cut: #e08a8a;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 400 17px/1.6 "Literata", Georgia, serif;
+}
+main { max-width: 980px; margin: 0 auto; padding: 48px 16px 80px; }
+h1 { font-size: clamp(2.1rem, 5vw, 3.1rem); line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 16px; font-weight: 700; }
+h2 { font-size: 1.55rem; margin: 64px 0 6px; letter-spacing: -0.01em; }
+h3 { font-size: 1.08rem; margin: 0 0 6px; }
+p { margin: 0 0 10px; max-width: 68ch; }
+.lede { font-size: 1.12rem; color: var(--muted); max-width: 62ch; }
+code, pre { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.8rem; font-variant-ligatures: none; }
+p code, li code, td code { background: var(--code-bg); padding: 1px 5px; border-radius: 3px; font-size: 0.82em; }
+pre { background: var(--code-bg); margin: 0; padding: 14px 16px; border-radius: 4px; overflow-x: auto; line-height: 1.55; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--phase); outline-offset: 3px; }
+
+/* The verdict strip: proportions of the review, and the page's navigation */
+.strip { display: flex; height: 64px; margin: 36px 0 10px; border-radius: 4px; overflow: hidden; }
+.strip a {
+  display: flex; align-items: flex-end; padding: 8px 10px; text-decoration: none;
+  color: #fff; font-weight: 600; font-size: 0.92rem; line-height: 1.15; min-width: 0;
+}
+.strip a span { display: block; font-size: 1.7rem; font-weight: 700; margin-right: 8px; }
+.strip a:hover { filter: brightness(1.08); }
+.s-adopt { background: var(--adopt); flex: 11; }
+.s-phase { background: var(--phase); flex: 5; }
+.s-wait { background: var(--wait); flex: 13; }
+.s-cut { background: var(--cut); flex: 13; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .strip a { color: #10171b; } }
+:root[data-theme="dark"] .strip a { color: #10171b; }
+.strip-note { color: var(--muted); font-size: 0.9rem; margin-bottom: 0; }
+
+.principle { border-left: 3px solid var(--ink); padding: 4px 0 4px 16px; margin: 32px 0 0; max-width: 68ch; }
+
+.section-intro { color: var(--muted); }
+.adopt h2 { color: var(--adopt); }
+.phase h2 { color: var(--phase); }
+.wait h2 { color: var(--wait); }
+.cut h2 { color: var(--cut); }
+
+.item {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 20px 28px;
+  padding: 22px 0; border-top: 1px solid var(--rule);
+}
+.item p { font-size: 0.97rem; }
+.item .fits { color: var(--muted); font-size: 0.9rem; }
+.flag { display: inline-block; font-size: 0.78rem; font-weight: 600; color: var(--paper); background: var(--ink); padding: 1px 7px; border-radius: 3px; margin-left: 6px; vertical-align: 2px; }
+.flag.done { background: var(--adopt); }
+@media (max-width: 760px) {
+  .item { grid-template-columns: minmax(0, 1fr); }
+  .strip { height: auto; flex-wrap: wrap; }
+  .strip a { flex: 1 1 45%; min-height: 56px; }
+}
+
+.decisions { margin-top: 40px; padding: 20px 22px; border: 2px solid var(--adopt); border-radius: 4px; }
+.decisions h2 { margin: 0 0 10px; font-size: 1.25rem; color: var(--adopt); }
+.decisions ul { margin: 0; padding-left: 1.3em; }
+.decisions li { margin: 0 0 8px; max-width: 72ch; }
+.decisions li:last-child { margin-bottom: 0; }
+.done-line { margin: 16px 0 0; padding-top: 12px; border-top: 1px solid var(--rule); font-size: 0.95rem; max-width: 72ch; }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.93rem; }
+th { text-align: left; font-weight: 600; color: var(--muted); padding: 8px 10px 8px 0; border-bottom: 2px solid var(--rule); }
+td { padding: 10px 10px 10px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+td:first-child { font-weight: 600; width: 26%; }
+td pre { padding: 6px 9px; font-size: 0.76rem; }
+.table-wrap { overflow-x: auto; margin-top: 14px; }
+.qa td:first-child { font-weight: 400; width: 42%; }
+@media (max-width: 760px) {
+  table, tbody, tr, td { display: block; width: 100%; }
+  thead { display: none; }
+  tr { border-bottom: 1px solid var(--rule); padding: 10px 0; }
+  td { border: 0; padding: 3px 0; }
+  td:first-child, .qa td:first-child { width: 100%; }
+}
+
+.errors h2 { color: var(--ink); }
+.errors .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px 28px; margin-top: 22px; }
+.errors h3 { margin-top: 0; }
+@media (max-width: 760px) { .errors .pair { grid-template-columns: minmax(0, 1fr); } }
+
+details { border-top: 1px solid var(--rule); padding: 12px 0; }
+details:last-of-type { border-bottom: 1px solid var(--rule); }
+summary { cursor: pointer; font-weight: 600; }
+summary span { color: var(--muted); font-weight: 400; }
+details .table-wrap { margin-top: 8px; }
+
+ol.steps { padding-left: 1.4em; max-width: 72ch; }
+ol.steps li { margin-bottom: 10px; }
+footer { margin-top: 56px; color: var(--muted); font-size: 0.88rem; }
+</style>
+</head>
+<body>
+<main>
+
+<h1>What goes into Milo, and what doesn't</h1>
+<p class="lede">Every open item reviewed: the five experiments, the roadmap's Phase 2, exploratory and open-question lists, the postponed use/import questions, and the syntax ideas left pending. Each item has a verdict, and every experiment's open questions are answered <a href="#questions">at the end</a>.</p>
+
+<nav class="strip" aria-label="Verdicts">
+  <a class="s-adopt" href="#adopt"><span>11</span>Into the docs now</a>
+  <a class="s-phase" href="#phase"><span>5</span>Planned for Phase 2</a>
+  <a class="s-wait" href="#wait"><span>13</span>Stays an experiment</a>
+  <a class="s-cut" href="#cut"><span>13</span>Removed</a>
+</nav>
+<p class="strip-note">Width is the number of items. Click a band to jump to it.</p>
+
+<p class="principle"><strong>The test applied:</strong> a feature goes in if it replaces a special case or closes an open question. It waits if it adds a mechanism nothing needs yet, and it's removed if something already in the language covers it.</p>
+
+<section class="decisions" aria-labelledby="dec">
+  <h2 id="dec">All calls settled — ready to draft Step 1</h2>
+  <ul>
+    <li><strong><code>Status E :: () | Err E</code>, unary-only <code>Err</code> and <code>Ok</code>.</strong> <code>Status E</code> is an alias for <code>Fallible () E</code>, the error set is <code>Err Any</code>, and a payload-free failure is <code>Err ()</code> (<code>Status ()</code>).</li>
+    <li><strong><code>if</code> takes <code>Bool</code>, plus <code>expr is pat</code> / <code>x is Type</code>.</strong> Pattern matching and flow narrowing live on <code>is</code> instead of overloading <code>if</code> on statuses or turning <code>=</code> into a runtime check.</li>
+    <li><strong><code>List T ::= Nil | Cons T (List T)</code>, no constructor arity overloading, and drop <code>@implicit _: T</code>.</strong> Lists stay disjoint from tuples (avoiding contravariant implicit ambiguity) and share <code>Nil</code>/<code>Cons</code> with <code>Sequence</code>; every constructor has one arity like functions; <code>implicit T = { … }</code> is the single anonymous implicit form.</li>
+  </ul>
+  <p class="done-line"><strong>Previously decided:</strong> blocks keep <code>;</code> (keeping <code>(…)</code> layout-free), <code>filter_map</code> for narrowed lists (with occurrence typing on the backlog), <code>Drop</code> promotion with <code>close_on_drop</code> in <code>std.fs</code>, <code>::=</code>, <code>Bool ::= True | False</code>, <code>module :&gt; S = …</code>, and <code>todo "message"</code>.</p>
+</section>
+
+<section class="adopt" id="adopt" aria-labelledby="h-adopt">
+<h2 id="h-adopt">Into the docs now</h2>
+<p class="section-intro">These either replace a special rule or answer a question the docs already leave open. They fit together: constructors give errors and effects their vocabulary, <code>is</code> covers refutable branching, and modules carry options.</p>
+
+<article class="item">
+  <div>
+    <h3>Constructors instead of atom payloads <span class="flag done">decided</span></h3>
+    <p>PascalCase heads that behave like functions, one arity per constructor (no arity overloading), the <code>::=</code> quick enum, <code>.Name</code> patterns, <code>Bool ::= True | False</code>, and <code>List T ::= Nil | Cons T (List T)</code>. A definition binds exactly the names on its left, and <code>::=</code> is the one visible exception.</p>
+    <p class="fits">This removes the head-position rule and the <code>$cons</code> workaround, and a branch that can never match becomes an error (<code>$unreachableBranch</code>). Keeping <code>Cons</code> on <code>List</code> keeps lists disjoint from tuples—otherwise <code>(Int * List Int) &lt;: List Int</code> would make <code>showable_list</code> and <code>showable_tuple</code> ambiguous on pairs via contravariance—and makes <code>List</code>'s <code>Sequence.uncons</code> the identity. One arity per constructor keeps constructors 100% uniform with functions. Atoms stay for flags and open vocabularies. With options as modules, named construction comes free: <code>Rect { width = 2.0; height = 3.0 }</code>.</p>
+  </div>
+  <pre><code>Bool ::= True | False
+List T ::= Nil | Cons T (List T)
+
+Shape ::=
+    | Circle (radius: Float)
+    | Rect (width: Float) (height: Float)
+
+area s := case s of
+    | .Circle r =&gt; 3.14159 * r * r
+    | .Rect w h =&gt; w * h
+
+map_err (x: 'T | Err 'E) (f: 'E -&gt; 'F) -&gt; 'T | Err 'F =
+    x with Err e =&gt; Err (f e)</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3><code>Try</code> and <code>Sequence</code> return constructors</h3>
+    <p>For now these are plain functions, with no views needed. <code>Iterator</code> is renamed <code>Sequence</code>, and <code>for</code> loops over <code>uncons</code>. <code>split</code> has its own <code>Continue</code> and <code>Break</code> constructors.</p>
+    <p class="fits"><code>Try</code>'s old <code>$ok Ok | $fail Failure</code> used atom payloads, so it changes with constructors anyway. Its associated types become <code>Value</code> and <code>Failure</code>, because <code>Ok</code> is now a constructor. <code>List</code> already uses <code>Nil | Cons</code>, so <code>list_seq.uncons</code> is literally <code>\xs =&gt; xs</code>.</p>
+  </div>
+  <pre><code>Try T :: {
+    Value: Type
+    Failure: Type
+    split: T -&gt; Continue Value | Break Failure
+}
+
+Sequence S :: {
+    Item: Type
+    uncons: S -&gt; Nil | Cons Item S
+}</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3><code>is</code> pattern matching and type narrowing <span class="flag done">decided</span></h3>
+    <p><code>expr is pat</code> tests a runtime-testable pattern or type (level 7 precedence, alongside <code>==</code>, non-chaining). With no new binders, it is an ordinary <code>Bool</code> expression usable anywhere. With binders, it is allowed in the positive condition of <code>if</code> (alone or chained with <code>and</code>, never under <code>or</code> or <code>not</code>), scoping bindings to the right of <code>and</code> and into <code>then</code>.</p>
+    <p class="fits"><strong>The <code>x is T</code> narrowing shorthand:</strong> when the left side is a local identifier <code>x</code> and the right side is a type with no explicit binders, <code>x is T</code> acts as <code>x is (x: T)</code>—narrowing <code>x</code> to <code>Type(x) &amp; T</code> in <code>then</code> (and after <code>and</code>) without triggering the shadowing lint. Because bindings are immutable, single-test <code>if x is T</code> (or <code>if not (x is T)</code>) also narrows the negated branch to <code>Type(x) \ T</code> via set difference. Always-true (<code>$irrefutablePattern</code>) and always-false (<code>$unreachableBranch</code>) tests are compile errors; only runtime-testable types (as in §4) are allowed.</p>
+  </div>
+  <pre><code>// Shorthand narrowing (no rebinding needed) + Status subtyping:
+x: Nullable Int = lookup k
+if x is Int then println "got $(x + 1)"    // Status IoError!
+
+// Else narrowing via type difference (Type(x) \ Int = None):
+label := if x is Int then "$(x)" else "none"
+
+// Pattern binding + `and` chaining:
+if lookup k is Some user and user.active then
+    greet user
+
+// Binder-free `is` is a plain Bool expression; use `filter_map` to narrow a list:
+has_int := values |&gt; any (\v =&gt; v is Int)
+ints := values |&gt; filter_map (\v =&gt; if v is Int then Some v else None)</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>Options are modules</h3>
+    <p>This adds <code>name?: T</code> fields, defaults in module patterns, and a trailing options module that can be left out. It also adds <code>=</code> for members the callee declares, <code>=name</code> puns (including paths), and <code>;</code> in module patterns.</p>
+    <p class="fits">It closes three of the roadmap's open questions (separators, punning, and <code>:=</code> noise in literals) without a new kind of parameter. <code>std.html</code> keeps its <code>Attrs</code> module.</p>
+  </div>
+  <pre><code>connect (host: String) { port: Int = 80; timeout: Int = 30 } := …
+
+connect "foo"
+connect "foo" { port = 8080 }
+connect "foo" { =cfg.port }
+
+div { class = $card } [ … ]</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>Spreads copy only the fields their source's type shows</h3>
+    <p>A module literal's type is exact, so it can leave optional fields out. A value whose type doesn't mention <code>port</code> can't be passed where <code>port?:</code> is expected.</p>
+    <p class="fits">This makes optional fields sound, unlike TypeScript's. It also fixes an existing gap: §2's check against two spreads supplying the same field is static, but hidden fields could still collide at run time.</p>
+  </div>
+  <pre><code>v: { name: String } = { name = "a"; port := "x" }
+
+w := { ..v }                  // just { name }: the hidden port stays behind
+connect "h" v                 // error: v might hide a port of any type</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>Effects through implicit forwarding</h3>
+    <p>An effect is a signature named in the third person (<code>Writes $out</code>, <code>Logs</code>), and a handler is a module that ends, wraps or scopes one. Inferred functions forward concrete requirements too (using SCC inference across mutually recursive definitions). <code>main</code> and <code>@test</code> are resolved at a root scope, which is always fake for tests. <code>implicit e</code> resolves <code>e</code> before activating it.</p>
+    <p class="fits"><strong>Bidirectional lambda rule:</strong> if a lambda's expected type declares an implicit parameter matching a requirement (as in <code>section</code>), the lambda receives it; otherwise (as in <code>map</code>), the lambda resolves it in the enclosing scope and forwards it to the enclosing function. A binding with no requirements left is pure, which is what the live environment needs. Top-level values can't have effects. An intersection requirement must be met by one candidate. A forgotten <code>use</code> becomes a forwarded parameter, and the diagnostic must show the forwarding chain.</p>
+  </div>
+  <pre><code>greet name := println "hello, $(name)"
+// .{W: Writes $out} -&gt; String -&gt; Status IoError
+
+// Lambda captures W and forwards it to `greet_all`:
+greet_all names := names |&gt; map (\n =&gt; greet n)
+
+// Lambda receives W from `section`'s expected type:
+report () := section "Users" (\() =&gt; println "ana")
+
+quiet () := (
+    implicit std.io.discard;
+    greet "ana"
+)</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>The use/import answers</h3>
+    <p>A <code>use</code> binds a private member, and names can be picked from a file path. A file name that isn't a valid identifier is an error that suggests an <code>import</code> binding. There's no <code>except</code> shorthand, and a private member's metadata is private too.</p>
+    <p class="fits">These are clarifications rather than features, apart from <code>self</code>. Visibility (<code>@private</code>) and abstraction (<code>:&gt;</code>) get described separately.</p>
+  </div>
+  <pre><code>use "./utils.milo"         // @private utils := import "./utils.milo"; use utils
+use "./shapes.milo" { Circle }
+use std.queue { self, Queue }
+
+my_file := import "./my-file.milo"   // "my-file" isn't a name</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>A file defines its own value with <code>module</code> <span class="flag done">decided</span></h3>
+    <p><code>module :&gt; S = e</code> makes the file's base value <code>e</code> sealed by <code>S</code>; its members enter the file's lexical scope (as sealed by <code>S</code>), and the file's other public bindings are added on top. A name clash is an error. <code>module: S = e</code> and <code>module := e</code> work too. Like <code>@module.doc</code>, <code>module</code> is a definition target at the top of a file, not a value you read.</p>
+    <p class="fits">It's clearer than the top-level spread it replaces: the file <em>is</em> the sealed module, so no rule about types surviving a spread is needed, and it avoids <code>queue.queue.Queue</code>. Note that <code>:&gt;</code> seals the RHS <code>e</code>, not the file's other bindings—internal helpers alongside it still need <code>@private</code>. Conventions come with it: principal type named after its module (<code>counter.Counter</code>), interface signature <code>…Sig</code>, and a root <code>std.milo</code> + <code>prelude.milo</code>.</p>
+  </div>
+  <pre><code>// std/queue/queue.milo
+QueueSig :: {
+    Queue: Type -&gt; Type
+    empty: Queue 'T
+    push: (Queue 'T, 'T) -&gt; Queue 'T
+}
+
+module :&gt; QueueSig = import "./impl/two_lists.milo"
+
+// `empty` and `push` (sealed) are in scope here too:
+from_list xs := fold xs empty push</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3><code>todo</code> holes, the static part <span class="flag done">decided</span></h3>
+    <p>A hole type-checks against any type and reports what's expected. <code>todo "…"</code> adds a note, which is shown with the hole and used as the panic message if the hole is reached. Holes are rejected in release builds. Pausing and resuming stays in Phase 2.</p>
+    <p class="fits">It has the same shape as <code>panic: String -&gt; Void</code>, which the prelude already has. It's cheap to specify, the tour's exercises need it, and it answers the roadmap's "<code>todo</code> in Core v0?".</p>
+  </div>
+  <pre><code>parse_header (line: String) -&gt; Fallible Header ParseError =
+    todo "split on ':' and trim"
+
+// hole: split on ':' and trim
+//   expected: Fallible Header ParseError
+//   in scope: line, std.string.split, …</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>Tail calls are guaranteed</h3>
+    <p>A call in tail position never grows the stack, on every backend.</p>
+    <p class="fits">Recursion is Milo's only loop. The backend study found <code>twice</code> blowing the stack in OCaml. The VM, Cranelift and Wasm can all do proper tail calls, and the guarantee belongs in the language, not in one backend.</p>
+  </div>
+  <pre><code>sum_to n acc := if n == 0 then acc else sum_to (n - 1) (acc + n)
+
+sum_to 10_000_000 0       // constant stack</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3><code>implicit T = { … }</code> for anonymous implicits <span class="flag done">decided</span></h3>
+    <p>Replaces <code>@implicit _: T = { … }</code> as the single syntax for anonymous instances and producers. At module level it is order-independent and exported (like <code>@implicit</code>); mark it <code>@private</code> to keep it local. Inside a block, <code>implicit expr</code> continues to activate an existing module from that point downward.</p>
+    <p class="fits">Reuses the <code>implicit</code> keyword without shipping a deprecated spelling before Core v0 even has a compiler. Named implicits keep <code>@implicit</code> above their normal definition.</p>
+  </div>
+  <pre><code>Level ::= Debug | Info | Warn
+
+implicit Showable Level = {
+    show = \ | Debug =&gt; "debug" | Info =&gt; "info" | Warn =&gt; "warn"
+}
+
+implicit .{S: Showable 'T} -&gt; Showable (Option 'T) = {
+    show = \ | Some x =&gt; "Some $(x)" | None =&gt; "None"
+}</code></pre>
+</article>
+</section>
+
+<section class="errors" id="errors" aria-labelledby="h-errors">
+<h2 id="h-errors">The error and absence types, with constructors</h2>
+<p class="section-intro">Each type has one success and one failure, and every failure is a unary <code>Err</code>, so one <code>map_err</code> works on all of them. The error set is <code>Err Any</code>, and <code>Status E</code> collapses into a readable alias for <code>Fallible () E</code>.</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Type</th><th>Definition</th><th>Success</th><th>Failure</th><th>Use it for</th></tr></thead>
+  <tbody>
+    <tr><td><code>Status E</code></td><td><code>Fallible () E</code> (<code>() | Err E</code>)</td><td><code>()</code></td><td><code>Err e</code></td><td>Actions that can fail: write, close, save.</td></tr>
+    <tr><td><code>Fallible T E</code></td><td><code>T | Err E</code></td><td>the value</td><td><code>Err e</code></td><td>The default for a fallible function that returns a value.</td></tr>
+    <tr><td><code>Result T E</code></td><td><code>Ok T | Err E</code></td><td><code>Ok v</code></td><td><code>Err e</code></td><td>Generic code where <code>T</code> might itself be an error.</td></tr>
+    <tr><td><code>Nullable T</code></td><td><code>T | None</code></td><td>the value</td><td><code>None</code></td><td>The default for absence.</td></tr>
+    <tr><td><code>Option T</code></td><td><code>Some T | None</code></td><td><code>Some v</code></td><td><code>None</code></td><td>Absence, when <code>T</code> might include <code>None</code>.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="pair">
+  <div>
+    <h3>In use</h3>
+    <pre><code>save (config: Config) (verbose: Bool) -&gt; Status IoError = (
+    write_config config ?;
+    if verbose then println "Saved"   // () | Err IoError = Status IoError
+)
+
+divide (a: Int) (b: Int) -&gt; Fallible Int $divByZero =
+    if b == 0 then Err $divByZero else a / b
+
+first (xs: List 'T) -&gt; Option 'T = case xs of
+    | [] =&gt; None
+    | [x, .._] =&gt; Some x              // sugar for Cons x _
+
+wrapped := [1, 2] |&gt; map Ok           // Ok is always a function</code></pre>
+  </div>
+  <div>
+    <h3>Why <code>Status E :: Fallible () E</code></h3>
+    <p>Making <code>()</code> the sole success of <code>Status</code> shrinks the error model from three shapes to two (untagged <code>Fallible</code> and tagged <code>Result</code>). <code>Try</code> needs no separate <code>Status</code> row, and the <code>unused_value</code> lint only whitelists <code>()</code>.</p>
+    <p style="margin-top:10px">It also composes directly with omitted-<code>else</code> conditionals: <code>if x is Int then println "$(x)"</code> has branches <code>Status IoError</code> and <code>()</code>, whose set union is already <code>Status IoError</code>.</p>
+  </div>
+</div>
+
+<div class="pair">
+  <div>
+    <h3>Why unary-only <code>Ok</code> and <code>Err</code></h3>
+    <p>With no arity overloading, <code>Ok</code> and <code>Err</code> are always 1-argument functions (<code>map Ok</code>, <code>map Err</code>). Error payloads come in three sizes: an atom for a simple error (<code>Err $timeout</code>), a constructor for a structured one (<code>Err (NotFound path)</code>), and <code>Err ()</code> when there's nothing to say (<code>Status ()</code>, zero payload bits at run time).</p>
+  </div>
+  <div>
+    <h3><code>main</code> and <code>if</code></h3>
+    <p><code>main</code> may return any subtype of <code>() | True | False | Err Any</code>:</p>
+    <ul style="margin:0 0 10px; padding-left:1.2em">
+      <li><code>()</code> or <code>True</code>: exit code 0.</li>
+      <li><code>False</code>: exit code 1, no message.</li>
+      <li><code>Err ()</code>: exit code 1, generic <code>error</code> message.</li>
+      <li><code>Err e</code>: exit code 1, message from <code>e</code>'s <code>Error</code>.</li>
+    </ul>
+    <p><code>if</code> takes <code>Bool</code> (including <code>expr is pat</code> / <code>x is Type</code> conditions).</p>
+  </div>
+</div>
+</section>
+
+<section class="phase" id="phase" aria-labelledby="h-phase">
+<h2 id="h-phase">Planned for Phase 2</h2>
+<p class="section-intro">Each of these is worth having, but needs Core v0 to settle first. The rest of Phase 2 stays as it is: <code>Cell</code> and <code>Slot</code>, live reload, <code>std.repl</code>, and the tooling libraries.</p>
+
+<article class="item">
+  <div>
+    <h3>Views</h3>
+    <p><code>@view</code> marks a function into constructors that work as patterns, so abstract types can still be matched. Resolution tier 4 (views brought in by <code>use</code>) is dropped, because calling the view explicitly covers it. A view must be pure: no effect requirements left in its type, which the effects design makes checkable.</p>
+    <p class="fits">They're the most complex part of the constructors experiment. Constructors don't need them, because <code>split</code> and <code>uncons</code> work as plain functions until views arrive. They bring the std views with them: compiler syntax (<code>std.milo</code>), the live page (<code>std.web</code>'s <code>snapshot</code>), and abstract values shown through their view (<code>std.inspect</code>).</p>
+  </div>
+  <pre><code>@view polar: Point -&gt; Polar Float Float
+
+rotate (.Polar r theta) angle :=
+    point.from (Polar r (theta + angle))</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>Two usage kinds, with <code>Drop</code> promotion <span class="flag done">decided</span></h3>
+    <p><code>Type</code> and <code>LinearType</code>: an affine type is a linear type with a <code>Drop</code> in scope. <code>std.fs</code> exports <code>close_on_drop</code> as an implicit, so <code>use std.fs</code> makes files close themselves at scope exit, as it activates any of the module's implicits. A <code>Drop</code> is looked up where the value is bound, and the lookup is never forwarded. Values are dropped at the end of their scope, the last one bound first.</p>
+    <p class="fits">Smaller than the roadmap's three kinds, and <code>?</code> stays safe. <code>std.fs</code> is the file type's own module, so a second <code>Drop File</code> from a library is an ambiguity error, not a silent change. Drops show in elaborations, and <code>@module.lints.implicit_drop = $deny</code> is the strict-file opt-out (preserving <code>std.fs</code>'s other implicits such as <code>Error IoError</code>, which <code>except implicit</code> would also drop). Close explicitly when you need the close error. Kinds are inferred, and declared only in signatures (<code>File: LinearType</code>). <code>Slot</code> holds linear values through <code>guarded</code>.</p>
+  </div>
+  <pre><code>use std.fs                       // activates close_on_drop too
+
+copy (from: String) (to: String) := (
+    source := open from $read ?;
+    target := open to [$write, $exclusive] ?;  // fails: source is closed
+    pump source target
+)</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3><code>@effects.allowed</code> and <code>@effects.forbidden</code></h3>
+    <p>They restrict which effects a function may end up with.</p>
+    <p class="fits">They guard against forwarding requirements by accident. Core v0 already has a way to do that—a checked signature—so this can wait until metadata accepts type values.</p>
+  </div>
+  <pre><code>@effects.allowed = []
+parse_entry (line: String) -&gt; Fallible Entry EntryError = …
+
+@effects.forbidden = [Reads, Files]
+print_report entries := …</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3>The effect libraries</h3>
+    <p>These are <code>std.io</code> with the writer API, <code>std.fs</code>, <code>std.log</code>, <code>std.clock</code> and <code>std.random</code>. They move from the experiment into the <code>std/</code> drafts once effects land. <code>Bytes</code> and buffered writers come with them.</p>
+    <p class="fits">They're libraries, not language. Their stateful handlers (<code>recorder</code>, <code>collected</code>, <code>ticking</code>) need <code>Cell</code>, which is Phase 2 too. Constructors fix the experiment's question 15: a <code>Level</code> made of constructors means no instances on global atoms.</p>
+  </div>
+  <pre><code>save path := (
+    info "saving $(path)";
+    write_text path "…"
+)
+// needs Logs and Files, forwarded to the caller
+
+quiet_save path := (
+    implicit std.log.at_least Warn;    // wraps the active logger
+    save path
+)</code></pre>
+</article>
+
+<article class="item">
+  <div>
+    <h3><code>std.css</code></h3>
+    <p>Tailwind-style utilities as constructors, passed through a <code>css</code> attribute. A page emits only the styles it uses. When two utilities conflict, the later one wins, decided by type.</p>
+    <p class="fits">It's a library next to <code>std.html</code>, so it joins Phase 2's tooling libraries. Without constructor arity overloading, color utilities use a single arity (e.g., <code>Bg (Shade $blue 500)</code> or distinct <code>Bg</code> / <code>BgPlain</code>). Shades are plain <code>Int</code> until range types exist. The site's base styles and code highlighting stay in <code>style.css</code>.</p>
+  </div>
+  <pre><code>button := [PadX 4, PadY 2, Rounded $md, Bg $blue 500, On $hover [Bg $blue 600]]
+
+nav { css = [Flex, Gap 4, At $md [Gap 8]] } [ … ]</code></pre>
+</article>
+</section>
+
+<section class="wait" id="wait" aria-labelledby="h-wait">
+<h2 id="h-wait">Stays an experiment</h2>
+<p class="section-intro">Each of these waits on something else. Nothing here is rejected. The roadmap's other exploratory entries also stay as they are: compile-time reflection, serializable values, higher-rank types, and range and refinement types.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Idea</th><th>Example</th><th>Waits on</th></tr></thead>
+  <tbody>
+    <tr><td><code>&lt;&gt;</code> patterns with a constant side</td><td><pre><code>| "/users/" &lt;&gt; id =&gt; user_page id</code></pre></td><td>Views, plus an <code>Unconcat</code> signature for monoids that can be split.</td></tr>
+    <tr><td>Interpolation patterns</td><td><pre><code>| "$(name).milo" =&gt; name</code></pre></td><td>The <code>&lt;&gt;</code> patterns above.</td></tr>
+    <tr><td>Copatterns and lazy codata</td><td><pre><code>(nats_from n).tail := nats_from (n + 1)</code></pre></td><td>The purity decision. It would be Milo's only laziness.</td></tr>
+    <tr><td><code>Monoid</code> and friends</td><td><pre><code>Monoid T :: Concat T T &amp; { empty: T }</code></pre></td><td>A real library that needs it. Writers form one (<code>tee</code>, <code>discard</code>).</td></tr>
+    <tr><td>Internal files and <code>"std:"</code> paths</td><td><pre><code>@module.visibility = $internal</code></pre></td><td>The privacy design. Prefer <code>"std:…"</code> over <code>std_root</code>, since import paths must be static.</td></tr>
+    <tr><td>Defaults in multi-clause definitions</td><td><pre><code>describe (Some n) { prefix := "" } := …</code></pre></td><td>Real code that wants it. For now, match in the body.</td></tr>
+    <tr><td>Default members in signatures</td><td><pre><code>Ord T :: { …; lt: (T, T) -&gt; Bool = … }</code></pre></td><td>Deciding whether runtime code may live inside a type.</td></tr>
+    <tr><td><code>main</code>'s options as command-line flags</td><td><pre><code>main () { limit := 20; verbose: Bool = False } := …</code></pre></td><td>Compile-time reflection, for a <code>std.cli</code> library.</td></tr>
+    <tr><td>Field access on union values</td><td><pre><code>shape.width     // every variant has width</code></pre></td><td>Code that needs it. For now, match.</td></tr>
+    <tr><td>A <code>Finite</code> marker for sequences</td><td><pre><code>length .{Q: Sequence 'S; F: Finite 'S} …</code></pre></td><td>A real infinite sequence in std.</td></tr>
+    <tr><td>Building lists front to back without stack growth</td><td><pre><code>map rest f   // [f x, ..map rest f] as a loop</code></pre></td><td>The compiler. It's an optimization (OCaml's <code>tail_mod_cons</code>), and it could become a guarantee like tail calls.</td></tr>
+    <tr><td>Async through runtime fibers</td><td><pre><code>read_line ()   // suspends the fiber, not the VM</code></pre></td><td>The VM. Effects need nothing new for it.</td></tr>
+    <tr><td>Occurrence typing (latent type predicates)</td><td><pre><code>values |&gt; filter (\v =&gt; v is Int)  // List Int</code></pre></td><td>Core v0 settling; needs latent type filters on <code>Bool</code>-returning arrows. Use <code>filter_map</code> in the meantime.</td></tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<section class="cut" id="cut" aria-labelledby="h-cut">
+<h2 id="h-cut">Removed</h2>
+<p class="section-intro">Something already in the language covers each of these, or it works against the language.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Idea</th><th>Example</th><th>Instead</th></tr></thead>
+  <tbody>
+    <tr><td>One-shot algebraic effects (roadmap)</td><td><pre><code>perform Ask ()</code></pre></td><td>Effects through implicit forwarding, above.</td></tr>
+    <tr><td>Three usage kinds (roadmap)</td><td><pre><code>AffineType</code></pre></td><td>Linear plus <code>Drop</code>.</td></tr>
+    <tr><td>Static union <code>where</code> matching (roadmap)</td><td><pre><code>| (v: 'T) where .{S: Showable 'T} =&gt; …</code></pre></td><td>A constructor type with one implicit, or a branch per member. Overlapping unions make per-member implicit dispatch ambiguous.</td></tr>
+    <tr><td>A dedicated named-parameter kind</td><td><pre><code>f (port = 8080) (timeout = 5)</code></pre></td><td>Option modules. Rounds 1 and 2 of that experiment are gone.</td></tr>
+    <tr><td>Parentheses for constructors</td><td><pre><code>Rect(2.0, 3.0)</code></pre></td><td>Juxtaposition. A comma means a tuple, so <code>Rect (2.0, 3.0)</code> would mean something else.</td></tr>
+    <tr><td>Constructor arity overloading</td><td><pre><code>Ok | Ok 'T</code></pre></td><td>One arity per constructor, matching functions. Keeps every constructor a first-class value or function without hole workarounds.</td></tr>
+    <tr><td>Arithmetic views</td><td><pre><code>| n + 1 =&gt; …</code></pre></td><td>Guards and ordinary arithmetic.</td></tr>
+    <tr><td>Borrowing</td><td><pre><code>read (f: &amp;File)</code></pre></td><td>Threading by shadowing, and <code>Slot</code>. Borrowing is too big for the gain.</td></tr>
+    <tr><td><code>Clone</code> for linear types</td><td><pre><code>(a, b) := clone file</code></pre></td><td>Nothing needs it.</td></tr>
+    <tr><td>Effect bundles in parameter lists</td><td><pre><code>.{..Console}</code></pre></td><td>Intersections: <code>.{C: Terminal &amp; Reads}</code>.</td></tr>
+    <tr><td>The <code>except</code> shorthand</td><td><pre><code>use foo.bar except { f }</code></pre></td><td><code>use foo.bar.* except { f }</code>, which can't be misread.</td></tr>
+    <tr><td><code>@implicit _: T</code> anonymous form</td><td><pre><code>@implicit _: Showable T = { … }</code></pre></td><td><code>implicit Showable T = { … }</code>. No reason to carry a deprecated spelling before v0 exists.</td></tr>
+    <tr><td>Blocks without semicolons</td><td><pre><code>( a := read p ?
+  parse a ? )</code></pre></td><td>Keep <code>;</code> in <code>( … )</code> blocks so parentheses stay 100% layout-free, whitespace application never depends on indentation, and grouping vs. block <code>?</code> scoping stays purely syntactic.</td></tr>
+  </tbody>
+</table>
+</div>
+<p class="section-intro" style="margin-top:14px">The HVM and IVM backends were never proposals. They stay in <code>experiments/backends/</code> as records, and the direction stays a VM, Cranelift and Wasm.</p>
+</section>
+
+<section aria-labelledby="h-order">
+<h2 id="h-order">Merge order</h2>
+<p class="section-intro">Each step is its own review round, and <code>docs/</code> changes only once you approve it. Rewriting <code>std/</code> and <code>site/</code> waits until Step 6 so they are updated once against the final Core v0 syntax.</p>
+<ol class="steps">
+  <li><strong>Clarifications first:</strong> the use/import answers, guaranteed tail calls, and <code>todo</code>. No syntax changes.</li>
+  <li><strong>Constructors, <code>is</code> matching, and error types.</strong> Every example in <code>docs/</code> changes, so they land together (<code>List ::= Nil | Cons</code>, no arity overloading, <code>Status E :: Fallible () E</code>, unary <code>Err</code>, and <code>expr is pat</code> + <code>x is Type</code> narrowing). Blocks keep <code>;</code>.</li>
+  <li><strong>Options as modules,</strong> and the exact-literal / static-spread rule.</li>
+  <li><strong>Effects through forwarding,</strong> the bidirectional lambda rule, SCC mutual recursion, and the root scope.</li>
+  <li><strong><code>module</code> for files</strong> (with lexical scope and seal-boundary rules), and <strong><code>implicit T = …</code></strong> (dropping <code>@implicit _: T</code>).</li>
+  <li><strong>Sync <code>std/</code>, <code>site/</code>, and <code>AGENTS.md</code></strong> against the settled Core v0 docs in one pass.</li>
+  <li><strong>The roadmap rewrite:</strong> views, usage kinds with <code>Drop</code>, <code>std.css</code>, the waiting experiments, and the removals.</li>
+</ol>
+</section>
+
+<section id="questions" aria-labelledby="h-q">
+<h2 id="h-q">Every open question, answered</h2>
+<p class="section-intro">Each experiment's own list, in its numbering, plus the use/import questions and the roadmap's lists.</p>
+
+<details>
+  <summary>Constructors <span>· 14 questions</span></summary>
+  <div class="table-wrap"><table class="qa"><tbody>
+    <tr><td>1. Is <code>::=</code> the operator?</td><td>Yes (decided).</td></tr>
+    <tr><td>2. <code>Bool</code> as <code>True | False</code>?</td><td>Yes (decided).</td></tr>
+    <tr><td>3. Keep bare <code>$err</code>, or <code>Err ()</code>?</td><td><code>Err ()</code>, with unary-only <code>Err</code> and no arity overloading (decided).</td></tr>
+    <tr><td>4. Should <code>if</code> accept a status?</td><td>No—only <code>Bool</code>, plus <code>expr is pat</code> / <code>x is Type</code> (decided).</td></tr>
+    <tr><td>5. Bare heads, or grouped declarations?</td><td>Bare heads (one arity each). <code>::=</code> is already the grouped form.</td></tr>
+    <tr><td>6. <code>@view</code> as the marker?</td><td>Yes, an attribute like <code>@implicit</code>, when views arrive.</td></tr>
+    <tr><td>7. <code>Sequence</code> or <code>Iterator</code>?</td><td><code>Sequence</code>. <code>List ::= Nil | Cons</code> shares its constructors.</td></tr>
+    <tr><td>8. Purity of views and copatterns?</td><td>Required. A view has no effect requirements left in its type.</td></tr>
+    <tr><td>9. Copatterns?</td><td>They stay an experiment.</td></tr>
+    <tr><td>10. Move the site's <code>style.css</code> to utilities?</td><td>No. Base styles and highlighting stay CSS; utilities are for components.</td></tr>
+    <tr><td>11. What <code>$internal</code> allows</td><td>It waits on the privacy design.</td></tr>
+    <tr><td>12. <code>std_root</code> or a <code>"std:"</code> prefix?</td><td><code>"std:…"</code>, when privacy lands.</td></tr>
+    <tr><td>13. <code>self</code> in <code>use</code> lists?</td><td>Keep it, as a contextual word only inside <code>use { … }</code>.</td></tr>
+    <tr><td>14. Is a <code>use</code> binding a member of the file?</td><td>No, it's private: <code>@private foo := import …</code>.</td></tr>
+    <tr><td>Not numbered: named construction, field access on unions</td><td>Named construction comes free with options. Field access waits.</td></tr>
+  </tbody></table></div>
+</details>
+
+<details>
+  <summary>Effects <span>· 15 questions</span></summary>
+  <div class="table-wrap"><table class="qa"><tbody>
+    <tr><td>1. Accidental forwarding</td><td>Accept it, with a mandatory diagnostic showing the forwarding chain. <code>@effects.allowed</code> closes it in Phase 2.</td></tr>
+    <tr><td>2. Lambdas receive implicit parameters?</td><td>Bidirectional: receive if expected type declares them (<code>section</code>); otherwise capture/forward to enclosing function (<code>map</code>).</td></tr>
+    <tr><td>3. Leaking through <code>implicit</code></td><td>Accept it. <code>.{…}</code> covers single calls.</td></tr>
+    <tr><td>4. An intersection met by two candidates?</td><td>No: one candidate must satisfy the whole intersection.</td></tr>
+    <tr><td>5. <code>.{..Console}</code>?</td><td>Removed.</td></tr>
+    <tr><td>6. Failure consumes the handle</td><td>Accept it. Retry by reopening, or through a <code>Slot</code>.</td></tr>
+    <tr><td>7. <code>Bytes</code></td><td>With the effect libraries.</td></tr>
+    <tr><td>8. Borrowing</td><td>Removed.</td></tr>
+    <tr><td>9. A full slot of linear values with no <code>Drop</code></td><td>Only <code>guarded</code> can hold linear values.</td></tr>
+    <tr><td>10. Buffered writers</td><td>With the libraries, and the default for files and pipes.</td></tr>
+    <tr><td>11. Test root: always fake?</td><td>Always fake. A test against the real world is a program.</td></tr>
+    <tr><td>12. Many implicit arguments: performance?</td><td>An implementation matter (the VM can bundle them), not language.</td></tr>
+    <tr><td>13. <code>Channel :: 'C</code> in generic writers</td><td>No new rule expected: it's an ordinary generic producer. Check it when the type checker exists.</td></tr>
+    <tr><td>14. <code>panic</code> and <code>Cell</code></td><td><code>panic</code> stays outside effects. Stateful handlers wait for <code>Cell</code>.</td></tr>
+    <tr><td>15. Instances on global atoms</td><td>Solved by <code>Level ::= Debug | Info | Warn | …</code>. A fourth level can't be called <code>Error</code>, which names the signature.</td></tr>
+    <tr><td>Not numbered: block layout, runtime fibers</td><td>Blocks keep <code>;</code> (removed). Fibers wait on the VM.</td></tr>
+  </tbody></table></div>
+</details>
+
+<details>
+  <summary>Usage kinds and <code>Drop</code> <span>· 7 questions</span></summary>
+  <div class="table-wrap"><table class="qa"><tbody>
+    <tr><td>1. Promotion or explicit wrapping?</td><td>Promotion (decided), with <code>close_on_drop</code> in <code>std.fs</code> and <code>@module.lints.implicit_drop = $deny</code> for strict files.</td></tr>
+    <tr><td>2. Kind syntax for type variables</td><td>Inferred from use, as kinds are today. Declared only in signatures.</td></tr>
+    <tr><td>3. Std functions over linear values</td><td>Default to <code>Type</code>, with linear-aware versions where they matter (<code>fold</code> yes, <code>length</code> no).</td></tr>
+    <tr><td>4. Drop point</td><td>The end of the scope, the last binding first.</td></tr>
+    <tr><td>5. Errors in <code>drop</code></td><td><code>drop</code> returns <code>()</code>. Close explicitly to get the error.</td></tr>
+    <tr><td>6. A full slot with no <code>Drop</code></td><td>Only <code>guarded</code>, as in effects question 9.</td></tr>
+    <tr><td>7. <code>Clone</code></td><td>Removed.</td></tr>
+  </tbody></table></div>
+</details>
+
+<details>
+  <summary>Options as modules <span>· 2 left open</span></summary>
+  <div class="table-wrap"><table class="qa"><tbody>
+    <tr><td>Path puns, <code>;</code> in module patterns</td><td>Decided earlier: both yes.</td></tr>
+    <tr><td>1. Defaults in multi-clause definitions</td><td>They stay an experiment.</td></tr>
+    <tr><td>2. Default members in signatures</td><td>They stay an experiment.</td></tr>
+  </tbody></table></div>
+</details>
+
+<details>
+  <summary>Backends <span>· a measurement, no questions</span></summary>
+  <div class="table-wrap"><table class="qa"><tbody>
+    <tr><td><code>twice</code> blowing the stack</td><td>Tail calls are guaranteed.</td></tr>
+    <tr><td>Destination passing (Vine notes)</td><td>It waits on the compiler.</td></tr>
+    <tr><td>HVM, IVM, superposition</td><td>Kept as records. Nondeterministic search would need multi-shot continuations.</td></tr>
+  </tbody></table></div>
+</details>
+
+<details>
+  <summary>The postponed use/import questions</summary>
+  <div class="table-wrap"><table class="qa"><tbody>
+    <tr><td>What <code>use "./foo.milo"</code> means</td><td><code>@private foo := import "./foo.milo"</code>, then <code>use foo</code>.</td></tr>
+    <tr><td>Picking names from a path</td><td><code>use "./foo.milo" { Bar }</code>; <code>{ self, Bar }</code> binds the module too.</td></tr>
+    <tr><td>File names that aren't identifiers</td><td>An error that suggests an <code>import</code> binding.</td></tr>
+    <tr><td>An <code>except</code> shorthand</td><td>No. Write <code>use foo.* except { f }</code>.</td></tr>
+    <tr><td>Metadata of private members</td><td>Private too. A public <code>.@source</code> is the full text, and <code>@hidden</code> exists.</td></tr>
+    <tr><td>Shadowing a used module</td><td>It doesn't deactivate the implicits <code>use</code> activated.</td></tr>
+    <tr><td>Visibility vs <code>:&gt;</code></td><td>Described separately: who can name it, and what its type shows.</td></tr>
+  </tbody></table></div>
+</details>
+
+<details>
+  <summary>The roadmap's open questions and exploratory list</summary>
+  <div class="table-wrap"><table class="qa"><tbody>
+    <tr><td>Separators and field punning</td><td><code>;</code> in module patterns, and <code>=name</code> puns.</td></tr>
+    <tr><td><code>todo</code> in Core v0</td><td>Yes, the static part.</td></tr>
+    <tr><td><code>=</code> in module literal arguments</td><td><code>=</code> for members the callee declares.</td></tr>
+    <tr><td>Optional and default module fields</td><td>Into the docs, as options.</td></tr>
+    <tr><td>Lazy evaluation and codata</td><td>They wait, as copatterns.</td></tr>
+    <tr><td>Static union <code>where</code>, one-shot effects</td><td>Removed.</td></tr>
+    <tr><td>Reflection, serialization, higher-rank, range types</td><td>Unchanged.</td></tr>
+  </tbody></table></div>
+</details>
+</section>
+
+<footer>Milo merge review, December 2026. The sources are <code>experiments/</code>, <code>docs/05-roadmap.md</code>, and the questions parked in conversation.</footer>
+</main>
+</body>
+</html>

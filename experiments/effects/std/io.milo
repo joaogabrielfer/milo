@@ -1,0 +1,144 @@
+/// (Effects experiment: see experiments/effects/README.md. Blocks end statements at
+/// newlines here, see README#layout.)
+/// Terminal input and output, as effects. The prelude re-exports `print`, `println`,
+/// `eprintln`, `read_line` and `args`, and holds `terminal_out` and `terminal_err` in its
+/// implicit scope.
+@module.doc = "Terminal input and output, as effects"
+
+use "./io_error.milo" { IoError }
+
+// ---- Base effects (parts of the root) -------------------------------------------------
+
+/// The raw terminal. Only the root provides one, unless a test supplies a fake.
+Terminal :: {
+    print: ($out | $err, String) -> Status IoError
+}
+
+/// Reading lines of text.
+Reads :: {
+    read_line: () -> Fallible (Option String) IoError
+}
+
+/// The program's command-line arguments.
+Args :: {
+    args: () -> List String
+}
+
+// ---- Derived effects ----------------------------------------------------------------
+
+/// Writing text to a channel. Every write can fail (a closed pipe, a full disk), and a
+/// failing write used as a statement propagates by itself (loose propagation, §4).
+///
+/// `Channel` is there because signatures are structural. Without it, `Writes $out` and
+/// `Writes $err` would be the same signature, and every writer would satisfy both.
+Writes C :: {
+    Channel :: C
+    write: String -> Status IoError
+}
+
+// ---- Operations ---------------------------------------------------------------------
+// Ordinary forwarding wrappers, like `show`. A function that calls one of them, and is
+// inferred (`:=`), gets the effect as an implicit parameter of its own.
+
+print .{S: Showable 'T; W: Writes $out} (x: 'T) := W.write (S.show x)
+println .{S: Showable 'T; W: Writes $out} (x: 'T) := W.write (S.show x <> "\n")
+eprintln .{S: Showable 'T; W: Writes $err} (x: 'T) := W.write (S.show x <> "\n")
+read_line .{R: Reads} () := R.read_line ()
+args .{A: Args} () := A.args ()
+
+// ---- Default handlers ---------------------------------------------------------------------
+// Each asks for the smallest base effect it needs, here `Terminal`. At the root, `Terminal`
+// resolves to the root itself. A test that supplies a fake `Terminal` makes these eligible
+// too, with the fake underneath.
+
+@implicit
+terminal_out .{t: Terminal} -> Writes $out = {
+    Channel :: $out
+    write s = t.print $out s
+}
+
+@implicit
+terminal_err .{t: Terminal} -> Writes $err = {
+    Channel :: $err
+    write s = t.print $err s
+}
+
+// ---- Writers that wrap other writers ------------------------------------------------------
+// Each takes the writer active where it is *made* (its `.{W: …}` parameter) and returns a
+// new one. Activate the result, and everything below writes through both.
+
+/// Sends everything to both writers, in order. If `a` fails, `b` isn't tried.
+tee (a: Writes 'C) (b: Writes 'C) -> Writes 'C = {
+    Channel :: 'C
+    write s = (a.write s; b.write s)
+}
+
+/// Indents every line by `n` spaces. Nesting indents further, because the inner writer
+/// wraps the outer one. (Lines are counted by the writes that end in "\n", as `println`
+/// produces.)
+indented .{W: Writes $out} (n: Int) -> Writes $out = (
+    pad := std.string.repeat " " n
+    at_line_start := cell ($true : Bool)
+    {
+        Channel :: $out
+        write s := (
+            if read at_line_start then W.write pad else $ok
+            modify at_line_start (\_ => std.string.ends_with s "\n")
+            W.write s
+        )
+    }
+)
+
+/// Sends `$err` wherever `$out` currently goes. Not `@implicit`: activate it on purpose
+/// (`implicit err_to_out`), for example to get one interleaved transcript in a test.
+err_to_out .{W: Writes $out} -> Writes $err = {
+    Channel :: $err
+    write s = W.write s
+}
+
+/// Prints `title`, then runs `body` with its output indented under it. Sections nest.
+section .{W: Writes $out} (title: String) (body: .{W: Writes $out} -> () -> 'R) -> 'R = (
+    println title
+    body.{indented 2} ()
+)
+
+// ---- Handlers that end an effect ------------------------------------------------------------
+// `Cell` (Phase 2) keeps their state.
+
+/// Throws away everything written to `$out`.
+discard: Writes $out = {
+    Channel :: $out
+    write _ = $ok
+}
+
+/// A writer that keeps everything it's given. `text ()` returns it all, in order.
+recorder () := (
+    kept := cell []
+    {
+        writes := { Channel :: $out; write s := (modify kept (\xs => [s, ..xs]); $ok) }
+        text () := std.string.join (std.list.reverse (read kept)) ""
+    }
+)
+
+/// Runs `body` and returns what it printed, as text. The effect is handled here, so the
+/// result is an ordinary value.
+captured (body: .{W: Writes $out} -> () -> 'R) -> String = (
+    out := recorder ()
+    _ := body.{out.writes} ()
+    out.text ()
+)
+
+/// Answers `read_line` from a list, then with `$none` once the list runs out.
+feed (lines: List String) -> Reads = (
+    rest := cell lines
+    {
+        read_line () := case read rest of
+            | [] => $none
+            | [line, ..more] => (modify rest (\_ => more); $some line)
+    }
+)
+
+/// Fixed command-line arguments.
+args_from (xs: List String) -> Args = {
+    args () = xs
+}

@@ -1,0 +1,16 @@
+/// Build a full binary tree, then sum its leaves. Written in the constructors-experiment
+/// syntax. It stays inside the subset HVM can run: no Float, no effects, no `Cell`.
+/// HVM4 wraps Int at 32 bits and HVM2 at 24, so their results differ from Milo's.
+Leaf (value: 'T)
+Node (left: 'L) (right: 'R)
+Tree :: Leaf Int | Node Tree Tree
+
+gen: (Int, Int) -> Tree
+gen 0 x = Leaf x
+gen d x = Node (gen (d - 1) (x * 2)) (gen (d - 1) (x * 2 + 1))
+
+sum: Tree -> Int
+sum (.Leaf x) = x
+sum (.Node l r) = sum l + sum r       // the two calls are independent: HVM2 runs them in parallel
+
+total := sum (gen 22 0)

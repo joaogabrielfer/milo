@@ -1,0 +1,25 @@
+/// First-in, first-out queues. The default implementation is sealed into this file
+/// via `module :> QueueSig`, so `std.queue.Queue` is abstract and every program shares
+/// that one type.
+@module.doc = "Persistent FIFO queues"
+
+QueueSig :: {
+    Queue: Type -> Type
+    empty: Queue 'T
+    push: (Queue 'T, 'T) -> Queue 'T
+    uncons: Queue 'T -> Nil | Cons 'T (Queue 'T)
+}
+
+/// The default implementation, sealed into this file: `std.queue.Queue`,
+/// `std.queue.empty`, `std.queue.push`, and `std.queue.uncons`.
+module :> QueueSig = import "./impl/two_lists.milo"
+
+/// Another implementation behind the same signature. Its `Queue` is a distinct abstract type.
+banker :> QueueSig = import "./impl/banker.milo"
+
+/// Plugs the default queue into `Sequence` (`uncons` is in scope from `module` above).
+@implicit
+queue_sequence: Sequence (Queue 'T) = {
+    Item :: 'T
+    uncons = uncons
+}

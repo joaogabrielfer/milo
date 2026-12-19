@@ -6,11 +6,11 @@
 use std.milo { Span }
 
 /// One recorded event, in evaluation order.
-Event ::
-    | $probe (Span * Any)                     // a value passed through `probe`
-    | $effect (Span * String)                 // I/O performed, e.g. a `println`
-    | $propagated (Span * Any)                // an error leaving a block through `;` or `?`
-    | $hole (Span * String)                   // a `todo` reached, with its expected type
+Event ::=
+    | Probe Span Any                          // a value passed through `probe`
+    | Effect Span String                      // I/O performed, e.g. a `println`
+    | Propagated Span Any                     // an error leaving a block through `;` or `?`
+    | Hole Span String                        // a `todo` reached, with its expected type
 
 /// One rewrite step of evaluation, for step-by-step views: `square (1 + 2)` → `square 3`.
 Step :: {

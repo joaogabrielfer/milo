@@ -1,0 +1,263 @@
+/// (Effects experiment: see experiments/effects/README.md#files-and-linear-handles.)
+/// Files and directories, as an effect with linear handles.
+///
+/// Hypothetical: it uses Phase 2's usage kinds (`LinearType`), `Slot` and `Drop` (§5),
+/// which are not approved. It shows what a complete API could look like on top of them.
+@module.doc = "Files and directories, as an effect with linear handles"
+
+use "./io_error.milo" { IoError }
+use "./io.milo" { Writes }
+
+/// What opening a file may do. Pass one flag or a list of them: unions and list
+/// subtyping make both `open path $read` and `open path [$write, $create]` fit `Flags`.
+/// - `$read`, `$write`: the access wanted;
+/// - `$append`: writes go to the end (implies `$write`);
+/// - `$create`: create the file if it's missing;
+/// - `$truncate`: empty it when opening;
+/// - `$exclusive`: create it, and fail if it already exists.
+Flag :: $read | $write | $append | $create | $truncate | $exclusive
+
+/// One flag, or several.
+Flags :: Flag | List Flag
+
+/// `$read` → `[$read]`; a list stays as it is. (A runtime test on specific atoms, §4.)
+flag_list (flags: Flags) -> List Flag = case flags of
+    | (one: Flag) => [one]
+    | many => many
+
+Metadata :: { size: Int; is_dir: Bool; modified: Int }
+
+// ---- The effect -----------------------------------------------------------------------
+
+Files :: {
+    /// An open file. Linear: every file that is opened is consumed exactly once, by `close`
+    /// or by an operation that fails. So there is no "closed file" value to misuse, and
+    /// no "forgot to close" bug: both are compile errors.
+    File: LinearType
+
+    /// Every operation on a file takes it and, on success, hands it back. On failure the
+    /// file is gone: the runtime has already closed it.
+    open: (String, List Flag) -> Fallible File IoError          // handlers get a list
+    read: (File, Int) -> Fallible (File * String) IoError              // "" at the end
+    read_line: File -> Fallible (File * Option String) IoError
+    write: (File, String) -> Fallible File IoError
+    flush: File -> Fallible File IoError
+    close: File -> Status IoError
+
+    // Operations on paths need no handle.
+    exists: String -> Bool
+    metadata: String -> Fallible Metadata IoError
+    list_dir: String -> Fallible (List String) IoError
+    create_dir: String -> Status IoError
+    remove: String -> Status IoError
+    rename: (String, String) -> Status IoError
+}
+
+/// The real filesystem. The requirement is structural: anything with a `files` member will
+/// do, and only the root has one.
+@implicit
+system_files .{io: { files: Files }} -> Files = io.files
+
+// ---- Operations -----------------------------------------------------------------------
+// Forwarding wrappers. Used qualified (`std.fs.open`), since `read_line` and `write` also
+// name terminal operations.
+
+open .{F: Files} (path: String) (flags: Flags) := F.open path (flag_list flags)
+read .{F: Files} (f: F.File) (max: Int) := F.read f max
+read_line .{F: Files} (f: F.File) := F.read_line f
+write .{F: Files} (f: F.File) (text: String) := F.write f text
+flush .{F: Files} (f: F.File) := F.flush f
+close .{F: Files} (f: F.File) := F.close f
+exists .{F: Files} (path: String) := F.exists path
+metadata .{F: Files} (path: String) := F.metadata path
+list_dir .{F: Files} (path: String) := F.list_dir path
+create_dir .{F: Files} (path: String) := F.create_dir path
+remove .{F: Files} (path: String) := F.remove path
+rename .{F: Files} (from: String) (to: String) := F.rename from to
+
+// ---- Layer 1: linear handles, checked by the compiler -------------------------------------
+// The handle is threaded by rebinding: `f := F.write f text ?` consumes the old `f` and binds
+// the new one. Shadowing is how linear code reads in Milo.
+
+/// The whole file as text.
+read_text .{F: Files} (path: String) -> Fallible String IoError = (
+    f := open path $read ?
+    (f, text) := read_rest f "" ?
+    F.close f ?
+    text
+)
+
+read_rest .{F: Files} (f: F.File) (acc: String) -> Fallible (F.File * String) IoError = (
+    (f, chunk) := F.read f 65536 ?
+    if chunk == "" then (f, acc) else read_rest f (acc <> chunk)
+)
+
+/// Replaces the file's contents with `text`, creating it if needed.
+write_text .{F: Files} (path: String) (text: String) -> Status IoError = (
+    f := open path [$write, $create, $truncate] ?
+    f := F.write f text ?
+    F.close f
+)
+
+append_text .{F: Files} (path: String) (text: String) -> Status IoError = (
+    f := open path [$append, $create] ?
+    f := F.write f text ?
+    F.close f
+)
+
+/// Opens `path`, runs `body` with the file, and closes it afterwards. `body` hands the
+/// file back with its result. If `body` fails, the file must already be consumed on that
+/// path: a failing file operation does that, and the compiler checks every other path.
+with_file .{F: Files} (path: String) (flags: Flags) (body: F.File -> Fallible (F.File * 'T) 'E)
+    -> Fallible 'T (IoError | 'E) = (
+    f := open path flags ?
+    (f, value) := body f ?
+    F.close f ?
+    value
+)
+
+/// Folds over the lines of a file, then closes it. The handle never reaches the caller.
+fold_lines .{F: Files} (path: String) (init: 'A) (step: ('A, String) -> 'A) -> Fallible 'A IoError =
+    with_file path $read (\f => fold_from f init step)
+
+fold_from .{F: Files} (f: F.File) (acc: 'A) (step: ('A, String) -> 'A)
+    -> Fallible (F.File * 'A) IoError = (
+    (f, line) := F.read_line f ?
+    case line of
+        | $none => (f, acc)
+        | $some text => fold_from f (step acc text) step
+)
+
+/// Streams `from` into a new file `to`. Two handles are open at once, so every early exit
+/// has to close the other one. Remove any `_ := F.close …` line below and the program no
+/// longer compiles. This is where layer 1 gets heavy, and why layer 2 exists.
+copy .{F: Files} (from: String) (to: String) -> Status IoError = (
+    source := open from $read ?
+    case open to [$write, $exclusive] of
+        | $err e => (
+            _ := F.close source
+            $err e
+        )
+        | target => pump source target
+)
+
+pump .{F: Files} (source: F.File) (target: F.File) -> Status IoError =
+    case F.read source 65536 of
+        | $err e => (
+            _ := F.close target                // `source` went with the failed read
+            $err e
+        )
+        | (source, "") => (
+            _ := F.close source
+            F.close target
+        )
+        | (source, chunk) => case F.write target chunk of
+            | $err e => (
+                _ := F.close source            // `target` went with the failed write
+                $err e
+            )
+            | target => pump source target
+
+// ---- Layer 2: handles kept in a `Slot`, checked at run time --------------------------------
+// A handle that has to outlive one call (inside a handler, an object or a cache) can't be
+// threaded. It goes in a `Slot`. A slot is an ordinary, copyable reference that holds a
+// linear value or nothing: `take` moves it out, `put` moves it back in. The checks move to
+// run time: using a slot that is already empty gives `$closed`.
+
+/// How to dispose of a file left in a slot: close it and ignore the result. Deliberately
+/// *not* `@implicit`. Under the affine experiment (experiments/affine/), an active
+/// `Drop F.File` would make files auto-close everywhere it's in scope, so that is opt-in,
+/// through `use std.fs.auto_close`. Here it is passed explicitly, to `guarded` only.
+close_dropped .{F: Files} -> Drop F.File = {
+    drop f = (_ := F.close f; ())
+}
+
+/// A `Writes $out` backed by a file, for redirecting output (see `save_report` in
+/// examples/expenses.milo).
+///
+/// The writer is called many times, so the file lives in a guarded slot between calls.
+/// `finish ()` takes it out and closes it, reporting the close error. If `finish` is never
+/// called, the slot's `Drop` closes the file when the writer is collected, and any close
+/// error is lost.
+file_writer .{F: Files} (path: String) (flags: Flags) := (
+    held := std.slot.guarded.{close_dropped} (open path flags ?)
+    {
+        writes := {
+            Channel :: $out
+            write s := case std.slot.take held of
+                | $none => $err ($closed path)
+                | $some f => (
+                    f := F.write f s ?             // on failure the file is gone and the slot stays empty
+                    std.slot.put held f !!         // can't fail: the slot was just emptied
+                )
+        }
+        finish () := case std.slot.take held of
+            | $none => $err ($closed path)
+            | $some f => F.close f
+    }
+)
+
+// ---- Handler that ends the effect: an in-memory filesystem -----------------------------------
+
+/// A filesystem kept in memory, for tests and for the website. `snapshot ()` returns every
+/// file as `(path, contents)`.
+///
+/// Inside, `File` is an ordinary record and every operation is pure: a write returns a
+/// new record, and `close` stores it. Sealing with `:> Files` is what makes it linear for
+/// callers. Restricting a copyable type to `LinearType` is always sound.
+memory_files (initial: List (String * String)) := (
+    disk := cell initial
+    lookup path := read disk |> std.list.find (\(p, _) => p == path) |> std.option.map _ (\(_, c) => c)
+    store path text := modify disk (\all => [(path, text), ..std.list.filter all (\(p, _) => p != path)])
+    files :> Files = {
+        File :: { path: String; text: String; pos: Int; flags: List Flag }
+
+        open path flags = (
+            has flag := std.list.contains flags flag
+            case lookup path of
+                | $none if has $create or has $exclusive or has $append => fresh path flags ""
+                | $none => $err ($notFound path)
+                | $some _ if has $exclusive => $err ($alreadyExists path)
+                | $some _ if has $truncate => fresh path flags ""
+                | $some text => fresh path flags text
+        )
+
+        /// Not in `Files`, so sealing hides it (and it uses `:=`).
+        fresh path flags text := { path := path; text := text; pos := 0; flags := flags }
+
+        read f max = (
+            chunk := std.string.slice f.text f.pos (f.pos + max)
+            ({ ..f; pos := f.pos + std.string.length chunk }, chunk)
+        )
+
+        read_line f = case std.string.line_at f.text f.pos of
+            | $none => (f, $none)
+            | $some (line, next) => ({ ..f; pos := next }, $some line)
+
+        write f s = { ..f; text := f.text <> s }
+        flush f = f
+        close f = (
+            if std.list.any f.flags (_ != $read) then store f.path f.text else ()
+            $ok
+        )
+
+        exists path = lookup path != $none
+        metadata path = case lookup path of
+            | $none => $err ($notFound path)
+            | $some text => { size := std.string.length text; is_dir := $false; modified := 0 }
+        list_dir dir =
+            read disk |> map (\(p, _) => p) |> std.list.filter (\p => std.string.starts_with p (dir <> "/"))
+        create_dir _ = $ok
+        remove path = if exists path
+            then (modify disk (\all => std.list.filter all (\(p, _) => p != path)); $ok)
+            else $err ($notFound path)
+        rename from to = case lookup from of
+            | $none => $err ($notFound from)
+            | $some text => (
+                remove from
+                store to text
+                $ok
+            )
+    }
+    { files := files; snapshot () := read disk }
+)

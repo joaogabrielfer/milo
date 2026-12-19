@@ -1,17 +1,16 @@
-/// FizzBuzz, written in Core v0 syntax from an early sketch.
+/// FizzBuzz, written in Core v0.
 ///
-/// Changes from the sketch:
-/// - `mod i 3` returns an Int, so the cases now match on `i % 3 == 0`, which is a Bool.
-/// - Tuple patterns are parenthesized: `($true, $false)`.
-/// - Effects belong in `for`, not `map`; `map` would build a list of `()`.
-/// - Numbers that are neither Fizz nor Buzz are printed instead of skipped.
+/// - `i % 3 == 0` is a `Bool` (`True | False`).
+/// - Tuple patterns are parenthesized: `(True, False)`.
+/// - Effects belong in `for`, not `map`; `map` would build a list of `Status IoError`.
+/// - `println` requires `Writes $out` (forwarded by `fizzbuzz`, resolved at the root by `main`).
 @module.doc = "FizzBuzz example"
 
 fizzbuzz (n: Int) :=
     for i in 1..=n => println <| case (i % 3 == 0, i % 5 == 0) of
-        | ($true, $true) => "FizzBuzz"
-        | ($true, $false) => "Fizz"
-        | ($false, $true) => "Buzz"
-        | ($false, $false) => "$(i)"
+        | (True, True) => "FizzBuzz"
+        | (True, False) => "Fizz"
+        | (False, True) => "Buzz"
+        | (False, False) => "$(i)"
 
 main () := fizzbuzz 100

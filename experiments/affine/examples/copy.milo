@@ -1,0 +1,35 @@
+/// (Affine experiment: see experiments/affine/README.md.)
+/// Streaming copy with `Drop` promotion. Compare `copy` in experiments/effects/std/fs.milo,
+/// which closes the other handle by hand on every early exit.
+use std.fs { open }
+use std.fs.auto_close          // files left open at a scope exit are closed there
+
+copy .{F: Files} (from: String) (to: String) -> Status IoError = (
+    source := open from $read ?
+    target := open to [$write, $exclusive] ?       // fails → `source` is dropped (closed)
+    pump source target
+)
+
+pump .{F: Files} (source: F.File) (target: F.File) -> Status IoError = (
+    (source, chunk) := F.read source 65536 ?       // fails → `target` is dropped
+    if chunk == "" then F.close target             // explicit, to report the error; `source` is dropped
+    else (
+        target := F.write target chunk ?           // fails → `source` is dropped
+        pump source target
+    )
+)
+
+@test
+copies () := (
+    disk := std.fs.memory_files [("a.txt", "hello")]
+    implicit disk.files
+    copy "a.txt" "b.txt" ?
+    std.list.contains (disk.snapshot ()) ("b.txt", "hello")
+)
+
+@test
+refuses_to_overwrite () := (
+    disk := std.fs.memory_files [("a.txt", "hello"), ("b.txt", "keep me")]
+    implicit disk.files
+    copy "a.txt" "b.txt" == $err ($alreadyExists "b.txt")
+)

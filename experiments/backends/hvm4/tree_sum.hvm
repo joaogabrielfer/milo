@@ -1,0 +1,10 @@
+// Build a full binary tree of depth D, then sum its leaves (u32, wrapping).
+@gen = λ{
+  0: λx. #Leaf{x}
+  λ&d. λ&x. #Node{@gen(d - 1, x * 2), @gen(d - 1, x * 2 + 1)}
+}
+@sum = λ{
+  #Leaf: λx. x
+  #Node: λl. λr. (@sum(l) + @sum(r))
+}
+@main = @sum(@gen(22, 0))

@@ -5,66 +5,76 @@
 ### Built-in Types and Hierarchy
 
 ```text
-Any                              // top type
-Void                             // bottom type (uninhabited; e.g., panic, early exit)
-()                               // unit value and type (alias of $unit)
+Any                                        // top type
+Void                                       // bottom type (uninhabited; e.g., panic, todo, early exit)
+()                                         // unit value and type
 
-Int   <: Number <: Any           // Number is exactly Int | Float
-Float <: Number <: Any           // Int and Float do not subtype each other
+Int   <: Number <: Any                     // Number is exactly Int | Float
+Float <: Number <: Any                     // Int and Float do not subtype each other
 String <: Any
-$foo  <: Atom <: Any             // every atom is an Atom
+$foo  <: Atom <: Any                       // every atom is an Atom
 
-Bool :: $true | $false
+Bool ::= True | False
 ```
 
 ### Widened Literals vs. Singleton Atoms
 
-- **Atoms (`$ok`, `$err`, `$some`, `$none`, `$foo`) are always singleton types.** Atoms unify variant tags, boolean values, and symbolic labels (there is no separate `'symbol` syntax).
+- **Atoms (`$timeout`, `$card`, `$out`, `$md`) are payload-free, undeclared, global singleton types.** An atom's identity is its spelling. Atoms unify flags, open vocabularies, and symbolic labels (there is no separate `'symbol` syntax).
 - **Primitive literals (`10`, `1.0`, `"hi"`) widen by default** at runtime bindings and invariant positions (`x := 10` infers `Int`, avoiding friction with invariant signatures like `Add Int Int`).
 - **Compile-time bindings (`::`) and checked singleton/union annotations preserve singleton precision:**
 
 ```text
-MAX_SIZE :: 1024                 // singleton type 1024
-x := 10                          // Int (widened)
-port: 80 | 443 = 443             // checked against singleton union
-tag := $ready                    // singleton $ready
+MAX_SIZE :: 1024                           // singleton type 1024
+x := 10                                    // Int (widened)
+port: 80 | 443 = 443                       // checked against singleton union
+tag := $ready                              // singleton $ready
 ```
 
 A constant whose type is a singleton can also be used as a value (`if n > MAX_SIZE then …`). Because `::` right-hand sides are type expressions, `SIZE :: 2 * 512` is a tuple type of two singletons, not `1024`; compute derived values at runtime instead (`buffer_size := MAX_SIZE * 2`).
 
-Because atoms never widen, an atom stored in an invariant position would lock that position to a single atom. The compiler rejects this and suggests an annotation rather than guessing a wider type:
+Because atoms (and nullary constructors like `None` or `True`) never widen on their own, placing one in an invariant position would lock that position to a single value. The compiler rejects this and suggests an annotation rather than guessing a wider type:
 
 ```text
-state := cell $idle              // error: `Cell $idle` can never hold another state   (Cell: Phase 2)
-                                 // help: annotate it, e.g. `cell ($idle : State)`
+state := cell $idle                        // error: `Cell $idle` can never hold another state   (Cell: Phase 2)
+                                           // help: annotate it, e.g. `cell ($idle : State)`
 ```
 
-### Tuples, Tagged Values, Unions, Intersections, and Differences
+**Guideline for constructors vs. atoms:** declare a constructor when you match on it across a codebase or carry structured payloads; use an atom for flags, open vocabularies, simple one-off errors (`Err $timeout`), type-level channel tags (`Writes $out`), or values that become text (CSS classes, diagnostic codes).
 
+### Labelled Values (Constructors), Tuples, Unions, Intersections, and Differences
+
+- **Constructors (labelled values):** every constructor declaration ([§1](./01-syntax-and-basics.md#constructor-heads-and-)) introduces a fresh label `ℓ` with fixed arity `n` (identified by its declaration: module, name, and the evaluation that created it). A constructed value `ℓ(v₁, …, vₙ)` is disjoint from every other constructor, atom, tuple, primitive, module, and function.
+  - A constructor type `ℓ T₁ … Tₙ` is the image of its payload types under `ℓ`, so `Some Int` is a real type and a precise subtype of `Option Int`.
+  - Constructors obey exact set-theoretic laws:
+    - `Some Int | Some String` = `Some (Int | String)`
+    - `Some Int & Some Number` = `Some Int`
+    - `Option Int \ None` = `Some Int`
+    - `Some Int <: Some Number`
+    - `fs.NotFound` and `http.NotFound` are disjoint (`fs.NotFound & http.NotFound = Void`), so error unions across libraries never collide.
+  - A sum type (`Shape ::= Circle Float | Rect Float Float`) is just a union of fresh constructor labels. Mixing plain types gives untagged overlapping unions (`Nullable T :: T | None`).
 - **Tuples:** `A * B` in type position, `(a, b)` in value/pattern position. Tuples are flat: `A * B * C` is a 3-tuple, distinct from `A * (B * C)`.
   - Function types distinguish multi-arg calls from single-tuple calls (the `(A, B)` form only appears before `->`):
     - `(Int, Int) -> Int`: 2-argument function
     - `(Int * Int) -> Int`: 1-argument function taking a pair
     - `Int -> Int -> Int`: curried unary function
     - `.{S: Showable 'T} -> 'T -> String`: implicit-taking function
-- **Tagged values:** `$tag payload` (value, built in head position; see [§1](./01-syntax-and-basics.md#tags-in-head-position)) has type `$tag Payload`. A tagged value is its own runtime form, not a tuple: `$some (1, 2)` and `($some, (1, 2))` are different values. A tag carries exactly one payload; use a tuple for more. Bare `$err` is distinct from `$err E`, and `$ok` is distinct from `$ok ()`.
-- **Unions (`|`):** set-like, untagged alternatives. Overlapping alternatives collapse; tags distinguish variants when needed. A leading `|` is allowed, for multi-line unions.
+- **Unions (`|`):** set-like, untagged alternatives. Overlapping alternatives collapse; constructors distinguish variants when needed. A leading `|` is allowed, for multi-line unions.
 - **Intersections (`&`):** true **set-theoretic intersection** across both ordinary types and structural signatures (`A & B <: A` and `A & B <: B`). An intersection that reduces to `Void` is rejected (writing `Void` itself is fine). Core v0 has no intersections of function types, so there is no overloading by intersection.
-- **Differences (`\`):** `A \ B` is the values of `A` that are not in `B`. You rarely write differences; they appear in inferred types and diagnostics. For example, partial `with` removes the cases it matched ([§4](./04-patterns-and-errors.md#partial-matching-expr-with)).
+- **Differences (`\`):** `A \ B` is the values of `A` that are not in `B`. You rarely write differences directly; they appear in inferred types and diagnostics—for example, partial `with` removes matched cases and `if x is T` narrows the `else` branch to `Type(x) \ T` ([§4](./04-patterns-and-errors.md)).
 
 ```text
-Bool         :: $true | $false
-Option T     :: $some T | $none
-Nullable T   :: T | $none
-List T       :: $nil | $cons (T * List T)
+Bool         ::= True | False
+Option T     ::= Some T | None
+Nullable T   :: T | None
+List T       ::= Nil | Cons T (List T)
 
-(Int | $foo) & (Int | $bar)      // Int
-(Int | String) & Number          // Int
-(Int | String | $none) \ $none   // Int | String
-Int & String                     // error: empty intersection
+(Int | $foo) & (Int | $bar)                // Int
+(Int | String) & Number                    // Int
+(Int | String | None) \ None               // Int | String
+Int & String                               // error: empty intersection
 ```
 
-Type functions may be recursive (`List`), and recursive types are structural. List literals and patterns (`[a, b]`, `[x, ..rest]`) are sugar over `List` (see [§1](./01-syntax-and-basics.md#lists)).
+Type functions may be recursive (`List`), and recursive types are structural. List literals and patterns (`[a, b]`, `[x, ..rest]`) are sugar over `List` (`Cons` and `Nil`; see [§1](./01-syntax-and-basics.md#lists)). Because `List` uses `Cons`, lists are disjoint from pairs (`(Int * List Int)` is never a `List Int`).
 
 ### Generic Type Variables
 
@@ -77,14 +87,14 @@ map: .{M: Functor 'F} -> ('F 'A, 'A -> 'B) -> 'F 'B
 ```
 
 - **Kinds are inferred** from usage: `Functor 'F` infers `'F: Type -> Type` from `Functor`'s parameter kind.
-- **Higher-kinded matching is by name.** A higher-kinded variable such as `'F` in `'F 'A` only matches an application of a named type function (`Option Int`, `List String`), never a raw structural type. `$some Int | $none` can be split into a constructor and an argument in many ways, so it needs an annotation before it can be used as `'F 'A`. Values get these names from annotations and from the declared types of the functions that produce them.
+- **Higher-kinded matching is by name.** A higher-kinded variable such as `'F` in `'F 'A` matches an application of a named type function (`Option Int`, `List String`), never an arbitrary raw structural union. Constructors declared via `::=` record their declaring type (`Some 10 |> lift2 (+) (Some 20)` infers `Option`); raw unions built from unrelated types still need an annotation before matching `'F 'A`.
 - **No explicit quantifiers:** every type variable is quantified at the outermost level of its declaration. Higher-rank types are deferred ([§5](./05-roadmap.md)).
 
 ---
 
 ## First-Class Modules and Signatures
 
-A **module** (`{ ... }`) is an immutable first-class value containing runtime values, functions, nested modules, and compile-time types/signatures. A **signature** (`{ ... }`) is a structural type requiring **at least** the listed public members (width subtyping).
+A **module** (`{ ... }`) is an immutable first-class value containing runtime values, functions, nested modules, constructors, and compile-time types/signatures. A **signature** (`{ ... }`) is a structural type requiring **at least** the listed public members (width subtyping).
 
 ```text
 Point :: {
@@ -105,7 +115,7 @@ inferred_point := {
 }
 
 // Structural inference from member access:
-get_x m := m.x                   // accepts any module with public field `x`
+get_x m := m.x                             // accepts any module with public field `x`
 ```
 
 ### No `self`
@@ -120,17 +130,50 @@ show_point: Showable Point = {
 }
 ```
 
+### Optional Signature Fields (`name?: T`) and Soundness
+
+A signature field written **`name?: T`** may be omitted by callers:
+
+```text
+ConnectOptions :: {
+    port?: Int
+    timeout?: Int
+}
+
+connect: (String, ConnectOptions) -> Fallible Conn NetError
+connect host { port = 80; timeout = 30 } = …
+```
+
+Width subtyping normally allows a module to hide extra fields (`v: { name: String } = { name = "a"; port := "x" }`). Accepting such an open `{ name: String }` where `{ name: String; port?: Int }` is expected would be unsound—the callee would read `port` and get a `String`. Two rules keep optional fields completely sound without adding surface syntax:
+
+1. **Exactness rule:** `S <: { port?: T }` holds only when `S` **mentions `port`** (as `port: T'` or `port?: T'` with `T' <: T`) **or `S` is exact**.
+   - **Module literals are exact:** the compiler sees every member, so nothing can be hidden (`{ timeout := 5 }` fits `ConnectOptions`).
+   - **Inferred bindings keep exactness:** `opts := { timeout := 5 }` stays exact.
+   - **Width subtyping, annotations, and sealing forget exactness:** passing a module through `{ name: String }` produces an open type that cannot satisfy `port?: Int`.
+   - Exactness is never written by hand—it appears in diagnostics only.
+2. **Static-type spreads:** `{ ..v }` copies only the fields visible in `v`'s static type (see [Module Updates](#module-updates-base)). That guarantees module literals—even ones containing spreads—never carry hidden fields, so their types stay honestly exact.
+
+```text
+v: { name: String } = { name = "a"; port := "x" }
+
+w := { ..v }                               // exact `{ name: String }`: hidden `port` stays behind
+connect "h" v                              // error: `v` might hide a `port` of any type
+```
+
+Function subtyping remains contravariant in arguments, so `{ port?: Int } -> R` is not a subtype of `{} -> R`. Intersections combine optional and required fields naturally: `{ port?: Int } & { port: Int }` is `{ port: Int }`.
+
 ### Module Updates (`..base`)
 
 Modules are immutable. Construct modified copies using spread syntax (`..base`):
 
 ```text
-moved := { ..p; x := 30 }        // copy p, override x
-moved2 := { x := 30; ..p }       // identical: `..base` has lower precedence
-changed := { ..p; x := "hi" }    // fields may change type in the resulting module
+moved := { ..p; x := 30 }                  // copy p, override x
+moved2 := { x := 30; ..p }                 // identical: `..base` has lower precedence
+changed := { ..p; x := "hi" }              // fields may change type in the resulting module
 ```
 
 **Spread rules:**
+- **Static projection:** `{ ..v }` copies only the fields present in `v`'s static type; hidden fields (forgotten by width subtyping, `@private`, or `:>` sealing) are never copied. This prevents hidden fields from colliding at runtime across `{ ..a; ..b }` and keeps optional-field subtyping sound.
 - Explicit fields always take precedence over `..base`, regardless of order.
 - If multiple spreads (`{ ..a; ..b }`) supply the same field and no explicit override is given, the conflict is rejected as ambiguous.
 - Type members copied by a spread keep their identity: in `{ ..w; state := … }` the new module's `State` is `w.State`.
@@ -142,7 +185,7 @@ Signatures compose with the same set-theoretic `&` operator (there is no separat
 ```text
 HasName :: { name: String }
 HasAge  :: { age: Int }
-Person  :: HasName & HasAge      // { name: String; age: Int }
+Person  :: HasName & HasAge                // { name: String; age: Int }
 
 Functor (F: Type -> Type) :: {
     map: (F 'A, 'A -> 'B) -> F 'B
@@ -169,28 +212,28 @@ When both sides declare the same field, `&` intersects the field types:
 - Associated types use `::` both in definitions and in `&` refinements:
 
 ```text
-Iterator Source :: {
+Sequence S :: {
     Item: Type
-    next: Source -> Option (Item * Source)
+    uncons: S -> Nil | Cons Item S
 }
 
 // Signature refinement using `& { Item :: Int }`:
-sum_ints .{I: Iterator 'Src & { Item :: Int }} (src: 'Src) -> Int = (
-    loop acc s := case I.next s of
-        | $none => acc
-        | $some (x, rest) => loop (acc + x) rest;
+sum_ints .{Q: Sequence 'Src & { Item :: Int }} (src: 'Src) -> Int = (
+    loop acc s := case Q.uncons s of
+        | Nil => acc
+        | Cons x rest => loop (acc + x) rest;
     loop 0 src
 )
 ```
 
-`Iterator` is also what `for` loops use ([§1](./01-syntax-and-basics.md#iteration-for)); the prelude implements it for `List` and `Range`.
+`Sequence` is also what `for` loops use ([§1](./01-syntax-and-basics.md#iteration-for)); the prelude implements it for `List` (where `uncons` is simply `\xs => xs`), `Range`, and `String` (grapheme by grapheme).
 
 ### Transparent Checking (`:`) vs. Opaque Sealing (`:>`)
 
 | Form | Checks against `Sig`? | Preserves associated-type equalities? | Hides extra fields & creates abstract types? |
 |---|---|---|---|
 | `M: Sig = { ... }` | Yes | **Yes** (`int_mul.R == Int`) | No |
-| `M :> Sig = { ... }` | Yes | **No** (`counter.T` is fresh & abstract) | **Yes** |
+| `M :> Sig = { ... }` | Yes | **No** (`counter.Counter` is fresh & abstract) | **Yes** |
 
 ```text
 // Transparent checking (`:`): callers see `int_mul.R == Int`
@@ -201,58 +244,62 @@ int_mul: Mul Int Int = {
 
 // Opaque sealing (`:>`): hides representation and enforces invariants
 CounterSig :: {
-    T: Type
-    new: Int -> T
-    increment: T -> T
-    value: T -> Int
+    Counter: Type
+    new: Int -> Counter
+    increment: Counter -> Counter
+    value: Counter -> Int
 }
 
 counter :> CounterSig = {
-    T :: { count: Int }
+    Counter :: { count: Int }
 
     @private
-    clamp n := if n < 0 then 0 else n    // not declared in CounterSig, so `:=`
+    clamp n := if n < 0 then 0 else n      // not declared in CounterSig, so `:=`
 
     new start = { count := clamp start }
     increment c = { count := c.count + 1 }
     value c = c.count
 }
 
-c := counter.new 5               // c: counter.T
-counter.value c                  // 5
-// c.count                       // ERROR: counter.T is abstract
+c := counter.new 5                         // c: counter.Counter
+counter.value c                            // 5
+// c.count                                 // ERROR: counter.Counter is abstract
 ```
 
-### Sealing Is Generative
+Sealing also hides a type's constructors (the smart-constructor pattern): expose `Shape: Type` without exporting `Circle` or `Rect`, and callers must go through your module's validated constructors.
 
-Every evaluation of a `:>` seal creates fresh abstract types. A top-level `counter :> CounterSig` is evaluated once, so `counter.T` is one type everywhere. A function whose result is sealed creates new abstract types on every call:
+### Sealing and Constructor Identity Are Generative
+
+Every evaluation of a `:>` seal creates fresh abstract types. A top-level `counter :> CounterSig` is evaluated once, so `counter.Counter` is one type everywhere. A function whose result is sealed creates new abstract types on every call:
 
 ```text
 fresh_counter () :> CounterSig = { … }
 
 a := fresh_counter ()
 b := fresh_counter ()
-// a.T and b.T are different types: `a.value (b.new 1)` is rejected
+// a.Counter and b.Counter are different types: `a.value (b.new 1)` is rejected
 ```
 
-Transparent (`:`) results keep their type equalities, so nothing about them is fresh.
+Constructors declared inside a function follow the same rule: each evaluation produces a distinct label identity. Transparent (`:`) results keep their type equalities, so nothing about them is fresh.
 
 ### Ascription and Sealing as Expressions
 
 `:` and `:>` also apply to any expression inside parentheses:
 
 ```text
-n := (parse s : Fallible Int ParseError)    // check against a type
-pkg := (impl :> Component)                  // seal an existing module
+n := (parse s : Fallible Int ParseError)   // check against a type
+pkg := (impl :> Component)                 // seal an existing module
 ```
 
 On a function definition, `:>` after the parameters seals the function's result, just as `->` checks it: `make_counter (start: Int) :> Component = { … }`.
 
 ### Existential Packaging via `:>` (No `exists` Keyword)
 
-Because `:>` seals `T: Type` members into abstract path-dependent types, open heterogeneous collections work directly without a separate `exists` construct (similar in spirit to Rust `dyn Trait`, while supporting pure functional state updates):
+Because `:>` seals `State: Type` members into abstract path-dependent types, open heterogeneous collections work directly without a separate `exists` construct (similar in spirit to Rust `dyn Trait`, while supporting pure functional state updates):
 
 ```text
+Event ::= Click | Key String
+
 Component :: {
     State: Type
     state: State
@@ -264,7 +311,7 @@ make_counter (start: Int) :> Component = {
     State :: Int
     state = start
     update s ev = case ev of
-        | $click => s + 1
+        | Click => s + 1
         | _ => s
     render s = p {} "Count: $(s)"
 }
@@ -273,7 +320,7 @@ make_input (init: String) :> Component = {
     State :: String
     state = init
     update s ev = case ev of
-        | $key c => s <> c
+        | Key c => s <> c
         | _ => s
     render s = p {} s
 }
@@ -284,48 +331,83 @@ step_all (ws: List Component) (ev: Event) -> List Component =
     ws |> map (\w => { ..w; state := w.update w.state ev })
 ```
 
+### Sealing and Defining a File (`module`)
+
+Every `.milo` file is a module. A file can define its own base value at the top level with the special target **`module`** (`module :> S = e`, `module: S = e`, or `module := e`):
+
+```text
+// std/queue/queue.milo
+QueueSig :: {
+    Queue: Type -> Type
+    empty: Queue 'T
+    push: (Queue 'T, 'T) -> Queue 'T
+    uncons: Queue 'T -> Nil | Cons 'T (Queue 'T)
+}
+
+module :> QueueSig = import "./impl/two_lists.milo"
+
+// `Queue`, `empty`, `push`, and `uncons` (as sealed by QueueSig) are in scope here too:
+from_list xs := std.list.fold xs empty push
+```
+
+- **What it exports:** `module :> S = e` makes `e` (sealed by `S`) the file's base value, avoiding an extra nesting level like `std.queue.queue.Queue`. The file's other public bindings (`QueueSig`, `from_list`) are added on top; a name clash between them is a compile error.
+- **Lexical scope inside the file:** `module`'s members enter the file's lexical scope as sealed/typed by the `module` declaration, so sibling definitions in the same file can build on them.
+- **Definition target only:** like `@module.doc`, `module` is a file-level definition target, not a value you read (`x := module` is an error).
+- **Seal boundary:** `:>` seals the right-hand expression `e`, not the file's other top-level bindings—internal helper bindings defined alongside `module :> S = …` still need `@private`.
+- **Many-to-many signatures and implementations:** one signature can seal several implementations (`banker :> QueueSig = import "./impl/banker.milo"`), and one implementation can expose several faces. To share an abstract type across two sealed faces, pin it with refinement: `reader :> ReadQueue & { Queue :: queue.Queue } = queue`.
+
 ---
 
 ## Standard Library, Imports, `use`, and Visibility
 
 ### `std` and Prelude
 
-- `std` is an intrinsic root namespace (`std.list.List`, `std.io.read_file`, `std.show.Showable`).
-- A small **prelude** is in scope in every file:
-  - the standard types `Bool`, `Option`, `Nullable`, `List`, `Range`, `Status`, `Fallible`, `Result`;
-  - the standard signatures `Showable`, `Error`, `Eq`, `Ord`, `Hash`, `Iterator`, `Functor`, `Applicative`, `Try`, and the operator signatures `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Concat`;
-  - their forwarding functions and operators (`show`, `map`, `pure`, `==`, `+`, …);
-  - basic I/O: `println` and `eprintln` (print any `Showable` value) and `panic: String -> Void`;
-  - the standard implicits for built-in types (`show_int`, `int_add`, `list_iter`, …).
+- `std` is an intrinsic root namespace defined by a root `std.milo` file (one static `import` binding per module, e.g., `queue := import "./queue/queue.milo"`). `import` bindings act as static aliases, so modules inside `std` can reference each other through `std.x` without depending on the root file; import cycles are checked only between files actually reached.
+- **Naming conventions:** a type-centred module names its principal type after the module (`std.queue.Queue`, `counter.Counter`), its interface signature `…Sig` (`QueueSig`, `CounterSig`), capability signatures as nouns/adjectives (`Showable`, `Sequence`), and effect signatures in the third person (`Writes`, `Logs`).
+- A small **prelude** (`std/prelude.milo`) is in scope in every file:
+  - the standard constructors and types `Bool` (`True`, `False`), `Option` (`Some`, `None`), `Nullable`, `List` (`Nil`, `Cons`), `Range`, `Status`, `Fallible`, `Result` (`Ok`, `Err`), `Continue`, `Break`, `Less`, `Equal`, `Greater`;
+  - the standard signatures `Showable`, `Error`, `Eq`, `Ord`, `Hash`, `Sequence`, `Functor`, `Applicative`, `Try`, the operator signatures `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Concat`, and the base/common effect signatures (`Writes`, `Reads`, `Args`, `Clock`, `Entropy`, `Terminal`, `Files`, `Logs`, `Interacts`);
+  - their forwarding functions and operators (`show`, `map`, `pure`, `map_err`, `==`, `+`, …);
+  - basic I/O operations (`println` and `eprintln`, requiring `Showable` and `Writes`, returning `Status IoError`), default effect handlers derived from the root `Interacts`, and `panic: String -> Void`;
+  - the standard implicits for built-in types (`show_int`, `int_add`, `list_sequence`, …).
 - The prelude sits in a scope **outside** every file, so definitions and implicits in a file shadow it rather than conflicting with it.
 
 ### `import` and `use`
 
 - `import "./file.milo"` is an expression that loads a source file as a module value **without** activating its implicit exports: `utils := import "./utils.milo"`. File paths are resolved statically and each file is loaded once per program (cyclic file imports are rejected initially).
-- `use` introduces lexical bindings and, by default, activates the module's public implicit exports.
+- `use` introduces private lexical bindings and, by default, activates the module's public implicit exports.
 
 | Form | Effect |
 |---|---|
 | `use foo.bar` | Bind `bar`, activate `bar`'s public implicits |
 | `use foo.bar as baz` | Bind as `baz`, activate implicits |
 | `use foo.bar.*` | Bind all public members of `bar`, activate implicits |
-| `use foo.bar { f, g as h }` | Bind selected members, activate implicits |
+| `use foo.bar { f, g as h }` | Bind only the selected members (`bar` is not bound), activate implicits |
+| `use foo.bar { self, f }` | Bind `bar` and the selected members, activate implicits |
 | `use foo.bar.* except { f }` | Bind all public members except `f`, activate implicits |
 | `use foo.bar except implicit` | Bind `bar` without activating implicits |
 | `use implicit foo.bar` | Activate only `bar`'s public implicits |
-| `use "./foo.milo"` | Load file, bind basename `foo`, activate implicits |
+| `use "./foo.milo"` | Load file as private `foo`, activate implicits |
+| `use "./foo.milo" as baz` | Load file as private `baz`, activate implicits |
+| `use "./foo.milo" { f, g }` | Load file, bind selected members (and `self` if listed), activate implicits |
 
-Nested modules manage their own implicit exports: `use foo.bar` activates `bar`'s exports, not `foo`'s. Using a module does not automatically re-export its implicits. Duplicate names from conflicting wildcard uses are rejected as ambiguous.
+- **Private bindings:** every name introduced by `use` is private to its enclosing scope—it is never exported as a public member of the file or module. `use "./foo.milo"` is shorthand for `@private foo := import "./foo.milo"` followed by `use foo`.
+- **Contextual `self`:** inside `use … { … }`, `self` binds the module itself alongside the picked members (`use std.queue { self, Queue }`). Outside a `use` pick list, `self` is not a keyword.
+- **Invalid identifier filenames:** `use "./my-file.milo"` (without `as` or a `{ … }` pick list) is a compile error whose diagnostic suggests an `import` binding (`my_file := import "./my-file.milo"`) or `as` renaming.
+- **No `except` shorthand:** `use foo.bar except { f }` is rejected; always write `use foo.bar.* except { f }` so excluding members cannot be misread as excluding the module.
+- **Implicits and shadowing:** nested modules manage their own implicit exports (`use foo.bar` activates `bar`'s exports, not `foo`'s), and `use` does not automatically re-export implicits. Shadowing a module name introduced by `use` does **not** deactivate the implicits it activated ([§3](./03-implicits.md#resolution-rules)).
+- **Conflicts:** duplicate names from conflicting wildcard uses are rejected as ambiguous.
 
 ### Module Initialization
 
-A file's top-level value bindings are evaluated once, when the file is first loaded, in dependency order ([§1](./01-syntax-and-basics.md#scope-and-recursion)). Files are initialized in import order. Effects at the top level are allowed but discouraged: they run whenever the file is loaded, including by tests and tools. Prefer functions (`debug_transfer () := …`) and keep program effects behind `main ()` ([§4](./04-patterns-and-errors.md#program-entry-point)).
+A file's top-level value bindings are evaluated once, when the file is first loaded, in dependency order ([§1](./01-syntax-and-basics.md#scope-and-recursion)). Files are initialized in import order. Because value bindings have no parameters to forward effects to, **top-level values cannot have unresolved effects** ([§3](./03-implicits.md#effects-through-implicit-forwarding))—keep program effects inside functions and `main ()` ([§4](./04-patterns-and-errors.md#program-entry-point)).
 
-### Visibility (`@private`)
+### Visibility (`@private`) vs. Abstraction (`:>`)
 
-Declarations are public by default. Restrict visibility in two ways:
-- **Per-declaration:** attach `@private` above a definition (avoids keyword prefixes colliding with LHS pattern definitions).
-- **Module-wide:** seal the module with `:>` against a public signature.
+Declarations are public by default. Visibility and abstraction are separate tools:
+
+- **Visibility (`@private`)** controls *who can name* a declaration. Attach `@private` above a definition (avoids keyword prefixes colliding with LHS pattern definitions). Private members are visible only inside their defining lexical scope and are excluded from the module's external structural interface, width subtyping, and `..base` spreads. A private member's metadata (`.@doc`, `.@meta`, etc.) is private too; a public declaration's `.@source` still contains its full source text (use `@hidden` to omit members from an enclosing module's `.@source` and generated docs).
+- **Abstraction (`:>`)** controls *what a module's type shows* ([Transparent Checking vs. Opaque Sealing](#transparent-checking--vs-opaque-sealing-)). Sealing hides unmentioned members and turns `T: Type` members into fresh abstract types, even when those members are public inside the implementation.
 
 ```text
 // math.milo
@@ -336,5 +418,3 @@ fast_sqrt x := …
 
 sqrt x := fast_sqrt x
 ```
-
-Private members are visible inside their defining lexical scope and excluded from the module's external structural interface. Width subtyping and `..base` spreads cannot expose private members.

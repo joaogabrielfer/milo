@@ -1,0 +1,26 @@
+/// (Effects experiment: see experiments/effects/README.md.)
+/// The errors every IO effect reports.
+@module.doc = "IO errors"
+
+IoError ::
+    | $notFound String
+    | $alreadyExists String
+    | $permissionDenied String
+    | $isDirectory String
+    | $notEmpty String
+    | $brokenPipe
+    | $closed String          // only from handles kept in a `Slot` (see std/fs.milo)
+    | $other String
+
+@implicit
+io_error: Error IoError = {
+    error = \
+        | $notFound path => "not found: $(path)"
+        | $alreadyExists path => "already exists: $(path)"
+        | $permissionDenied path => "permission denied: $(path)"
+        | $isDirectory path => "is a directory: $(path)"
+        | $notEmpty path => "directory not empty: $(path)"
+        | $brokenPipe => "broken pipe"
+        | $closed path => "already closed: $(path)"
+        | $other message => message
+}

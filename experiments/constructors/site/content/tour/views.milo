@@ -1,0 +1,147 @@
+/// Tour, chapter 3: views. (Constructors variant: see experiments/constructors/README.md#views.)
+use std.html.*
+use std.math { sqrt, cos, sin, atan2 }
+use std.sequence { Snoc, unsnoc, length }        // Cons and Sequence are in the prelude
+use "../../lib/layout.milo" { Page }
+use "../../lib/snippet.milo" { snippet }
+
+examples := {
+    Cartesian (x: Float) (y: Float)
+    Polar (r: Float) (theta: Float)
+
+    /// One opaque point, two ways to look at it. It is stored as Cartesian
+    /// coordinates, but callers can't tell.
+    point :> {
+        Point: Type
+        from: (Cartesian Float Float | Polar Float Float) -> Point
+        @view cartesian: Point -> Cartesian Float Float
+        @view polar: Point -> Polar Float Float
+    } = {
+        Point :: { x: Float; y: Float }
+
+        from (.Cartesian x y) = { x := x; y := y }
+        from (.Polar r theta) = { x := r * cos theta; y := r * sin theta }
+
+        cartesian p = Cartesian p.x p.y
+        polar p = Polar (sqrt (p.x * p.x + p.y * p.y)) (atan2 p.y p.x)
+    }
+
+    /// Each parameter is taken apart through the view that suits the job.
+    distance: (point.Point, point.Point) -> Float
+    distance (.Cartesian x1 y1) (.Cartesian x2 y2) =
+        sqrt ((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1))
+
+    rotate: (point.Point, Float) -> point.Point
+    rotate (.Polar r theta) angle = point.from (Polar r (theta + angle))
+
+    @expect = 5.0
+    five := distance (point.from (Cartesian 0.0 0.0)) (point.from (Cartesian 3.0 4.0))
+
+    /// A view with a single constructor can't fail, so it can take a value apart in a binding.
+    @expect = 2.0
+    radius := (
+        .Polar r _ := point.from (Cartesian 0.0 2.0);
+        r
+    )
+
+    /// A first-in, first-out queue. A list is only cheap at its front, so with one list
+    /// either `push` (append at the end) or taking the next item (from the end) walks the
+    /// whole list. Two lists keep both cheap: `push` adds to `back`, newest first, and items
+    /// leave from `front`. When `front` runs out, `back` is reversed once to refill it.
+    ///
+    ///     push 1, 2, 3     front []        back [3, 2, 1]
+    ///     take → 1         front [2, 3]    back []          (back was reversed)
+    ///     push 4           front [2, 3]    back [4]
+    ///     take → 2         front [3]       back [4]
+    ///
+    /// Each item is reversed at most once, so both operations are O(1) on average.
+    queue :> {
+        Queue: Type -> Type
+        empty: Queue 'T
+        push: (Queue 'T, 'T) -> Queue 'T
+        @view uncons: Queue 'T -> Nil | Cons 'T (Queue 'T)
+    } = {
+        Queue T :: { front: List T; back: List T }
+
+        empty = { front := []; back := [] }
+        push q x = { ..q; back := [x, ..q.back] }
+        uncons q = case q.front of
+            | [x, ..rest] => Cons x { ..q; front := rest }
+            | [] => case std.list.reverse q.back of
+                | [] => Nil
+                | [x, ..rest] => Cons x { front := rest; back := [] }
+    }
+
+    /// The representation is hidden, yet a queue matches like a list. `.Nil` and `.Cons`
+    /// go through `queue.uncons`, a view declared next to the type.
+    drain: queue.Queue 'T -> List 'T
+    drain .Nil = []
+    drain (.Cons x rest) = [x, ..drain rest]
+
+    @expect = [1, 2, 3]
+    drained := queue.empty |> queue.push _ 1 |> queue.push _ 2 |> queue.push _ 3 |> drain
+
+    /// Plugging the queue into `Sequence` gives it every generic sequence function.
+    @implicit
+    queue_sequence: Sequence (queue.Queue 'T) = {
+        Item :: 'T
+        uncons = queue.uncons
+    }
+
+    @expect = 2
+    two := length (queue.empty |> queue.push _ "a" |> queue.push _ "b")
+
+    @expect = 4
+    four := length (0..<4)
+
+    /// A second view on lists, imported from `std.sequence`, reaches the last item.
+    last: List 'T -> Option 'T
+    last .Nil = None
+    last (.Snoc _ x) = Some x
+
+    @expect = Some 3
+    last_item := last [1, 2, 3]
+}
+
+page: Page = {
+    slug = "tour/views"
+    title = "Views"
+    body = [
+        h1 {} "Views",
+        p {} [
+            "Constructors build data. A ", code {} "@view", " goes the other way: it is a function ",
+            "into constructors, and those constructors then work as patterns on its argument.",
+        ],
+        p {} "This point hides how it is stored. Callers look at it in Cartesian or polar coordinates, whichever suits them:",
+        snippet examples.point.@meta,
+        snippet examples.distance.@meta,
+        snippet examples.rotate.@meta,
+        p {} "A view whose result is a single constructor never fails, so it also works in a binding:",
+        snippet examples.radius.@meta,
+        h2 {} "Matching an abstract type",
+        p {} [
+            "Sealing hides a representation. Exporting a view next to the type keeps pattern ",
+            "matching available anyway:",
+        ],
+        snippet examples.queue.@meta,
+        snippet examples.drain.@meta,
+        snippet examples.drained.@meta,
+        h2 {} "Views in signatures",
+        p {} [
+            code {} "Sequence", " declares ", code {} "uncons", " as a view, so generic code matches ",
+            "any sequence with ", code {} ".Nil", " and ", code {} ".Cons", ". This is ",
+            code {} "length", " from the standard library:",
+        ],
+        snippet length.@meta,
+        snippet examples.queue_sequence.@meta,
+        snippet examples.two.@meta,
+        snippet examples.four.@meta,
+        h2 {} "More than one view",
+        p {} [
+            "A type can have several views. The constructors in a match pick which one is used: ",
+            code {} ".Snoc", " only exists in ", code {} "unsnoc", "'s result, so this match views the list from its end:",
+        ],
+        snippet examples.last.@meta,
+        snippet examples.last_item.@meta,
+    ]
+}

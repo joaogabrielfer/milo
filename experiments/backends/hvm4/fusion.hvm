@@ -1,0 +1,9 @@
+// Apply `not` 2^N times to a lambda-encoded boolean.
+@T    = λt. λf. t
+@not  = λb. λt. λf. b(f, t)
+@twice = λ&g. λx. g(g(x))
+@pow2 = λ{
+  0: λf. f
+  λn. λf. @twice(@pow2(n - 1, f))
+}
+@main = @pow2(24, @not, @T, 1, 0)

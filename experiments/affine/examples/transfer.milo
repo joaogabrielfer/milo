@@ -1,0 +1,45 @@
+/// (Affine experiment: see experiments/affine/README.md.)
+/// A transaction is linear: it ends in exactly one commit or rollback. `Drop` is the
+/// rollback, so every early exit undoes the work, and forgetting `commit` can't leak.
+
+DbError :: $conflict | $connection String
+TransferError :: $overLimit Int | $sameAccount
+
+Account :: { id: Int; limit: Int }
+Query :: { sql: String; params: List Int }
+Rows :: List (List Int)
+
+/// A database, as an effect (see experiments/effects/).
+Db :: {
+    Tx: LinearType
+    begin: () -> Fallible Tx DbError
+    run: (Tx, Query) -> Fallible (Tx * Rows) DbError      // on failure the transaction is rolled back
+    commit: Tx -> Status DbError
+    rollback: Tx -> ()
+}
+
+/// The promotion: unfinished transactions roll back at scope exit. The database module
+/// would put this in its own opt-in module, like `std.fs.auto_close`.
+@implicit
+roll_back_unfinished .{D: Db} -> Drop D.Tx = {
+    drop tx = D.rollback tx
+}
+
+check_limits (from: Account) (to: Account) (amount: Int) -> Status TransferError =
+    if from.id == to.id then $err $sameAccount
+    else if amount > from.limit then $err ($overLimit from.limit)
+    else $ok
+
+debit (a: Account) (amount: Int) -> Query =
+    { sql = "update accounts set balance = balance - ? where id = ?"; params = [amount, a.id] }
+
+credit (a: Account) (amount: Int) -> Query =
+    { sql = "update accounts set balance = balance + ? where id = ?"; params = [amount, a.id] }
+
+transfer .{D: Db} (from: Account) (to: Account) (amount: Int) -> Status (DbError | TransferError) = (
+    tx := D.begin () ?
+    check_limits from to amount ?                  // fails → `tx` is rolled back
+    (tx, _) := D.run tx (debit from amount) ?
+    (tx, _) := D.run tx (credit to amount) ?
+    D.commit tx                                    // the only way to make it stick
+)

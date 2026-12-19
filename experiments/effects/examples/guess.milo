@@ -1,0 +1,58 @@
+/// (Effects experiment: see experiments/effects/README.md.)
+/// A number-guessing game. It reads, writes and draws a random number, and none of that
+/// appears in its code: each function's effects are inferred from what it calls.
+use std.random { int_in }
+use std.io { discard, recorder, feed }
+
+/// Asks until the guess is right, and returns how many tries it took.
+/// Inferred: .{W: Writes $out; R: Reads} -> (Int, Int) -> Fallible Int IoError
+guess_loop secret tries := (
+    println "your guess?"
+    guess := std.int.parse ((read_line () ?) ?? "") ?? 0     // `?` for IoError, `??` for end of input
+    if guess == secret then tries
+    else (
+        println (if guess < secret then "higher" else "lower")
+        guess_loop secret (tries + 1)
+    )
+)
+
+/// Inferred: .{W: Writes $out; R: Reads; G: Random} -> () -> Status IoError
+/// The runtime resolves all three at the root: `terminal_out` (from the root as
+/// `Terminal`), the root itself as `Reads`, and `system_random` (from the root as `Entropy`).
+main () := (
+    secret := int_in (1..=100)
+    tries := guess_loop secret 1 ?
+    println "got it in $(tries) tries"
+)
+
+// ---- Handling the effects ---------------------------------------------------------------
+
+/// A value binding can't forward requirements, so every effect is handled inside it.
+/// That makes it pure: the website can show it and `milo test` can check it.
+@expect = 3
+tries_for_37 := (
+    implicit feed ["50", "25", "37"]
+    implicit discard
+    guess_loop 37 1
+)
+
+/// Recording the output instead of discarding it.
+@test
+says_higher_and_lower () := (
+    out := recorder ()
+    implicit out.writes
+    implicit feed ["50", "25", "37"]
+    _ := guess_loop 37 1
+    out.text () == "your guess?\nlower\nyour guess?\nhigher\nyour guess?\n"
+)
+
+/// A fixed seed makes `main` itself testable: the secret is the same on every run.
+@test
+whole_game () := (
+    out := recorder ()
+    implicit out.writes
+    implicit std.random.seeded 42
+    implicit feed (0..=100 |> to_list |> std.list.map _ std.int.to_string)
+    main ()
+    std.string.ends_with (out.text ()) "tries\n"
+)

@@ -1,0 +1,35 @@
+/// Generic functions over any `Sequence`, plus `unsnoc` on lists.
+/// `Sequence`, `Nil`, `Cons`, and the instances for `List`, `Range`, and `String`
+/// live in the prelude because `for` depends on them.
+@module.doc = "Generic sequence functions"
+
+fold .{Q: Sequence 'S} (xs: 'S) (init: 'A) (f: ('A, Q.Item) -> 'A) -> 'A =
+    case Q.uncons xs of
+        | Nil => init
+        | Cons x rest => fold rest (f init x) f
+
+length .{Q: Sequence 'S} (xs: 'S) -> Int = fold xs 0 (\n _ => n + 1)
+
+to_list .{Q: Sequence 'S} (xs: 'S) -> List Q.Item =
+    case Q.uncons xs of
+        | Nil => []
+        | Cons x rest => [x, ..to_list rest]
+
+/// Two sequences are equal when they yield equal items, regardless of representation.
+equal .{Q: Sequence 'S; E: Eq Q.Item} (a: 'S) (b: 'S) -> Bool =
+    case (Q.uncons a, Q.uncons b) of
+        | (Nil, Nil) => True
+        | (Cons x xs, Cons y ys) => x == y and equal xs ys
+        | _ => False
+
+/// A list seen from its end.
+Snoc (init: 'S) (last: 'T)
+
+/// List patterns only allow a rest at the end (`[x, ..rest]`), so `unsnoc` splits
+/// off the last item explicitly: `case unsnoc xs of | Nil => … | Snoc init last => …`.
+unsnoc (xs: List 'T) -> Nil | Snoc (List 'T) 'T =
+    case xs of
+        | [] => Nil
+        | [x, ..rest] => case unsnoc rest of
+            | Nil => Snoc [] x
+            | Snoc init last => Snoc [x, ..init] last

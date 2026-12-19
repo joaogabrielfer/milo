@@ -1,0 +1,86 @@
+/// (Effects experiment: see experiments/effects/README.md.)
+/// Logging, as an effect built on top of two others: `Writes $err` and `Clock`.
+@module.doc = "Leveled logging, as an effect"
+
+use "./io.milo" { Writes }
+use "./clock.milo" { Clock }
+
+Level :: $debug | $info | $warn | $error
+
+Logs :: {
+    log: (Level, String) -> ()
+}
+
+// ---- Operations ---------------------------------------------------------------------
+
+log .{L: Logs} (level: Level) (message: String) := L.log level message
+debug .{L: Logs} (message: String) := L.log $debug message
+info .{L: Logs} (message: String) := L.log $info message
+warn .{L: Logs} (message: String) := L.log $warn message
+error .{L: Logs} (message: String) := L.log $error message
+
+/// Levels print as their names, so `"$(level)"` interpolates `warn`, not `$warn`.
+@implicit
+show_level: Showable Level = {
+    show = \
+        | $debug => "debug"
+        | $info => "info"
+        | $warn => "warn"
+        | $error => "error"
+}
+
+/// Levels compare by severity, so `level >= $warn` reads as it should. Atoms would
+/// otherwise be ordered by name, which puts `$error` before `$info`.
+@implicit
+order_level: Ord Level = {
+    eq a b = severity a == severity b
+    compare a b = std.int.compare (severity a) (severity b)
+}
+
+@private
+severity: Level -> Int
+severity $debug = 0
+severity $info = 1
+severity $warn = 2
+severity $error = 3
+
+@expect = "0 warn disk almost full"
+line_example := "$(0) $($warn) disk almost full"
+
+@expect = [$debug, $info, $warn, $error]
+by_severity := std.list.sort [$warn, $debug, $error, $info]
+
+// ---- The default handler --------------------------------------------------------------
+
+/// One line per entry on `$err`, with a timestamp. It needs a `Writes $err` and a `Clock`.
+/// Their defaults need the root, so this one resolves only at the root, unless a scope
+/// provides stand-ins for them (see the `transcript` test in examples/expenses.milo).
+/// A failed write is ignored: logging never makes the program fail.
+@implicit
+stderr_log .{W: Writes $err; C: Clock} -> Logs = {
+    log level message = (_ := W.write "$(C.now ()) $(level) $(message)\n"; ())
+}
+
+// ---- Loggers that wrap other loggers ------------------------------------------------------
+
+/// Drops entries below `min`.
+at_least .{L: Logs} (min: Level) -> Logs = {
+    log level message = if level >= min then L.log level message else ()
+}
+
+/// Adds `context` in front of every entry. Nested contexts accumulate, outermost first:
+/// `job 7 › item 3 › message`.
+within .{L: Logs} (context: String) -> Logs = {
+    log level message = L.log level "$(context) › $(message)"
+}
+
+// ---- A logger that ends the effect ---------------------------------------------------------
+
+/// Keeps every entry. `entries ()` returns them in order.
+collected () := (
+    kept := cell []
+    {
+        logs := { log level message := modify kept (\xs => [(level, message), ..xs]) }
+        entries () := std.list.reverse (read kept)
+    }
+)

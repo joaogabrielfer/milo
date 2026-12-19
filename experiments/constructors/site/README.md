@@ -23,6 +23,7 @@ The site must be implementable in Milo using features **every** Milo program get
 | Highlighting, hovers, overlays | `std.milo` (compiler as a library) | [std/milo.milo](../std/milo.milo) | Phase 2 |
 | Running in the browser | WebAssembly target, `std.web` | [std/web.milo](../std/web.milo) | Phase 2 |
 | Inline values, steps, click-to-source | `std.trace` (dev-mode tracing) | [std/trace.milo](../std/trace.milo) | Phase 2 |
+| Utility styling | `std.css`, the `css` attribute | [std/css.milo](../std/css.milo) | Phase 2 |
 | Custom value views | `Inspect T` | [std/inspect.milo](../std/inspect.milo) | Phase 2 |
 | Editable snippets, UI state | `Cell` | [§5 Phase 2](../docs/05-roadmap.md#1-explicit-local-mutation-cell-and-slot) | Phase 2 |
 | Exercises | `todo` holes that pause and resume | [§5 Phase 2](../docs/05-roadmap.md#3-interactive-development-todo-stdrepl-live-reload) | Phase 2 (v0 candidate) |
@@ -45,7 +46,8 @@ site/
     ├── index.milo
     └── tour/
         ├── definitions.milo
-        └── errors.milo
+        ├── errors.milo
+        └── views.milo
 ```
 
 Each content file has the same shape: an `examples` module holding the code the page shows, and a `page: Page` that arranges prose and snippets.
@@ -105,4 +107,4 @@ The compiler and toolchain will be written in **Rust**, but none of that code ex
 - `p { class := $text }`: the local definition rule makes attribute literals use `:=`. It might be worth an exception for module literal arguments ([§5 open questions](../docs/05-roadmap.md#open-design-questions)).
 - Optional fields: is `name?: T` (read as `Option T`) the right syntax, or should fields have default values?
 - Should `todo` move into Core v0, since exercises are the most direct way to teach the language?
-- CSS: plain stylesheet for now; a typed `std.css` (with class names shared with `std.html` as one atom union, so typos are compile errors) is a natural next library.
+- CSS: `style.css` holds the base styles and code highlighting; navigation and headings use `std.css` utilities. Should the rest move to utilities too?

@@ -1,0 +1,26 @@
+/// (Affine experiment: see experiments/affine/README.md.)
+/// A mutable place that holds one value or nothing. Unlike `Cell`, it can hold linear
+/// values: `take` moves the value out instead of copying it.
+@module.doc = "Possibly-empty mutable places, for values that can't be copied"
+
+/// Built in. The slot itself is an ordinary copyable reference, whatever it holds.
+@builtin
+Slot: LinearType -> Type
+
+/// Putting a value into a slot that is already full. The value comes back inside the error,
+/// so a linear value is never lost.
+SlotError T :: $full T
+
+@builtin
+slot: () -> Slot 'T
+
+@builtin
+take: Slot 'T -> Option 'T
+
+@builtin
+put: (Slot 'T, 'T) -> Status (SlotError 'T)
+
+/// A full slot that runs `D.drop` on its contents if it is collected while still full.
+/// The explicit way to keep a linear value somewhere that outlives a call.
+@builtin
+guarded: .{D: Drop 'T} -> 'T -> Slot 'T

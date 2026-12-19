@@ -13,7 +13,7 @@ body { margin: 0; display: flex; gap: 2rem; background: var(--bg); color: var(--
        font: 16px/1.6 system-ui, sans-serif; }
 .sidebar { padding: 1.5rem; min-width: 12rem; border-right: 1px solid var(--code-bg); }
 .sidebar ul { list-style: none; padding: 0; }
-.sidebar .current a { color: var(--accent); font-weight: 600; }
+/* Navigation links are styled with std.css utilities (lib/layout.milo). */
 .brand { font-weight: 700; font-size: 1.25rem; }
 .content { max-width: 46rem; padding: 1.5rem; }
 a { color: inherit; }

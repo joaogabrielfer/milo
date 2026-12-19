@@ -1,0 +1,114 @@
+/// (Options-as-modules experiment, round 3: see experiments/named-args/README.md.)
+/// Core v0 syntax; blocks use `;` as in the docs; module patterns use `;` (decided).
+use std.html.*
+
+// ── Defaults in module patterns ───────────────────────────────────────────
+
+/// Items from `from` up to, not including, `to`. `to`'s default uses `xs`.
+/// slice: (List 'T, { from?: Int; to?: Int }) -> List 'T
+slice (xs: List 'T) { from := 0; to := length xs } :=
+    xs |> std.list.drop from |> std.list.take (to - from)
+
+@expect = [2, 3]
+middle := slice [1, 2, 3, 4] { from = 1; to = 3 }
+
+@expect = [1, 2, 3, 4]
+everything := slice [1, 2, 3, 4]                       // options left out: {}
+
+/// The recursive call passes `sep` on with a pun.
+join (xs: List String) { sep: String = ", " } -> String = case xs of
+    | [] => ""
+    | [x] => x
+    | [x, ..rest] => x <> sep <> join rest { =sep }
+
+@expect = "a/b"
+path := join ["a", "b"] { sep = "/" }
+
+// ── A declared options signature ──────────────────────────────────────────
+
+NetError :: $refused | $timeout
+Conn :: { host: String; port: Int }
+ConnectOptions :: { port?: Int; timeout?: Int }
+
+connect: (String, ConnectOptions) -> Fallible Conn NetError
+connect host { port = 80; timeout = 30 } =             // types from the declaration: `=`
+    if timeout <= 0 then $err $timeout
+    else { =host; =port }                              // puns carry their own type: `=`
+
+@expect = 8080
+local_port := (connect "localhost" { port = 8080 } !!).port
+
+/// Options are values: stored, spread, forwarded.
+patient: ConnectOptions = { timeout = 120 }
+
+@expect = 9000
+spread_port := (connect "milo.dev" { ..patient; port = 9000 } !!).port
+
+/// Whatever the caller gave, or `{}`, reaches `connect` unchanged.
+logged_connect host opts := (
+    println "connecting to $(host)";
+    connect host opts
+)
+
+to_local := connect _ { port = 8080 }                  // \host => connect host { port = 8080 }
+
+/// A path pun binds its last name: { port = cfg.port }.
+from_config (cfg: { host: String; port: Int }) := connect cfg.host { =cfg.port }
+
+// ── Required members, and optional ones without defaults ──────────────────
+
+area { width; height } := width * height
+
+@expect = 6.0
+six := area { width = 2.0; height = 3.0 }
+
+read_line () { prompt?: String } := (
+    (case prompt of | $some p => print p | $none => $ok);
+    std.io.read_line ()
+)
+
+// ── std.html: unchanged, with `=` for declared attributes ─────────────────
+
+card (title: String) (body: Content) :=
+    div { class = $card } [
+        a { href = "#$(title)"; class = $cardTitle } title,
+        body,
+    ]
+
+// ── `main`'s options as command-line flags ────────────────────────────────
+
+/// milo run usage.milo -- --input data.csv --limit 10 --verbose
+main () { input := "data.csv"; limit := 20; verbose: Bool = $false } := (
+    if verbose then println "reading $(input)";
+    rows := read_rows input ?;
+    rows |> slice { to = limit } |> join { sep = "\n" } |> println
+)
+
+@private
+read_rows path := std.string.lines (std.fs.read_text path ?)
+
+// ── Errors ────────────────────────────────────────────────────────────────
+
+/// The default already makes `port` optional.
+@expect_error = $redundantOptional
+both { port?: Int = 80 } := port
+
+/// `prot` isn't in `ConnectOptions`.
+@expect_error = $unknownMember
+typo := connect "h" { prot = 1 }
+
+/// `p`'s `x` is always present, so the default could never be used.
+@expect_error = $defaultNeverUsed
+x_of (p: { x: Int; y: Int }) := ({ x := 0; y } := p; x)
+
+/// `named` is only known as `{ name: String }`; it may hide a `port` of any type.
+@expect_error = $optionalFieldNotMentioned
+hidden (named: { name: String }) := connect "h" named
+
+/// A spread copies only `named`'s static fields, so this literal is exact: it holds
+/// `name` and `timeout`, and certainly no `port`. Accepted.
+copied (named: { name: String }) := connect "h" { ..named; timeout = 5 }
+
+/// `verbose := $false` would type `verbose` as the singleton `$false`.
+@expect_error = $atomNeedsAnnotation
+noisy () { verbose := $false } := verbose

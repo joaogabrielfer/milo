@@ -1,0 +1,27 @@
+/// Filling a hole from examples. `std.search` is hypothetical: `choose` stands for "any
+/// one of these values", and `solutions` collects every outcome that doesn't `fail`.
+use std.search { choose, solutions, fail }
+
+Expr ::= X | One | Two | Add Expr Expr | Mul Expr Expr
+
+eval: (Expr, Int) -> Int
+eval .X x = x
+eval .One _ = 1
+eval .Two _ = 2
+eval (.Add a b) x = eval a x + eval b x
+eval (.Mul a b) x = eval a x * eval b x
+
+candidate: Int -> Expr
+candidate 0 = choose [X, One, Two]
+candidate d = choose [
+    candidate 0,
+    Add (candidate (d - 1)) (candidate (d - 1)),
+    Mul (candidate (d - 1)) (candidate (d - 1)),
+]
+
+/// The examples are what `@expect`s on a `todo` hole would say: f 2 = 13, f 3 = 34, f 4 = 73.
+fits e := eval e 2 == 13 and eval e 3 == 34 and eval e 4 == 73
+
+/// `e` is one choice, used three times: every use sees the same candidate.
+@expect = 288
+found := std.list.length (solutions (\() => (e := candidate 3; if fits e then e else fail)))

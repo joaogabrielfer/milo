@@ -1,0 +1,28 @@
+/// (Effects experiment: see experiments/effects/README.md.)
+/// The current time, as an effect.
+@module.doc = "Wall-clock time, as an effect"
+
+/// Milliseconds since the Unix epoch. `Interacts` has a `now` of the same type, so the
+/// root capability is itself a `Clock`: real time needs no handler.
+Clock :: {
+    now: () -> Int
+}
+
+now .{C: Clock} () := C.now ()
+
+/// Always the same time.
+fixed (t: Int) -> Clock = {
+    now () = t
+}
+
+/// Starts at `start` and moves forward by `step` on every reading.
+ticking (start: Int) (step: Int) -> Clock = (
+    t := cell start
+    {
+        now () := (
+            current := read t
+            modify t (\x => x + step)
+            current
+        )
+    }
+)

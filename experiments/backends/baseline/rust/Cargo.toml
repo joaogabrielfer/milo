@@ -1,0 +1,15 @@
+[package]
+name = "bench"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "tree_sum"
+path = "tree_sum.rs"
+
+[[bin]]
+name = "synth"
+path = "synth.rs"
+
+[profile.release]
+opt-level = 3
