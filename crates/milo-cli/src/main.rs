@@ -1,11 +1,19 @@
 use milo_driver::{
-    compile_file, lex_file, parse_file, render_diagnostics, run_file, test_file, InMemoryDb,
+    compile_file, lex_file, parse_file, render_diagnostics_with, run_file, test_file, InMemoryDb,
     RunFailure,
 };
-use milo_syntax::FileId;
+use milo_syntax::{FileId, RenderConfig};
 use std::env;
 use std::fs;
+use std::io::IsTerminal;
 use std::process;
+
+fn render_cfg() -> RenderConfig {
+    let color = env::var_os("NO_COLOR").is_none()
+        && env::var("TERM").map(|t| t != "dumb").unwrap_or(true)
+        && std::io::stderr().is_terminal();
+    RenderConfig { color }
+}
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -20,7 +28,7 @@ fn main() {
             let (db, file) = load_file(&path);
             let out = compile_file(&db, file);
             if !out.diagnostics.is_empty() {
-                eprint!("{}", render_diagnostics(&db, &out.diagnostics));
+                eprint!("{}", render_diagnostics_with(&db, &out.diagnostics, render_cfg()));
                 process::exit(1);
             }
             println!("ok: {path}");
@@ -30,7 +38,7 @@ fn main() {
             let (db, file) = load_file(&path);
             let out = parse_file(&db, file);
             if !out.diagnostics.is_empty() {
-                eprint!("{}", render_diagnostics(&db, &out.diagnostics));
+                eprint!("{}", render_diagnostics_with(&db, &out.diagnostics, render_cfg()));
                 process::exit(1);
             }
             println!("parsed: {path} ({} top-level items)", out.file.items.len());
@@ -45,7 +53,7 @@ fn main() {
                     _ => {}
                 },
                 Err(RunFailure::Compile(diags)) => {
-                    eprint!("{}", render_diagnostics(&db, &diags));
+                    eprint!("{}", render_diagnostics_with(&db, &diags, render_cfg()));
                     process::exit(1);
                 }
                 Err(RunFailure::Runtime(err)) => {
@@ -65,7 +73,7 @@ fn main() {
                 let (db, file) = load_file(path);
                 let report = test_file(&db, file);
                 if !report.diagnostics.is_empty() {
-                    eprint!("{}", render_diagnostics(&db, &report.diagnostics));
+                    eprint!("{}", render_diagnostics_with(&db, &report.diagnostics, render_cfg()));
                     failed += 1;
                     continue;
                 }
@@ -106,7 +114,7 @@ fn main() {
                         );
                     }
                     if !res.diagnostics.is_empty() {
-                        eprint!("{}", render_diagnostics(&db, &res.diagnostics));
+                        eprint!("{}", render_diagnostics_with(&db, &res.diagnostics, render_cfg()));
                         process::exit(1);
                     }
                 }
@@ -114,7 +122,7 @@ fn main() {
                     let res = parse_file(&db, file);
                     println!("{:#?}", res.file);
                     if !res.diagnostics.is_empty() {
-                        eprint!("{}", render_diagnostics(&db, &res.diagnostics));
+                        eprint!("{}", render_diagnostics_with(&db, &res.diagnostics, render_cfg()));
                         process::exit(1);
                     }
                 }
@@ -124,7 +132,7 @@ fn main() {
                         print!("{}", prog.dump());
                     }
                     if !res.diagnostics.is_empty() {
-                        eprint!("{}", render_diagnostics(&db, &res.diagnostics));
+                        eprint!("{}", render_diagnostics_with(&db, &res.diagnostics, render_cfg()));
                         process::exit(1);
                     }
                 }
@@ -165,7 +173,7 @@ fn load_file(path: &str) -> (InMemoryDb, FileId) {
 }
 
 fn print_usage() {
-    eprintln!("Milo compiler & VM (Core v0 M1)");
+    eprintln!("Milo compiler & VM (Core v0 M2)");
     eprintln!("Usage:");
     eprintln!("  milo parse <file>                  Parse a file with full Core v0 grammar");
     eprintln!("  milo check <file>                  Parse and lower a file to Core IR");

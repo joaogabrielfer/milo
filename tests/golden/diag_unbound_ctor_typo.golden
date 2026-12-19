@@ -1,0 +1,14 @@
+error[$unboundConstructor]: unknown constructor `Circel` in pattern
+  --> shapes.milo:4:7
+  |
+1 | Shape ::= Circle Float | Rect Float Float
+  |           ------ a constructor with a similar name (`Circle`) is declared here
+...
+4 |     | Circel r => 3.14 * r * r
+  |       ^^^^^^ not found in this scope
+  |
+  = help: did you mean `Circle`?
+  |
+4 |     | Circle r => 3.14 * r * r
+  |       ~~~~~~
+  = note: identifiers starting with an uppercase letter are always constructors; only lowercase names can bind variables in patterns

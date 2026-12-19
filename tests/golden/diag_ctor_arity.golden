@@ -1,0 +1,10 @@
+error[$arityMismatch]: constructor `Pair` expects 2 argument(s), got 1
+  --> pair.milo:3:8
+  |
+1 | Pair Int Int
+  | ---- `Pair` is declared here with 2 parameter(s)
+2 | 
+3 | bad := Pair 1
+  |        ^^^^^^ expected 2 argument(s), found 1
+  |
+  = help: to partially apply `Pair`, fill omitted positions with `_` (Milo calls are n-ary, never curried)

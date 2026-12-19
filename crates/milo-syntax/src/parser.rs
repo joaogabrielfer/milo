@@ -2166,18 +2166,24 @@ impl Parser {
         if self.at(&TokenKind::Dot) && matches!(self.peek_at(1), TokenKind::UpperIdent(_)) {
             let dot = self.bump().span;
             let name = self.parse_upper_ident().unwrap();
+            let full_name_span = dot.merge(name.span);
             let diag = Diagnostic::error(
                 "$syntaxError",
                 format!(
                     "leading `.` is not used on constructor pattern `{}`",
                     name.name
                 ),
-                dot.merge(name.span),
+                full_name_span,
             )
-            .with_help(format!(
-                "write `{}` directly (uppercase names are always constructors in patterns)",
-                name.name
-            ));
+            .with_label("unexpected leading `.`")
+            .with_suggestion(
+                full_name_span,
+                name.name.clone(),
+                format!("write `{}` directly without a leading dot", name.name),
+            )
+            .with_note(
+                "uppercase identifiers are always constructors in patterns; only lowercase names bind variables",
+            );
             self.diagnostics.push(diag);
             let mut args = Vec::new();
             while !self.at_layout_break() && self.starts_ctor_pat_arg() {
@@ -2368,10 +2374,15 @@ impl Parser {
                     ),
                     span,
                 )
-                .with_help(format!(
-                    "write `{}` directly (uppercase names are always constructors in patterns)",
-                    name.name
-                ));
+                .with_label("unexpected leading `.`")
+                .with_suggestion(
+                    span,
+                    name.name.clone(),
+                    format!("write `{}` directly without a leading dot", name.name),
+                )
+                .with_note(
+                    "uppercase identifiers are always constructors in patterns; only lowercase names bind variables",
+                );
                 self.diagnostics.push(diag);
                 Pat {
                     kind: PatKind::Ctor {

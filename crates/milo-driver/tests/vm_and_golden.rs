@@ -339,3 +339,47 @@ recover x := x with Err _ => 0
     assert!(out.diagnostics.is_empty());
     assert_golden("ir_m2_patterns.golden", &out.program.unwrap().dump());
 }
+
+#[test]
+fn golden_diag_unbound_ctor_typo() {
+    let src = r#"Shape ::= Circle Float | Rect Float Float
+
+area s := case s of
+    | Circel r => 3.14 * r * r
+    | Rect w h => w * h
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("shapes.milo", src);
+    let out = compile_file(&db, id);
+    assert_eq!(out.diagnostics.len(), 1);
+    assert_eq!(out.diagnostics[0].code, "$unboundConstructor");
+    let rendered = render_diagnostics(&db, &out.diagnostics);
+    assert_golden("diag_unbound_ctor_typo.golden", &rendered);
+}
+
+#[test]
+fn golden_diag_ctor_arity_and_leading_dot() {
+    let src = r#"Pair Int Int
+
+bad := Pair 1
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("pair.milo", src);
+    let out = compile_file(&db, id);
+    assert_eq!(out.diagnostics.len(), 1);
+    assert_eq!(out.diagnostics[0].code, "$arityMismatch");
+    let rendered = render_diagnostics(&db, &out.diagnostics);
+    assert_golden("diag_ctor_arity.golden", &rendered);
+
+    let dot_src = r#"Shape ::= Circle Float
+
+area s := case s of
+    | .Circle r => r
+"#;
+    let id2 = db.add_file("dot.milo", dot_src);
+    let out2 = compile_file(&db, id2);
+    assert_eq!(out2.diagnostics.len(), 1);
+    assert_eq!(out2.diagnostics[0].code, "$syntaxError");
+    let rendered2 = render_diagnostics(&db, &out2.diagnostics);
+    assert_golden("diag_leading_dot.golden", &rendered2);
+}

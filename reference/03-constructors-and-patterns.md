@@ -177,10 +177,10 @@ l2 := label None
 Unlike `case … of`, `expr with …` leaves unmatched values unchanged and passes them through directly. This makes local error recovery concise:
 
 ```milo
-safe_div a b := if b == 0 then Err $div_by_zero else a / b
+safe_div a b := if b == 0 then Err $divByZero else a / b
 
 @expect = 0
-recovered := (safe_div 10 0) with Err $div_by_zero => 0
+recovered := (safe_div 10 0) with Err $divByZero => 0
 
 @expect = 5
 passed_through := (safe_div 10 2) with Err _ => 0
@@ -233,7 +233,7 @@ Milo provides four composable operators for `Fallible`, `Option`, `Result`, and 
 - **`expr !!`** — unwraps the success value or panics at runtime on `None` or `Err e`.
 
 ```milo
-safe_div a b := if b == 0 then Err $div_by_zero else a / b
+safe_div a b := if b == 0 then Err $divByZero else a / b
 
 recover_inner b := (
     step := (
@@ -257,7 +257,7 @@ r_ok := recover_inner 5
 @expect = -1
 r_err := recover_inner 0
 
-@expect = Err $div_by_zero
+@expect = Err $divByZero
 a_err := abort_whole 0
 
 @expect = 42

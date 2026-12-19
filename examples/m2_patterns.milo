@@ -111,10 +111,10 @@ is_shape_check := (Circle 1.0) is Shape
 is_not_int := "hello" is Int
 
 safe_div a b :=
-    if b == 0 then Err $div_by_zero else a / b
+    if b == 0 then Err $divByZero else a / b
 
 @expect = 0
-recovered_with := (safe_div 10 0) with Err $div_by_zero => 0
+recovered_with := (safe_div 10 0) with Err $divByZero => 0
 
 @expect = 5
 recovered_pass_through := (safe_div 10 2) with Err _ => 0
@@ -146,7 +146,7 @@ abort_fn b := (
     val * 10
 )
 
-@expect = Err $div_by_zero
+@expect = Err $divByZero
 fn_try_err := abort_fn 0
 
 // ---- 6. `for` loops & `@test` -----------------------------------------------

@@ -1,0 +1,11 @@
+error[$syntaxError]: leading `.` is not used on constructor pattern `Circle`
+  --> dot.milo:4:7
+  |
+4 |     | .Circle r => r
+  |       ^^^^^^^ unexpected leading `.`
+  |
+  = help: write `Circle` directly without a leading dot
+  |
+4 |     | Circle r => r
+  |       ~~~~~~
+  = note: uppercase identifiers are always constructors in patterns; only lowercase names bind variables

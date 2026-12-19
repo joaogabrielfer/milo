@@ -5,7 +5,7 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{Diagnostic, Span};
+use milo_syntax::{closest_match, Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 
 pub struct LowerResult {
@@ -84,11 +84,13 @@ impl FnCtx {
 struct Lowerer {
     constructors: Vec<IrCtor>,
     ctor_names: HashMap<String, CtorId>,
+    ctor_spans: HashMap<CtorId, Span>,
     type_tags: HashMap<String, IrTypeTag>,
     type_aliases: HashMap<String, TypeExpr>,
     functions: Vec<IrFn>,
     globals: Vec<IrGlobal>,
     global_names: HashMap<String, u16>,
+    global_spans: HashMap<String, Span>,
     main_fn: Option<FnId>,
     tests: Vec<IrTest>,
     expects: Vec<IrExpect>,
@@ -150,11 +152,13 @@ impl Lowerer {
         Self {
             constructors,
             ctor_names,
+            ctor_spans: HashMap::new(),
             type_tags,
             type_aliases: HashMap::new(),
             functions: Vec::new(),
             globals: Vec::new(),
             global_names: HashMap::new(),
+            global_spans: HashMap::new(),
             main_fn: None,
             tests: Vec::new(),
             expects: Vec::new(),
@@ -181,16 +185,142 @@ impl Lowerer {
         self.diagnostics.push(Diagnostic::error(code, msg, span));
     }
 
+    fn emit_diag(&mut self, diag: Diagnostic) {
+        self.diagnostics.push(diag);
+    }
+
+    fn emit_unbound_ctor(&mut self, name: &str, name_span: Span, in_pattern: bool) {
+        let mut candidates: Vec<&str> = self.ctor_names.keys().map(String::as_str).collect();
+        candidates.push("True");
+        candidates.push("False");
+        let suggestion = closest_match(name, candidates).map(str::to_string);
+
+        let headline = if in_pattern {
+            format!("unknown constructor `{name}` in pattern")
+        } else {
+            format!("unknown constructor `{name}`")
+        };
+        let mut diag = Diagnostic::error("$unboundConstructor", headline, name_span)
+            .with_label("not found in this scope");
+
+        if let Some(best) = suggestion {
+            if let Some(&cid) = self.ctor_names.get(&best) {
+                if let Some(&decl_span) = self.ctor_spans.get(&cid) {
+                    diag = diag.with_secondary(
+                        decl_span,
+                        format!("a constructor with a similar name (`{best}`) is declared here"),
+                    );
+                }
+            }
+            diag = diag.with_suggestion(name_span, best.clone(), format!("did you mean `{best}`?"));
+        } else if in_pattern {
+            let lower = name.to_ascii_lowercase();
+            diag = diag.with_suggestion(
+                name_span,
+                lower.clone(),
+                format!("if you meant to bind a variable, use a lowercase name `{lower}`"),
+            );
+        }
+
+        if in_pattern {
+            diag = diag.with_note(
+                "identifiers starting with an uppercase letter are always constructors; only lowercase names can bind variables in patterns",
+            );
+        }
+        self.emit_diag(diag);
+    }
+
+    fn emit_ctor_arity(
+        &mut self,
+        name: &str,
+        ctor_id: CtorId,
+        expected: usize,
+        got: usize,
+        span: Span,
+        in_expr: bool,
+    ) {
+        let mut diag = Diagnostic::error(
+            "$arityMismatch",
+            format!("constructor `{name}` expects {expected} argument(s), got {got}"),
+            span,
+        )
+        .with_label(format!("expected {expected} argument(s), found {got}"));
+
+        if let Some(&decl_span) = self.ctor_spans.get(&ctor_id) {
+            diag = diag.with_secondary(
+                decl_span,
+                format!("`{name}` is declared here with {expected} parameter(s)"),
+            );
+        }
+        if in_expr && got < expected {
+            diag = diag.with_help(format!(
+                "to partially apply `{name}`, fill omitted positions with `_` (Milo calls are n-ary, never curried)"
+            ));
+        }
+        self.emit_diag(diag);
+    }
+
+    fn emit_unbound_name(&mut self, name: &str, span: Span) {
+        let mut candidates: Vec<String> = Vec::new();
+        for ctx in &self.fn_stack {
+            for scope in &ctx.scopes {
+                candidates.extend(scope.keys().cloned());
+            }
+            if let Some(s) = &ctx.self_name {
+                candidates.push(s.clone());
+            }
+            for (cap, _) in &ctx.captures {
+                candidates.push(cap.clone());
+            }
+        }
+        candidates.extend(self.global_names.keys().cloned());
+        candidates.extend(["println", "eprintln", "panic", "show"].into_iter().map(str::to_string));
+
+        let mut diag = Diagnostic::error("$unboundName", format!("unbound name `{name}`"), span)
+            .with_label("not found in this scope");
+
+        if let Some(best) = closest_match(name, candidates.iter().map(String::as_str)).map(str::to_string) {
+            if let Some(&gspan) = self.global_spans.get(&best) {
+                diag = diag.with_secondary(gspan, format!("similarly named `{best}` is defined here"));
+            }
+            diag = diag.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"));
+        } else {
+            // Check if the user wrote a constructor name in lowercase (e.g. `some`, `none`, `circle`)
+            let mut ctor_cands: Vec<&str> = self.ctor_names.keys().map(String::as_str).collect();
+            ctor_cands.push("True");
+            ctor_cands.push("False");
+            if let Some(best_ctor) = closest_match(name, ctor_cands).map(str::to_string) {
+                if let Some(&cid) = self.ctor_names.get(&best_ctor) {
+                    if let Some(&cspan) = self.ctor_spans.get(&cid) {
+                        diag = diag.with_secondary(cspan, format!("constructor `{best_ctor}` is declared here"));
+                    }
+                }
+                diag = diag
+                    .with_suggestion(
+                        span,
+                        best_ctor.clone(),
+                        format!("did you mean constructor `{best_ctor}`?"),
+                    )
+                    .with_note("constructors in Milo are always PascalCase");
+            }
+        }
+
+        self.emit_diag(diag);
+    }
+
     fn register_ctor(&mut self, decl: &CtorDecl) -> CtorId {
         let name = &decl.name.name;
         let arity = decl.params.len() as u16;
         if name == "True" || name == "False" {
             if arity != 0 {
-                self.error(
+                let diag = Diagnostic::error(
                     "$duplicateConstructor",
                     format!("built-in constructor `{name}` has arity 0, cannot redeclare with arity {arity}"),
                     decl.span,
-                );
+                )
+                .with_label(format!("redeclared with arity {arity}"))
+                .with_help("`True` and `False` are prelude nullary constructors; choose a different name");
+                self.emit_diag(diag);
             }
             return CTOR_NIL; // sentinel; True/False lower as Bool
         }
@@ -199,14 +329,25 @@ impl Lowerer {
             if existing.is_prelude && existing.arity == arity {
                 return existing_id;
             }
-            self.error(
+            let existing_arity = existing.arity;
+            let mut diag = Diagnostic::error(
                 "$duplicateConstructor",
                 format!(
-                    "constructor `{name}` is already declared (existing arity {}, new arity {})",
-                    existing.arity, arity
+                    "constructor `{name}` is already declared (existing arity {existing_arity}, new arity {arity})"
                 ),
-                decl.span,
+                decl.name.span,
+            )
+            .with_label(format!("redeclared here with arity {arity}"));
+            if let Some(&prev_span) = self.ctor_spans.get(&existing_id) {
+                diag = diag.with_secondary(
+                    prev_span,
+                    format!("previous declaration of `{name}` here (arity {existing_arity})"),
+                );
+            }
+            diag = diag.with_help(
+                "each constructor has one name and one fixed arity; rename one of them or keep a single declaration",
             );
+            self.emit_diag(diag);
             return existing_id;
         }
         let id = CtorId(self.constructors.len() as u32);
@@ -217,6 +358,7 @@ impl Lowerer {
             is_prelude: false,
         });
         self.ctor_names.insert(name.clone(), id);
+        self.ctor_spans.insert(id, decl.name.span);
         self.type_tags.insert(name.clone(), IrTypeTag::Ctor(id));
         id
     }
@@ -290,7 +432,8 @@ impl Lowerer {
                     if last.is_fn && last.name == ident.name {
                         let expected_arity = last.clauses[0].1.params.len();
                         if def.params.len() != expected_arity {
-                            self.error(
+                            let first_span = last.clauses[0].0.span;
+                            let diag = Diagnostic::error(
                                 "$arityMismatch",
                                 format!(
                                     "clause for `{}` has {} parameter(s), expected {}",
@@ -299,7 +442,19 @@ impl Lowerer {
                                     expected_arity
                                 ),
                                 item.span,
+                            )
+                            .with_label(format!(
+                                "expected {expected_arity} parameter(s), found {}",
+                                def.params.len()
+                            ))
+                            .with_secondary(
+                                first_span,
+                                format!(
+                                    "first clause of `{}` has {expected_arity} parameter(s)",
+                                    ident.name
+                                ),
                             );
+                            self.emit_diag(diag);
                         } else {
                             last.clauses.push((item, def));
                         }
@@ -309,11 +464,24 @@ impl Lowerer {
             }
 
             if self.global_names.contains_key(&ident.name) {
-                self.error(
+                let mut diag = Diagnostic::error(
                     "$duplicateDefinition",
                     format!("duplicate top-level definition `{}`", ident.name),
-                    item.span,
-                );
+                    ident.span,
+                )
+                .with_label("redefined here");
+                if let Some(&prev_span) = self.global_spans.get(&ident.name) {
+                    diag = diag.with_secondary(
+                        prev_span,
+                        format!("previous definition of `{}` here", ident.name),
+                    );
+                }
+                if is_fn {
+                    diag = diag.with_help(
+                        "to define a multi-clause function, place all clauses consecutively",
+                    );
+                }
+                self.emit_diag(diag);
                 continue;
             }
 
@@ -337,6 +505,7 @@ impl Lowerer {
             };
 
             self.global_names.insert(ident.name.clone(), slot);
+            self.global_spans.insert(ident.name.clone(), ident.span);
             self.globals.push(IrGlobal {
                 slot,
                 name: ident.name.clone(),
@@ -673,11 +842,18 @@ impl Lowerer {
                         return resolved;
                     }
                 }
-                self.error(
+                let mut type_cands: Vec<&str> = self.type_tags.keys().map(String::as_str).collect();
+                type_cands.extend(self.type_aliases.keys().map(String::as_str));
+                let mut diag = Diagnostic::error(
                     "$unknownType",
                     format!("unknown type `{name}` in runtime type test"),
                     ty.span,
-                );
+                )
+                .with_label("not found in this scope");
+                if let Some(best) = closest_match(name, type_cands).map(str::to_string) {
+                    diag = diag.with_suggestion(ty.span, best.clone(), format!("did you mean `{best}`?"));
+                }
+                self.emit_diag(diag);
                 IrTypeTag::Any
             }
             _ => IrTypeTag::Any,
@@ -753,36 +929,42 @@ impl Lowerer {
                 }
                 acc
             }
-            PatKind::Ctor { path, args, .. } => {
-                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
+            PatKind::Ctor { path, args } => {
+                let name_ident = path.last();
+                let name = name_ident.map(|i| i.name.as_str()).unwrap_or("");
+                let name_span = name_ident.map(|i| i.span).unwrap_or(pat.span);
                 if name == "True" || name == "False" {
                     if !args.is_empty() {
-                        self.error(
+                        let diag = Diagnostic::error(
                             "$arityMismatch",
                             format!("constructor `{name}` expects 0 arguments, got {}", args.len()),
                             pat.span,
-                        );
+                        )
+                        .with_label(format!("expected 0 arguments, found {}", args.len()));
+                        self.emit_diag(diag);
                     }
                     return IrPat::Bool(name == "True");
                 }
                 let Some(&ctor_id) = self.ctor_names.get(name) else {
-                    self.error(
-                        "$unboundConstructor",
-                        format!("unknown constructor `{name}`"),
-                        pat.span,
-                    );
+                    self.emit_unbound_ctor(name, name_span, true);
+                    // Still bind argument sub-patterns so the branch body doesn't emit cascading `$unboundName` errors.
+                    match or_reuse {
+                        Some(state) => {
+                            for a in args {
+                                self.lower_pat(a, Some(state));
+                            }
+                        }
+                        None => {
+                            for a in args {
+                                self.lower_pat(a, None);
+                            }
+                        }
+                    }
                     return IrPat::Wild;
                 };
                 let expected = self.constructors[ctor_id.0 as usize].arity as usize;
                 if args.len() != expected {
-                    self.error(
-                        "$arityMismatch",
-                        format!(
-                            "constructor `{name}` expects {expected} argument(s), got {}",
-                            args.len()
-                        ),
-                        pat.span,
-                    );
+                    self.emit_ctor_arity(name, ctor_id, expected, args.len(), pat.span, false);
                 }
                 let mut ir_args = Vec::with_capacity(args.len());
                 match or_reuse {
@@ -860,16 +1042,38 @@ impl Lowerer {
                 ir_alts.push(self.lower_pat(&alts[0], Some(&mut state)));
 
                 let expected_names: HashSet<String> = state.0.keys().cloned().collect();
+                let first_alt_span = alts[0].span;
                 state.1 = false;
                 for alt in &alts[1..] {
                     state.2.clear();
                     ir_alts.push(self.lower_pat(alt, Some(&mut state)));
                     if state.2 != expected_names {
-                        self.error(
+                        let mut first_sorted: Vec<&str> =
+                            expected_names.iter().map(String::as_str).collect();
+                        first_sorted.sort_unstable();
+                        let first_desc = if first_sorted.is_empty() {
+                            "no variables".to_string()
+                        } else {
+                            first_sorted
+                                .iter()
+                                .map(|n| format!("`{n}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        let diag = Diagnostic::error(
                             "$orPatternBindings",
                             "every alternative in an or-pattern must bind the same variables",
                             alt.span,
+                        )
+                        .with_label("binds a different set of variables")
+                        .with_secondary(
+                            first_alt_span,
+                            format!("first alternative binds {first_desc}"),
+                        )
+                        .with_help(
+                            "ensure every `|` alternative binds the exact same variable names, or replace unused binders with `_`",
                         );
+                        self.emit_diag(diag);
                     }
                 }
                 // Expose bound slots in the current scope
@@ -1038,11 +1242,7 @@ impl Lowerer {
                             }
                         }
                     } else {
-                        self.error(
-                            "$unboundConstructor",
-                            format!("unknown constructor `{name}`"),
-                            expr.span,
-                        );
+                        self.emit_unbound_ctor(name, expr.span, false);
                         IrExpr {
                             kind: IrExprKind::Unit,
                             span: expr.span,
@@ -1052,11 +1252,25 @@ impl Lowerer {
             },
             ExprKind::Ident(name) => {
                 if exclude_self_global == Some(name.as_str()) {
-                    self.error(
+                    let mut diag = Diagnostic::error(
                         "$selfReferentialValue",
                         format!("value binding `{name}` cannot refer to itself"),
                         expr.span,
+                    )
+                    .with_label(format!("references `{name}` while initializing it"))
+                    .with_note(
+                        "value bindings never see themselves; only function bindings may recurse",
+                    )
+                    .with_help(
+                        "to shadow an outer variable, bind it inside a block `( ... )`; to recurse, add a parameter to make it a function",
                     );
+                    if let Some(&decl_span) = self.global_spans.get(name) {
+                        diag = diag.with_secondary(
+                            decl_span,
+                            format!("value binding `{name}` is declared here"),
+                        );
+                    }
+                    self.emit_diag(diag);
                     return IrExpr {
                         kind: IrExprKind::Unit,
                         span: expr.span,
@@ -1238,13 +1452,13 @@ impl Lowerer {
                     if let Some(&ctor_id) = self.ctor_names.get(name) {
                         let expected = self.constructors[ctor_id.0 as usize].arity as usize;
                         if args.len() != expected {
-                            self.error(
-                                "$arityMismatch",
-                                format!(
-                                    "constructor `{name}` expects {expected} argument(s), got {}",
-                                    args.len()
-                                ),
+                            self.emit_ctor_arity(
+                                name,
+                                ctor_id,
+                                expected,
+                                args.len(),
                                 expr.span,
+                                true,
                             );
                         }
                         let ir_args = args
@@ -1286,11 +1500,16 @@ impl Lowerer {
                 }
             }
             ExprKind::Hole => {
-                self.error(
+                let diag = Diagnostic::error(
                     "$misplacedHole",
                     "partial-application hole `_` must appear inside an application or operator",
                     expr.span,
+                )
+                .with_label("cannot use `_` as a standalone expression")
+                .with_help(
+                    "holes create a function from an enclosing call or operator (e.g. `add 1 _` or `_ * 2`)",
                 );
+                self.emit_diag(diag);
                 IrExpr {
                     kind: IrExprKind::Unit,
                     span: expr.span,
@@ -1341,11 +1560,16 @@ impl Lowerer {
             }
             IsTarget::Pat(pat) => {
                 if Self::pat_has_binder(pat) {
-                    self.error(
+                    let diag = Diagnostic::error(
                         "$isBinderOutsideIf",
-                        "pattern binders in `is` are only allowed in `if` conditions; use `_` instead",
+                        "pattern binders in `is` are only allowed in `if` conditions",
                         pat.span,
+                    )
+                    .with_label("pattern binder not allowed here")
+                    .with_help(
+                        "replace binders with `_` for a plain `Bool` check (e.g. `x is Some _`), or move the test into an `if` condition",
                     );
+                    self.emit_diag(diag);
                 }
                 self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
                 let p = self.lower_pat(pat, None);
@@ -2587,7 +2811,7 @@ impl Lowerer {
             };
         }
 
-        self.error("$unboundName", format!("unbound name `{name}`"), span);
+        self.emit_unbound_name(name, span);
         IrExpr {
             kind: IrExprKind::Unit,
             span,

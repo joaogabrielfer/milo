@@ -226,11 +226,20 @@ pub enum RunFailure {
 }
 
 pub fn render_diagnostics(db: &dyn SourceDb, diagnostics: &[Diagnostic]) -> String {
+    render_diagnostics_with(db, diagnostics, milo_syntax::RenderConfig { color: false })
+}
+
+pub fn render_diagnostics_with(
+    db: &dyn SourceDb,
+    diagnostics: &[Diagnostic],
+    config: milo_syntax::RenderConfig,
+) -> String {
     let mut out = String::new();
-    for d in diagnostics {
-        let name = db.file_name(d.span.file);
-        let src = db.source(d.span.file);
-        out.push_str(&d.render(name, src));
+    for (i, d) in diagnostics.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(&d.render_with(config, |fid| (db.file_name(fid), db.source(fid))));
     }
     out
 }
