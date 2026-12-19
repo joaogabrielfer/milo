@@ -23,7 +23,7 @@ Usage kinds separated from mutable cells:
 
 ### 3. Views (`@view`)
 Matching on abstract and alternative representations without breaking `:>` sealing:
-- `@view` marks a pure, one-parameter function into a union of constructors (`@view polar: Point -> Polar Float Float`), letting callers match `.Polar r theta` directly on an opaque `Point`.
+- `@view` marks a pure, one-parameter function into a union of constructors (`@view polar: Point -> Polar Float Float`), letting callers match `Polar r theta` directly on an opaque `Point`.
 - **Purity required:** a view may have no unresolved effect requirements.
 - **Three-tier resolution** at each match position (no ambiguity allowed; one position never mixes sources): (1) the scrutinee type's own constructors, (2) the type's own views (declared in its sealing signature or defining module), and (3) views of implicit signatures that resolve for the type (allowing `Sequence.uncons` and `Try.split` to work as views). Calling any other view explicitly (`case unsnoc xs of`) covers non-canonical views without a fourth `use`-imported tier.
 - **Standard library views:** compiler syntax (`std.milo`'s `@view syntax`), live DOM (`std.web`'s `@view snapshot`), and automatic display of sealed types in `std.inspect`.
@@ -71,7 +71,7 @@ The site may only use general features (see Phase 2 §7); anything it needs that
 ## Exploratory — Future Research
 
 - **Occurrence typing (latent type predicates):** threading positive/negative type filters through `Bool`-returning arrows so `values |> filter (\v => v is Int)` infers `List Int` (Core v0 uses `filter_map`).
-- **`<>` and interpolation patterns:** splitting monoids on a constant side (`| "/users/" <> id => …` via views and `Unconcat`) and string interpolation patterns (`| "$(name).milo" => name`).
+- **`<>`, interpolation, and `Regex` string views:** splitting monoids on a constant side (`| "/users/" <> id => …` via views and `Unconcat`), string interpolation patterns (`| "$(name).milo" => name`), and parameterized `PascalCase` comptime views such as `Regex "(?<key>[a-z_]+)=(?<val>.*)" { key; val }` (keeping the ironclad rule that `lowercase` binds and `PascalCase` matches/extracts, with regexes compiled and typed at comptime rather than baked into core syntax).
 - **Copatterns and lazy codata:** defining infinite streams by their observations (`(nats_from n).tail := nats_from (n + 1)`), waiting on purity rules.
 - **`Monoid` and friends:** `Monoid T :: Concat T T & { empty: T }` once libraries need it (writers form one via `tee` and `discard`).
 - **Internal files and `"std:…"` import paths:** `@module.visibility = $internal` and a static `"std:…"` path prefix, waiting on the privacy design.

@@ -3430,34 +3430,12 @@
         "type": "SEQ",
         "members": [
           {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SEQ",
-                "members": [
-                  {
-                    "type": "STRING",
-                    "value": "."
-                  },
-                  {
-                    "type": "FIELD",
-                    "name": "constructor",
-                    "content": {
-                      "type": "SYMBOL",
-                      "name": "upper_identifier"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "FIELD",
-                "name": "constructor",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "qualified_upper"
-                }
-              }
-            ]
+            "type": "FIELD",
+            "name": "constructor",
+            "content": {
+              "type": "SYMBOL",
+              "name": "qualified_upper"
+            }
           },
           {
             "type": "REPEAT1",
@@ -3553,19 +3531,6 @@
         {
           "type": "SYMBOL",
           "name": "upper_identifier"
-        },
-        {
-          "type": "SEQ",
-          "members": [
-            {
-              "type": "STRING",
-              "value": "."
-            },
-            {
-              "type": "SYMBOL",
-              "name": "upper_identifier"
-            }
-          ]
         },
         {
           "type": "SYMBOL",
@@ -4818,11 +4783,6 @@
     ],
     [
       "module_pattern_field",
-      "_any_ident"
-    ],
-    [
-      "_primary",
-      "qualified_upper",
       "_any_ident"
     ],
     [

@@ -32,8 +32,8 @@ examples := {
         | Rect (width: Float) (height: Float)
 
     area: Shape -> Float
-    area (.Circle r) = 3.14159 * r * r
-    area (.Rect w h) = w * h
+    area (Circle r) = 3.14159 * r * r
+    area (Rect w h) = w * h
 
     /// Constructors are functions: `Rect 1.0 _` is a function waiting for a height.
     @expect = [2.0, 3.0]

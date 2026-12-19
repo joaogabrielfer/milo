@@ -24,7 +24,7 @@ examples := {
     loaded := load "numbers.txt"
 
     @expect = 0
-    recovered := load "missing.txt" with Err (.FileNotFound _) => 0
+    recovered := load "missing.txt" with Err (FileNotFound _) => 0
 
     // A misspelled constructor is an error, not a branch that silently never matches.
     @expect_error = $unboundConstructor
@@ -32,8 +32,8 @@ examples := {
 
     /// `Fallible`, `Result` and `Status` share the prelude's `Err`, so one `map_err` works on all three.
     explain: (FileError | ParseError) -> String
-    explain (.FileNotFound path) = "no such file: $(path)"
-    explain (.NotANumber text) = "not a number: $(text)"
+    explain (FileNotFound path) = "no such file: $(path)"
+    explain (NotANumber text) = "not a number: $(text)"
 
     @expect = Err "no such file: missing.txt"
     explained := load "missing.txt" |> map_err explain

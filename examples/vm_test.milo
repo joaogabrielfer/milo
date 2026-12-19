@@ -14,7 +14,7 @@ program: List Instr = [Push 1, Push 2, Add, Print]
 VmError ::= StackUnderflow Instr
 
 implicit Error VmError = {
-    error (.StackUnderflow instr) = "stack underflow at $(instr)"
+    error (StackUnderflow instr) = "stack underflow at $(instr)"
 }
 
 Stack :: List Int
@@ -22,9 +22,9 @@ Stack :: List Int
 run .{W: Writes $out} (code: List Instr) (stack: Stack) -> Fallible Stack (VmError | IoError) =
     case (code, stack) of
         | ([], _) => stack
-        | ([.Push n, ..rest], _) => run rest [n, ..stack]
-        | ([.Add, ..rest], [a, b, ..s]) => run rest [a + b, ..s]
-        | ([.Print, ..rest], [top, .._]) => (println top; run rest stack)
+        | ([Push n, ..rest], _) => run rest [n, ..stack]
+        | ([Add, ..rest], [a, b, ..s]) => run rest [a + b, ..s]
+        | ([Print, ..rest], [top, .._]) => (println top; run rest stack)
         | ([instr, .._], _) => Err (StackUnderflow instr)
 
 /// A test follows main's result protocol and runs against a fake effect root:

@@ -12,8 +12,8 @@ Shape ::=
 Point (x: Int) (y: Int)
 
 area (s: Shape) -> Float = case s of
-    | .Circle r => 3.14159 * r * r
-    | .Rect w h => w * h
+    | Circle r => 3.14159 * r * r
+    | Rect w h => w * h
 
 @expect = 6.0
 rect_area := area (Rect 2.0 3.0)

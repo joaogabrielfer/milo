@@ -2162,10 +2162,23 @@ impl Parser {
     }
 
     fn parse_pat_ctor_or_range(&mut self) -> Pat {
-        // Contextual constructor `.Name args...`
+        // Leading `.Name` is no longer used on constructor patterns — report a clear error and recover
         if self.at(&TokenKind::Dot) && matches!(self.peek_at(1), TokenKind::UpperIdent(_)) {
             let dot = self.bump().span;
             let name = self.parse_upper_ident().unwrap();
+            let diag = Diagnostic::error(
+                "$syntaxError",
+                format!(
+                    "leading `.` is not used on constructor pattern `{}`",
+                    name.name
+                ),
+                dot.merge(name.span),
+            )
+            .with_help(format!(
+                "write `{}` directly (uppercase names are always constructors in patterns)",
+                name.name
+            ));
+            self.diagnostics.push(diag);
             let mut args = Vec::new();
             while !self.at_layout_break() && self.starts_ctor_pat_arg() {
                 args.push(self.parse_atom_pat());
@@ -2174,7 +2187,6 @@ impl Parser {
             return Pat {
                 kind: PatKind::Ctor {
                     path: vec![name],
-                    contextual: true,
                     args,
                 },
                 span: dot.merge(end),
@@ -2225,11 +2237,7 @@ impl Parser {
                 .map(|a| a.span)
                 .unwrap_or_else(|| path.last().unwrap().span);
             return Pat {
-                kind: PatKind::Ctor {
-                    path,
-                    contextual: false,
-                    args,
-                },
+                kind: PatKind::Ctor { path, args },
                 span: start.merge(end),
             };
         }
@@ -2343,7 +2351,6 @@ impl Parser {
                 Pat {
                     kind: PatKind::Ctor {
                         path: vec![Ident { name: s, span }],
-                        contextual: false,
                         args: Vec::new(),
                     },
                     span,
@@ -2353,10 +2360,22 @@ impl Parser {
                 let dot = self.bump().span;
                 let name = self.parse_upper_ident().unwrap();
                 let span = dot.merge(name.span);
+                let diag = Diagnostic::error(
+                    "$syntaxError",
+                    format!(
+                        "leading `.` is not used on constructor pattern `{}`",
+                        name.name
+                    ),
+                    span,
+                )
+                .with_help(format!(
+                    "write `{}` directly (uppercase names are always constructors in patterns)",
+                    name.name
+                ));
+                self.diagnostics.push(diag);
                 Pat {
                     kind: PatKind::Ctor {
                         path: vec![name],
-                        contextual: true,
                         args: Vec::new(),
                     },
                     span,

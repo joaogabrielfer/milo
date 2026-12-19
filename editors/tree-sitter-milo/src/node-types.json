@@ -1283,13 +1283,9 @@
         ]
       },
       "pattern": {
-        "multiple": true,
+        "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": ".",
-            "named": false
-          },
           {
             "type": "as_pattern",
             "named": true
@@ -1831,10 +1827,6 @@
           {
             "type": "qualified_upper",
             "named": true
-          },
-          {
-            "type": "upper_identifier",
-            "named": true
           }
         ]
       }
@@ -2172,10 +2164,6 @@
         "multiple": true,
         "required": false,
         "types": [
-          {
-            "type": ".",
-            "named": false
-          },
           {
             "type": "atom",
             "named": true
@@ -2694,13 +2682,9 @@
         ]
       },
       "pattern": {
-        "multiple": true,
+        "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": ".",
-            "named": false
-          },
           {
             "type": "as_pattern",
             "named": true
@@ -4207,13 +4191,9 @@
     "named": true,
     "fields": {
       "target": {
-        "multiple": true,
+        "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": ".",
-            "named": false
-          },
           {
             "type": "as_pattern",
             "named": true
@@ -7589,13 +7569,9 @@
     "named": true,
     "fields": {
       "pattern": {
-        "multiple": true,
+        "multiple": false,
         "required": true,
         "types": [
-          {
-            "type": ".",
-            "named": false
-          },
           {
             "type": "as_pattern",
             "named": true

@@ -16,8 +16,8 @@ Shape ::=
 Point (x: Int) (y: Int)
 
 area s := case s of
-    | .Circle r => 3.14159 * r * r
-    | .Rect w h => w * h
+    | Circle r => 3.14159 * r * r
+    | Rect w h => w * h
 
 @expect = 6.0
 a := area (Rect 2.0 3.0)
@@ -40,8 +40,8 @@ map [] _ := []
 map [x, ..xs] f := [f x, ..map xs f]
 
 area s := case s of
-    | .Circle r => 3.14159 * r * r
-    | .Rect w h => w * h
+    | Circle r => 3.14159 * r * r
+    | Rect w h => w * h
 
 @expect = [Some 1, Some 2, Some 3]
 somes := [1, 2, 3] |> map Some
@@ -106,7 +106,7 @@ Supported pattern forms:
 | Wildcard / binder | `_`, `x` | Anything (`x` binds the value) |
 | Literals | `0`, `3.14`, `"ok"`, `$idle`, `()` | Structurally equal values |
 | Tuples | `(a, b)` | Tuples of the same length |
-| Constructors | `Some x`, `.Circle r`, `None` | Matching constructor tag and fields |
+| Constructors | `Some x`, `Circle r`, `None` | Matching constructor tag and fields (`PascalCase` is always a constructor, never a binder) |
 | Lists | `[]`, `[a, b]`, `[h, ..t]` | `Nil` / `Cons` chains |
 | Integer ranges | `0..=9`, `10..<100` | `Int` values within bounds |
 | Type tests | `(n: Int)`, `(s: Shape)` | Values matching the runtime type tag |

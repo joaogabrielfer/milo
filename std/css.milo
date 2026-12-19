@@ -48,8 +48,8 @@ Utility :: {
 
 utilities (s: Style) -> List Utility =
     case s of
-        | .On v inner => inner |> flat_map utilities |> map (\u => { ..u; prefixes := [v, ..u.prefixes] })
-        | .At b inner => inner |> flat_map utilities |> map (\u => { ..u; prefixes := [b, ..u.prefixes] })
+        | On v inner => inner |> flat_map utilities |> map (\u => { ..u; prefixes := [v, ..u.prefixes] })
+        | At b inner => inner |> flat_map utilities |> map (\u => { ..u; prefixes := [b, ..u.prefixes] })
         | base => [{ prefixes := []; base := base }]
 
 class_name (u: Utility) -> String =
@@ -132,27 +132,27 @@ Info :: { name: String; property: String; value: String }
 
 @private
 info: Base -> Info
-info .Flex = { name = "flex"; property = "display"; value = "flex" }
-info .Grid = { name = "grid"; property = "display"; value = "grid" }
-info .Block = { name = "block"; property = "display"; value = "block" }
-info .Inline = { name = "inline"; property = "display"; value = "inline" }
-info .Hidden = { name = "hidden"; property = "display"; value = "none" }
-info (.Gap n) = { name = "gap-$(n)"; property = "gap"; value = spacing n }
-info (.Pad n) = { name = "p-$(n)"; property = "padding"; value = spacing n }
-info (.PadX n) = { name = "px-$(n)"; property = "padding-inline"; value = spacing n }
-info (.PadY n) = { name = "py-$(n)"; property = "padding-block"; value = spacing n }
-info (.Margin n) = { name = "m-$(n)"; property = "margin"; value = spacing n }
-info (.Cols n) = { name = "grid-cols-$(n)"; property = "grid-template-columns"; value = "repeat($(n), minmax(0, 1fr))" }
-info (.FontSize s) = { name = "text-$(std.atom.name s)"; property = "font-size"; value = text_size s }
-info (.FontWeight w) = { name = "font-$(std.atom.name w)"; property = "font-weight"; value = weight w }
-info (.Bg h shade) = { name = "bg-$(std.atom.name h)-$(shade)"; property = "background-color"; value = palette h shade }
-info (.BgPlain c) = { name = "bg-$(std.atom.name c)"; property = "background-color"; value = plain c }
-info (.Fg h shade) = { name = "text-$(std.atom.name h)-$(shade)"; property = "color"; value = palette h shade }
-info (.FgPlain c) = { name = "text-$(std.atom.name c)"; property = "color"; value = plain c }
-info (.Rounded r) = { name = "rounded-$(std.atom.name r)"; property = "border-radius"; value = radius r }
-info (.Shadow d) = { name = "shadow-$(std.atom.name d)"; property = "box-shadow"; value = shadow d }
-info (.Ring n) = { name = "ring-$(n)"; property = "outline"; value = "$(n)px solid currentColor" }
-info (.Decl p v) = { name = "[$(p):$(v)]"; property = p; value = v }
+info Flex = { name = "flex"; property = "display"; value = "flex" }
+info Grid = { name = "grid"; property = "display"; value = "grid" }
+info Block = { name = "block"; property = "display"; value = "block" }
+info Inline = { name = "inline"; property = "display"; value = "inline" }
+info Hidden = { name = "hidden"; property = "display"; value = "none" }
+info (Gap n) = { name = "gap-$(n)"; property = "gap"; value = spacing n }
+info (Pad n) = { name = "p-$(n)"; property = "padding"; value = spacing n }
+info (PadX n) = { name = "px-$(n)"; property = "padding-inline"; value = spacing n }
+info (PadY n) = { name = "py-$(n)"; property = "padding-block"; value = spacing n }
+info (Margin n) = { name = "m-$(n)"; property = "margin"; value = spacing n }
+info (Cols n) = { name = "grid-cols-$(n)"; property = "grid-template-columns"; value = "repeat($(n), minmax(0, 1fr))" }
+info (FontSize s) = { name = "text-$(std.atom.name s)"; property = "font-size"; value = text_size s }
+info (FontWeight w) = { name = "font-$(std.atom.name w)"; property = "font-weight"; value = weight w }
+info (Bg h shade) = { name = "bg-$(std.atom.name h)-$(shade)"; property = "background-color"; value = palette h shade }
+info (BgPlain c) = { name = "bg-$(std.atom.name c)"; property = "background-color"; value = plain c }
+info (Fg h shade) = { name = "text-$(std.atom.name h)-$(shade)"; property = "color"; value = palette h shade }
+info (FgPlain c) = { name = "text-$(std.atom.name c)"; property = "color"; value = plain c }
+info (Rounded r) = { name = "rounded-$(std.atom.name r)"; property = "border-radius"; value = radius r }
+info (Shadow d) = { name = "shadow-$(std.atom.name d)"; property = "box-shadow"; value = shadow d }
+info (Ring n) = { name = "ring-$(n)"; property = "outline"; value = "$(n)px solid currentColor" }
+info (Decl p v) = { name = "[$(p):$(v)]"; property = p; value = v }
 
 @private
 spacing (n: Int) -> String = "$(std.float.from_int n / 4.0)rem"

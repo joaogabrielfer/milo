@@ -63,7 +63,6 @@ module.exports = grammar({
     [$.module_expression, $.module_pattern, $.signature_type],
     [$.list_expression, $.list_pattern],
     [$.module_pattern_field, $._any_ident],
-    [$._primary, $.qualified_upper, $._any_ident],
     [$._primary, $._atom_pattern, $.qualified_upper],
     [$._primary, $._atom_pattern, $._type_atom],
     [$._primary, $.range_pattern],
@@ -546,10 +545,7 @@ module.exports = grammar({
       prec.right(
         3,
         seq(
-          choice(
-            seq(".", field("constructor", $.upper_identifier)),
-            field("constructor", $.qualified_upper)
-          ),
+          field("constructor", $.qualified_upper),
           repeat1($._atom_pattern)
         )
       ),
@@ -566,7 +562,6 @@ module.exports = grammar({
         $.hole,
         $.identifier,
         $.upper_identifier,
-        seq(".", $.upper_identifier),
         $.integer,
         $.float,
         $.string,

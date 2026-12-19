@@ -54,17 +54,17 @@ render_resolution (r: milo.Resolution) -> Html =
 shown_by (overlays: List Overlay) (f: milo.Fact) -> Bool =
     // `.Name` finds each constructor through `milo.Fact`, so none of them need importing.
     case f of
-        | .InferredType _ _ => std.list.contains overlays Types
-        | .Resolved _ _ => std.list.contains overlays Implicits
-        | .Propagates _ _ | .Unreachable _ => std.list.contains overlays Propagation
+        | milo.InferredType _ _ => std.list.contains overlays Types
+        | milo.Resolved _ _ => std.list.contains overlays Implicits
+        | milo.Propagates _ _ | milo.Unreachable _ => std.list.contains overlays Propagation
 
 @private
 render_fact (f: milo.Fact) -> Html =
     case f of
-        | .InferredType _ t => li { class = $factType } ["inferred: ", code {} t]
-        | .Resolved _ r => li { class = $factImplicit } [render_resolution r]
-        | .Propagates _ e => li { class = $factPropagates } ["may exit with ", code {} e]
-        | .Unreachable _ => li { class = $factUnreachable } "unreachable"
+        | milo.InferredType _ t => li { class = $factType } ["inferred: ", code {} t]
+        | milo.Resolved _ r => li { class = $factImplicit } [render_resolution r]
+        | milo.Propagates _ e => li { class = $factPropagates } ["may exit with ", code {} e]
+        | milo.Unreachable _ => li { class = $factUnreachable } "unreachable"
 
 /// For `@expect_error` snippets this is the compiler's real message, so the docs
 /// always show exactly what users will see.

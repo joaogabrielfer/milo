@@ -37,7 +37,6 @@ Contextual words (not reserved elsewhere): `self` inside `use … { … }` pick 
 | `&` | Intersection of types and signatures |
 | `*` | Tuple type (in types); multiplication (in expressions) |
 | `$name` | Payload-free global atom (singleton type) |
-| `.Name` | Contextual constructor pattern (resolved from scrutinee's type) |
 | `'Name` | Generic type variable |
 | `_` | Wildcard pattern, discard binding, partial-application hole |
 | `..` | Module spread `{ ..m }` (static projection); list rest `[x, ..xs]` |

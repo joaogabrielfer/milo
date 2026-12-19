@@ -71,7 +71,7 @@ document (page_title: String) (head_extra: List Html) (content: Content) -> Html
 /// Every utility style used in a tree, for `std.css.sheet`. A static build can also
 /// collect them across all pages into one stylesheet.
 styles_of: Html -> List Style
-styles_of (.Element _ attrs children) = (attrs.css ?? []) <> (children |> std.list.flat_map styles_of)
+styles_of (Element _ attrs children) = (attrs.css ?? []) <> (children |> std.list.flat_map styles_of)
 styles_of _ = []
 
 @private

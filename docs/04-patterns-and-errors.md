@@ -25,7 +25,7 @@ describe value := case value of
 | Binder, wildcard | `x`, `_` |
 | Literal, atom | `0`, `"hi"`, `$timeout` |
 | Tuple | `(a, b)` |
-| Constructor (lexical, qualified, contextual) | `Some x`, `fs.NotFound path`, `.Circle r` |
+| Constructor (lexical or qualified) | `Some x`, `Circle r`, `fs.NotFound path` |
 | Typed binder (parenthesized) | `(x: Int)` |
 | Module fields (with `;`, defaults, `?:`) | `{ x; y }`, `{ port: Int = 80; host?: String }` |
 | List | `[]`, `[a, b]`, `[x, ..rest]` |
@@ -48,9 +48,9 @@ retry_delay err := case err of
 ```
 
 - **Constructor resolution in patterns:**
-  - A `PascalCase` name is **always** a constructor, never a binder; an unbound `PascalCase` name is a compile error.
-  - **`.Name`** resolves through the scrutinee's type at that position, so matching on `foo.Shape` needs no import (`| .Circle r => …`).
-  - Bare `Name` and qualified `foo.Name` resolve through lexical scope.
+  - **Bare `lowercase`** is **always** a variable binder (`x`, `rest`, `pat as whole`). The only non-binding lowercase identifier in a pattern is a module qualifier followed by `.PascalCase` (`fs.NotFound path`).
+  - **`PascalCase`** is **always** a constructor (or view/extractor), never a binder; an unbound `PascalCase` name is a compile error (`$unboundConstructor`), catching typos like `Circel` instead of silently binding a variable.
+  - Bare `Name` and qualified `foo.Name` resolve through lexical scope—the exact same syntax used in expressions and types.
 - **Or-patterns:** a branch pattern followed by `|` instead of `=>` is another alternative of the same branch. All alternatives must bind the same names with compatible types. Typed binders must be parenthesized, so `| (x: Int) | (x: Float) =>` is two alternatives, not a union type.
 - **`as`:** `pattern as name` binds the whole matched value; `as` applies to the entire pattern on its left (parenthesize to bind part of one).
 - **Guards:** `if condition` after a pattern is a guard; for an or-pattern it applies to the whole group. Guarded branches don't count toward exhaustiveness.
@@ -125,7 +125,7 @@ if lookup k is Some user and user.active then
     greet user
 
 // Contextual constructor pattern:
-if shape is .Circle r then println "radius $(r)"
+if shape is Circle r then println "radius $(r)"
 
 // Binder-free `is` is a plain Bool expression usable anywhere:
 has_int := values |> any (\v => v is Int)
@@ -137,7 +137,7 @@ ints := values |> filter_map (\v => if v is Int then Some v else None)
 - **Static checks:** if `expr`'s static type is already a subtype of `target` (or `target` is an irrefutable pattern like `x is a`), the compiler reports `$irrefutablePattern`. If `expr` and `target` are disjoint, the compiler reports `$unreachableBranch`.
 - **Expression vs. `if` condition:**
   - **Without new binders** (`x is Int`, `opt is Some _`, `res is Err $timeout`): an ordinary `Bool` expression usable anywhere.
-  - **With binders** (`opt is Some v`, `shape is .Circle r`, `x is (n: Int)`): allowed only in the positive condition of `if` (alone or chained with `and`, never under `or` or `not`). Bindings are in scope to the right of `and` and throughout `then`.
+  - **With binders** (`opt is Some v`, `shape is Circle r`, `x is (n: Int)`): allowed only in the positive condition of `if` (alone or chained with `and`, never under `or` or `not`). Bindings are in scope to the right of `and` and throughout `then`.
 - **The `x is T` narrowing shorthand:**
   - Applies when the left-hand side is a **plain local identifier `x`** (not `f ()` or `m.field`) and the right-hand side is a **type with no explicit binders**.
   - Inside `then` (and to the right of `and`), `x` narrows to `Type(x) & T` without triggering the `shadowing` lint.

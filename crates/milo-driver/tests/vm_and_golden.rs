@@ -328,8 +328,8 @@ fn golden_ir_m2_patterns() {
     let src = r#"Shape ::= Circle Float | Rect Float Float
 
 area s := case s of
-    | .Circle r => 3.14 * r * r
-    | .Rect w h => w * h
+    | Circle r => 3.14 * r * r
+    | Rect w h => w * h
 
 recover x := x with Err _ => 0
 "#;

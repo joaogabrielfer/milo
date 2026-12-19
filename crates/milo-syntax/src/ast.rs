@@ -336,7 +336,6 @@ pub enum PatKind {
     Unit,
     Ctor {
         path: Vec<Ident>,
-        contextual: bool,
         args: Vec<Pat>,
     },
     Typed {
