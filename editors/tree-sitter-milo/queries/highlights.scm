@@ -80,8 +80,6 @@
 (string_content) @string
 (escape_sequence) @string.escape
 
-((upper_identifier) @boolean
-  (#any-of? @boolean "True" "False"))
 
 ; ---------------------------------------------------------------------------
 ; Operators and punctuation
@@ -180,16 +178,14 @@
 ; Module qualifiers: `geo.Circle`, `std.list.List`.
 (qualified_upper (identifier) @module)
 
-; Built-in types are never constructors, so they read as types everywhere,
-; including `x is Int` and `| Float as f =>`.
-((upper_identifier) @type.builtin
-  (#any-of? @type.builtin
+; Built-in types are never constructors, so they read as types (the same
+; @type as `Shape`) even in patterns and `is`: `x is Int`, `| Float as f =>`.
+((upper_identifier) @type
+  (#any-of? @type
     "Int" "Float" "Number" "String" "Bool" "Atom" "Any" "Void" "Type"
     "LinearType" "List" "Option" "Nullable" "Result" "Status" "Fallible"
     "Range" "I8" "I16" "I32" "I64" "U8" "U16" "U32" "U64" "F32" "F64"))
 
-((upper_identifier) @boolean
-  (#any-of? @boolean "True" "False"))
 
 ; ---------------------------------------------------------------------------
 ; Modules
@@ -320,6 +316,3 @@
   function: (identifier) @function.builtin
   (#any-of? @function.builtin "panic" "print" "println" "eprintln"))
 
-; Constructors used as values stay constructors (`map Some xs`).
-((upper_identifier) @boolean
-  (#any-of? @boolean "True" "False"))

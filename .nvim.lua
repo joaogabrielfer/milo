@@ -101,6 +101,49 @@ if ts_ready then
   load_milo_queries()
 end
 
+-- 4b. Constructors get their own colour.
+-- Some colour schemes (Catppuccin included) paint `@constructor` exactly like `@type`.
+-- In Milo the two must differ (`Shape` is a type, `Circle` builds one), so when they
+-- collide, `@constructor.milo` borrows the first theme colour that is free. It follows
+-- theme switches because it links to a theme group instead of fixing a colour.
+local function fg_of(group)
+  return vim.api.nvim_get_hl(0, { name = group, link = false }).fg
+end
+
+local function apply_milo_highlights()
+  local type_fg = fg_of("@type")
+  if fg_of("@constructor") ~= type_fg then
+    vim.api.nvim_set_hl(0, "@constructor.milo", {})
+    return
+  end
+  local taken = {
+    [type_fg or -1] = true,
+    [fg_of("@function") or -1] = true,
+    [fg_of("@variable") or -1] = true,
+    [fg_of("@string") or -1] = true,
+    [fg_of("@keyword") or -1] = true,
+    [fg_of("@number") or -1] = true,
+  }
+  for _, candidate in ipairs({ "@character", "Special", "@string.special", "@constant" }) do
+    local fg = fg_of(candidate)
+    if fg and not taken[fg] then
+      vim.api.nvim_set_hl(0, "@constructor.milo", { link = candidate })
+      return
+    end
+  end
+end
+
+apply_milo_highlights()
+vim.api.nvim_create_autocmd("ColorScheme", {
+  group = vim.api.nvim_create_augroup("MiloHighlights", { clear = true }),
+  callback = apply_milo_highlights,
+})
+vim.api.nvim_create_autocmd("User", {
+  group = "MiloHighlights",
+  pattern = "ThemeChanged",
+  callback = apply_milo_highlights,
+})
+
 -- 5. Start Tree-sitter and set buffer options for `.milo` buffers
 local function setup_milo_buf(buf)
   vim.bo[buf].commentstring = "// %s"

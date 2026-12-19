@@ -1,6 +1,6 @@
 greet (name: String) := println "hi $(name |> upper) $(count + 1)"
 //     ^ variable.parameter
-//           ^ type.builtin
+//           ^ type
 //                      ^ function.builtin
 //                              ^ string
 //                                  ^ punctuation.special
@@ -28,7 +28,7 @@ none := None
 //      ^ constructor
 
 flag: Bool = True
-//           ^ boolean
+//           ^ constructor
 
 cfg := { port := 8080; push q x := q }
 //       ^ function

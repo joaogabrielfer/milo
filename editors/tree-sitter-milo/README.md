@@ -25,8 +25,8 @@ The captures follow nvim-treesitter's names, so any colour scheme works. When tw
 | Parameter | `@variable.parameter` | `double x`, `\x => …`, `.{S: Showable 'T}`, `{ port := 80 }` |
 | Field access | `@property` | `cfg.port` |
 | Module | `@module`, `@module.builtin` | `std.list`, `use std.io`, `geo.Circle` |
-| Constructor | `@constructor` | `Circle r`, `None`, `map Some xs` |
-| Type | `@type`, `@type.builtin`, `@type.definition` | `Shape`, `Int`, `Shape ::= …` |
+| Constructor | `@constructor` | `Circle r`, `None`, `True`, `map Some xs` |
+| Type | `@type`, `@type.definition` | `Shape`, `Int`, `'T`, `Shape ::= …` (built-in and user types look the same) |
 | String text | `@string` | Only the text: code inside `$( … )` keeps its own highlighting |
 | Error operators | `@keyword.exception` | `?`, `?!`, `!!`, `todo` |
 
