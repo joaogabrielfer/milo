@@ -246,7 +246,7 @@ fn m2_patterns_showcase_tests_and_run() {
         "unexpected diagnostics:\n{}",
         render_diagnostics(&db, &report.diagnostics)
     );
-    assert_eq!(report.results.len(), 21);
+    assert_eq!(report.results.len(), 26);
     for r in &report.results {
         assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
     }
@@ -382,4 +382,50 @@ area s := case s of
     assert_eq!(out2.diagnostics[0].code, "$syntaxError");
     let rendered2 = render_diagnostics(&db, &out2.diagnostics);
     assert_golden("diag_leading_dot.golden", &rendered2);
+}
+
+#[test]
+fn plain_type_patterns_match_like_typed_wildcards() {
+    let src = r#"Shape ::= Circle Float | Rect Float Float
+
+describe x := case x of
+    | Int => "int"
+    | (f: Float) => "float $(f)"
+    | Shape => "shape"
+    | Some String => "some string"
+    | Some _ => "some other"
+    | _ => "other"
+
+main () := (
+    println (describe 1);
+    println (describe 2.5);
+    println (describe (Rect 1.0 2.0));
+    println (describe (Some "a"));
+    println (describe (Some 1));
+    println (describe "s")
+)
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("types.milo", src);
+    let mut io = BufferedIo::default();
+    run_file(&db, id, &mut io).expect("plain type patterns should run");
+    assert_eq!(
+        io.out,
+        "int\nfloat 2.5\nshape\nsome string\nsome other\nother\n"
+    );
+}
+
+#[test]
+fn golden_diag_bare_constructor_pattern_suggests_payload() {
+    let src = r#"label x := case x of
+    | Some => "some"
+    | _ => "none"
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("label.milo", src);
+    let out = compile_file(&db, id);
+    assert_eq!(out.diagnostics.len(), 1);
+    assert_eq!(out.diagnostics[0].code, "$arityMismatch");
+    let rendered = render_diagnostics(&db, &out.diagnostics);
+    assert_golden("diag_bare_ctor_pattern.golden", &rendered);
 }

@@ -1,0 +1,11 @@
+error[$arityMismatch]: constructor `Some` expects 1 argument(s), got 0
+  --> label.milo:2:7
+  |
+2 |     | Some => "some"
+  |       ^^^^ expected 1 argument(s), found 0
+  |
+  = help: to match any `Some`, use `_` for its payload
+  |
+2 |     | Some _ => "some"
+  |       ~~~~~~
+  = note: a bare PascalCase pattern is a type test only when no constructor has that name

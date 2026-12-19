@@ -88,12 +88,13 @@ list_desc := describe_list [10, 20, 30]
 
 // ---- 5. `if ... is ...`, `x is Type`, `with`, `?`, `?!`, `??` ---------------
 
-describe_dyn x :=
-    if x is Int and x > 0 then "pos int: $(x)"
-    else if x is Shape then "shape area=$(area x)"
-    else if x is Some n and n >= 10 then "big some: $(n)"
-    else if x is String then "str: $(x)"
-    else "other"
+// Several alternatives: a `case`, with plain types as patterns (`Shape` is `(_: Shape)`).
+describe_dyn x := case x of
+    | (n: Int) if n > 0 => "pos int: $(n)"
+    | Shape as s => "shape area=$(area s)"
+    | Some (n: Int) if n >= 10 => "big some: $(n)"
+    | String => "a string"
+    | _ => "other"
 
 @expect = "pos int: 5"
 dyn_int := describe_dyn 5
@@ -103,6 +104,27 @@ dyn_shape := describe_dyn (Rect 3.0 4.0)
 
 @expect = "big some: 25"
 dyn_some := describe_dyn (Some 25)
+
+@expect = "a string"
+dyn_str := describe_dyn "hi"
+
+// One test whose binding the `then` branch uses: `if … is …`.
+greeting found := if found is Some name and name != "" then "hello, $(name)" else "hello, stranger"
+
+@expect = "hello, ana"
+greet_ana := greeting (Some "ana")
+
+@expect = "hello, stranger"
+greet_nobody := greeting None
+
+// `x is Type` narrows `x` itself, so no binder is needed.
+port_label port := if port is Int then "port $(port)" else "default port"
+
+@expect = "port 8080"
+label_set := port_label 8080
+
+@expect = "default port"
+label_unset := port_label None
 
 @expect = True
 is_shape_check := (Circle 1.0) is Shape

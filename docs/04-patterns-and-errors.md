@@ -27,6 +27,7 @@ describe value := case value of
 | Tuple | `(a, b)` |
 | Constructor (lexical or qualified) | `Some x`, `Circle r`, `fs.NotFound path` |
 | Typed binder (parenthesized) | `(x: Int)` |
+| Plain type (a typed wildcard) | `Int`, `Shape`, `Some String` |
 | Module fields (with `;`, defaults, `?:`) | `{ x; y }`, `{ port: Int = 80; host?: String }` |
 | List | `[]`, `[a, b]`, `[x, ..rest]` |
 | Integer range | `0..=9`, `10..<100` |
@@ -51,6 +52,16 @@ retry_delay err := case err of
   - **Bare `lowercase`** is **always** a variable binder (`x`, `rest`, `pat as whole`). The only non-binding lowercase identifier in a pattern is a module qualifier followed by `.PascalCase` (`fs.NotFound path`).
   - **`PascalCase`** is **always** a constructor (or view/extractor), never a binder; an unbound `PascalCase` name is a compile error (`$unboundConstructor`), catching typos like `Circel` instead of silently binding a variable.
   - Bare `Name` and qualified `foo.Name` resolve through lexical scope—the exact same syntax used in expressions and types.
+- **Plain types:** a runtime-testable type is a pattern by itself, so `| Int =>` means `| (_: Int) =>`, matching `x is Int`. Write a typed binder (`(n: Int)`) or `as` when the branch needs the value. Constructors take precedence over types: `| Some =>` is an arity error (fix: `Some _`), never a type test, so a forgotten payload can't compile silently.
+
+  ```text
+  describe (x: Int | Float | Shape | Option String) := case x of
+      | Int => "an int"
+      | (f: Float) => "the float $(f)"
+      | Shape as s => "a shape: $(s)"
+      | Some String => "some text"
+      | None => "nothing"
+  ```
 - **Or-patterns:** a branch pattern followed by `|` instead of `=>` is another alternative of the same branch. All alternatives must bind the same names with compatible types. Typed binders must be parenthesized, so `| (x: Int) | (x: Float) =>` is two alternatives, not a union type.
 - **`as`:** `pattern as name` binds the whole matched value; `as` applies to the entire pattern on its left (parenthesize to bind part of one).
 - **Guards:** `if condition` after a pattern is a guard; for an or-pattern it applies to the whole group. Guarded branches don't count toward exhaustiveness.
@@ -70,7 +81,7 @@ step op stack := case op of
 
 ### Runtime Type Tests
 
-Typed binder patterns (and `is` tests) check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (constructors, tuples, lists, module fields). Testing `List Int` checks every element. Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.Counter)` would break the abstraction) and are rejected in patterns.
+Typed binder patterns, plain type patterns, and `is` tests check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (constructors, tuples, lists, module fields). Testing `List Int` checks every element. Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.Counter)` would break the abstraction) and are rejected in patterns.
 
 ### Partial Matching (`expr with`)
 
@@ -109,6 +120,8 @@ if verbose then println "done"             // Status IoError: omitted `else` is 
 `if` accepts only `Bool` (`True | False`)—never arbitrary truthiness and never statuses. `else` may be omitted when the `then` branch is a statement (`()` or `Status E`); the missing branch is `()`. Because `Status E` is `() | Err E`, `if verbose then println "done"` has exact type `Status IoError`.
 
 #### Pattern and Type Testing (`expr is target`)
+
+Use `if … is …` for **one** test whose binding the `then` branch uses, as Rust uses `if let`. Several alternatives belong in a `case`: a chain of `if x is A … else if x is B …` is a `case` written the long way.
 
 `expr is target` tests at runtime whether `expr` matches a pattern or belongs to a runtime-testable type (precedence level 7, alongside `==`, non-chaining; union/or-pattern `|` binds inside `target` until `and`, `or`, `then`, or `)`):
 

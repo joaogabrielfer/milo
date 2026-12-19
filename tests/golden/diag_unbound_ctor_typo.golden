@@ -11,4 +11,4 @@ error[$unboundConstructor]: unknown constructor `Circel` in pattern
   |
 4 |     | Circle r => 3.14 * r * r
   |       ~~~~~~
-  = note: identifiers starting with an uppercase letter are always constructors; only lowercase names can bind variables in patterns
+  = note: identifiers starting with an uppercase letter are always constructors or types; only lowercase names can bind variables in patterns

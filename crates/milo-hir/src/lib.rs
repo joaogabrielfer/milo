@@ -189,10 +189,43 @@ impl Lowerer {
         self.diagnostics.push(diag);
     }
 
+    /// Whether `name` names a type usable in a runtime type test.
+    fn is_type_name(&self, name: &str) -> bool {
+        matches!(name, "Nullable" | "Fallible" | "Status")
+            || self.type_tags.contains_key(name)
+            || self.type_aliases.contains_key(name)
+    }
+
+    /// Reads a pattern made only of PascalCase names (`List Int`, `Option (List Int)`)
+    /// as the type it spells. Anything with a binder, literal or wildcard is not a type.
+    fn pat_as_type(pat: &Pat) -> Option<TypeExpr> {
+        match &pat.kind {
+            PatKind::Ctor { path, args } => {
+                let args = args.iter().map(Self::pat_as_type).collect::<Option<Vec<_>>>()?;
+                Some(TypeExpr {
+                    kind: TypeKind::Named {
+                        path: path.clone(),
+                        args,
+                    },
+                    span: pat.span,
+                })
+            }
+            PatKind::Unit => Some(TypeExpr {
+                kind: TypeKind::Unit,
+                span: pat.span,
+            }),
+            _ => None,
+        }
+    }
+
     fn emit_unbound_ctor(&mut self, name: &str, name_span: Span, in_pattern: bool) {
         let mut candidates: Vec<&str> = self.ctor_names.keys().map(String::as_str).collect();
         candidates.push("True");
         candidates.push("False");
+        if in_pattern {
+            candidates.extend(self.type_tags.keys().map(String::as_str));
+            candidates.extend(self.type_aliases.keys().map(String::as_str));
+        }
         let suggestion = closest_match(name, candidates).map(str::to_string);
 
         let headline = if in_pattern {
@@ -224,7 +257,7 @@ impl Lowerer {
 
         if in_pattern {
             diag = diag.with_note(
-                "identifiers starting with an uppercase letter are always constructors; only lowercase names can bind variables in patterns",
+                "identifiers starting with an uppercase letter are always constructors or types; only lowercase names can bind variables in patterns",
             );
         }
         self.emit_diag(diag);
@@ -256,6 +289,18 @@ impl Lowerer {
             diag = diag.with_help(format!(
                 "to partially apply `{name}`, fill omitted positions with `_` (Milo calls are n-ary, never curried)"
             ));
+        }
+        if !in_expr && got == 0 && expected > 0 {
+            let holes = vec!["_"; expected].join(" ");
+            diag = diag
+                .with_suggestion(
+                    span,
+                    format!("{name} {holes}"),
+                    format!("to match any `{name}`, use `_` for its payload"),
+                )
+                .with_note(
+                    "a bare PascalCase pattern is a type test only when no constructor has that name",
+                );
         }
         self.emit_diag(diag);
     }
@@ -946,6 +991,18 @@ impl Lowerer {
                     return IrPat::Bool(name == "True");
                 }
                 let Some(&ctor_id) = self.ctor_names.get(name) else {
+                    // A plain type is a pattern too: `| Int =>` is `| (_: Int) =>`,
+                    // and `| List Int =>` is `| (_: List Int) =>`. Constructors win
+                    // over types, so `| Some =>` stays an arity error.
+                    if self.is_type_name(name) {
+                        if let Some(ty) = Self::pat_as_type(pat) {
+                            let tag = self.lower_type_tag(&ty);
+                            return IrPat::TypeTest {
+                                pat: Box::new(IrPat::Wild),
+                                tag,
+                            };
+                        }
+                    }
                     self.emit_unbound_ctor(name, name_span, true);
                     // Still bind argument sub-patterns so the branch body doesn't emit cascading `$unboundName` errors.
                     match or_reuse {

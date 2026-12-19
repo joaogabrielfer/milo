@@ -188,39 +188,70 @@ passed_through := (safe_div 10 2) with Err _ => 0
 
 ---
 
-## `is` Conditions and Narrowing Shorthand
+## Plain Types as Patterns
 
-`expr is pat` and `x is Type` test values in `if` conditions or standalone boolean expressions:
+A plain type is a pattern: `| Int =>` means `| (_: Int) =>`, so `case`, `with`, and `is` all test types the same way. Use a typed binder, `(n: Int)`, when the branch needs the value, or `as`.
 
-- Inside `if`, pattern binders (`if opt is Some v and v > 0 then ...`) are scoped to the right-hand side of `and` and the `then` branch (never `else`).
-- `x is Type` tests primitive types (`Int`, `Float`, `Number`, `Bool`, `String`, `Atom`, `List`, `Range`), constructors (`Some`, `Circle`), quick-enum unions (`Shape`, `Option`, `Result`), and type aliases (`A | B`).
-- Outside `if`, `is` evaluates to a `Bool` and must not introduce variable binders (use `_` instead).
+- Any runtime-testable type works: primitives (`Int`, `Float`, `Number`, `Bool`, `String`, `Atom`, `List`, `Range`), quick-enum unions (`Shape`, `Option`, `Result`), aliases (`Num :: Int | Float`), and type arguments inside constructors (`Some String`).
+- **Constructors win over types.** `| Some =>` is an arity error that suggests `Some _`, so a forgotten payload never compiles silently.
+- An unknown name such as `Strng` is an error that suggests the closest constructor or type.
 
 ```milo
 Shape ::= Circle Float | Rect Float Float
 
-describe x :=
-    if x is Int and x > 0 then "pos:$(x)"
-    else if x is Shape then "shape"
-    else if x is Some v then "some:$(v)"
-    else "other"
+describe x := case x of
+    | (n: Int) if n > 0 => "positive int $(n)"
+    | Int => "another int"
+    | (f: Float) => "the float $(f)"
+    | Shape as s => "a shape: $(s)"
+    | Some String => "some text"
+    | _ => "something else"
 
-@expect = "pos:3"
+@expect = "positive int 3"
 t1 := describe 3
 
-@expect = "shape"
-t2 := describe (Circle 2.0)
+@expect = "the float 2.5"
+t2 := describe 2.5
 
-@expect = "some:hi"
-t3 := describe (Some "hi")
+@expect = "a shape: Circle 2.0"
+t3 := describe (Circle 2.0)
+
+@expect = "some text"
+t4 := describe (Some "hi")
+```
+
+---
+
+## `is` Conditions and Narrowing Shorthand
+
+`expr is pat` and `x is Type` test one value in an `if` condition, or produce a `Bool` anywhere else. Reach for `if … is …` when there is **one** test whose binding the `then` branch uses. With several alternatives, write a `case`: a chain of `if … is … else if … is …` is a `case` written the long way.
+
+- Inside `if`, pattern binders (`if opt is Some v and v > 0 then ...`) are in scope on the right-hand side of `and` and in the `then` branch, never in `else`.
+- `x is Type` narrows `x` itself, so it needs no binder.
+- Outside `if`, `is` evaluates to a `Bool` and must not introduce binders (use `_` instead).
+
+```milo
+Shape ::= Circle Float | Rect Float Float
+
+greeting found := if found is Some name and name != "" then "hello, $(name)" else "hello, stranger"
+
+@expect = "hello, ana"
+g1 := greeting (Some "ana")
+
+@expect = "hello, stranger"
+g2 := greeting None
+
+port_label port := if port is Int then "port $(port)" else "default port"
+
+@expect = "default port"
+p1 := port_label None
 
 @expect = True
-check_type := (Rect 1.0 2.0) is Shape
+check_type := (Circle 1.0) is Shape
 
 @expect = True
 check_pat := (Some 42) is Some _
 ```
-
 ---
 
 ## Propagation and Coalescing (`?`, `?!`, `??`, `!!`)
