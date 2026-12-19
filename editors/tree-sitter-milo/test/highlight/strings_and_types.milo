@@ -31,8 +31,8 @@ flag: Bool = True
 //           ^ boolean
 
 cfg := { port := 8080; push q x := q }
-//       ^ property
-//                     ^ function.method
+//       ^ function
+//                     ^ function
 
 show_twice .{S: Showable 'T} (x: 'T) := "$(S.show x)"
 //           ^ variable.parameter

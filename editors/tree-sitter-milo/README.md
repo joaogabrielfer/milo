@@ -20,11 +20,11 @@ The captures follow nvim-treesitter's names, so any colour scheme works. When tw
 | What | Capture | Example |
 |---|---|---|
 | Called function | `@function.call` | `is_odd 1000`, `10 \|> transform`, `parse >> validate`, `std.list.fold xs` |
-| Function definition | `@function` | `double x := …`, `area: Shape -> Float` |
-| Value binding | `@variable` | `odd := is_odd 1000` |
+| Name being defined or declared | `@function` | `odd := is_odd 1000`, `add x y := …`, `area: Shape -> Float`, `{ port := 80 }` |
+| Any other reference | `@variable` | `x + y` |
 | Parameter | `@variable.parameter` | `double x`, `\x => …`, `.{S: Showable 'T}`, `{ port := 80 }` |
-| Module member | `@property` / `@function.method` | `{ port := 80; push q x := … }` |
-| Module | `@module`, `@module.builtin` | `std.list`, `lib := import "…"`, `geo.Circle` |
+| Field access | `@property` | `cfg.port` |
+| Module | `@module`, `@module.builtin` | `std.list`, `use std.io`, `geo.Circle` |
 | Constructor | `@constructor` | `Circle r`, `None`, `map Some xs` |
 | Type | `@type`, `@type.builtin`, `@type.definition` | `Shape`, `Int`, `Shape ::= …` |
 | String text | `@string` | Only the text: code inside `$( … )` keeps its own highlighting |

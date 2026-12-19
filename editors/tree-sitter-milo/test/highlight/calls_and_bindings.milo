@@ -1,10 +1,10 @@
 @expect = 21
 piped := 10 |> transform
-// <- variable
+// <- function
 //              ^ function.call
 
 odd_1000 := is_odd 1000
-// <- variable
+// <- function
 //          ^ function.call
 
 transform x := x * 2 + 1
@@ -22,5 +22,5 @@ total := std.list.fold xs 0 (+)
 //                ^ function.call
 
 lib := import "./lib.milo"
-// <- module
+// <- function
 //     ^ keyword.import

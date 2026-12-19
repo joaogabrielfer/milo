@@ -200,10 +200,6 @@
 (use_pick name: (identifier) @variable)
 (use_pick alias: (identifier) @variable)
 
-; `lib := import "./lib.milo"` binds a module.
-(definition
-  name: (identifier) @module
-  body: (import_expression))
 
 ; `std` and the modules right under it.
 ((identifier) @module.builtin
@@ -230,47 +226,15 @@
 ; Definitions
 ; ---------------------------------------------------------------------------
 
-; A definition binds a value unless it takes parameters or its body is a
-; lambda. `odd := is_odd 1000` is a variable; `double x := x * 2` is a function.
-(definition name: (identifier) @variable)
-(definition
-  name: (identifier) @function
-  param: (_))
-(definition
-  name: (identifier) @function
-  implicits: (implicit_params))
-(definition
-  name: (identifier) @function
-  body: (lambda_expression))
-(definition
-  name: (identifier) @function
-  type: (function_type))
-(definition
-  name: (identifier) @module
-  body: (import_expression))
-
-; Declarations: `area: Shape -> Float` names a function.
-(declaration name: (identifier) @variable)
-(declaration
-  name: (identifier) @function
-  type: (function_type))
-
-; Module members are fields; members that take parameters are functions.
-(module_member (definition name: (identifier) @property))
-(module_member
-  (definition
-    name: (identifier) @function.method
-    param: (_)))
-(module_member
-  (definition
-    name: (identifier) @function.method
-    body: (lambda_expression)))
-(module_member pun: (module_path (identifier) @property .))
-
-(signature_member name: (identifier) @property)
-(signature_member
-  name: (identifier) @function.method
-  type: (function_type))
+; One rule: the name a definition or declaration introduces is @function,
+; whatever it holds. Milo has no separate syntax for functions and values
+; (`odd := is_odd 1000` and `add x y := x + y` are both bindings), so every
+; binding site reads the same, and references stay @variable.
+(definition name: (identifier) @function)
+(declaration name: (identifier) @function)
+(module_member (definition name: (identifier) @function))
+(module_member pun: (module_path (identifier) @function .))
+(signature_member name: (identifier) @function)
 
 ; ---------------------------------------------------------------------------
 ; Parameters
