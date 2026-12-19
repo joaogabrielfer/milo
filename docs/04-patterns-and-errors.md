@@ -52,13 +52,13 @@ retry_delay err := case err of
   - **Bare `lowercase`** is **always** a variable binder (`x`, `rest`, `pat as whole`). The only non-binding lowercase identifier in a pattern is a module qualifier followed by `.PascalCase` (`fs.NotFound path`).
   - **`PascalCase`** is **always** a constructor (or view/extractor), never a binder; an unbound `PascalCase` name is a compile error (`$unboundConstructor`), catching typos like `Circel` instead of silently binding a variable.
   - Bare `Name` and qualified `foo.Name` resolve through lexical scope—the exact same syntax used in expressions and types.
-- **Plain types:** a runtime-testable type is a pattern by itself, so `| Int =>` means `| (_: Int) =>`, matching `x is Int`. Write a typed binder (`(n: Int)`) or `as` when the branch needs the value. Constructors take precedence over types: `| Some =>` is an arity error (fix: `Some _`), never a type test, so a forgotten payload can't compile silently.
+- **Plain types:** a runtime-testable type is a pattern by itself, so `| Int =>` means `| (_: Int) =>`, matching `x is Int`. When the branch needs the value, the canonical form is a typed binder: `(s: Shape)`, not `Shape as s` (`as` names a destructured whole, as in `Some x as whole`). Constructors take precedence over types: `| Some =>` is an arity error (fix: `Some _`), never a type test, so a forgotten payload can't compile silently.
 
   ```text
   describe (x: Int | Float | Shape | Option String) := case x of
       | Int => "an int"
       | (f: Float) => "the float $(f)"
-      | Shape as s => "a shape: $(s)"
+      | (s: Shape) => "a shape: $(s)"
       | Some String => "some text"
       | None => "nothing"
   ```

@@ -179,7 +179,7 @@
 (qualified_upper (identifier) @module)
 
 ; Built-in types are never constructors, so they read as types (the same
-; @type as `Shape`) even in patterns and `is`: `x is Int`, `| Float as f =>`.
+; @type as `Shape`) even in patterns and `is`: `x is Int`, `| (f: Float) =>`.
 ((upper_identifier) @type
   (#any-of? @type
     "Int" "Float" "Number" "String" "Bool" "Atom" "Any" "Void" "Type"

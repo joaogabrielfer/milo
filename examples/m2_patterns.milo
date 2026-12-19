@@ -88,10 +88,11 @@ list_desc := describe_list [10, 20, 30]
 
 // ---- 5. `if ... is ...`, `x is Type`, `with`, `?`, `?!`, `??` ---------------
 
-// Several alternatives: a `case`, with plain types as patterns (`Shape` is `(_: Shape)`).
+// Several alternatives: a `case`. A plain type tests (`String` is `(_: String)`);
+// a typed binder tests and binds (`(s: Shape)`).
 describe_dyn x := case x of
     | (n: Int) if n > 0 => "pos int: $(n)"
-    | Shape as s => "shape area=$(area s)"
+    | (s: Shape) => "shape area=$(area s)"
     | Some (n: Int) if n >= 10 => "big some: $(n)"
     | String => "a string"
     | _ => "other"

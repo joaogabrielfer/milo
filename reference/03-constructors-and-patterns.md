@@ -190,7 +190,7 @@ passed_through := (safe_div 10 2) with Err _ => 0
 
 ## Plain Types as Patterns
 
-A plain type is a pattern: `| Int =>` means `| (_: Int) =>`, so `case`, `with`, and `is` all test types the same way. Use a typed binder, `(n: Int)`, when the branch needs the value, or `as`.
+A plain type is a pattern: `| Int =>` means `| (_: Int) =>`, so `case`, `with`, and `is` all test types the same way. When the branch needs the value, bind it with a typed binder: `(s: Shape)`. That is the canonical form; `as` is for naming a destructured whole (`Some x as whole`).
 
 - Any runtime-testable type works: primitives (`Int`, `Float`, `Number`, `Bool`, `String`, `Atom`, `List`, `Range`), quick-enum unions (`Shape`, `Option`, `Result`), aliases (`Num :: Int | Float`), and type arguments inside constructors (`Some String`).
 - **Constructors win over types.** `| Some =>` is an arity error that suggests `Some _`, so a forgotten payload never compiles silently.
@@ -203,7 +203,7 @@ describe x := case x of
     | (n: Int) if n > 0 => "positive int $(n)"
     | Int => "another int"
     | (f: Float) => "the float $(f)"
-    | Shape as s => "a shape: $(s)"
+    | (s: Shape) => "a shape: $(s)"
     | Some String => "some text"
     | _ => "something else"
 
