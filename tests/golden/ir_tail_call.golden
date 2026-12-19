@@ -1,0 +1,8 @@
+global #0 sum_to = fn#0
+global #1 main = fn#1
+
+fn#0 sum_to (arity=2, locals=2):
+  (if (local#0 Eq 0) then local#1 else (tail_call global#0 [(local#0 Sub 1), (local#1 Add local#0)]))
+
+fn#1 main (arity=1, locals=1):
+  (tail_call global#0 [10, 0])

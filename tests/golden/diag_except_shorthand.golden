@@ -1,0 +1,5 @@
+error[$syntaxError]: `except { ... }` requires wildcard `.*` (write `use foo.bar.* except { ... }`)
+  --> bad_use.milo:1:13
+  |
+1 | use foo.bar except { f }
+  |             ^^^^^^

@@ -1,0 +1,426 @@
+use crate::span::Span;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct File {
+    pub module_attrs: Vec<Attr>,
+    pub items: Vec<Item>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Attr {
+    pub path: Vec<Ident>,
+    pub value: Option<Expr>,
+    pub is_doc_comment: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub attrs: Vec<Attr>,
+    pub kind: ItemKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemKind {
+    Use(UseStmt),
+    ModuleDef {
+        op: DefOp,
+        ascription: Option<(AscribeKind, TypeExpr)>,
+        value: Expr,
+    },
+    TypeDef {
+        name: Ident,
+        params: Vec<TypeParam>,
+        body: TypeExpr,
+    },
+    QuickEnum {
+        name: Ident,
+        params: Vec<TypeParam>,
+        variants: Vec<CtorDecl>,
+    },
+    CtorHead(CtorDecl),
+    Decl {
+        name: Ident,
+        ty: TypeExpr,
+    },
+    Def(Def),
+    ImplicitDef {
+        implicits: Vec<SigMember>,
+        ty: TypeExpr,
+        body: Expr,
+    },
+    ImplicitStmt(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeParam {
+    pub name: Ident,
+    pub kind: Option<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CtorDecl {
+    pub name: Ident,
+    pub params: Vec<CtorParam>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CtorParam {
+    Type(TypeExpr),
+    Named { name: Ident, ty: TypeExpr, span: Span },
+    Untyped(Ident),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefOp {
+    Infer, // :=
+    Check, // =
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AscribeKind {
+    Transparent, // : or ->
+    Opaque,      // :>
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Def {
+    pub lhs: DefLhs,
+    pub implicits: Vec<SigMember>,
+    pub params: Vec<Pat>,
+    pub ret: Option<(AscribeKind, TypeExpr)>,
+    pub op: DefOp,
+    pub body: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DefLhs {
+    Name(Ident),
+    Op(BinOp, Span),
+    Pat(Pat),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UseStmt {
+    pub implicit_only: bool,
+    pub target: UseTarget,
+    pub clause: UseClause,
+    pub except_implicit: bool,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UseTarget {
+    Path(Vec<Ident>),
+    FilePath(String, Span),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UseClause {
+    Default,
+    Alias(Ident),
+    Wildcard { except: Vec<Ident> },
+    Pick(Vec<UsePick>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum UsePick {
+    SelfMod(Span),
+    Member { name: Ident, alias: Option<Ident>, span: Span },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StrPart {
+    Text(String),
+    Interp(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModuleMember {
+    Spread(Expr, Span),
+    Pun(Vec<Ident>, Span),
+    Item(Item),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImplicitArg {
+    Positional(Expr),
+    Named { name: Ident, value: Expr, span: Span },
+    Pun(Vec<Ident>, Span),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Concat,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    PipeRight,   // |>
+    PipeLeft,    // <|
+    ComposeRight,// >>
+    ComposeLeft, // <<
+    Coalesce,    // ??
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostfixOp {
+    TryBlock, // ?
+    TryFn,    // ?!
+    Unwrap,   // !!
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Branch {
+    pub patterns: Vec<Pat>,
+    pub as_name: Option<Ident>,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IsTarget {
+    Pat(Pat),
+    Type(TypeExpr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Item(Item),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    String(Vec<StrPart>),
+    Atom(String),
+    Unit,
+    Ident(String),
+    UpperIdent(String),
+    OpRef(BinOp),
+    Hole,
+    Todo(Option<Box<Expr>>),
+    Import(String),
+    Paren(Box<Expr>),
+    Tuple(Vec<Expr>),
+    List {
+        items: Vec<Expr>,
+        rest: Option<Box<Expr>>,
+    },
+    Block {
+        stmts: Vec<Stmt>,
+        trailing_semi: bool,
+    },
+    Module {
+        members: Vec<ModuleMember>,
+    },
+    Ascribe {
+        expr: Box<Expr>,
+        kind: AscribeKind,
+        ty: TypeExpr,
+    },
+    Field {
+        target: Box<Expr>,
+        field: Ident,
+    },
+    MetaRead {
+        target: Box<Expr>,
+        path: Vec<Ident>,
+    },
+    ImplicitApp {
+        target: Box<Expr>,
+        args: Vec<ImplicitArg>,
+    },
+    App {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Unary {
+        op: UnaryOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    Range {
+        inclusive: bool,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Is {
+        expr: Box<Expr>,
+        target: IsTarget,
+    },
+    Postfix {
+        op: PostfixOp,
+        expr: Box<Expr>,
+    },
+    Lambda {
+        implicits: Vec<SigMember>,
+        params: Vec<Pat>,
+        ret: Option<TypeExpr>,
+        body: Box<Expr>,
+    },
+    MultiLambda(Vec<Branch>),
+    Case {
+        scrutinee: Box<Expr>,
+        branches: Vec<Branch>,
+    },
+    With {
+        scrutinee: Box<Expr>,
+        branches: Vec<Branch>,
+    },
+    If {
+        cond: Box<Expr>,
+        then_branch: Box<Expr>,
+        else_branch: Option<Box<Expr>>,
+    },
+    For {
+        pat: Pat,
+        source: Box<Expr>,
+        body: Box<Expr>,
+    },
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pat {
+    pub kind: PatKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PatKind {
+    Wild,
+    Bind(String),
+    Int(i64),
+    Float(f64),
+    String(String),
+    Atom(String),
+    Unit,
+    Ctor {
+        path: Vec<Ident>,
+        contextual: bool,
+        args: Vec<Pat>,
+    },
+    Typed {
+        pat: Box<Pat>,
+        ty: TypeExpr,
+    },
+    Tuple(Vec<Pat>),
+    List {
+        items: Vec<Pat>,
+        rest: Option<Box<Pat>>,
+    },
+    Module(Vec<ModulePatField>),
+    Range {
+        inclusive: bool,
+        start: Box<Expr>,
+        end: Box<Expr>,
+    },
+    Or(Vec<Pat>),
+    As {
+        pat: Box<Pat>,
+        name: Ident,
+    },
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModulePatField {
+    pub name: Ident,
+    pub optional: bool,
+    pub ty: Option<TypeExpr>,
+    pub default: Option<(DefOp, Expr)>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeExpr {
+    pub kind: TypeKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeKind {
+    Named {
+        path: Vec<Ident>,
+        args: Vec<TypeExpr>,
+    },
+    Var {
+        name: String,
+        args: Vec<TypeExpr>,
+    },
+    Atom(String),
+    IntLit(i64),
+    FloatLit(f64),
+    StringLit(String),
+    Unit,
+    Tuple(Vec<TypeExpr>),
+    Union(Vec<TypeExpr>),
+    Inter(Vec<TypeExpr>),
+    Diff(Box<TypeExpr>, Box<TypeExpr>),
+    Fn {
+        implicits: Vec<SigMember>,
+        params: Vec<TypeExpr>,
+        ret: Box<TypeExpr>,
+    },
+    Sig(Vec<SigMember>),
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SigMember {
+    pub attrs: Vec<Attr>,
+    pub kind: SigMemberKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SigMemberKind {
+    Value {
+        name: Ident,
+        optional: bool,
+        ty: TypeExpr,
+    },
+    TypeMember {
+        name: Ident,
+        ty: TypeExpr,
+    },
+}

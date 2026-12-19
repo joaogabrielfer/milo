@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/milo-syntax",
+    "crates/milo-hir",
+    "crates/milo-ir",
+    "crates/milo-vm",
+    "crates/milo-driver",
+    "crates/milo-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

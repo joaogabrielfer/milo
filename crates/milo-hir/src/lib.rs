@@ -1,0 +1,2616 @@
+use milo_ir::{
+    prelude_ctors, BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrBranch, IrCtor,
+    IrExpect, IrExpr, IrExprKind, IrFn, IrGlobal, IrPat, IrProgram, IrStmt, IrTest, IrTypeTag,
+    IrUnaryOp, CTOR_BREAK, CTOR_CONS, CTOR_CONTINUE, CTOR_EQUAL, CTOR_ERR, CTOR_GREATER,
+    CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
+};
+use milo_syntax::ast::*;
+use milo_syntax::{Diagnostic, Span};
+use std::collections::{HashMap, HashSet};
+
+pub struct LowerResult {
+    pub program: IrProgram,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Lower a parsed Milo file into Core IR (`milo-ir`), resolving constructors,
+/// lexical scopes, multi-clause functions, patterns, `is`, `for`, pipes/holes,
+/// string interpolation, and tail-call positions.
+pub fn lower_file(file: &File) -> LowerResult {
+    let mut lowerer = Lowerer::new();
+    lowerer.lower_file(file);
+    LowerResult {
+        program: IrProgram {
+            constructors: lowerer.constructors,
+            functions: lowerer.functions,
+            globals: lowerer.globals,
+            main_fn: lowerer.main_fn,
+            tests: lowerer.tests,
+            expects: lowerer.expects,
+        },
+        diagnostics: lowerer.diagnostics,
+    }
+}
+
+struct FnCtx {
+    self_name: Option<String>,
+    scopes: Vec<HashMap<String, u16>>,
+    block_stack: Vec<BlockId>,
+    next_local: u16,
+    captures: Vec<(String, CaptureSource)>,
+}
+
+impl FnCtx {
+    fn new(self_name: Option<String>) -> Self {
+        Self {
+            self_name,
+            scopes: vec![HashMap::new()],
+            block_stack: Vec::new(),
+            next_local: 0,
+            captures: Vec::new(),
+        }
+    }
+
+    fn alloc_local(&mut self, name: Option<String>) -> u16 {
+        let slot = self.next_local;
+        self.next_local += 1;
+        if let Some(n) = name {
+            self.scopes.last_mut().unwrap().insert(n, slot);
+        }
+        slot
+    }
+
+    fn bind_existing(&mut self, name: String, slot: u16) {
+        self.scopes.last_mut().unwrap().insert(name, slot);
+    }
+
+    fn lookup_local(&self, name: &str) -> Option<u16> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(&slot) = scope.get(name) {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    fn lookup_capture(&self, name: &str) -> Option<u16> {
+        self.captures
+            .iter()
+            .position(|(n, _)| n == name)
+            .map(|i| i as u16)
+    }
+}
+
+struct Lowerer {
+    constructors: Vec<IrCtor>,
+    ctor_names: HashMap<String, CtorId>,
+    type_tags: HashMap<String, IrTypeTag>,
+    type_aliases: HashMap<String, TypeExpr>,
+    functions: Vec<IrFn>,
+    globals: Vec<IrGlobal>,
+    global_names: HashMap<String, u16>,
+    main_fn: Option<FnId>,
+    tests: Vec<IrTest>,
+    expects: Vec<IrExpect>,
+    fn_stack: Vec<FnCtx>,
+    next_block_id: u32,
+    next_synth_id: u32,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Lowerer {
+    fn new() -> Self {
+        let constructors = prelude_ctors();
+        let mut ctor_names = HashMap::new();
+        for c in &constructors {
+            ctor_names.insert(c.name.clone(), c.id);
+        }
+
+        let mut type_tags = HashMap::new();
+        type_tags.insert("Int".into(), IrTypeTag::Int);
+        type_tags.insert("I64".into(), IrTypeTag::Int);
+        type_tags.insert("Float".into(), IrTypeTag::Float);
+        type_tags.insert("F64".into(), IrTypeTag::Float);
+        type_tags.insert("Number".into(), IrTypeTag::Number);
+        type_tags.insert("Bool".into(), IrTypeTag::Bool);
+        type_tags.insert("True".into(), IrTypeTag::BoolLit(true));
+        type_tags.insert("False".into(), IrTypeTag::BoolLit(false));
+        type_tags.insert("String".into(), IrTypeTag::String);
+        type_tags.insert("Atom".into(), IrTypeTag::Atom);
+        type_tags.insert("List".into(), IrTypeTag::List);
+        type_tags.insert("Range".into(), IrTypeTag::Range);
+        type_tags.insert("Any".into(), IrTypeTag::Any);
+        type_tags.insert(
+            "Option".into(),
+            IrTypeTag::Union(vec![IrTypeTag::Ctor(CTOR_SOME), IrTypeTag::Ctor(CTOR_NONE)]),
+        );
+        type_tags.insert(
+            "Result".into(),
+            IrTypeTag::Union(vec![IrTypeTag::Ctor(CTOR_OK), IrTypeTag::Ctor(CTOR_ERR)]),
+        );
+        type_tags.insert(
+            "ControlFlow".into(),
+            IrTypeTag::Union(vec![
+                IrTypeTag::Ctor(CTOR_CONTINUE),
+                IrTypeTag::Ctor(CTOR_BREAK),
+            ]),
+        );
+        type_tags.insert(
+            "Ordering".into(),
+            IrTypeTag::Union(vec![
+                IrTypeTag::Ctor(CTOR_LESS),
+                IrTypeTag::Ctor(CTOR_EQUAL),
+                IrTypeTag::Ctor(CTOR_GREATER),
+            ]),
+        );
+        for c in &constructors {
+            type_tags.insert(c.name.clone(), IrTypeTag::Ctor(c.id));
+        }
+
+        Self {
+            constructors,
+            ctor_names,
+            type_tags,
+            type_aliases: HashMap::new(),
+            functions: Vec::new(),
+            globals: Vec::new(),
+            global_names: HashMap::new(),
+            main_fn: None,
+            tests: Vec::new(),
+            expects: Vec::new(),
+            fn_stack: Vec::new(),
+            next_block_id: 0,
+            next_synth_id: 0,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn fresh_block(&mut self) -> BlockId {
+        let id = BlockId(self.next_block_id);
+        self.next_block_id += 1;
+        id
+    }
+
+    fn fresh_name(&mut self, prefix: &str) -> String {
+        let id = self.next_synth_id;
+        self.next_synth_id += 1;
+        format!("__{prefix}_{id}")
+    }
+
+    fn error(&mut self, code: &str, msg: impl Into<String>, span: Span) {
+        self.diagnostics.push(Diagnostic::error(code, msg, span));
+    }
+
+    fn register_ctor(&mut self, decl: &CtorDecl) -> CtorId {
+        let name = &decl.name.name;
+        let arity = decl.params.len() as u16;
+        if name == "True" || name == "False" {
+            if arity != 0 {
+                self.error(
+                    "$duplicateConstructor",
+                    format!("built-in constructor `{name}` has arity 0, cannot redeclare with arity {arity}"),
+                    decl.span,
+                );
+            }
+            return CTOR_NIL; // sentinel; True/False lower as Bool
+        }
+        if let Some(&existing_id) = self.ctor_names.get(name) {
+            let existing = &self.constructors[existing_id.0 as usize];
+            if existing.is_prelude && existing.arity == arity {
+                return existing_id;
+            }
+            self.error(
+                "$duplicateConstructor",
+                format!(
+                    "constructor `{name}` is already declared (existing arity {}, new arity {})",
+                    existing.arity, arity
+                ),
+                decl.span,
+            );
+            return existing_id;
+        }
+        let id = CtorId(self.constructors.len() as u32);
+        self.constructors.push(IrCtor {
+            id,
+            name: name.clone(),
+            arity,
+            is_prelude: false,
+        });
+        self.ctor_names.insert(name.clone(), id);
+        self.type_tags.insert(name.clone(), IrTypeTag::Ctor(id));
+        id
+    }
+
+    fn register_type_item(&mut self, item: &Item) {
+        match &item.kind {
+            ItemKind::QuickEnum { name, variants, .. } => {
+                let mut variant_tags = Vec::new();
+                for v in variants {
+                    if v.name.name == "True" {
+                        variant_tags.push(IrTypeTag::BoolLit(true));
+                    } else if v.name.name == "False" {
+                        variant_tags.push(IrTypeTag::BoolLit(false));
+                    } else {
+                        let cid = self.register_ctor(v);
+                        variant_tags.push(IrTypeTag::Ctor(cid));
+                    }
+                }
+                if name.name != "Bool" && name.name != "List" {
+                    let tag = if variant_tags.len() == 1 {
+                        variant_tags.pop().unwrap()
+                    } else {
+                        IrTypeTag::Union(variant_tags)
+                    };
+                    self.type_tags.insert(name.name.clone(), tag);
+                }
+            }
+            ItemKind::CtorHead(decl) => {
+                self.register_ctor(decl);
+            }
+            ItemKind::TypeDef { name, body, .. } => {
+                self.type_aliases.insert(name.name.clone(), body.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn lower_file(&mut self, file: &File) {
+        // Pass 0: register all top-level constructors & type definitions
+        for item in &file.items {
+            self.register_type_item(item);
+        }
+
+        // Pass 1: group top-level function clauses & register all globals
+        struct TopGroup<'a> {
+            slot: u16,
+            name: String,
+            is_fn: bool,
+            clauses: Vec<(&'a Item, &'a Def)>,
+        }
+        let mut groups: Vec<TopGroup<'_>> = Vec::new();
+
+        for item in &file.items {
+            let ItemKind::Def(def) = &item.kind else {
+                continue;
+            };
+            let DefLhs::Name(ident) = &def.lhs else {
+                self.error(
+                    "$unsupportedM2",
+                    "top-level pattern destructuring is not yet supported",
+                    item.span,
+                );
+                continue;
+            };
+
+            let is_fn = !def.params.is_empty();
+
+            // Check if this is a consecutive clause of the immediately preceding function
+            if is_fn {
+                if let Some(last) = groups.last_mut() {
+                    if last.is_fn && last.name == ident.name {
+                        let expected_arity = last.clauses[0].1.params.len();
+                        if def.params.len() != expected_arity {
+                            self.error(
+                                "$arityMismatch",
+                                format!(
+                                    "clause for `{}` has {} parameter(s), expected {}",
+                                    ident.name,
+                                    def.params.len(),
+                                    expected_arity
+                                ),
+                                item.span,
+                            );
+                        } else {
+                            last.clauses.push((item, def));
+                        }
+                        continue;
+                    }
+                }
+            }
+
+            if self.global_names.contains_key(&ident.name) {
+                self.error(
+                    "$duplicateDefinition",
+                    format!("duplicate top-level definition `{}`", ident.name),
+                    item.span,
+                );
+                continue;
+            }
+
+            let slot = self.globals.len() as u16;
+            let fn_id = if is_fn {
+                let id = FnId(self.functions.len() as u32);
+                self.functions.push(IrFn {
+                    id,
+                    name: ident.name.clone(),
+                    arity: def.params.len() as u16,
+                    num_locals: 0,
+                    body: IrExpr {
+                        kind: IrExprKind::Unit,
+                        span: item.span,
+                    },
+                    span: item.span,
+                });
+                Some(id)
+            } else {
+                None
+            };
+
+            self.global_names.insert(ident.name.clone(), slot);
+            self.globals.push(IrGlobal {
+                slot,
+                name: ident.name.clone(),
+                is_fn,
+                init: None,
+                fn_id,
+                span: item.span,
+            });
+            groups.push(TopGroup {
+                slot,
+                name: ident.name.clone(),
+                is_fn,
+                clauses: vec![(item, def)],
+            });
+        }
+
+        // Pass 2: lower each top-level group
+        for group in groups {
+            let (first_item, first_def) = group.clauses[0];
+            let is_test = first_item
+                .attrs
+                .iter()
+                .any(|a| a.path.len() == 1 && a.path[0].name == "test");
+            let expect_expr = first_item
+                .attrs
+                .iter()
+                .find(|a| a.path.len() == 1 && a.path[0].name == "expect")
+                .and_then(|a| a.value.clone());
+
+            if group.is_fn {
+                let fn_id = self.globals[group.slot as usize].fn_id.unwrap();
+                let clause_pairs: Vec<(&[Pat], &Expr, Span)> = group
+                    .clauses
+                    .iter()
+                    .map(|(it, d)| (d.params.as_slice(), &d.body, it.span))
+                    .collect();
+                let (num_locals, body) = self.lower_fn_clauses(None, &clause_pairs);
+                self.functions[fn_id.0 as usize].num_locals = num_locals;
+                self.functions[fn_id.0 as usize].body = body;
+
+                if group.name == "main" {
+                    self.main_fn = Some(fn_id);
+                }
+                if is_test {
+                    self.tests.push(IrTest {
+                        name: group.name.clone(),
+                        fn_id,
+                        span: first_item.span,
+                    });
+                }
+            } else {
+                // Value binding: evaluate in a temporary root context (never sees itself!)
+                self.fn_stack.push(FnCtx::new(None));
+                let init = self.lower_expr_excluding(&first_def.body, Some(&group.name), false);
+                self.fn_stack.pop();
+                self.globals[group.slot as usize].init = Some(init);
+
+                if let Some(exp_ast) = expect_expr {
+                    self.fn_stack.push(FnCtx::new(None));
+                    let expected = self.lower_expr(&exp_ast, false);
+                    self.fn_stack.pop();
+                    self.expects.push(IrExpect {
+                        name: group.name.clone(),
+                        actual_global: group.slot,
+                        expected,
+                        span: first_item.span,
+                    });
+                }
+            }
+        }
+    }
+
+    fn is_simple_irrefutable_param(pat: &Pat) -> bool {
+        match &pat.kind {
+            PatKind::Wild | PatKind::Bind(_) | PatKind::Unit => true,
+            PatKind::Typed { pat: inner, .. } => Self::is_simple_irrefutable_param(inner),
+            PatKind::Tuple(elems) => elems.iter().all(Self::is_simple_irrefutable_param),
+            _ => false,
+        }
+    }
+
+    fn lower_fn_clauses(
+        &mut self,
+        self_name: Option<String>,
+        clauses: &[(&[Pat], &Expr, Span)],
+    ) -> (u16, IrExpr) {
+        if clauses.len() == 1
+            && clauses[0]
+                .0
+                .iter()
+                .all(Self::is_simple_irrefutable_param)
+        {
+            return self.lower_single_irrefutable_fn(self_name, clauses[0].0, clauses[0].1);
+        }
+
+        self.fn_stack.push(FnCtx::new(self_name));
+        let arity = clauses[0].0.len();
+        let mut param_slots = Vec::with_capacity(arity);
+        for _ in 0..arity {
+            param_slots.push(self.fn_stack.last_mut().unwrap().alloc_local(None));
+        }
+
+        let span = clauses[0].2;
+        let scrutinee = if arity == 1 {
+            IrExpr {
+                kind: IrExprKind::Local(param_slots[0]),
+                span,
+            }
+        } else {
+            IrExpr {
+                kind: IrExprKind::Tuple(
+                    param_slots
+                        .iter()
+                        .map(|&s| IrExpr {
+                            kind: IrExprKind::Local(s),
+                            span,
+                        })
+                        .collect(),
+                ),
+                span,
+            }
+        };
+
+        let mut branches = Vec::with_capacity(clauses.len());
+        for &(params, body, cspan) in clauses {
+            self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
+            let pat = if arity == 1 {
+                self.lower_pat(&params[0], None)
+            } else {
+                IrPat::Tuple(params.iter().map(|p| self.lower_pat(p, None)).collect())
+            };
+            let ir_body = self.lower_expr(body, true);
+            self.fn_stack.last_mut().unwrap().scopes.pop();
+            branches.push(IrBranch {
+                pat,
+                guard: None,
+                body: ir_body,
+                span: cspan,
+            });
+        }
+
+        let ctx = self.fn_stack.pop().unwrap();
+        let case_expr = IrExpr {
+            kind: IrExprKind::Case {
+                scrutinee: Box::new(scrutinee),
+                branches,
+                pass_through: false,
+            },
+            span,
+        };
+        (ctx.next_local, case_expr)
+    }
+
+    fn lower_single_irrefutable_fn(
+        &mut self,
+        self_name: Option<String>,
+        params: &[Pat],
+        body: &Expr,
+    ) -> (u16, IrExpr) {
+        self.fn_stack.push(FnCtx::new(self_name));
+        let mut prelude_stmts = Vec::new();
+        for pat in params {
+            match &pat.kind {
+                PatKind::Bind(name) => {
+                    self.fn_stack
+                        .last_mut()
+                        .unwrap()
+                        .alloc_local(Some(name.clone()));
+                }
+                PatKind::Wild | PatKind::Unit => {
+                    self.fn_stack.last_mut().unwrap().alloc_local(None);
+                }
+                PatKind::Typed { pat: inner, .. } => {
+                    // For M2 checked params like `(n: Int)` on single-clause functions,
+                    // keep direct slot allocation (static typecheck arrives in M3).
+                    match &inner.kind {
+                        PatKind::Bind(n) => {
+                            self.fn_stack
+                                .last_mut()
+                                .unwrap()
+                                .alloc_local(Some(n.clone()));
+                        }
+                        PatKind::Tuple(elems) => {
+                            let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                            self.emit_tuple_destructure(
+                                tup_slot,
+                                elems,
+                                pat.span,
+                                &mut prelude_stmts,
+                            );
+                        }
+                        _ => {
+                            self.fn_stack.last_mut().unwrap().alloc_local(None);
+                        }
+                    }
+                }
+                PatKind::Tuple(elems) => {
+                    let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                    self.emit_tuple_destructure(tup_slot, elems, pat.span, &mut prelude_stmts);
+                }
+                _ => {
+                    self.fn_stack.last_mut().unwrap().alloc_local(None);
+                }
+            }
+        }
+
+        let lowered_body = self.lower_expr(body, true);
+        let ctx = self.fn_stack.pop().unwrap();
+        let final_body = if prelude_stmts.is_empty() {
+            lowered_body
+        } else {
+            let span = lowered_body.span;
+            IrExpr {
+                kind: IrExprKind::Block {
+                    id: self.fresh_block(),
+                    stmts: prelude_stmts,
+                    result: Box::new(lowered_body),
+                },
+                span,
+            }
+        };
+        (ctx.next_local, final_body)
+    }
+
+    fn emit_tuple_destructure(
+        &mut self,
+        tup_slot: u16,
+        elems: &[Pat],
+        span: Span,
+        stmts: &mut Vec<IrStmt>,
+    ) {
+        for (i, elem) in elems.iter().enumerate() {
+            let elem_expr = IrExpr {
+                kind: IrExprKind::TupleGet {
+                    tuple: Box::new(IrExpr {
+                        kind: IrExprKind::Local(tup_slot),
+                        span,
+                    }),
+                    index: i as u16,
+                },
+                span: elem.span,
+            };
+            self.bind_simple_pattern(elem, elem_expr, stmts);
+        }
+    }
+
+    fn bind_simple_pattern(&mut self, pat: &Pat, value: IrExpr, stmts: &mut Vec<IrStmt>) {
+        match &pat.kind {
+            PatKind::Wild | PatKind::Unit => {
+                stmts.push(IrStmt::Expr(value));
+            }
+            PatKind::Bind(name) => {
+                let slot = self
+                    .fn_stack
+                    .last_mut()
+                    .unwrap()
+                    .alloc_local(Some(name.clone()));
+                stmts.push(IrStmt::StoreLocal { slot, value });
+            }
+            PatKind::Typed { pat: inner, .. } => {
+                self.bind_simple_pattern(inner, value, stmts);
+            }
+            PatKind::Tuple(elems) => {
+                let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                stmts.push(IrStmt::StoreLocal {
+                    slot: tup_slot,
+                    value,
+                });
+                self.emit_tuple_destructure(tup_slot, elems, pat.span, stmts);
+            }
+            _ => {
+                stmts.push(IrStmt::Expr(value));
+            }
+        }
+    }
+
+    // ---- Patterns & Runtime Type Tags ---------------------------------------
+
+    fn lower_type_tag(&mut self, ty: &TypeExpr) -> IrTypeTag {
+        let mut visiting = HashSet::new();
+        self.lower_type_tag_inner(ty, &mut visiting)
+    }
+
+    fn lower_type_tag_inner(&mut self, ty: &TypeExpr, visiting: &mut HashSet<String>) -> IrTypeTag {
+        match &ty.kind {
+            TypeKind::Unit => IrTypeTag::Unit,
+            TypeKind::Atom(a) => IrTypeTag::AtomLit(a.clone()),
+            TypeKind::IntLit(n) => IrTypeTag::IntLit(*n),
+            TypeKind::StringLit(s) => IrTypeTag::StringLit(s.clone()),
+            TypeKind::Tuple(ts) => IrTypeTag::Tuple(
+                ts.iter()
+                    .map(|t| self.lower_type_tag_inner(t, visiting))
+                    .collect(),
+            ),
+            TypeKind::Union(ts) => {
+                let mut flat = Vec::new();
+                for t in ts {
+                    match self.lower_type_tag_inner(t, visiting) {
+                        IrTypeTag::Union(inner) => flat.extend(inner),
+                        other => flat.push(other),
+                    }
+                }
+                IrTypeTag::Union(flat)
+            }
+            TypeKind::Fn { .. } => IrTypeTag::Fn,
+            TypeKind::Var { .. } => IrTypeTag::Any,
+            TypeKind::Named { path, args } => {
+                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
+                // Special prelude parameterized aliases
+                match name {
+                    "Nullable" if args.len() == 1 => {
+                        let inner = self.lower_type_tag_inner(&args[0], visiting);
+                        return IrTypeTag::Union(vec![inner, IrTypeTag::Ctor(CTOR_NONE)]);
+                    }
+                    "Fallible" if !args.is_empty() => {
+                        let inner = self.lower_type_tag_inner(&args[0], visiting);
+                        return IrTypeTag::Union(vec![inner, IrTypeTag::Ctor(CTOR_ERR)]);
+                    }
+                    "Status" => {
+                        return IrTypeTag::Union(vec![
+                            IrTypeTag::Unit,
+                            IrTypeTag::Ctor(CTOR_ERR),
+                        ]);
+                    }
+                    _ => {}
+                }
+                if let Some(tag) = self.type_tags.get(name).cloned() {
+                    return tag;
+                }
+                if let Some(alias_body) = self.type_aliases.get(name).cloned() {
+                    if visiting.insert(name.to_string()) {
+                        let resolved = self.lower_type_tag_inner(&alias_body, visiting);
+                        visiting.remove(name);
+                        return resolved;
+                    }
+                }
+                self.error(
+                    "$unknownType",
+                    format!("unknown type `{name}` in runtime type test"),
+                    ty.span,
+                );
+                IrTypeTag::Any
+            }
+            _ => IrTypeTag::Any,
+        }
+    }
+
+    fn lower_pat(
+        &mut self,
+        pat: &Pat,
+        or_reuse: Option<&mut (HashMap<String, u16>, bool, HashSet<String>)>,
+    ) -> IrPat {
+        match &pat.kind {
+            PatKind::Wild => IrPat::Wild,
+            PatKind::Unit => IrPat::Unit,
+            PatKind::Int(n) => IrPat::Int(*n),
+            PatKind::Float(x) => IrPat::Float(*x),
+            PatKind::String(s) => IrPat::String(s.clone()),
+            PatKind::Atom(a) => IrPat::Atom(a.clone()),
+            PatKind::Bind(name) => {
+                let slot = self.bind_pat_var(name, pat.span, or_reuse);
+                IrPat::Bind(slot)
+            }
+            PatKind::Tuple(elems) => {
+                let mut ir_elems = Vec::with_capacity(elems.len());
+                match or_reuse {
+                    Some(state) => {
+                        for e in elems {
+                            ir_elems.push(self.lower_pat(e, Some(state)));
+                        }
+                    }
+                    None => {
+                        for e in elems {
+                            ir_elems.push(self.lower_pat(e, None));
+                        }
+                    }
+                }
+                IrPat::Tuple(ir_elems)
+            }
+            PatKind::List { items, rest } => {
+                let mut ir_items = Vec::with_capacity(items.len());
+                let ir_rest = match or_reuse {
+                    Some(state) => {
+                        for it in items {
+                            ir_items.push(self.lower_pat(it, Some(state)));
+                        }
+                        match rest {
+                            Some(r) => self.lower_pat(r, Some(state)),
+                            None => IrPat::Ctor {
+                                ctor_id: CTOR_NIL,
+                                args: Vec::new(),
+                            },
+                        }
+                    }
+                    None => {
+                        for it in items {
+                            ir_items.push(self.lower_pat(it, None));
+                        }
+                        match rest {
+                            Some(r) => self.lower_pat(r, None),
+                            None => IrPat::Ctor {
+                                ctor_id: CTOR_NIL,
+                                args: Vec::new(),
+                            },
+                        }
+                    }
+                };
+                let mut acc = ir_rest;
+                for item in ir_items.into_iter().rev() {
+                    acc = IrPat::Ctor {
+                        ctor_id: CTOR_CONS,
+                        args: vec![item, acc],
+                    };
+                }
+                acc
+            }
+            PatKind::Ctor { path, args, .. } => {
+                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
+                if name == "True" || name == "False" {
+                    if !args.is_empty() {
+                        self.error(
+                            "$arityMismatch",
+                            format!("constructor `{name}` expects 0 arguments, got {}", args.len()),
+                            pat.span,
+                        );
+                    }
+                    return IrPat::Bool(name == "True");
+                }
+                let Some(&ctor_id) = self.ctor_names.get(name) else {
+                    self.error(
+                        "$unboundConstructor",
+                        format!("unknown constructor `{name}`"),
+                        pat.span,
+                    );
+                    return IrPat::Wild;
+                };
+                let expected = self.constructors[ctor_id.0 as usize].arity as usize;
+                if args.len() != expected {
+                    self.error(
+                        "$arityMismatch",
+                        format!(
+                            "constructor `{name}` expects {expected} argument(s), got {}",
+                            args.len()
+                        ),
+                        pat.span,
+                    );
+                }
+                let mut ir_args = Vec::with_capacity(args.len());
+                match or_reuse {
+                    Some(state) => {
+                        for a in args {
+                            ir_args.push(self.lower_pat(a, Some(state)));
+                        }
+                    }
+                    None => {
+                        for a in args {
+                            ir_args.push(self.lower_pat(a, None));
+                        }
+                    }
+                }
+                IrPat::Ctor {
+                    ctor_id,
+                    args: ir_args,
+                }
+            }
+            PatKind::Typed { pat: inner, ty } => {
+                let ir_inner = self.lower_pat(inner, or_reuse);
+                let tag = self.lower_type_tag(ty);
+                IrPat::TypeTest {
+                    pat: Box::new(ir_inner),
+                    tag,
+                }
+            }
+            PatKind::Range {
+                inclusive,
+                start,
+                end,
+            } => {
+                let s = self.lower_expr(start, false);
+                let e = self.lower_expr(end, false);
+                IrPat::Range {
+                    inclusive: *inclusive,
+                    start: Box::new(s),
+                    end: Box::new(e),
+                }
+            }
+            PatKind::As { pat: inner, name } => {
+                let (ir_inner, slot) = match or_reuse {
+                    Some(state) => {
+                        let inner_p = self.lower_pat(inner, Some(state));
+                        let s = self.bind_pat_var(&name.name, name.span, Some(state));
+                        (inner_p, s)
+                    }
+                    None => {
+                        let inner_p = self.lower_pat(inner, None);
+                        let s = self.bind_pat_var(&name.name, name.span, None);
+                        (inner_p, s)
+                    }
+                };
+                IrPat::As {
+                    pat: Box::new(ir_inner),
+                    slot,
+                }
+            }
+            PatKind::Or(alts) => {
+                if alts.is_empty() {
+                    return IrPat::Wild;
+                }
+                if let Some(outer_state) = or_reuse {
+                    // Nested Or inside an outer Or: delegate directly
+                    let mut ir_alts = Vec::with_capacity(alts.len());
+                    for a in alts {
+                        ir_alts.push(self.lower_pat(a, Some(outer_state)));
+                    }
+                    return IrPat::Or(ir_alts);
+                }
+                // Top-level Or: first alt defines slots, subsequent alts must bind the exact same names
+                let mut state: (HashMap<String, u16>, bool, HashSet<String>) =
+                    (HashMap::new(), true, HashSet::new());
+                let mut ir_alts = Vec::with_capacity(alts.len());
+                ir_alts.push(self.lower_pat(&alts[0], Some(&mut state)));
+
+                let expected_names: HashSet<String> = state.0.keys().cloned().collect();
+                state.1 = false;
+                for alt in &alts[1..] {
+                    state.2.clear();
+                    ir_alts.push(self.lower_pat(alt, Some(&mut state)));
+                    if state.2 != expected_names {
+                        self.error(
+                            "$orPatternBindings",
+                            "every alternative in an or-pattern must bind the same variables",
+                            alt.span,
+                        );
+                    }
+                }
+                // Expose bound slots in the current scope
+                for (name, slot) in state.0 {
+                    self.fn_stack.last_mut().unwrap().bind_existing(name, slot);
+                }
+                IrPat::Or(ir_alts)
+            }
+            PatKind::Module(_) => {
+                self.error(
+                    "$unsupportedM2",
+                    "module destructuring patterns arrive with modules in M4",
+                    pat.span,
+                );
+                IrPat::Wild
+            }
+            PatKind::Error => IrPat::Wild,
+        }
+    }
+
+    fn bind_pat_var(
+        &mut self,
+        name: &str,
+        span: Span,
+        or_reuse: Option<&mut (HashMap<String, u16>, bool, HashSet<String>)>,
+    ) -> u16 {
+        match or_reuse {
+            None => self
+                .fn_stack
+                .last_mut()
+                .unwrap()
+                .alloc_local(Some(name.to_string())),
+            Some((slots, is_first, seen)) => {
+                if *is_first {
+                    let slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                    slots.insert(name.to_string(), slot);
+                    slot
+                } else {
+                    seen.insert(name.to_string());
+                    if let Some(&slot) = slots.get(name) {
+                        slot
+                    } else {
+                        self.error(
+                            "$orPatternBindings",
+                            format!("variable `{name}` is not bound in all alternatives of the or-pattern"),
+                            span,
+                        );
+                        self.fn_stack.last_mut().unwrap().alloc_local(None)
+                    }
+                }
+            }
+        }
+    }
+
+    fn pat_has_binder(pat: &Pat) -> bool {
+        match &pat.kind {
+            PatKind::Bind(_) | PatKind::As { .. } => true,
+            PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().any(Self::pat_has_binder),
+            PatKind::Ctor { args, .. } => args.iter().any(Self::pat_has_binder),
+            PatKind::Typed { pat: inner, .. } => Self::pat_has_binder(inner),
+            PatKind::List { items, rest } => {
+                items.iter().any(Self::pat_has_binder)
+                    || rest.as_ref().is_some_and(|r| Self::pat_has_binder(r))
+            }
+            _ => false,
+        }
+    }
+
+    fn lower_branch(&mut self, branch: &Branch, is_tail: bool) -> IrBranch {
+        self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
+        let base_pat = if branch.patterns.len() == 1 {
+            self.lower_pat(&branch.patterns[0], None)
+        } else {
+            let synthetic = Pat {
+                kind: PatKind::Or(branch.patterns.clone()),
+                span: branch.span,
+            };
+            self.lower_pat(&synthetic, None)
+        };
+        let pat = if let Some(as_ident) = &branch.as_name {
+            let slot = self
+                .fn_stack
+                .last_mut()
+                .unwrap()
+                .alloc_local(Some(as_ident.name.clone()));
+            IrPat::As {
+                pat: Box::new(base_pat),
+                slot,
+            }
+        } else {
+            base_pat
+        };
+        let guard = branch
+            .guard
+            .as_ref()
+            .map(|g| self.lower_expr(g, false));
+        let body = self.lower_expr(&branch.body, is_tail);
+        self.fn_stack.last_mut().unwrap().scopes.pop();
+        IrBranch {
+            pat,
+            guard,
+            body,
+            span: branch.span,
+        }
+    }
+
+    // ---- Expressions --------------------------------------------------------
+
+    fn lower_expr(&mut self, expr: &Expr, is_tail: bool) -> IrExpr {
+        self.lower_expr_excluding(expr, None, is_tail)
+    }
+
+    fn lower_expr_excluding(
+        &mut self,
+        expr: &Expr,
+        exclude_self_global: Option<&str>,
+        is_tail: bool,
+    ) -> IrExpr {
+        // Handle partial application holes `_` on the nearest enclosing application or binary op
+        if self.contains_direct_hole(expr) {
+            return self.lower_hole_expression(expr);
+        }
+
+        match &expr.kind {
+            ExprKind::Int(n) => IrExpr {
+                kind: IrExprKind::Int(*n),
+                span: expr.span,
+            },
+            ExprKind::Float(x) => IrExpr {
+                kind: IrExprKind::Float(*x),
+                span: expr.span,
+            },
+            ExprKind::Atom(a) => IrExpr {
+                kind: IrExprKind::Atom(a.clone()),
+                span: expr.span,
+            },
+            ExprKind::Unit => IrExpr {
+                kind: IrExprKind::Unit,
+                span: expr.span,
+            },
+            ExprKind::String(parts) => self.lower_string_parts(parts, expr.span),
+            ExprKind::UpperIdent(name) => match name.as_str() {
+                "True" => IrExpr {
+                    kind: IrExprKind::Bool(true),
+                    span: expr.span,
+                },
+                "False" => IrExpr {
+                    kind: IrExprKind::Bool(false),
+                    span: expr.span,
+                },
+                _ => {
+                    if let Some(&ctor_id) = self.ctor_names.get(name) {
+                        let arity = self.constructors[ctor_id.0 as usize].arity;
+                        if arity == 0 {
+                            IrExpr {
+                                kind: IrExprKind::MakeCtor {
+                                    ctor_id,
+                                    args: Vec::new(),
+                                },
+                                span: expr.span,
+                            }
+                        } else {
+                            IrExpr {
+                                kind: IrExprKind::CtorFn(ctor_id),
+                                span: expr.span,
+                            }
+                        }
+                    } else {
+                        self.error(
+                            "$unboundConstructor",
+                            format!("unknown constructor `{name}`"),
+                            expr.span,
+                        );
+                        IrExpr {
+                            kind: IrExprKind::Unit,
+                            span: expr.span,
+                        }
+                    }
+                }
+            },
+            ExprKind::Ident(name) => {
+                if exclude_self_global == Some(name.as_str()) {
+                    self.error(
+                        "$selfReferentialValue",
+                        format!("value binding `{name}` cannot refer to itself"),
+                        expr.span,
+                    );
+                    return IrExpr {
+                        kind: IrExprKind::Unit,
+                        span: expr.span,
+                    };
+                }
+                self.resolve_ident(name, expr.span)
+            }
+            ExprKind::OpRef(op) => self.lower_op_ref(*op, expr.span),
+            ExprKind::Paren(inner) => {
+                self.lower_expr_excluding(inner, exclude_self_global, is_tail)
+            }
+            ExprKind::Ascribe { expr: inner, .. } => {
+                self.lower_expr_excluding(inner, exclude_self_global, is_tail)
+            }
+            ExprKind::Tuple(items) => {
+                let lowered = items
+                    .iter()
+                    .map(|e| self.lower_expr_excluding(e, exclude_self_global, false))
+                    .collect();
+                IrExpr {
+                    kind: IrExprKind::Tuple(lowered),
+                    span: expr.span,
+                }
+            }
+            ExprKind::List { items, rest } => {
+                let mut acc = match rest {
+                    Some(r) => self.lower_expr_excluding(r, exclude_self_global, false),
+                    None => IrExpr {
+                        kind: IrExprKind::MakeCtor {
+                            ctor_id: CTOR_NIL,
+                            args: Vec::new(),
+                        },
+                        span: expr.span,
+                    },
+                };
+                for item in items.iter().rev() {
+                    let head = self.lower_expr_excluding(item, exclude_self_global, false);
+                    acc = IrExpr {
+                        kind: IrExprKind::MakeCtor {
+                            ctor_id: CTOR_CONS,
+                            args: vec![head, acc],
+                        },
+                        span: expr.span,
+                    };
+                }
+                acc
+            }
+            ExprKind::Range {
+                inclusive,
+                start,
+                end,
+            } => {
+                let s = self.lower_expr_excluding(start, exclude_self_global, false);
+                let e = self.lower_expr_excluding(end, exclude_self_global, false);
+                IrExpr {
+                    kind: IrExprKind::Range {
+                        inclusive: *inclusive,
+                        start: Box::new(s),
+                        end: Box::new(e),
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::For { pat, source, body } => {
+                let ir_source = self.lower_expr_excluding(source, exclude_self_global, false);
+                self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
+                let ir_pat = self.lower_pat(pat, None);
+                let ir_body = self.lower_expr_excluding(body, exclude_self_global, false);
+                self.fn_stack.last_mut().unwrap().scopes.pop();
+                IrExpr {
+                    kind: IrExprKind::For {
+                        pat: ir_pat,
+                        source: Box::new(ir_source),
+                        body: Box::new(ir_body),
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::Case {
+                scrutinee,
+                branches,
+            } => {
+                let s = self.lower_expr_excluding(scrutinee, exclude_self_global, false);
+                let bs = branches
+                    .iter()
+                    .map(|b| self.lower_branch(b, is_tail))
+                    .collect();
+                IrExpr {
+                    kind: IrExprKind::Case {
+                        scrutinee: Box::new(s),
+                        branches: bs,
+                        pass_through: false,
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::With {
+                scrutinee,
+                branches,
+            } => {
+                let s = self.lower_expr_excluding(scrutinee, exclude_self_global, false);
+                let bs = branches
+                    .iter()
+                    .map(|b| self.lower_branch(b, is_tail))
+                    .collect();
+                IrExpr {
+                    kind: IrExprKind::Case {
+                        scrutinee: Box::new(s),
+                        branches: bs,
+                        pass_through: true,
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::Is {
+                expr: val_expr,
+                target,
+            } => self.lower_standalone_is(val_expr, target, expr.span, exclude_self_global),
+            ExprKind::Postfix { op, expr: inner } => {
+                self.lower_postfix(*op, inner, expr.span, exclude_self_global)
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let u = match op {
+                    UnaryOp::Neg => IrUnaryOp::Neg,
+                    UnaryOp::Not => IrUnaryOp::Not,
+                };
+                let e = self.lower_expr_excluding(inner, exclude_self_global, false);
+                IrExpr {
+                    kind: IrExprKind::Unary {
+                        op: u,
+                        expr: Box::new(e),
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                self.lower_binary(*op, lhs, rhs, expr.span, exclude_self_global, is_tail)
+            }
+            ExprKind::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => {
+                if Self::cond_has_is(cond) {
+                    return self.lower_if_with_is(
+                        cond,
+                        then_branch,
+                        else_branch.as_deref(),
+                        expr.span,
+                        exclude_self_global,
+                        is_tail,
+                    );
+                }
+                let c = self.lower_expr_excluding(cond, exclude_self_global, false);
+                let t = self.lower_expr_excluding(then_branch, exclude_self_global, is_tail);
+                let e = match else_branch {
+                    Some(eb) => self.lower_expr_excluding(eb, exclude_self_global, is_tail),
+                    None => IrExpr {
+                        kind: IrExprKind::Unit,
+                        span: expr.span,
+                    },
+                };
+                IrExpr {
+                    kind: IrExprKind::If {
+                        cond: Box::new(c),
+                        then_branch: Box::new(t),
+                        else_branch: Box::new(e),
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::Block {
+                stmts,
+                trailing_semi,
+            } => self.lower_block(stmts, *trailing_semi, expr.span, is_tail),
+            ExprKind::App { callee, args } => {
+                // Direct constructor construction `Some x`, `Rect 2.0 3.0`
+                if let ExprKind::UpperIdent(name) = &callee.kind {
+                    if let Some(&ctor_id) = self.ctor_names.get(name) {
+                        let expected = self.constructors[ctor_id.0 as usize].arity as usize;
+                        if args.len() != expected {
+                            self.error(
+                                "$arityMismatch",
+                                format!(
+                                    "constructor `{name}` expects {expected} argument(s), got {}",
+                                    args.len()
+                                ),
+                                expr.span,
+                            );
+                        }
+                        let ir_args = args
+                            .iter()
+                            .map(|arg| self.lower_expr_excluding(arg, exclude_self_global, false))
+                            .collect();
+                        return IrExpr {
+                            kind: IrExprKind::MakeCtor {
+                                ctor_id,
+                                args: ir_args,
+                            },
+                            span: expr.span,
+                        };
+                    }
+                }
+                let c = self.lower_expr_excluding(callee, exclude_self_global, false);
+                let a = args
+                    .iter()
+                    .map(|arg| self.lower_expr_excluding(arg, exclude_self_global, false))
+                    .collect();
+                IrExpr {
+                    kind: IrExprKind::Call {
+                        callee: Box::new(c),
+                        args: a,
+                        is_tail,
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => self.lower_lambda(params, body, expr.span),
+            ExprKind::MultiLambda(branches) => self.lower_multi_lambda(branches, expr.span),
+            ExprKind::Todo(msg) => {
+                let m = msg
+                    .as_ref()
+                    .map(|e| Box::new(self.lower_expr_excluding(e, exclude_self_global, false)));
+                IrExpr {
+                    kind: IrExprKind::Todo(m),
+                    span: expr.span,
+                }
+            }
+            ExprKind::Hole => {
+                self.error(
+                    "$misplacedHole",
+                    "partial-application hole `_` must appear inside an application or operator",
+                    expr.span,
+                );
+                IrExpr {
+                    kind: IrExprKind::Unit,
+                    span: expr.span,
+                }
+            }
+            _ => {
+                self.error(
+                    "$unsupportedM2",
+                    "this expression form is parsed cleanly, and execution arrives in M3–M5",
+                    expr.span,
+                );
+                IrExpr {
+                    kind: IrExprKind::Unit,
+                    span: expr.span,
+                }
+            }
+        }
+    }
+
+    fn cond_has_is(cond: &Expr) -> bool {
+        match &cond.kind {
+            ExprKind::Is { .. } => true,
+            ExprKind::Paren(inner) => Self::cond_has_is(inner),
+            ExprKind::Binary {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } => Self::cond_has_is(lhs) || Self::cond_has_is(rhs),
+            _ => false,
+        }
+    }
+
+    fn lower_standalone_is(
+        &mut self,
+        val_expr: &Expr,
+        target: &IsTarget,
+        span: Span,
+        exclude: Option<&str>,
+    ) -> IrExpr {
+        let scrutinee = self.lower_expr_excluding(val_expr, exclude, false);
+        let ir_pat = match target {
+            IsTarget::Type(ty) => {
+                let tag = self.lower_type_tag(ty);
+                IrPat::TypeTest {
+                    pat: Box::new(IrPat::Wild),
+                    tag,
+                }
+            }
+            IsTarget::Pat(pat) => {
+                if Self::pat_has_binder(pat) {
+                    self.error(
+                        "$isBinderOutsideIf",
+                        "pattern binders in `is` are only allowed in `if` conditions; use `_` instead",
+                        pat.span,
+                    );
+                }
+                self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
+                let p = self.lower_pat(pat, None);
+                self.fn_stack.last_mut().unwrap().scopes.pop();
+                p
+            }
+        };
+        IrExpr {
+            kind: IrExprKind::Case {
+                scrutinee: Box::new(scrutinee),
+                branches: vec![
+                    IrBranch {
+                        pat: ir_pat,
+                        guard: None,
+                        body: IrExpr {
+                            kind: IrExprKind::Bool(true),
+                            span,
+                        },
+                        span,
+                    },
+                    IrBranch {
+                        pat: IrPat::Wild,
+                        guard: None,
+                        body: IrExpr {
+                            kind: IrExprKind::Bool(false),
+                            span,
+                        },
+                        span,
+                    },
+                ],
+                pass_through: false,
+            },
+            span,
+        }
+    }
+
+    fn lower_if_with_is(
+        &mut self,
+        cond: &Expr,
+        then_ast: &Expr,
+        else_ast: Option<&Expr>,
+        span: Span,
+        exclude: Option<&str>,
+        is_tail: bool,
+    ) -> IrExpr {
+        if let ExprKind::Paren(inner) = &cond.kind {
+            return self.lower_if_with_is(inner, then_ast, else_ast, span, exclude, is_tail);
+        }
+
+        // Fast path: `(expr is target) and guard_bool` -> single Case with guard (no else duplication!)
+        if let ExprKind::Binary {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } = &cond.kind
+        {
+            if let ExprKind::Is {
+                expr: val_expr,
+                target,
+            } = &Self::unwrap_parens(lhs).kind
+            {
+                if !Self::cond_has_is(rhs) {
+                    let scrutinee = self.lower_expr_excluding(val_expr, exclude, false);
+                    self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
+                    let ir_pat = match target {
+                        IsTarget::Pat(p) => self.lower_pat(p, None),
+                        IsTarget::Type(ty) => {
+                            let tag = self.lower_type_tag(ty);
+                            IrPat::TypeTest {
+                                pat: Box::new(IrPat::Wild),
+                                tag,
+                            }
+                        }
+                    };
+                    let guard = self.lower_expr_excluding(rhs, exclude, false);
+                    let then_ir = self.lower_expr_excluding(then_ast, exclude, is_tail);
+                    self.fn_stack.last_mut().unwrap().scopes.pop();
+                    let else_ir = match else_ast {
+                        Some(eb) => self.lower_expr_excluding(eb, exclude, is_tail),
+                        None => IrExpr {
+                            kind: IrExprKind::Unit,
+                            span,
+                        },
+                    };
+                    return IrExpr {
+                        kind: IrExprKind::Case {
+                            scrutinee: Box::new(scrutinee),
+                            branches: vec![
+                                IrBranch {
+                                    pat: ir_pat,
+                                    guard: Some(guard),
+                                    body: then_ir,
+                                    span,
+                                },
+                                IrBranch {
+                                    pat: IrPat::Wild,
+                                    guard: None,
+                                    body: else_ir,
+                                    span,
+                                },
+                            ],
+                            pass_through: false,
+                        },
+                        span,
+                    };
+                }
+            }
+
+            // General `c1 and c2`: nest inner `if c2 then T else E` inside `c1`'s then-branch
+            let inner_if = Expr {
+                kind: ExprKind::If {
+                    cond: rhs.clone(),
+                    then_branch: Box::new(then_ast.clone()),
+                    else_branch: else_ast.map(|e| Box::new(e.clone())),
+                },
+                span,
+            };
+            return self.lower_if_with_is(lhs, &inner_if, else_ast, span, exclude, is_tail);
+        }
+
+        if let ExprKind::Is {
+            expr: val_expr,
+            target,
+        } = &cond.kind
+        {
+            let scrutinee = self.lower_expr_excluding(val_expr, exclude, false);
+            self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
+            let ir_pat = match target {
+                IsTarget::Pat(p) => self.lower_pat(p, None),
+                IsTarget::Type(ty) => {
+                    let tag = self.lower_type_tag(ty);
+                    IrPat::TypeTest {
+                        pat: Box::new(IrPat::Wild),
+                        tag,
+                    }
+                }
+            };
+            let then_ir = self.lower_expr_excluding(then_ast, exclude, is_tail);
+            self.fn_stack.last_mut().unwrap().scopes.pop();
+            let else_ir = match else_ast {
+                Some(eb) => self.lower_expr_excluding(eb, exclude, is_tail),
+                None => IrExpr {
+                    kind: IrExprKind::Unit,
+                    span,
+                },
+            };
+            return IrExpr {
+                kind: IrExprKind::Case {
+                    scrutinee: Box::new(scrutinee),
+                    branches: vec![
+                        IrBranch {
+                            pat: ir_pat,
+                            guard: None,
+                            body: then_ir,
+                            span,
+                        },
+                        IrBranch {
+                            pat: IrPat::Wild,
+                            guard: None,
+                            body: else_ir,
+                            span,
+                        },
+                    ],
+                    pass_through: false,
+                },
+                span,
+            };
+        }
+
+        // Plain boolean condition reached inside `and` recursion
+        let c = self.lower_expr_excluding(cond, exclude, false);
+        let t = self.lower_expr_excluding(then_ast, exclude, is_tail);
+        let e = match else_ast {
+            Some(eb) => self.lower_expr_excluding(eb, exclude, is_tail),
+            None => IrExpr {
+                kind: IrExprKind::Unit,
+                span,
+            },
+        };
+        IrExpr {
+            kind: IrExprKind::If {
+                cond: Box::new(c),
+                then_branch: Box::new(t),
+                else_branch: Box::new(e),
+            },
+            span,
+        }
+    }
+
+    fn unwrap_parens(mut expr: &Expr) -> &Expr {
+        while let ExprKind::Paren(inner) = &expr.kind {
+            expr = inner;
+        }
+        expr
+    }
+
+    fn lower_binary(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+        exclude: Option<&str>,
+        is_tail: bool,
+    ) -> IrExpr {
+        match op {
+            // Short-circuiting `and` / `or`
+            BinOp::And => {
+                let l = self.lower_expr_excluding(lhs, exclude, false);
+                let r = self.lower_expr_excluding(rhs, exclude, is_tail);
+                IrExpr {
+                    kind: IrExprKind::If {
+                        cond: Box::new(l),
+                        then_branch: Box::new(r),
+                        else_branch: Box::new(IrExpr {
+                            kind: IrExprKind::Bool(false),
+                            span,
+                        }),
+                    },
+                    span,
+                }
+            }
+            BinOp::Or => {
+                let l = self.lower_expr_excluding(lhs, exclude, false);
+                let r = self.lower_expr_excluding(rhs, exclude, is_tail);
+                IrExpr {
+                    kind: IrExprKind::If {
+                        cond: Box::new(l),
+                        then_branch: Box::new(IrExpr {
+                            kind: IrExprKind::Bool(true),
+                            span,
+                        }),
+                        else_branch: Box::new(r),
+                    },
+                    span,
+                }
+            }
+            // Data-first pipe `x |> f a b` => `f x a b`, or fills first hole in `f a _` => `f a x`
+            BinOp::PipeRight => self.desugar_pipe_right(lhs, rhs, span, is_tail),
+            // Reverse pipe `f <| x` => `f x`
+            BinOp::PipeLeft => {
+                let desugared = Expr {
+                    kind: ExprKind::App {
+                        callee: Box::new(lhs.clone()),
+                        args: vec![rhs.clone()],
+                    },
+                    span,
+                };
+                self.lower_expr(&desugared, is_tail)
+            }
+            // Composition `f >> g` => `\__x => g (f __x)`
+            BinOp::ComposeRight => {
+                let param = self.fresh_name("cmp");
+                let var = Expr {
+                    kind: ExprKind::Ident(param.clone()),
+                    span,
+                };
+                let inner = Expr {
+                    kind: ExprKind::App {
+                        callee: Box::new(lhs.clone()),
+                        args: vec![var],
+                    },
+                    span,
+                };
+                let outer = Expr {
+                    kind: ExprKind::App {
+                        callee: Box::new(rhs.clone()),
+                        args: vec![inner],
+                    },
+                    span,
+                };
+                self.lower_lambda(
+                    &[Pat {
+                        kind: PatKind::Bind(param),
+                        span,
+                    }],
+                    &outer,
+                    span,
+                )
+            }
+            BinOp::ComposeLeft => {
+                let param = self.fresh_name("cmp");
+                let var = Expr {
+                    kind: ExprKind::Ident(param.clone()),
+                    span,
+                };
+                let inner = Expr {
+                    kind: ExprKind::App {
+                        callee: Box::new(rhs.clone()),
+                        args: vec![var],
+                    },
+                    span,
+                };
+                let outer = Expr {
+                    kind: ExprKind::App {
+                        callee: Box::new(lhs.clone()),
+                        args: vec![inner],
+                    },
+                    span,
+                };
+                self.lower_lambda(
+                    &[Pat {
+                        kind: PatKind::Bind(param),
+                        span,
+                    }],
+                    &outer,
+                    span,
+                )
+            }
+            // Coalesce `x ?? default`: unwraps `Some v` / `Ok v` / plain value, falls back on `None` / `Err _`
+            BinOp::Coalesce => {
+                let l = self.lower_expr_excluding(lhs, exclude, false);
+                let r1 = self.lower_expr_excluding(rhs, exclude, is_tail);
+                let v_some = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                let v_ok = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                let v_plain = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                IrExpr {
+                    kind: IrExprKind::Case {
+                        scrutinee: Box::new(l),
+                        branches: vec![
+                            IrBranch {
+                                pat: IrPat::Or(vec![
+                                    IrPat::Ctor {
+                                        ctor_id: CTOR_NONE,
+                                        args: Vec::new(),
+                                    },
+                                    IrPat::Ctor {
+                                        ctor_id: CTOR_ERR,
+                                        args: vec![IrPat::Wild],
+                                    },
+                                ]),
+                                guard: None,
+                                body: r1,
+                                span,
+                            },
+                            IrBranch {
+                                pat: IrPat::Ctor {
+                                    ctor_id: CTOR_SOME,
+                                    args: vec![IrPat::Bind(v_some)],
+                                },
+                                guard: None,
+                                body: IrExpr {
+                                    kind: IrExprKind::Local(v_some),
+                                    span,
+                                },
+                                span,
+                            },
+                            IrBranch {
+                                pat: IrPat::Ctor {
+                                    ctor_id: CTOR_OK,
+                                    args: vec![IrPat::Bind(v_ok)],
+                                },
+                                guard: None,
+                                body: IrExpr {
+                                    kind: IrExprKind::Local(v_ok),
+                                    span,
+                                },
+                                span,
+                            },
+                            IrBranch {
+                                pat: IrPat::Bind(v_plain),
+                                guard: None,
+                                body: IrExpr {
+                                    kind: IrExprKind::Local(v_plain),
+                                    span,
+                                },
+                                span,
+                            },
+                        ],
+                        pass_through: false,
+                    },
+                    span,
+                }
+            }
+            _ => {
+                let ir_op = match op {
+                    BinOp::Add => IrBinOp::Add,
+                    BinOp::Sub => IrBinOp::Sub,
+                    BinOp::Mul => IrBinOp::Mul,
+                    BinOp::Div => IrBinOp::Div,
+                    BinOp::Rem => IrBinOp::Rem,
+                    BinOp::Concat => IrBinOp::Concat,
+                    BinOp::Eq => IrBinOp::Eq,
+                    BinOp::Ne => IrBinOp::Ne,
+                    BinOp::Lt => IrBinOp::Lt,
+                    BinOp::Le => IrBinOp::Le,
+                    BinOp::Gt => IrBinOp::Gt,
+                    BinOp::Ge => IrBinOp::Ge,
+                    _ => unreachable!(),
+                };
+                let l = self.lower_expr_excluding(lhs, exclude, false);
+                let r = self.lower_expr_excluding(rhs, exclude, false);
+                IrExpr {
+                    kind: IrExprKind::Binary {
+                        op: ir_op,
+                        lhs: Box::new(l),
+                        rhs: Box::new(r),
+                    },
+                    span,
+                }
+            }
+        }
+    }
+
+    fn desugar_pipe_right(&mut self, lhs: &Expr, rhs: &Expr, span: Span, is_tail: bool) -> IrExpr {
+        match &rhs.kind {
+            ExprKind::App { callee, args } => {
+                if let Some(hole_idx) = args.iter().position(|a| matches!(a.kind, ExprKind::Hole)) {
+                    let mut new_args = args.clone();
+                    new_args[hole_idx] = lhs.clone();
+                    let rebuilt = Expr {
+                        kind: ExprKind::App {
+                            callee: callee.clone(),
+                            args: new_args,
+                        },
+                        span,
+                    };
+                    return self.lower_expr(&rebuilt, is_tail);
+                }
+                let mut new_args = Vec::with_capacity(args.len() + 1);
+                new_args.push(lhs.clone());
+                new_args.extend(args.iter().cloned());
+                let rebuilt = Expr {
+                    kind: ExprKind::App {
+                        callee: callee.clone(),
+                        args: new_args,
+                    },
+                    span,
+                };
+                self.lower_expr(&rebuilt, is_tail)
+            }
+            _ => {
+                let rebuilt = Expr {
+                    kind: ExprKind::App {
+                        callee: Box::new(rhs.clone()),
+                        args: vec![lhs.clone()],
+                    },
+                    span,
+                };
+                self.lower_expr(&rebuilt, is_tail)
+            }
+        }
+    }
+
+    fn contains_direct_hole(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::App { args, .. } => args.iter().any(|a| matches!(a.kind, ExprKind::Hole)),
+            ExprKind::Binary { op, lhs, rhs }
+                if !matches!(
+                    op,
+                    BinOp::PipeRight | BinOp::PipeLeft | BinOp::ComposeRight | BinOp::ComposeLeft
+                ) =>
+            {
+                matches!(lhs.kind, ExprKind::Hole) || matches!(rhs.kind, ExprKind::Hole)
+            }
+            _ => false,
+        }
+    }
+
+    fn lower_hole_expression(&mut self, expr: &Expr) -> IrExpr {
+        let mut params = Vec::new();
+        let replaced = match &expr.kind {
+            ExprKind::App { callee, args } => {
+                let mut new_args = Vec::with_capacity(args.len());
+                for arg in args {
+                    if matches!(arg.kind, ExprKind::Hole) {
+                        let name = self.fresh_name("hole");
+                        params.push(Pat {
+                            kind: PatKind::Bind(name.clone()),
+                            span: arg.span,
+                        });
+                        new_args.push(Expr {
+                            kind: ExprKind::Ident(name),
+                            span: arg.span,
+                        });
+                    } else {
+                        new_args.push(arg.clone());
+                    }
+                }
+                Expr {
+                    kind: ExprKind::App {
+                        callee: callee.clone(),
+                        args: new_args,
+                    },
+                    span: expr.span,
+                }
+            }
+            ExprKind::Binary { op, lhs, rhs } => {
+                let new_lhs = if matches!(lhs.kind, ExprKind::Hole) {
+                    let name = self.fresh_name("hole");
+                    params.push(Pat {
+                        kind: PatKind::Bind(name.clone()),
+                        span: lhs.span,
+                    });
+                    Expr {
+                        kind: ExprKind::Ident(name),
+                        span: lhs.span,
+                    }
+                } else {
+                    (**lhs).clone()
+                };
+                let new_rhs = if matches!(rhs.kind, ExprKind::Hole) {
+                    let name = self.fresh_name("hole");
+                    params.push(Pat {
+                        kind: PatKind::Bind(name.clone()),
+                        span: rhs.span,
+                    });
+                    Expr {
+                        kind: ExprKind::Ident(name),
+                        span: rhs.span,
+                    }
+                } else {
+                    (**rhs).clone()
+                };
+                Expr {
+                    kind: ExprKind::Binary {
+                        op: *op,
+                        lhs: Box::new(new_lhs),
+                        rhs: Box::new(new_rhs),
+                    },
+                    span: expr.span,
+                }
+            }
+            _ => unreachable!(),
+        };
+        self.lower_lambda(&params, &replaced, expr.span)
+    }
+
+    fn lower_op_ref(&mut self, op: BinOp, span: Span) -> IrExpr {
+        let a = self.fresh_name("a");
+        let b = self.fresh_name("b");
+        let body = Expr {
+            kind: ExprKind::Binary {
+                op,
+                lhs: Box::new(Expr {
+                    kind: ExprKind::Ident(a.clone()),
+                    span,
+                }),
+                rhs: Box::new(Expr {
+                    kind: ExprKind::Ident(b.clone()),
+                    span,
+                }),
+            },
+            span,
+        };
+        self.lower_lambda(
+            &[
+                Pat {
+                    kind: PatKind::Bind(a),
+                    span,
+                },
+                Pat {
+                    kind: PatKind::Bind(b),
+                    span,
+                },
+            ],
+            &body,
+            span,
+        )
+    }
+
+    fn lower_string_parts(&mut self, parts: &[StrPart], span: Span) -> IrExpr {
+        if parts.is_empty() {
+            return IrExpr {
+                kind: IrExprKind::String(String::new()),
+                span,
+            };
+        }
+        let mut ir_parts = Vec::with_capacity(parts.len());
+        for part in parts {
+            match part {
+                StrPart::Text(s) => ir_parts.push(IrExpr {
+                    kind: IrExprKind::String(s.clone()),
+                    span,
+                }),
+                StrPart::Interp(e) => {
+                    let lowered = self.lower_expr(e, false);
+                    ir_parts.push(self.wrap_show(lowered));
+                }
+            }
+        }
+        if ir_parts.len() == 1 {
+            ir_parts.pop().unwrap()
+        } else {
+            IrExpr {
+                kind: IrExprKind::ConcatAll(ir_parts),
+                span,
+            }
+        }
+    }
+
+    fn wrap_show(&self, expr: IrExpr) -> IrExpr {
+        let span = expr.span;
+        IrExpr {
+            kind: IrExprKind::Call {
+                callee: Box::new(IrExpr {
+                    kind: IrExprKind::Builtin(BuiltinId::Show),
+                    span,
+                }),
+                args: vec![expr],
+                is_tail: false,
+            },
+            span,
+        }
+    }
+
+    fn lower_postfix(
+        &mut self,
+        op: PostfixOp,
+        inner: &Expr,
+        span: Span,
+        exclude: Option<&str>,
+    ) -> IrExpr {
+        let scrutinee = self.lower_expr_excluding(inner, exclude, false);
+        let err_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let some_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let ok_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let plain_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+
+        let (err_body, none_body) = match op {
+            PostfixOp::TryBlock | PostfixOp::TryFn => {
+                let target = if matches!(op, PostfixOp::TryBlock) {
+                    self.fn_stack
+                        .last()
+                        .and_then(|ctx| ctx.block_stack.last().copied())
+                } else {
+                    None
+                };
+                let err_val = IrExpr {
+                    kind: IrExprKind::MakeCtor {
+                        ctor_id: CTOR_ERR,
+                        args: vec![IrExpr {
+                            kind: IrExprKind::Local(err_slot),
+                            span,
+                        }],
+                    },
+                    span,
+                };
+                let none_val = IrExpr {
+                    kind: IrExprKind::MakeCtor {
+                        ctor_id: CTOR_NONE,
+                        args: Vec::new(),
+                    },
+                    span,
+                };
+                (
+                    IrExpr {
+                        kind: IrExprKind::EarlyReturn {
+                            target,
+                            value: Box::new(err_val),
+                        },
+                        span,
+                    },
+                    IrExpr {
+                        kind: IrExprKind::EarlyReturn {
+                            target,
+                            value: Box::new(none_val),
+                        },
+                        span,
+                    },
+                )
+            }
+            PostfixOp::Unwrap => {
+                let err_msg = IrExpr {
+                    kind: IrExprKind::ConcatAll(vec![
+                        IrExpr {
+                            kind: IrExprKind::String("unwrap `!!` failed on Err ".into()),
+                            span,
+                        },
+                        self.wrap_show(IrExpr {
+                            kind: IrExprKind::Local(err_slot),
+                            span,
+                        }),
+                    ]),
+                    span,
+                };
+                let none_msg = IrExpr {
+                    kind: IrExprKind::String("unwrap `!!` failed on None".into()),
+                    span,
+                };
+                (
+                    IrExpr {
+                        kind: IrExprKind::Call {
+                            callee: Box::new(IrExpr {
+                                kind: IrExprKind::Builtin(BuiltinId::Panic),
+                                span,
+                            }),
+                            args: vec![err_msg],
+                            is_tail: false,
+                        },
+                        span,
+                    },
+                    IrExpr {
+                        kind: IrExprKind::Call {
+                            callee: Box::new(IrExpr {
+                                kind: IrExprKind::Builtin(BuiltinId::Panic),
+                                span,
+                            }),
+                            args: vec![none_msg],
+                            is_tail: false,
+                        },
+                        span,
+                    },
+                )
+            }
+        };
+
+        IrExpr {
+            kind: IrExprKind::Case {
+                scrutinee: Box::new(scrutinee),
+                branches: vec![
+                    IrBranch {
+                        pat: IrPat::Ctor {
+                            ctor_id: CTOR_ERR,
+                            args: vec![IrPat::Bind(err_slot)],
+                        },
+                        guard: None,
+                        body: err_body,
+                        span,
+                    },
+                    IrBranch {
+                        pat: IrPat::Ctor {
+                            ctor_id: CTOR_NONE,
+                            args: Vec::new(),
+                        },
+                        guard: None,
+                        body: none_body,
+                        span,
+                    },
+                    IrBranch {
+                        pat: IrPat::Ctor {
+                            ctor_id: CTOR_SOME,
+                            args: vec![IrPat::Bind(some_slot)],
+                        },
+                        guard: None,
+                        body: IrExpr {
+                            kind: IrExprKind::Local(some_slot),
+                            span,
+                        },
+                        span,
+                    },
+                    IrBranch {
+                        pat: IrPat::Ctor {
+                            ctor_id: CTOR_OK,
+                            args: vec![IrPat::Bind(ok_slot)],
+                        },
+                        guard: None,
+                        body: IrExpr {
+                            kind: IrExprKind::Local(ok_slot),
+                            span,
+                        },
+                        span,
+                    },
+                    IrBranch {
+                        pat: IrPat::Bind(plain_slot),
+                        guard: None,
+                        body: IrExpr {
+                            kind: IrExprKind::Local(plain_slot),
+                            span,
+                        },
+                        span,
+                    },
+                ],
+                pass_through: false,
+            },
+            span,
+        }
+    }
+
+    fn lower_block(
+        &mut self,
+        stmts: &[Stmt],
+        trailing_semi: bool,
+        span: Span,
+        is_tail: bool,
+    ) -> IrExpr {
+        let block_id = self.fresh_block();
+        {
+            let ctx = self.fn_stack.last_mut().unwrap();
+            ctx.scopes.push(HashMap::new());
+            ctx.block_stack.push(block_id);
+        }
+        let body = self.lower_block_slice(stmts, trailing_semi, span, is_tail);
+        {
+            let ctx = self.fn_stack.last_mut().unwrap();
+            ctx.block_stack.pop();
+            ctx.scopes.pop();
+        }
+        match body.kind {
+            IrExprKind::Block { stmts, result, .. } => IrExpr {
+                kind: IrExprKind::Block {
+                    id: block_id,
+                    stmts,
+                    result,
+                },
+                span,
+            },
+            _ => IrExpr {
+                kind: IrExprKind::Block {
+                    id: block_id,
+                    stmts: Vec::new(),
+                    result: Box::new(body),
+                },
+                span,
+            },
+        }
+    }
+
+    fn lower_block_slice(
+        &mut self,
+        stmts: &[Stmt],
+        trailing_semi: bool,
+        span: Span,
+        is_tail: bool,
+    ) -> IrExpr {
+        let block_id = self.fresh_block();
+        let mut ir_stmts = Vec::new();
+        let mut result = IrExpr {
+            kind: IrExprKind::Unit,
+            span,
+        };
+
+        let mut i = 0;
+        while i < stmts.len() {
+            let is_last = i + 1 == stmts.len();
+            match &stmts[i] {
+                Stmt::Item(item) => {
+                    match &item.kind {
+                        ItemKind::QuickEnum { .. }
+                        | ItemKind::CtorHead(_)
+                        | ItemKind::TypeDef { .. } => {
+                            self.register_type_item(item);
+                            i += 1;
+                        }
+                        ItemKind::Def(def) => {
+                            if !def.params.is_empty() {
+                                // Group consecutive clauses of the same local function name
+                                let name = match &def.lhs {
+                                    DefLhs::Name(id) => id.name.clone(),
+                                    _ => self.fresh_name("local_fn"),
+                                };
+                                let mut clauses: Vec<(&[Pat], &Expr, Span)> =
+                                    vec![(def.params.as_slice(), &def.body, item.span)];
+                                let mut j = i + 1;
+                                while j < stmts.len() {
+                                    if let Stmt::Item(next_item) = &stmts[j] {
+                                        if let ItemKind::Def(next_def) = &next_item.kind {
+                                            if !next_def.params.is_empty() {
+                                                if let DefLhs::Name(next_id) = &next_def.lhs {
+                                                    if next_id.name == name {
+                                                        if next_def.params.len() != def.params.len()
+                                                        {
+                                                            self.error(
+                                                                "$arityMismatch",
+                                                                format!(
+                                                                    "clause for `{name}` has {} parameter(s), expected {}",
+                                                                    next_def.params.len(),
+                                                                    def.params.len()
+                                                                ),
+                                                                next_item.span,
+                                                            );
+                                                        } else {
+                                                            clauses.push((
+                                                                next_def.params.as_slice(),
+                                                                &next_def.body,
+                                                                next_item.span,
+                                                            ));
+                                                        }
+                                                        j += 1;
+                                                        continue;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    break;
+                                }
+
+                                let slot = self
+                                    .fn_stack
+                                    .last_mut()
+                                    .unwrap()
+                                    .alloc_local(Some(name.clone()));
+                                let closure = self.lower_closure_clauses(
+                                    &name,
+                                    Some(name.clone()),
+                                    &clauses,
+                                    item.span,
+                                );
+                                ir_stmts.push(IrStmt::StoreLocal {
+                                    slot,
+                                    value: closure,
+                                });
+                                i = j;
+                            } else {
+                                // Value binding: RHS reads OUTER scope (`x := x + 1` works!)
+                                let rhs = self.lower_expr(&def.body, false);
+                                match &def.lhs {
+                                    DefLhs::Name(id) => {
+                                        let slot = self
+                                            .fn_stack
+                                            .last_mut()
+                                            .unwrap()
+                                            .alloc_local(Some(id.name.clone()));
+                                        ir_stmts.push(IrStmt::StoreLocal { slot, value: rhs });
+                                        i += 1;
+                                    }
+                                    DefLhs::Pat(pat) => {
+                                        if Self::is_simple_irrefutable_param(pat) {
+                                            self.bind_simple_pattern(pat, rhs, &mut ir_stmts);
+                                            i += 1;
+                                        } else {
+                                            // General pattern destructuring (`Rect w h := r; ...`, `[h, ..t] := xs; ...`):
+                                            // match against `rhs` and evaluate the rest of the block inside the branch!
+                                            let ir_pat = self.lower_pat(pat, None);
+                                            let rest = self.lower_block_slice(
+                                                &stmts[i + 1..],
+                                                trailing_semi,
+                                                span,
+                                                is_tail,
+                                            );
+                                            result = IrExpr {
+                                                kind: IrExprKind::Case {
+                                                    scrutinee: Box::new(rhs),
+                                                    branches: vec![IrBranch {
+                                                        pat: ir_pat,
+                                                        guard: None,
+                                                        body: rest,
+                                                        span: item.span,
+                                                    }],
+                                                    pass_through: false,
+                                                },
+                                                span: item.span,
+                                            };
+                                            break;
+                                        }
+                                    }
+                                    DefLhs::Op(_, _) => {
+                                        i += 1;
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            i += 1;
+                        }
+                    }
+                }
+                Stmt::Expr(e) => {
+                    if is_last && !trailing_semi {
+                        result = self.lower_expr(e, is_tail);
+                    } else {
+                        let lowered = self.lower_expr(e, false);
+                        ir_stmts.push(IrStmt::Expr(lowered));
+                    }
+                    i += 1;
+                }
+            }
+        }
+
+        if ir_stmts.is_empty() {
+            return result;
+        }
+        IrExpr {
+            kind: IrExprKind::Block {
+                id: block_id,
+                stmts: ir_stmts,
+                result: Box::new(result),
+            },
+            span,
+        }
+    }
+
+    fn lower_lambda(&mut self, params: &[Pat], body: &Expr, span: Span) -> IrExpr {
+        let name = self.fresh_name("lambda");
+        self.lower_closure_clauses(&name, None, &[(params, body, span)], span)
+    }
+
+    fn lower_multi_lambda(&mut self, branches: &[Branch], span: Span) -> IrExpr {
+        let name = self.fresh_name("lambda");
+        let fn_id = FnId(self.functions.len() as u32);
+        self.functions.push(IrFn {
+            id: fn_id,
+            name: name.clone(),
+            arity: 1,
+            num_locals: 0,
+            body: IrExpr {
+                kind: IrExprKind::Unit,
+                span,
+            },
+            span,
+        });
+
+        self.fn_stack.push(FnCtx::new(None));
+        let param_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let ir_branches = branches
+            .iter()
+            .map(|b| self.lower_branch(b, true))
+            .collect();
+        let ctx = self.fn_stack.pop().unwrap();
+
+        let body = IrExpr {
+            kind: IrExprKind::Case {
+                scrutinee: Box::new(IrExpr {
+                    kind: IrExprKind::Local(param_slot),
+                    span,
+                }),
+                branches: ir_branches,
+                pass_through: false,
+            },
+            span,
+        };
+
+        self.functions[fn_id.0 as usize].num_locals = ctx.next_local;
+        self.functions[fn_id.0 as usize].body = body;
+        let captures = ctx.captures.into_iter().map(|(_, src)| src).collect();
+        IrExpr {
+            kind: IrExprKind::MakeClosure { fn_id, captures },
+            span,
+        }
+    }
+
+    fn lower_closure_clauses(
+        &mut self,
+        name: &str,
+        self_name: Option<String>,
+        clauses: &[(&[Pat], &Expr, Span)],
+        span: Span,
+    ) -> IrExpr {
+        let fn_id = FnId(self.functions.len() as u32);
+        let arity = clauses[0].0.len() as u16;
+        self.functions.push(IrFn {
+            id: fn_id,
+            name: name.to_string(),
+            arity,
+            num_locals: 0,
+            body: IrExpr {
+                kind: IrExprKind::Unit,
+                span,
+            },
+            span,
+        });
+
+        // Push a fresh FnCtx via lower_fn_clauses — wait: we also need `ctx.captures`!
+        // Let's push & pop directly here so captures are preserved cleanly.
+        let (num_locals, final_body, captures) = self.lower_fn_clauses_with_captures(self_name, clauses);
+
+        self.functions[fn_id.0 as usize].num_locals = num_locals;
+        self.functions[fn_id.0 as usize].body = final_body;
+
+        IrExpr {
+            kind: IrExprKind::MakeClosure { fn_id, captures },
+            span,
+        }
+    }
+
+    fn lower_fn_clauses_with_captures(
+        &mut self,
+        self_name: Option<String>,
+        clauses: &[(&[Pat], &Expr, Span)],
+    ) -> (u16, IrExpr, Vec<CaptureSource>) {
+        if clauses.len() == 1
+            && clauses[0]
+                .0
+                .iter()
+                .all(Self::is_simple_irrefutable_param)
+        {
+            self.fn_stack.push(FnCtx::new(self_name));
+            let mut prelude_stmts = Vec::new();
+            for pat in clauses[0].0 {
+                match &pat.kind {
+                    PatKind::Bind(n) => {
+                        self.fn_stack.last_mut().unwrap().alloc_local(Some(n.clone()));
+                    }
+                    PatKind::Wild | PatKind::Unit => {
+                        self.fn_stack.last_mut().unwrap().alloc_local(None);
+                    }
+                    PatKind::Typed { pat: inner, .. } => match &inner.kind {
+                        PatKind::Bind(n) => {
+                            self.fn_stack.last_mut().unwrap().alloc_local(Some(n.clone()));
+                        }
+                        PatKind::Tuple(elems) => {
+                            let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                            self.emit_tuple_destructure(
+                                tup_slot,
+                                elems,
+                                pat.span,
+                                &mut prelude_stmts,
+                            );
+                        }
+                        _ => {
+                            self.fn_stack.last_mut().unwrap().alloc_local(None);
+                        }
+                    },
+                    PatKind::Tuple(elems) => {
+                        let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+                        self.emit_tuple_destructure(
+                            tup_slot,
+                            elems,
+                            pat.span,
+                            &mut prelude_stmts,
+                        );
+                    }
+                    _ => {
+                        self.fn_stack.last_mut().unwrap().alloc_local(None);
+                    }
+                }
+            }
+            let lowered_body = self.lower_expr(clauses[0].1, true);
+            let ctx = self.fn_stack.pop().unwrap();
+            let final_body = if prelude_stmts.is_empty() {
+                lowered_body
+            } else {
+                let s = lowered_body.span;
+                IrExpr {
+                    kind: IrExprKind::Block {
+                        id: self.fresh_block(),
+                        stmts: prelude_stmts,
+                        result: Box::new(lowered_body),
+                    },
+                    span: s,
+                }
+            };
+            let captures = ctx.captures.into_iter().map(|(_, src)| src).collect();
+            return (ctx.next_local, final_body, captures);
+        }
+
+        self.fn_stack.push(FnCtx::new(self_name));
+        let arity = clauses[0].0.len();
+        let mut param_slots = Vec::with_capacity(arity);
+        for _ in 0..arity {
+            param_slots.push(self.fn_stack.last_mut().unwrap().alloc_local(None));
+        }
+
+        let span = clauses[0].2;
+        let scrutinee = if arity == 1 {
+            IrExpr {
+                kind: IrExprKind::Local(param_slots[0]),
+                span,
+            }
+        } else {
+            IrExpr {
+                kind: IrExprKind::Tuple(
+                    param_slots
+                        .iter()
+                        .map(|&s| IrExpr {
+                            kind: IrExprKind::Local(s),
+                            span,
+                        })
+                        .collect(),
+                ),
+                span,
+            }
+        };
+
+        let mut branches = Vec::with_capacity(clauses.len());
+        for &(params, body, cspan) in clauses {
+            self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
+            let pat = if arity == 1 {
+                self.lower_pat(&params[0], None)
+            } else {
+                IrPat::Tuple(params.iter().map(|p| self.lower_pat(p, None)).collect())
+            };
+            let ir_body = self.lower_expr(body, true);
+            self.fn_stack.last_mut().unwrap().scopes.pop();
+            branches.push(IrBranch {
+                pat,
+                guard: None,
+                body: ir_body,
+                span: cspan,
+            });
+        }
+
+        let ctx = self.fn_stack.pop().unwrap();
+        let case_expr = IrExpr {
+            kind: IrExprKind::Case {
+                scrutinee: Box::new(scrutinee),
+                branches,
+                pass_through: false,
+            },
+            span,
+        };
+        let captures = ctx.captures.into_iter().map(|(_, src)| src).collect();
+        (ctx.next_local, case_expr, captures)
+    }
+
+    fn resolve_ident(&mut self, name: &str, span: Span) -> IrExpr {
+        // 1. Check current function locals, self-recursion name, & existing captures
+        if let Some(ctx) = self.fn_stack.last() {
+            if let Some(slot) = ctx.lookup_local(name) {
+                return IrExpr {
+                    kind: IrExprKind::Local(slot),
+                    span,
+                };
+            }
+            if ctx.self_name.as_deref() == Some(name) {
+                return IrExpr {
+                    kind: IrExprKind::SelfClosure,
+                    span,
+                };
+            }
+            if let Some(cap) = ctx.lookup_capture(name) {
+                return IrExpr {
+                    kind: IrExprKind::Capture(cap),
+                    span,
+                };
+            }
+        }
+
+        // 2. Check enclosing functions for closure capture
+        if self.fn_stack.len() > 1 {
+            if let Some(cap_idx) = self.capture_from_enclosing(self.fn_stack.len() - 1, name) {
+                return IrExpr {
+                    kind: IrExprKind::Capture(cap_idx),
+                    span,
+                };
+            }
+        }
+
+        // 3. Top-level globals
+        if let Some(&slot) = self.global_names.get(name) {
+            return IrExpr {
+                kind: IrExprKind::Global(slot),
+                span,
+            };
+        }
+
+        // 4. Built-in prelude functions
+        if let Some(b) = match name {
+            "println" => Some(BuiltinId::Println),
+            "eprintln" => Some(BuiltinId::Eprintln),
+            "panic" => Some(BuiltinId::Panic),
+            "show" => Some(BuiltinId::Show),
+            _ => None,
+        } {
+            return IrExpr {
+                kind: IrExprKind::Builtin(b),
+                span,
+            };
+        }
+
+        self.error("$unboundName", format!("unbound name `{name}`"), span);
+        IrExpr {
+            kind: IrExprKind::Unit,
+            span,
+        }
+    }
+
+    /// Recursively thread a captured variable from an outer function down to `depth`.
+    fn capture_from_enclosing(&mut self, depth: usize, name: &str) -> Option<u16> {
+        if depth == 0 {
+            return None;
+        }
+        let parent = depth - 1;
+        let src = if let Some(slot) = self.fn_stack[parent].lookup_local(name) {
+            CaptureSource::Local(slot)
+        } else if let Some(cap) = self.fn_stack[parent].lookup_capture(name) {
+            CaptureSource::Capture(cap)
+        } else {
+            let parent_cap = self.capture_from_enclosing(parent, name)?;
+            CaptureSource::Capture(parent_cap)
+        };
+        let ctx = &mut self.fn_stack[depth];
+        let idx = ctx.captures.len() as u16;
+        ctx.captures.push((name.to_string(), src));
+        Some(idx)
+    }
+}

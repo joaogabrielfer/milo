@@ -1,0 +1,17 @@
+[package]
+name = "milo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "milo"
+path = "src/main.rs"
+
+[dependencies]
+milo-driver = { path = "../milo-driver" }
+milo-syntax = { path = "../milo-syntax" }
+milo-vm = { path = "../milo-vm" }
+
+[lints]
+workspace = true

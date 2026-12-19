@@ -1,0 +1,286 @@
+# 3. Constructors, Lists, Patterns, and Iteration
+
+Milo models structured data with **algebraic constructors**, represents lists as ordinary `Cons`/`Nil` values, and provides unified pattern matching across `case`, `with`, `if … is …`, `for`, multi-clause functions, and multi-clause lambdas.
+
+---
+
+## Algebraic Constructors
+
+Constructors are always `PascalCase` and have one fixed arity. They can be declared together with a type union using `::=`, or individually as standalone heads.
+
+```milo
+Shape ::=
+    | Circle (radius: Float)
+    | Rect (width: Float) (height: Float)
+
+Point (x: Int) (y: Int)
+
+area s := case s of
+    | .Circle r => 3.14159 * r * r
+    | .Rect w h => w * h
+
+@expect = 6.0
+a := area (Rect 2.0 3.0)
+
+@expect = True
+same_point := Point 1 2 == Point 1 2
+
+@expect = False
+diff_point := Point 1 2 == Point 2 1
+```
+
+### Constructors Are First-Class Functions
+
+Every n-ary constructor is a regular n-ary function value: you can pass it directly to higher-order functions or partially apply it with holes (`_`). Nullary constructors (`Nil`, `None`, `True`, `False`, or user-defined zero-argument constructors) evaluate directly to their singleton value.
+
+```milo
+Shape ::= Circle Float | Rect Float Float
+
+map [] _ := []
+map [x, ..xs] f := [f x, ..map xs f]
+
+area s := case s of
+    | .Circle r => 3.14159 * r * r
+    | .Rect w h => w * h
+
+@expect = [Some 1, Some 2, Some 3]
+somes := [1, 2, 3] |> map Some
+
+@expect = [2.0, 6.0]
+rect_areas := [1.0, 3.0] |> map (Rect 2.0 _) |> map area
+```
+
+### Prelude Constructors
+
+The following constructors are always in scope:
+
+| Type | Constructors |
+|---|---|
+| `Bool` | `True`, `False` |
+| `List T` | `Nil`, `Cons T (List T)` |
+| `Option T` | `Some T`, `None` |
+| `Result T E` | `Ok T`, `Err E` |
+| `ControlFlow B C` | `Continue C`, `Break B` |
+| `Ordering` | `Less`, `Equal`, `Greater` |
+
+Redeclaring a user constructor with a conflicting arity or duplicate name produces a compile-time `$duplicateConstructor` error.
+
+---
+
+## Lists
+
+List literals are syntactic sugar for `Cons` and `Nil`:
+
+- `[]` lowers to `Nil`
+- `[1, 2, 3]` lowers to `Cons 1 (Cons 2 (Cons 3 Nil))`
+- `[head, ..tail]` lowers to `Cons head tail`
+
+Lists support structural equality (`==`), concatenation (`<>`), pattern matching, and `show` formatting (`[1, 2, 3]`).
+
+```milo
+@expect = True
+desugared := [1, 2] == Cons 1 (Cons 2 Nil)
+
+@expect = [1, 2, 3, 4]
+concatenated := [1, 2] <> [3, 4]
+
+@expect = "[1, 2, 3]"
+shown := show [1, 2, 3]
+
+@expect = [0, 1, 2]
+prepended := [0, ..[1, 2]]
+```
+
+---
+
+## Pattern Matching
+
+### `case … of`
+
+`case scrutinee of` tries branches top to bottom and evaluates the first matching branch. Tail calls inside branch bodies preserve constant stack depth.
+
+Supported pattern forms:
+
+| Form | Example | Matches |
+|---|---|---|
+| Wildcard / binder | `_`, `x` | Anything (`x` binds the value) |
+| Literals | `0`, `3.14`, `"ok"`, `$idle`, `()` | Structurally equal values |
+| Tuples | `(a, b)` | Tuples of the same length |
+| Constructors | `Some x`, `.Circle r`, `None` | Matching constructor tag and fields |
+| Lists | `[]`, `[a, b]`, `[h, ..t]` | `Nil` / `Cons` chains |
+| Integer ranges | `0..=9`, `10..<100` | `Int` values within bounds |
+| Type tests | `(n: Int)`, `(s: Shape)` | Values matching the runtime type tag |
+| Or-patterns | `0 \| 1`, `Some x \| Ok x` | Any alternative (all alternatives must bind the same variables) |
+| As-patterns | `[h, .._] as whole` | Binds the matched value to `whole` |
+| Guards | `n if n > 0 => ...` | Requires the `Bool` guard to evaluate to `True` |
+
+```milo
+Expr ::= Lit Int | Neg Expr | Add Expr Expr | Mul Expr Expr
+
+eval e := case e of
+    | Lit n => n
+    | Neg x => -(eval x)
+    | Add a b => eval a + eval b
+    | Mul a b => eval a * eval b
+
+@expect = 14
+res := eval (Add (Lit 2) (Mul (Lit 3) (Neg (Lit (-4)))))
+
+describe_num n := case n of
+    | 0 => "zero"
+    | 1..=9 => "digit"
+    | 10..<100 => "tens"
+    | x if x < 0 => "neg($(x))"
+    | _ => "large"
+
+@expect = "digit"
+d1 := describe_num 7
+
+@expect = "neg(-5)"
+d2 := describe_num (-5)
+```
+
+### Multi-Clause Functions and Lambdas
+
+Consecutive definitions of the same function name (top-level or local inside a block) compile into a single pattern-matching function. Multi-clause lambdas use `\ | pat => body | ...`.
+
+```milo
+fib 0 := 0
+fib 1 := 1
+fib n := fib (n - 1) + fib (n - 2)
+
+@expect = 55
+fib10 := fib 10
+
+reverse xs := (
+    go [] acc := acc;
+    go [h, ..t] acc := go t [h, ..acc];
+    go xs []
+)
+
+@expect = [3, 2, 1]
+rev := reverse [1, 2, 3]
+
+label := \
+    | Some n | Ok n => "value:$(n)"
+    | None | Err _ => "empty"
+
+@expect = "value:9"
+l1 := label (Ok 9)
+
+@expect = "empty"
+l2 := label None
+```
+
+### Partial Matching with `with`
+
+Unlike `case … of`, `expr with …` leaves unmatched values unchanged and passes them through directly. This makes local error recovery concise:
+
+```milo
+safe_div a b := if b == 0 then Err $div_by_zero else a / b
+
+@expect = 0
+recovered := (safe_div 10 0) with Err $div_by_zero => 0
+
+@expect = 5
+passed_through := (safe_div 10 2) with Err _ => 0
+```
+
+---
+
+## `is` Conditions and Narrowing Shorthand
+
+`expr is pat` and `x is Type` test values in `if` conditions or standalone boolean expressions:
+
+- Inside `if`, pattern binders (`if opt is Some v and v > 0 then ...`) are scoped to the right-hand side of `and` and the `then` branch (never `else`).
+- `x is Type` tests primitive types (`Int`, `Float`, `Number`, `Bool`, `String`, `Atom`, `List`, `Range`), constructors (`Some`, `Circle`), quick-enum unions (`Shape`, `Option`, `Result`), and type aliases (`A | B`).
+- Outside `if`, `is` evaluates to a `Bool` and must not introduce variable binders (use `_` instead).
+
+```milo
+Shape ::= Circle Float | Rect Float Float
+
+describe x :=
+    if x is Int and x > 0 then "pos:$(x)"
+    else if x is Shape then "shape"
+    else if x is Some v then "some:$(v)"
+    else "other"
+
+@expect = "pos:3"
+t1 := describe 3
+
+@expect = "shape"
+t2 := describe (Circle 2.0)
+
+@expect = "some:hi"
+t3 := describe (Some "hi")
+
+@expect = True
+check_type := (Rect 1.0 2.0) is Shape
+
+@expect = True
+check_pat := (Some 42) is Some _
+```
+
+---
+
+## Propagation and Coalescing (`?`, `?!`, `??`, `!!`)
+
+Milo provides four composable operators for `Fallible`, `Option`, `Result`, and `Nullable` values:
+
+- **`expr ?`** — **block-scoped** propagation: unwraps `Some v` / `Ok v` / plain values, or exits the nearest enclosing `( … )` block with `Err e` / `None`.
+- **`expr ?!`** — **function-scoped** propagation: exits the entire enclosing function, even from inside nested blocks.
+- **`expr ?? default`** — lazily evaluates `default` on `None` or `Err _`, otherwise unwraps the success value.
+- **`expr !!`** — unwraps the success value or panics at runtime on `None` or `Err e`.
+
+```milo
+safe_div a b := if b == 0 then Err $div_by_zero else a / b
+
+recover_inner b := (
+    step := (
+        q := safe_div 100 b ?;
+        q + 1
+    );
+    step with Err _ => -1
+)
+
+abort_whole b := (
+    step := (
+        q := safe_div 100 b ?!;
+        q + 1
+    );
+    step * 10
+)
+
+@expect = 21
+r_ok := recover_inner 5
+
+@expect = -1
+r_err := recover_inner 0
+
+@expect = Err $div_by_zero
+a_err := abort_whole 0
+
+@expect = 42
+fallback := (safe_div 10 0) ?? 42
+```
+
+---
+
+## Ranges and `for` Loops
+
+Ranges come in two forms:
+
+- `a..=b` — inclusive (`a` through `b`)
+- `a..<b` — half-open (`a` up to, not including, `b`)
+
+`for pat in source => body` iterates over `Range`, `List`, or `String` (yielding each UTF-8 character as a 1-character `String`), binds `pat` on every element, evaluates `body` for its effects, and evaluates to `()`.
+
+```milo
+@test
+iterate_all_sources () := (
+    for i in 1..=3 => println i;
+    for (k, v) in [($a, 1), ($b, 2)] => println "$(k):$(v)";
+    for ch in "ab" => println ch;
+    True
+)
+```

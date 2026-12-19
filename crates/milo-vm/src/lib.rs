@@ -1,0 +1,1759 @@
+use milo_ir::{
+    BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrExpr, IrExprKind, IrPat,
+    IrProgram, IrStmt, IrTypeTag, IrUnaryOp, CTOR_CONS, CTOR_NIL,
+};
+use std::fmt;
+use std::rc::Rc;
+
+// ---- Runtime Values ---------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub enum Value {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    String(Rc<str>),
+    Atom(Rc<str>),
+    Unit,
+    Tuple(Rc<[Value]>),
+    Ctor {
+        id: CtorId,
+        name: Rc<str>,
+        fields: Rc<[Value]>,
+    },
+    CtorFn {
+        id: CtorId,
+        name: Rc<str>,
+        arity: u16,
+    },
+    Range {
+        start: i64,
+        end: i64,
+        inclusive: bool,
+    },
+    Closure(Rc<ClosureObj>),
+    Builtin(BuiltinId),
+    /// Internal VM iterator state (never escapes to user code).
+    IterRange {
+        cur: i64,
+        end: i64,
+        inclusive: bool,
+        done: bool,
+    },
+    IterList(Box<Value>),
+    IterString {
+        text: Rc<str>,
+        byte_idx: usize,
+    },
+}
+
+#[derive(Debug)]
+pub struct ClosureObj {
+    pub fn_id: FnId,
+    pub captures: Vec<Value>,
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::String(a), Value::String(b)) => a == b,
+            (Value::Atom(a), Value::Atom(b)) => a == b,
+            (Value::Unit, Value::Unit) => true,
+            (Value::Tuple(a), Value::Tuple(b)) => a == b,
+            (
+                Value::Ctor {
+                    id: id1,
+                    fields: f1,
+                    ..
+                },
+                Value::Ctor {
+                    id: id2,
+                    fields: f2,
+                    ..
+                },
+            ) => id1 == id2 && f1 == f2,
+            (
+                Value::Range {
+                    start: s1,
+                    end: e1,
+                    inclusive: i1,
+                },
+                Value::Range {
+                    start: s2,
+                    end: e2,
+                    inclusive: i2,
+                },
+            ) => s1 == s2 && e1 == e2 && i1 == i2,
+            _ => false,
+        }
+    }
+}
+
+impl Value {
+    /// Collects elements if `self` is a proper `List` (`Nil` / `Cons` chain ending in `Nil`).
+    pub fn as_proper_list(&self) -> Option<Vec<&Value>> {
+        let mut items = Vec::new();
+        let mut cur = self;
+        loop {
+            match cur {
+                Value::Ctor { id, fields, .. } if *id == CTOR_NIL && fields.is_empty() => {
+                    return Some(items);
+                }
+                Value::Ctor { id, fields, .. } if *id == CTOR_CONS && fields.len() == 2 => {
+                    items.push(&fields[0]);
+                    cur = &fields[1];
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn show_nested(&self) -> String {
+        match self {
+            Value::Ctor { id, fields, .. }
+                if !fields.is_empty() && !(*id == CTOR_CONS && self.as_proper_list().is_some()) =>
+            {
+                format!("({})", self.show_text())
+            }
+            _ => self.show_text(),
+        }
+    }
+
+    /// Formatting used by `show` and string interpolation (`Showable String` is identity).
+    pub fn show_text(&self) -> String {
+        match self {
+            Value::Int(n) => n.to_string(),
+            Value::Float(x) => {
+                if x.fract() == 0.0 && x.is_finite() {
+                    format!("{x:.1}")
+                } else {
+                    x.to_string()
+                }
+            }
+            Value::Bool(b) => if *b { "True" } else { "False" }.into(),
+            Value::String(s) => s.to_string(),
+            Value::Atom(a) => format!("${a}"),
+            Value::Unit => "()".into(),
+            Value::Tuple(items) => {
+                let parts: Vec<_> = items.iter().map(Value::show_text).collect();
+                format!("({})", parts.join(", "))
+            }
+            Value::Ctor { name, fields, .. } => {
+                if let Some(elems) = self.as_proper_list() {
+                    let parts: Vec<_> = elems.iter().map(|v| v.show_text()).collect();
+                    return format!("[{}]", parts.join(", "));
+                }
+                if fields.is_empty() {
+                    name.to_string()
+                } else {
+                    let parts: Vec<_> = fields.iter().map(Value::show_nested).collect();
+                    format!("{name} {}", parts.join(" "))
+                }
+            }
+            Value::CtorFn { name, .. } => format!("<ctor:{name}>"),
+            Value::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let op = if *inclusive { "..=" } else { "..<" };
+                format!("{start}{op}{end}")
+            }
+            Value::Closure(c) => format!("<fn#{}>", c.fn_id.0),
+            Value::Builtin(b) => format!("<builtin:{}>", b.name()),
+            Value::IterRange { .. } | Value::IterList(_) | Value::IterString { .. } => {
+                "<iter>".into()
+            }
+        }
+    }
+
+    fn matches_type_tag(&self, tag: &IrTypeTag) -> bool {
+        match tag {
+            IrTypeTag::Any => true,
+            IrTypeTag::Int => matches!(self, Value::Int(_)),
+            IrTypeTag::Float => matches!(self, Value::Float(_)),
+            IrTypeTag::Number => matches!(self, Value::Int(_) | Value::Float(_)),
+            IrTypeTag::Bool => matches!(self, Value::Bool(_)),
+            IrTypeTag::BoolLit(b) => matches!(self, Value::Bool(v) if v == b),
+            IrTypeTag::String => matches!(self, Value::String(_)),
+            IrTypeTag::Atom => matches!(self, Value::Atom(_)),
+            IrTypeTag::AtomLit(a) => matches!(self, Value::Atom(v) if v.as_ref() == a.as_str()),
+            IrTypeTag::IntLit(n) => matches!(self, Value::Int(v) if v == n),
+            IrTypeTag::StringLit(s) => {
+                matches!(self, Value::String(v) if v.as_ref() == s.as_str())
+            }
+            IrTypeTag::Unit => matches!(self, Value::Unit),
+            IrTypeTag::List => self.as_proper_list().is_some(),
+            IrTypeTag::Range => matches!(self, Value::Range { .. }),
+            IrTypeTag::Fn => matches!(
+                self,
+                Value::Closure(_) | Value::Builtin(_) | Value::CtorFn { .. }
+            ),
+            IrTypeTag::Ctor(cid) => matches!(self, Value::Ctor { id, .. } if id == cid),
+            IrTypeTag::Tuple(tags) => match self {
+                Value::Tuple(elems) if elems.len() == tags.len() => elems
+                    .iter()
+                    .zip(tags.iter())
+                    .all(|(v, t)| v.matches_type_tag(t)),
+                _ => false,
+            },
+            IrTypeTag::Union(tags) => tags.iter().any(|t| self.matches_type_tag(t)),
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.show_text())
+    }
+}
+
+// ---- Host I/O Trait (real CLI stdout/stderr vs. fake `@test` / Wasm buffer) -
+
+pub trait RuntimeIo {
+    fn write_out(&mut self, text: &str);
+    fn write_err(&mut self, text: &str);
+}
+
+#[derive(Default)]
+pub struct StdIo;
+
+impl RuntimeIo for StdIo {
+    fn write_out(&mut self, text: &str) {
+        print!("{text}");
+    }
+    fn write_err(&mut self, text: &str) {
+        eprint!("{text}");
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct BufferedIo {
+    pub out: String,
+    pub err: String,
+}
+
+impl RuntimeIo for BufferedIo {
+    fn write_out(&mut self, text: &str) {
+        self.out.push_str(text);
+    }
+    fn write_err(&mut self, text: &str) {
+        self.err.push_str(text);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeError {
+    pub message: String,
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "runtime error: {}", self.message)
+    }
+}
+
+// ---- Bytecode ---------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum Const {
+    Int(i64),
+    Float(f64),
+    String(Rc<str>),
+    Atom(Rc<str>),
+}
+
+#[derive(Debug, Clone)]
+struct CtorInfo {
+    name: Rc<str>,
+    arity: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Const(u32),
+    True,
+    False,
+    Unit,
+    LoadLocal(u16),
+    StoreLocal(u16),
+    LoadCapture(u16),
+    LoadSelf,
+    LoadGlobal(u16),
+    StoreGlobal(u16),
+    LoadBuiltin(BuiltinId),
+    Pop,
+    MakeClosure(u32, u16),
+    MakeCtor(u32, u16),
+    LoadCtorFn(u32),
+    MakeTuple(u16),
+    TupleGet(u16),
+    CtorGet(u16),
+    TestTuple(u16),
+    TestCtor(u32),
+    TestType(u32),
+    InRange(bool),
+    MakeRange(bool),
+    IterInit,
+    IterNext(u16, u16),
+    ConcatAll(u16),
+    MatchFail,
+    Neg,
+    Not,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Concat,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Jump(i32),
+    JumpIfFalse(i32),
+    Call(u16),
+    TailCall(u16),
+    Return,
+    PushBlock(u32),
+    PopBlock,
+    BreakBlock(u32, i32),
+    Todo(bool),
+}
+
+#[derive(Debug, Clone)]
+struct Chunk {
+    name: String,
+    arity: u16,
+    num_locals: u16,
+    code: Vec<Op>,
+    constants: Vec<Const>,
+    type_tags: Vec<IrTypeTag>,
+}
+
+impl Chunk {
+    fn new(name: String, arity: u16, num_locals: u16) -> Self {
+        Self {
+            name,
+            arity,
+            num_locals,
+            code: Vec::new(),
+            constants: Vec::new(),
+            type_tags: Vec::new(),
+        }
+    }
+
+    fn alloc_temp(&mut self) -> u16 {
+        let slot = self.num_locals;
+        self.num_locals += 1;
+        slot
+    }
+
+    fn emit(&mut self, op: Op) -> usize {
+        let idx = self.code.len();
+        self.code.push(op);
+        idx
+    }
+
+    fn add_const(&mut self, c: Const) -> u32 {
+        let idx = self.constants.len() as u32;
+        self.constants.push(c);
+        idx
+    }
+
+    fn add_type_tag(&mut self, tag: IrTypeTag) -> u32 {
+        let idx = self.type_tags.len() as u32;
+        self.type_tags.push(tag);
+        idx
+    }
+
+    fn patch_jump(&mut self, at: usize) {
+        let target = self.code.len() as i32;
+        let offset = target - (at as i32) - 1;
+        match &mut self.code[at] {
+            Op::Jump(o) | Op::JumpIfFalse(o) | Op::BreakBlock(_, o) => *o = offset,
+            _ => unreachable!(),
+        }
+    }
+
+    fn emit_jump_to(&mut self, target: usize) {
+        let at = self.code.len() as i32;
+        let offset = (target as i32) - at - 1;
+        self.emit(Op::Jump(offset));
+    }
+}
+
+/// Computes the exclusive upper bound (`max_slot + 1`) of all HIR local slots
+/// referenced in `expr`, so temporary VM slots never collide with HIR locals.
+fn min_locals_for_expr(expr: &IrExpr) -> u16 {
+    match &expr.kind {
+        IrExprKind::Local(s) => *s + 1,
+        IrExprKind::Tuple(es) | IrExprKind::MakeCtor { args: es, .. } | IrExprKind::ConcatAll(es) => {
+            es.iter().map(min_locals_for_expr).max().unwrap_or(0)
+        }
+        IrExprKind::TupleGet { tuple, .. } | IrExprKind::Unary { expr: tuple, .. } => {
+            min_locals_for_expr(tuple)
+        }
+        IrExprKind::Binary { lhs, rhs, .. }
+        | IrExprKind::Range {
+            start: lhs,
+            end: rhs,
+            ..
+        } => min_locals_for_expr(lhs).max(min_locals_for_expr(rhs)),
+        IrExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => min_locals_for_expr(cond)
+            .max(min_locals_for_expr(then_branch))
+            .max(min_locals_for_expr(else_branch)),
+        IrExprKind::Block { stmts, result, .. } => {
+            let mut m = min_locals_for_expr(result);
+            for st in stmts {
+                match st {
+                    IrStmt::StoreLocal { slot, value } => {
+                        m = m.max(*slot + 1).max(min_locals_for_expr(value));
+                    }
+                    IrStmt::Expr(e) => m = m.max(min_locals_for_expr(e)),
+                }
+            }
+            m
+        }
+        IrExprKind::Call { callee, args, .. } => {
+            let mut m = min_locals_for_expr(callee);
+            for a in args {
+                m = m.max(min_locals_for_expr(a));
+            }
+            m
+        }
+        IrExprKind::For { pat, source, body } => min_locals_for_pat(pat)
+            .max(min_locals_for_expr(source))
+            .max(min_locals_for_expr(body)),
+        IrExprKind::Case {
+            scrutinee,
+            branches,
+            ..
+        } => {
+            let mut m = min_locals_for_expr(scrutinee);
+            for b in branches {
+                m = m.max(min_locals_for_pat(&b.pat)).max(min_locals_for_expr(&b.body));
+                if let Some(g) = &b.guard {
+                    m = m.max(min_locals_for_expr(g));
+                }
+            }
+            m
+        }
+        IrExprKind::Todo(Some(e)) => min_locals_for_expr(e),
+        IrExprKind::EarlyReturn { value, .. } => min_locals_for_expr(value),
+        _ => 0,
+    }
+}
+
+fn expr_targets_block(expr: &IrExpr, bid: BlockId) -> bool {
+    match &expr.kind {
+        IrExprKind::EarlyReturn { target, value } => {
+            *target == Some(bid) || expr_targets_block(value, bid)
+        }
+        IrExprKind::Tuple(es) | IrExprKind::MakeCtor { args: es, .. } | IrExprKind::ConcatAll(es) => {
+            es.iter().any(|e| expr_targets_block(e, bid))
+        }
+        IrExprKind::TupleGet { tuple, .. } | IrExprKind::Unary { expr: tuple, .. } => {
+            expr_targets_block(tuple, bid)
+        }
+        IrExprKind::Binary { lhs, rhs, .. }
+        | IrExprKind::Range {
+            start: lhs,
+            end: rhs,
+            ..
+        } => expr_targets_block(lhs, bid) || expr_targets_block(rhs, bid),
+        IrExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            expr_targets_block(cond, bid)
+                || expr_targets_block(then_branch, bid)
+                || expr_targets_block(else_branch, bid)
+        }
+        IrExprKind::Block { stmts, result, .. } => {
+            stmts.iter().any(|s| match s {
+                IrStmt::StoreLocal { value, .. } | IrStmt::Expr(value) => {
+                    expr_targets_block(value, bid)
+                }
+            }) || expr_targets_block(result, bid)
+        }
+        IrExprKind::Call { callee, args, .. } => {
+            expr_targets_block(callee, bid) || args.iter().any(|a| expr_targets_block(a, bid))
+        }
+        IrExprKind::For { source, body, .. } => {
+            expr_targets_block(source, bid) || expr_targets_block(body, bid)
+        }
+        IrExprKind::Case {
+            scrutinee,
+            branches,
+            ..
+        } => {
+            expr_targets_block(scrutinee, bid)
+                || branches.iter().any(|b| {
+                    b.guard
+                        .as_ref()
+                        .is_some_and(|g| expr_targets_block(g, bid))
+                        || expr_targets_block(&b.body, bid)
+                })
+        }
+        IrExprKind::Todo(Some(e)) => expr_targets_block(e, bid),
+        _ => false,
+    }
+}
+
+fn min_locals_for_pat(pat: &IrPat) -> u16 {
+    match pat {
+        IrPat::Bind(s) => *s + 1,
+        IrPat::Tuple(ps) | IrPat::Ctor { args: ps, .. } | IrPat::Or(ps) => {
+            ps.iter().map(min_locals_for_pat).max().unwrap_or(0)
+        }
+        IrPat::TypeTest { pat, .. } => min_locals_for_pat(pat),
+        IrPat::Range { start, end, .. } => {
+            min_locals_for_expr(start).max(min_locals_for_expr(end))
+        }
+        IrPat::As { pat, slot } => min_locals_for_pat(pat).max(*slot + 1),
+        _ => 0,
+    }
+}
+
+fn compile_pat(
+    chunk: &mut Chunk,
+    val_slot: u16,
+    pat: &IrPat,
+    on_fail: &mut Vec<usize>,
+    block_exits: &mut Vec<(BlockId, Vec<usize>)>,
+) {
+    match pat {
+        IrPat::Wild => {}
+        IrPat::Bind(slot) => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(Op::StoreLocal(*slot));
+        }
+        IrPat::Int(n) => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            let c = chunk.add_const(Const::Int(*n));
+            chunk.emit(Op::Const(c));
+            chunk.emit(Op::Eq);
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+        }
+        IrPat::Float(x) => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            let c = chunk.add_const(Const::Float(*x));
+            chunk.emit(Op::Const(c));
+            chunk.emit(Op::Eq);
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+        }
+        IrPat::Bool(b) => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(if *b { Op::True } else { Op::False });
+            chunk.emit(Op::Eq);
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+        }
+        IrPat::String(s) => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            let c = chunk.add_const(Const::String(Rc::from(s.as_str())));
+            chunk.emit(Op::Const(c));
+            chunk.emit(Op::Eq);
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+        }
+        IrPat::Atom(a) => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            let c = chunk.add_const(Const::Atom(Rc::from(a.as_str())));
+            chunk.emit(Op::Const(c));
+            chunk.emit(Op::Eq);
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+        }
+        IrPat::Unit => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(Op::Unit);
+            chunk.emit(Op::Eq);
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+        }
+        IrPat::Tuple(elems) => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(Op::TestTuple(elems.len() as u16));
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+            for (i, elem) in elems.iter().enumerate() {
+                if matches!(elem, IrPat::Wild) {
+                    continue;
+                }
+                let elem_slot = chunk.alloc_temp();
+                chunk.emit(Op::LoadLocal(val_slot));
+                chunk.emit(Op::TupleGet(i as u16));
+                chunk.emit(Op::StoreLocal(elem_slot));
+                compile_pat(chunk, elem_slot, elem, on_fail, block_exits);
+            }
+        }
+        IrPat::Ctor { ctor_id, args } => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(Op::TestCtor(ctor_id.0));
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+            for (i, arg) in args.iter().enumerate() {
+                if matches!(arg, IrPat::Wild) {
+                    continue;
+                }
+                let arg_slot = chunk.alloc_temp();
+                chunk.emit(Op::LoadLocal(val_slot));
+                chunk.emit(Op::CtorGet(i as u16));
+                chunk.emit(Op::StoreLocal(arg_slot));
+                compile_pat(chunk, arg_slot, arg, on_fail, block_exits);
+            }
+        }
+        IrPat::TypeTest { pat: inner, tag } => {
+            let tag_idx = chunk.add_type_tag(tag.clone());
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(Op::TestType(tag_idx));
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+            compile_pat(chunk, val_slot, inner, on_fail, block_exits);
+        }
+        IrPat::Range {
+            inclusive,
+            start,
+            end,
+        } => {
+            chunk.emit(Op::LoadLocal(val_slot));
+            compile_expr(chunk, start, block_exits);
+            compile_expr(chunk, end, block_exits);
+            chunk.emit(Op::InRange(*inclusive));
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+        }
+        IrPat::As { pat: inner, slot } => {
+            compile_pat(chunk, val_slot, inner, on_fail, block_exits);
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(Op::StoreLocal(*slot));
+        }
+        IrPat::Or(alts) => {
+            if alts.is_empty() {
+                return;
+            }
+            let mut succeed_jumps = Vec::new();
+            for alt in &alts[..alts.len() - 1] {
+                let mut alt_fails = Vec::new();
+                compile_pat(chunk, val_slot, alt, &mut alt_fails, block_exits);
+                succeed_jumps.push(chunk.emit(Op::Jump(0)));
+                for f in alt_fails {
+                    chunk.patch_jump(f);
+                }
+            }
+            compile_pat(chunk, val_slot, alts.last().unwrap(), on_fail, block_exits);
+            for s in succeed_jumps {
+                chunk.patch_jump(s);
+            }
+        }
+    }
+}
+
+fn compile_expr(
+    chunk: &mut Chunk,
+    expr: &IrExpr,
+    block_exits: &mut Vec<(BlockId, Vec<usize>)>,
+) {
+    match &expr.kind {
+        IrExprKind::Int(n) => {
+            let c = chunk.add_const(Const::Int(*n));
+            chunk.emit(Op::Const(c));
+        }
+        IrExprKind::Float(x) => {
+            let c = chunk.add_const(Const::Float(*x));
+            chunk.emit(Op::Const(c));
+        }
+        IrExprKind::Bool(true) => {
+            chunk.emit(Op::True);
+        }
+        IrExprKind::Bool(false) => {
+            chunk.emit(Op::False);
+        }
+        IrExprKind::String(s) => {
+            let c = chunk.add_const(Const::String(Rc::from(s.as_str())));
+            chunk.emit(Op::Const(c));
+        }
+        IrExprKind::Atom(a) => {
+            let c = chunk.add_const(Const::Atom(Rc::from(a.as_str())));
+            chunk.emit(Op::Const(c));
+        }
+        IrExprKind::Unit => {
+            chunk.emit(Op::Unit);
+        }
+        IrExprKind::Local(s) => {
+            chunk.num_locals = chunk.num_locals.max(*s + 1);
+            chunk.emit(Op::LoadLocal(*s));
+        }
+        IrExprKind::Capture(c) => {
+            chunk.emit(Op::LoadCapture(*c));
+        }
+        IrExprKind::SelfClosure => {
+            chunk.emit(Op::LoadSelf);
+        }
+        IrExprKind::Global(g) => {
+            chunk.emit(Op::LoadGlobal(*g));
+        }
+        IrExprKind::Builtin(b) => {
+            chunk.emit(Op::LoadBuiltin(*b));
+        }
+        IrExprKind::MakeClosure { fn_id, captures } => {
+            for src in captures {
+                match src {
+                    CaptureSource::Local(s) => {
+                        chunk.emit(Op::LoadLocal(*s));
+                    }
+                    CaptureSource::Capture(c) => {
+                        chunk.emit(Op::LoadCapture(*c));
+                    }
+                }
+            }
+            chunk.emit(Op::MakeClosure(fn_id.0, captures.len() as u16));
+        }
+        IrExprKind::MakeCtor { ctor_id, args } => {
+            for arg in args {
+                compile_expr(chunk, arg, block_exits);
+            }
+            chunk.emit(Op::MakeCtor(ctor_id.0, args.len() as u16));
+        }
+        IrExprKind::CtorFn(ctor_id) => {
+            chunk.emit(Op::LoadCtorFn(ctor_id.0));
+        }
+        IrExprKind::ConcatAll(parts) => {
+            for p in parts {
+                compile_expr(chunk, p, block_exits);
+            }
+            chunk.emit(Op::ConcatAll(parts.len() as u16));
+        }
+        IrExprKind::Range {
+            inclusive,
+            start,
+            end,
+        } => {
+            compile_expr(chunk, start, block_exits);
+            compile_expr(chunk, end, block_exits);
+            chunk.emit(Op::MakeRange(*inclusive));
+        }
+        IrExprKind::For { pat, source, body } => {
+            let iter_slot = chunk.alloc_temp();
+            let elem_slot = chunk.alloc_temp();
+            compile_expr(chunk, source, block_exits);
+            chunk.emit(Op::IterInit);
+            chunk.emit(Op::StoreLocal(iter_slot));
+
+            let loop_start = chunk.code.len();
+            chunk.emit(Op::IterNext(iter_slot, elem_slot));
+            let j_done = chunk.emit(Op::JumpIfFalse(0));
+
+            let mut fail_jumps = Vec::new();
+            compile_pat(chunk, elem_slot, pat, &mut fail_jumps, block_exits);
+            if !fail_jumps.is_empty() {
+                let j_ok = chunk.emit(Op::Jump(0));
+                for f in fail_jumps {
+                    chunk.patch_jump(f);
+                }
+                chunk.emit(Op::MatchFail);
+                chunk.patch_jump(j_ok);
+            }
+
+            compile_expr(chunk, body, block_exits);
+            chunk.emit(Op::Pop);
+            chunk.emit_jump_to(loop_start);
+
+            chunk.patch_jump(j_done);
+            chunk.emit(Op::Unit);
+        }
+        IrExprKind::Case {
+            scrutinee,
+            branches,
+            pass_through,
+        } => {
+            let scrut_slot = chunk.alloc_temp();
+            compile_expr(chunk, scrutinee, block_exits);
+            chunk.emit(Op::StoreLocal(scrut_slot));
+
+            let mut end_jumps = Vec::with_capacity(branches.len());
+            for branch in branches {
+                let mut fail_jumps = Vec::new();
+                compile_pat(chunk, scrut_slot, &branch.pat, &mut fail_jumps, block_exits);
+                if let Some(guard) = &branch.guard {
+                    compile_expr(chunk, guard, block_exits);
+                    fail_jumps.push(chunk.emit(Op::JumpIfFalse(0)));
+                }
+                compile_expr(chunk, &branch.body, block_exits);
+                end_jumps.push(chunk.emit(Op::Jump(0)));
+                for f in fail_jumps {
+                    chunk.patch_jump(f);
+                }
+            }
+
+            if *pass_through {
+                chunk.emit(Op::LoadLocal(scrut_slot));
+            } else {
+                chunk.emit(Op::MatchFail);
+            }
+
+            for j in end_jumps {
+                chunk.patch_jump(j);
+            }
+        }
+        IrExprKind::Tuple(items) => {
+            for item in items {
+                compile_expr(chunk, item, block_exits);
+            }
+            chunk.emit(Op::MakeTuple(items.len() as u16));
+        }
+        IrExprKind::TupleGet { tuple, index } => {
+            compile_expr(chunk, tuple, block_exits);
+            chunk.emit(Op::TupleGet(*index));
+        }
+        IrExprKind::Unary { op, expr } => {
+            compile_expr(chunk, expr, block_exits);
+            match op {
+                IrUnaryOp::Neg => chunk.emit(Op::Neg),
+                IrUnaryOp::Not => chunk.emit(Op::Not),
+            };
+        }
+        IrExprKind::Binary { op, lhs, rhs } => {
+            compile_expr(chunk, lhs, block_exits);
+            compile_expr(chunk, rhs, block_exits);
+            match op {
+                IrBinOp::Add => chunk.emit(Op::Add),
+                IrBinOp::Sub => chunk.emit(Op::Sub),
+                IrBinOp::Mul => chunk.emit(Op::Mul),
+                IrBinOp::Div => chunk.emit(Op::Div),
+                IrBinOp::Rem => chunk.emit(Op::Rem),
+                IrBinOp::Concat => chunk.emit(Op::Concat),
+                IrBinOp::Eq => chunk.emit(Op::Eq),
+                IrBinOp::Ne => chunk.emit(Op::Ne),
+                IrBinOp::Lt => chunk.emit(Op::Lt),
+                IrBinOp::Le => chunk.emit(Op::Le),
+                IrBinOp::Gt => chunk.emit(Op::Gt),
+                IrBinOp::Ge => chunk.emit(Op::Ge),
+            };
+        }
+        IrExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => {
+            compile_expr(chunk, cond, block_exits);
+            let j_else = chunk.emit(Op::JumpIfFalse(0));
+            compile_expr(chunk, then_branch, block_exits);
+            let j_end = chunk.emit(Op::Jump(0));
+            chunk.patch_jump(j_else);
+            compile_expr(chunk, else_branch, block_exits);
+            chunk.patch_jump(j_end);
+        }
+        IrExprKind::Block { id, stmts, result } => {
+            let needs_mark = expr_targets_block(expr, *id);
+            if needs_mark {
+                chunk.emit(Op::PushBlock(id.0));
+                block_exits.push((*id, Vec::new()));
+            }
+            for stmt in stmts {
+                match stmt {
+                    IrStmt::StoreLocal { slot, value } => {
+                        chunk.num_locals = chunk.num_locals.max(*slot + 1);
+                        compile_expr(chunk, value, block_exits);
+                        chunk.emit(Op::StoreLocal(*slot));
+                    }
+                    IrStmt::Expr(e) => {
+                        compile_expr(chunk, e, block_exits);
+                        chunk.emit(Op::Pop);
+                    }
+                }
+            }
+            compile_expr(chunk, result, block_exits);
+            if needs_mark {
+                chunk.emit(Op::PopBlock);
+                let (_, breaks) = block_exits.pop().unwrap();
+                for j in breaks {
+                    chunk.patch_jump(j);
+                }
+            }
+        }
+        IrExprKind::Call {
+            callee,
+            args,
+            is_tail,
+        } => {
+            compile_expr(chunk, callee, block_exits);
+            for arg in args {
+                compile_expr(chunk, arg, block_exits);
+            }
+            if *is_tail {
+                chunk.emit(Op::TailCall(args.len() as u16));
+            } else {
+                chunk.emit(Op::Call(args.len() as u16));
+            }
+        }
+        IrExprKind::Todo(msg) => {
+            if let Some(m) = msg {
+                compile_expr(chunk, m, block_exits);
+                chunk.emit(Op::Todo(true));
+            } else {
+                chunk.emit(Op::Todo(false));
+            }
+        }
+        IrExprKind::EarlyReturn { target, value } => {
+            compile_expr(chunk, value, block_exits);
+            if let Some(bid) = target {
+                let jump_idx = chunk.emit(Op::BreakBlock(bid.0, 0));
+                if let Some((_, list)) = block_exits.iter_mut().rev().find(|(id, _)| *id == *bid) {
+                    list.push(jump_idx);
+                } else {
+                    // Fallback: return from enclosing function if block was elided
+                    chunk.code[jump_idx] = Op::Return;
+                }
+            } else {
+                chunk.emit(Op::Return);
+            }
+        }
+    }
+}
+
+// ---- VM Execution -----------------------------------------------------------
+
+struct Frame {
+    fn_id: usize,
+    ip: usize,
+    base: usize,
+    captures: Vec<Value>,
+    block_sps: Vec<(u32, usize)>,
+}
+
+pub struct Vm {
+    ctors: Vec<CtorInfo>,
+    chunks: Vec<Chunk>,
+    globals: Vec<Value>,
+    init_chunk: usize,
+    main_fn: Option<FnId>,
+    max_frame_depth: usize,
+}
+
+impl Vm {
+    pub fn compile(program: &IrProgram) -> Self {
+        let ctors: Vec<CtorInfo> = program
+            .constructors
+            .iter()
+            .map(|c| CtorInfo {
+                name: Rc::from(c.name.as_str()),
+                arity: c.arity,
+            })
+            .collect();
+
+        let mut chunks = Vec::with_capacity(program.functions.len() + 1);
+        for f in &program.functions {
+            let base_locals = f.num_locals.max(min_locals_for_expr(&f.body));
+            let mut chunk = Chunk::new(f.name.clone(), f.arity, base_locals);
+            let mut block_exits = Vec::new();
+            compile_expr(&mut chunk, &f.body, &mut block_exits);
+            chunk.emit(Op::Return);
+            chunks.push(chunk);
+        }
+
+        // Synthesize module initialization chunk for top-level globals
+        let init_idx = chunks.len();
+        let init_base_locals = program
+            .globals
+            .iter()
+            .filter_map(|g| g.init.as_ref())
+            .map(min_locals_for_expr)
+            .max()
+            .unwrap_or(0);
+        let mut init_chunk = Chunk::new("<module_init>".into(), 0, init_base_locals);
+        let mut init_exits = Vec::new();
+        for g in &program.globals {
+            if let Some(fid) = g.fn_id {
+                init_chunk.emit(Op::MakeClosure(fid.0, 0));
+                init_chunk.emit(Op::StoreGlobal(g.slot));
+            } else if let Some(init_expr) = &g.init {
+                compile_expr(&mut init_chunk, init_expr, &mut init_exits);
+                init_chunk.emit(Op::StoreGlobal(g.slot));
+            }
+        }
+        init_chunk.emit(Op::Unit);
+        init_chunk.emit(Op::Return);
+        chunks.push(init_chunk);
+
+        let globals = vec![Value::Unit; program.globals.len()];
+        Self {
+            ctors,
+            chunks,
+            globals,
+            init_chunk: init_idx,
+            main_fn: program.main_fn,
+            max_frame_depth: 0,
+        }
+    }
+
+    /// Maximum call-frame depth reached during execution (verifies constant-stack tail calls!).
+    pub fn max_frame_depth(&self) -> usize {
+        self.max_frame_depth
+    }
+
+    pub fn initialize(&mut self, io: &mut dyn RuntimeIo) -> Result<(), RuntimeError> {
+        let _ = self.call_chunk(self.init_chunk, Vec::new(), Vec::new(), io)?;
+        Ok(())
+    }
+
+    pub fn run_main(&mut self, io: &mut dyn RuntimeIo) -> Result<Value, RuntimeError> {
+        self.initialize(io)?;
+        let Some(main_id) = self.main_fn else {
+            return Ok(Value::Unit);
+        };
+        let arity = self.chunks[main_id.0 as usize].arity;
+        let args = if arity == 1 {
+            vec![Value::Unit]
+        } else {
+            Vec::new()
+        };
+        self.call_chunk(main_id.0 as usize, args, Vec::new(), io)
+    }
+
+    pub fn eval_expr(
+        &mut self,
+        expr: &IrExpr,
+        io: &mut dyn RuntimeIo,
+    ) -> Result<Value, RuntimeError> {
+        let base_locals = min_locals_for_expr(expr);
+        let mut chunk = Chunk::new("<eval>".into(), 0, base_locals);
+        let mut block_exits = Vec::new();
+        compile_expr(&mut chunk, expr, &mut block_exits);
+        chunk.emit(Op::Return);
+        let idx = self.chunks.len();
+        self.chunks.push(chunk);
+        self.call_chunk(idx, Vec::new(), Vec::new(), io)
+    }
+
+    pub fn call_fn(
+        &mut self,
+        fn_id: FnId,
+        args: Vec<Value>,
+        io: &mut dyn RuntimeIo,
+    ) -> Result<Value, RuntimeError> {
+        self.call_chunk(fn_id.0 as usize, args, Vec::new(), io)
+    }
+
+    pub fn get_global(&self, slot: u16) -> &Value {
+        &self.globals[slot as usize]
+    }
+
+    fn call_chunk(
+        &mut self,
+        entry_fn: usize,
+        args: Vec<Value>,
+        captures: Vec<Value>,
+        io: &mut dyn RuntimeIo,
+    ) -> Result<Value, RuntimeError> {
+        let mut stack: Vec<Value> = Vec::with_capacity(64);
+        let mut frames: Vec<Frame> = Vec::with_capacity(32);
+
+        let num_locals = self.chunks[entry_fn].num_locals as usize;
+        let arity = self.chunks[entry_fn].arity as usize;
+        if args.len() != arity {
+            return Err(RuntimeError {
+                message: format!(
+                    "function `{}` expects {} argument(s), got {}",
+                    self.chunks[entry_fn].name,
+                    arity,
+                    args.len()
+                ),
+            });
+        }
+        for a in args {
+            stack.push(a);
+        }
+        for _ in arity..num_locals {
+            stack.push(Value::Unit);
+        }
+        frames.push(Frame {
+            fn_id: entry_fn,
+            ip: 0,
+            base: 0,
+            captures,
+            block_sps: Vec::new(),
+        });
+        self.max_frame_depth = self.max_frame_depth.max(frames.len());
+
+        loop {
+            let frame_idx = frames.len() - 1;
+            let fn_id = frames[frame_idx].fn_id;
+            let ip = frames[frame_idx].ip;
+            let op = self.chunks[fn_id].code[ip];
+            frames[frame_idx].ip += 1;
+
+            match op {
+                Op::Const(idx) => {
+                    let val = match &self.chunks[fn_id].constants[idx as usize] {
+                        Const::Int(n) => Value::Int(*n),
+                        Const::Float(x) => Value::Float(*x),
+                        Const::String(s) => Value::String(Rc::clone(s)),
+                        Const::Atom(a) => Value::Atom(Rc::clone(a)),
+                    };
+                    stack.push(val);
+                }
+                Op::True => stack.push(Value::Bool(true)),
+                Op::False => stack.push(Value::Bool(false)),
+                Op::Unit => stack.push(Value::Unit),
+                Op::LoadLocal(slot) => {
+                    let base = frames[frame_idx].base;
+                    stack.push(stack[base + slot as usize].clone());
+                }
+                Op::StoreLocal(slot) => {
+                    let val = stack.pop().unwrap();
+                    let base = frames[frame_idx].base;
+                    stack[base + slot as usize] = val;
+                }
+                Op::LoadCapture(idx) => {
+                    stack.push(frames[frame_idx].captures[idx as usize].clone());
+                }
+                Op::LoadSelf => {
+                    stack.push(Value::Closure(Rc::new(ClosureObj {
+                        fn_id: FnId(fn_id as u32),
+                        captures: frames[frame_idx].captures.clone(),
+                    })));
+                }
+                Op::LoadGlobal(slot) => {
+                    stack.push(self.globals[slot as usize].clone());
+                }
+                Op::StoreGlobal(slot) => {
+                    let val = stack.pop().unwrap();
+                    self.globals[slot as usize] = val;
+                }
+                Op::LoadBuiltin(b) => stack.push(Value::Builtin(b)),
+                Op::Pop => {
+                    stack.pop();
+                }
+                Op::MakeClosure(target_fn, cap_count) => {
+                    let start = stack.len() - cap_count as usize;
+                    let caps = stack.drain(start..).collect();
+                    stack.push(Value::Closure(Rc::new(ClosureObj {
+                        fn_id: FnId(target_fn),
+                        captures: caps,
+                    })));
+                }
+                Op::MakeCtor(cid, argc) => {
+                    let start = stack.len() - argc as usize;
+                    let fields: Vec<Value> = stack.drain(start..).collect();
+                    let info = &self.ctors[cid as usize];
+                    stack.push(Value::Ctor {
+                        id: CtorId(cid),
+                        name: Rc::clone(&info.name),
+                        fields: Rc::from(fields),
+                    });
+                }
+                Op::LoadCtorFn(cid) => {
+                    let info = &self.ctors[cid as usize];
+                    stack.push(Value::CtorFn {
+                        id: CtorId(cid),
+                        name: Rc::clone(&info.name),
+                        arity: info.arity,
+                    });
+                }
+                Op::MakeTuple(count) => {
+                    let start = stack.len() - count as usize;
+                    let elems: Vec<Value> = stack.drain(start..).collect();
+                    stack.push(Value::Tuple(Rc::from(elems)));
+                }
+                Op::TupleGet(idx) => {
+                    let val = stack.pop().unwrap();
+                    match val {
+                        Value::Tuple(elems) => stack.push(elems[idx as usize].clone()),
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!("cannot destructure non-tuple `{other}`"),
+                            });
+                        }
+                    }
+                }
+                Op::CtorGet(idx) => {
+                    let val = stack.pop().unwrap();
+                    match val {
+                        Value::Ctor { fields, .. } => stack.push(fields[idx as usize].clone()),
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!("cannot extract field from non-constructor `{other}`"),
+                            });
+                        }
+                    }
+                }
+                Op::TestTuple(expected_len) => {
+                    let val = stack.pop().unwrap();
+                    let ok = matches!(val, Value::Tuple(elems) if elems.len() == expected_len as usize);
+                    stack.push(Value::Bool(ok));
+                }
+                Op::TestCtor(expected_id) => {
+                    let val = stack.pop().unwrap();
+                    let ok = matches!(val, Value::Ctor { id, .. } if id.0 == expected_id);
+                    stack.push(Value::Bool(ok));
+                }
+                Op::TestType(tag_idx) => {
+                    let val = stack.pop().unwrap();
+                    let tag = &self.chunks[fn_id].type_tags[tag_idx as usize];
+                    stack.push(Value::Bool(val.matches_type_tag(tag)));
+                }
+                Op::InRange(inclusive) => {
+                    let end = stack.pop().unwrap();
+                    let start = stack.pop().unwrap();
+                    let val = stack.pop().unwrap();
+                    let ok = match (val, start, end) {
+                        (Value::Int(v), Value::Int(s), Value::Int(e)) => {
+                            if inclusive {
+                                v >= s && v <= e
+                            } else {
+                                v >= s && v < e
+                            }
+                        }
+                        _ => false,
+                    };
+                    stack.push(Value::Bool(ok));
+                }
+                Op::MakeRange(inclusive) => {
+                    let end = stack.pop().unwrap();
+                    let start = stack.pop().unwrap();
+                    match (start, end) {
+                        (Value::Int(s), Value::Int(e)) => {
+                            stack.push(Value::Range {
+                                start: s,
+                                end: e,
+                                inclusive,
+                            });
+                        }
+                        (s, e) => {
+                            return Err(RuntimeError {
+                                message: format!("range bounds must be Int, got `{s}` and `{e}`"),
+                            });
+                        }
+                    }
+                }
+                Op::IterInit => {
+                    let src = stack.pop().unwrap();
+                    let iter = match src {
+                        Value::Range {
+                            start,
+                            end,
+                            inclusive,
+                        } => {
+                            let empty = if inclusive { start > end } else { start >= end };
+                            Value::IterRange {
+                                cur: start,
+                                end,
+                                inclusive,
+                                done: empty,
+                            }
+                        }
+                        Value::Ctor { id, .. } if id == CTOR_NIL || id == CTOR_CONS => {
+                            Value::IterList(Box::new(src))
+                        }
+                        Value::String(text) => Value::IterString { text, byte_idx: 0 },
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!("cannot iterate over `{other}` in `for`"),
+                            });
+                        }
+                    };
+                    stack.push(iter);
+                }
+                Op::IterNext(iter_slot, elem_slot) => {
+                    let base = frames[frame_idx].base;
+                    let iter_idx = base + iter_slot as usize;
+                    let elem_idx = base + elem_slot as usize;
+
+                    let next_item = match &mut stack[iter_idx] {
+                        Value::IterRange {
+                            cur,
+                            end,
+                            inclusive,
+                            done,
+                        } => {
+                            if *done {
+                                None
+                            } else {
+                                let v = *cur;
+                                let at_end = if *inclusive { v == *end } else { v + 1 == *end };
+                                if at_end {
+                                    *done = true;
+                                } else {
+                                    *cur = v + 1;
+                                }
+                                Some(Value::Int(v))
+                            }
+                        }
+                        Value::IterList(node) => match node.as_ref() {
+                            Value::Ctor { id, fields, .. } if *id == CTOR_CONS && fields.len() == 2 => {
+                                let head = fields[0].clone();
+                                let tail = fields[1].clone();
+                                **node = tail;
+                                Some(head)
+                            }
+                            Value::Ctor { id, .. } if *id == CTOR_NIL => None,
+                            other => {
+                                return Err(RuntimeError {
+                                    message: format!("malformed list tail `{other}` in `for`"),
+                                });
+                            }
+                        },
+                        Value::IterString { text, byte_idx } => {
+                            if *byte_idx >= text.len() {
+                                None
+                            } else {
+                                let ch = text[*byte_idx..].chars().next().unwrap();
+                                *byte_idx += ch.len_utf8();
+                                let mut buf = [0u8; 4];
+                                let s = ch.encode_utf8(&mut buf);
+                                Some(Value::String(Rc::from(s)))
+                            }
+                        }
+                        _ => unreachable!("non-iterator in IterNext"),
+                    };
+
+                    if let Some(val) = next_item {
+                        stack[elem_idx] = val;
+                        stack.push(Value::Bool(true));
+                    } else {
+                        stack.push(Value::Bool(false));
+                    }
+                }
+                Op::ConcatAll(count) => {
+                    let start = stack.len() - count as usize;
+                    let mut total_len = 0usize;
+                    for v in &stack[start..] {
+                        match v {
+                            Value::String(s) => total_len += s.len(),
+                            other => {
+                                return Err(RuntimeError {
+                                    message: format!("cannot interpolate non-string `{other}`"),
+                                });
+                            }
+                        }
+                    }
+                    let mut out = String::with_capacity(total_len);
+                    for v in stack.drain(start..) {
+                        if let Value::String(s) = v {
+                            out.push_str(&s);
+                        }
+                    }
+                    stack.push(Value::String(Rc::from(out)));
+                }
+                Op::MatchFail => {
+                    return Err(RuntimeError {
+                        message: "non-exhaustive pattern match".into(),
+                    });
+                }
+                Op::Neg => {
+                    let val = stack.pop().unwrap();
+                    match val {
+                        Value::Int(n) => match n.checked_neg() {
+                            Some(r) => stack.push(Value::Int(r)),
+                            None => {
+                                return Err(RuntimeError {
+                                    message: "integer overflow in unary negation".into(),
+                                });
+                            }
+                        },
+                        Value::Float(x) => stack.push(Value::Float(-x)),
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!("cannot negate `{other}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Not => {
+                    let val = stack.pop().unwrap();
+                    match val {
+                        Value::Bool(b) => stack.push(Value::Bool(!b)),
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!("`not` expects Bool, got `{other}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Add => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => match x.checked_add(y) {
+                            Some(r) => stack.push(Value::Int(r)),
+                            None => {
+                                return Err(RuntimeError {
+                                    message: format!("integer overflow in `{x} + {y}`"),
+                                });
+                            }
+                        },
+                        (Value::Float(x), Value::Float(y)) => stack.push(Value::Float(x + y)),
+                        (a, b) => {
+                            return Err(RuntimeError {
+                                message: format!("cannot add `{a}` and `{b}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Sub => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => match x.checked_sub(y) {
+                            Some(r) => stack.push(Value::Int(r)),
+                            None => {
+                                return Err(RuntimeError {
+                                    message: format!("integer overflow in `{x} - {y}`"),
+                                });
+                            }
+                        },
+                        (Value::Float(x), Value::Float(y)) => stack.push(Value::Float(x - y)),
+                        (a, b) => {
+                            return Err(RuntimeError {
+                                message: format!("cannot subtract `{a}` and `{b}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Mul => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => match x.checked_mul(y) {
+                            Some(r) => stack.push(Value::Int(r)),
+                            None => {
+                                return Err(RuntimeError {
+                                    message: format!("integer overflow in `{x} * {y}`"),
+                                });
+                            }
+                        },
+                        (Value::Float(x), Value::Float(y)) => stack.push(Value::Float(x * y)),
+                        (a, b) => {
+                            return Err(RuntimeError {
+                                message: format!("cannot multiply `{a}` and `{b}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Div => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    match (a, b) {
+                        (Value::Int(_), Value::Int(0)) => {
+                            return Err(RuntimeError {
+                                message: "integer division by zero".into(),
+                            });
+                        }
+                        (Value::Int(x), Value::Int(y)) => match x.checked_div(y) {
+                            Some(r) => stack.push(Value::Int(r)),
+                            None => {
+                                return Err(RuntimeError {
+                                    message: format!("integer overflow in `{x} / {y}`"),
+                                });
+                            }
+                        },
+                        (Value::Float(x), Value::Float(y)) => stack.push(Value::Float(x / y)),
+                        (a, b) => {
+                            return Err(RuntimeError {
+                                message: format!("cannot divide `{a}` by `{b}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Rem => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    match (a, b) {
+                        (Value::Int(_), Value::Int(0)) => {
+                            return Err(RuntimeError {
+                                message: "integer remainder by zero".into(),
+                            });
+                        }
+                        (Value::Int(x), Value::Int(y)) => match x.checked_rem(y) {
+                            Some(r) => stack.push(Value::Int(r)),
+                            None => {
+                                return Err(RuntimeError {
+                                    message: format!("integer overflow in `{x} % {y}`"),
+                                });
+                            }
+                        },
+                        (Value::Float(x), Value::Float(y)) => stack.push(Value::Float(x % y)),
+                        (a, b) => {
+                            return Err(RuntimeError {
+                                message: format!("cannot compute `{a} % {b}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Concat => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    match (&a, &b) {
+                        (Value::String(x), Value::String(y)) => {
+                            let mut s = String::with_capacity(x.len() + y.len());
+                            s.push_str(x);
+                            s.push_str(y);
+                            stack.push(Value::String(Rc::from(s)));
+                        }
+                        _ => {
+                            if let Some(left_elems) = a.as_proper_list() {
+                                if b.as_proper_list().is_some() {
+                                    let cons_name = Rc::clone(&self.ctors[CTOR_CONS.0 as usize].name);
+                                    let mut acc = b;
+                                    for item in left_elems.into_iter().rev() {
+                                        acc = Value::Ctor {
+                                            id: CTOR_CONS,
+                                            name: Rc::clone(&cons_name),
+                                            fields: Rc::from(vec![item.clone(), acc]),
+                                        };
+                                    }
+                                    stack.push(acc);
+                                    continue;
+                                }
+                            }
+                            return Err(RuntimeError {
+                                message: format!("cannot concatenate `{a}` and `{b}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Eq => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    stack.push(Value::Bool(a == b));
+                }
+                Op::Ne => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    stack.push(Value::Bool(a != b));
+                }
+                Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    let ord = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x.cmp(&y),
+                        (Value::Float(x), Value::Float(y)) => x
+                            .partial_cmp(&y)
+                            .unwrap_or(std::cmp::Ordering::Equal),
+                        (Value::String(x), Value::String(y)) => x.cmp(&y),
+                        (a, b) => {
+                            return Err(RuntimeError {
+                                message: format!("cannot compare `{a}` and `{b}`"),
+                            });
+                        }
+                    };
+                    let res = match op {
+                        Op::Lt => ord.is_lt(),
+                        Op::Le => ord.is_le(),
+                        Op::Gt => ord.is_gt(),
+                        Op::Ge => ord.is_ge(),
+                        _ => unreachable!(),
+                    };
+                    stack.push(Value::Bool(res));
+                }
+                Op::Jump(offset) => {
+                    frames[frame_idx].ip = (frames[frame_idx].ip as i32 + offset) as usize;
+                }
+                Op::JumpIfFalse(offset) => {
+                    let cond = stack.pop().unwrap();
+                    match cond {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => {
+                            frames[frame_idx].ip =
+                                (frames[frame_idx].ip as i32 + offset) as usize;
+                        }
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!("`if` condition expects Bool, got `{other}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Call(argc) | Op::TailCall(argc) => {
+                    let is_tail = matches!(op, Op::TailCall(_));
+                    let argc = argc as usize;
+                    let callee_pos = stack.len() - argc - 1;
+                    let callee = stack[callee_pos].clone();
+
+                    match callee {
+                        Value::Builtin(b) => {
+                            let args: Vec<Value> = stack.drain(callee_pos + 1..).collect();
+                            stack.pop(); // pop callee
+                            let res = self.run_builtin(b, args, io)?;
+                            if is_tail {
+                                let base = frames[frame_idx].base;
+                                frames.pop();
+                                if frames.is_empty() {
+                                    return Ok(res);
+                                }
+                                stack.truncate(base);
+                                stack.push(res);
+                            } else {
+                                stack.push(res);
+                            }
+                        }
+                        Value::CtorFn { id, name, arity } => {
+                            let args: Vec<Value> = stack.drain(callee_pos + 1..).collect();
+                            stack.pop(); // pop callee
+                            if args.len() != arity as usize {
+                                return Err(RuntimeError {
+                                    message: format!(
+                                        "constructor `{name}` expects {arity} argument(s), got {}",
+                                        args.len()
+                                    ),
+                                });
+                            }
+                            let res = Value::Ctor {
+                                id,
+                                name,
+                                fields: Rc::from(args),
+                            };
+                            if is_tail {
+                                let base = frames[frame_idx].base;
+                                frames.pop();
+                                if frames.is_empty() {
+                                    return Ok(res);
+                                }
+                                stack.truncate(base);
+                                stack.push(res);
+                            } else {
+                                stack.push(res);
+                            }
+                        }
+                        Value::Closure(closure) => {
+                            let target_fn = closure.fn_id.0 as usize;
+                            let expected_arity = self.chunks[target_fn].arity as usize;
+                            let target_locals = self.chunks[target_fn].num_locals as usize;
+                            if argc != expected_arity {
+                                return Err(RuntimeError {
+                                    message: format!(
+                                        "function `{}` expects {} argument(s), got {}",
+                                        self.chunks[target_fn].name, expected_arity, argc
+                                    ),
+                                });
+                            }
+
+                            if is_tail {
+                                // Guaranteed O(1) tail-call frame reuse!
+                                let base = frames[frame_idx].base;
+                                let args: Vec<Value> = stack.drain(callee_pos + 1..).collect();
+                                stack.truncate(base);
+                                for a in args {
+                                    stack.push(a);
+                                }
+                                for _ in argc..target_locals {
+                                    stack.push(Value::Unit);
+                                }
+                                frames[frame_idx].fn_id = target_fn;
+                                frames[frame_idx].ip = 0;
+                                frames[frame_idx].captures = closure.captures.clone();
+                                frames[frame_idx].block_sps.clear();
+                            } else {
+                                // Normal call: move args down over the callee slot to form the new frame base
+                                let new_base = callee_pos;
+                                stack.remove(callee_pos);
+                                for _ in argc..target_locals {
+                                    stack.push(Value::Unit);
+                                }
+                                frames.push(Frame {
+                                    fn_id: target_fn,
+                                    ip: 0,
+                                    base: new_base,
+                                    captures: closure.captures.clone(),
+                                    block_sps: Vec::new(),
+                                });
+                                self.max_frame_depth = self.max_frame_depth.max(frames.len());
+                            }
+                        }
+                        other => {
+                            return Err(RuntimeError {
+                                message: format!("cannot call non-function value `{other}`"),
+                            });
+                        }
+                    }
+                }
+                Op::Return => {
+                    let ret_val = stack.pop().unwrap();
+                    let frame = frames.pop().unwrap();
+                    if frames.is_empty() {
+                        return Ok(ret_val);
+                    }
+                    stack.truncate(frame.base);
+                    stack.push(ret_val);
+                }
+                Op::PushBlock(bid) => {
+                    frames[frame_idx].block_sps.push((bid, stack.len()));
+                }
+                Op::PopBlock => {
+                    frames[frame_idx].block_sps.pop();
+                }
+                Op::BreakBlock(bid, offset) => {
+                    let val = stack.pop().unwrap();
+                    while let Some((id, saved_sp)) = frames[frame_idx].block_sps.pop() {
+                        if id == bid {
+                            stack.truncate(saved_sp);
+                            break;
+                        }
+                    }
+                    stack.push(val);
+                    frames[frame_idx].ip = (frames[frame_idx].ip as i32 + offset) as usize;
+                }
+                Op::Todo(has_msg) => {
+                    let msg = if has_msg {
+                        let v = stack.pop().unwrap();
+                        format!("todo: {}", v.show_text())
+                    } else {
+                        "todo: not yet implemented".into()
+                    };
+                    return Err(RuntimeError { message: msg });
+                }
+            }
+        }
+    }
+
+    fn run_builtin(
+        &self,
+        b: BuiltinId,
+        args: Vec<Value>,
+        io: &mut dyn RuntimeIo,
+    ) -> Result<Value, RuntimeError> {
+        match b {
+            BuiltinId::Println => {
+                if args.len() != 1 {
+                    return Err(RuntimeError {
+                        message: format!("`println` expects 1 argument, got {}", args.len()),
+                    });
+                }
+                io.write_out(&format!("{}\n", args[0].show_text()));
+                Ok(Value::Unit)
+            }
+            BuiltinId::Eprintln => {
+                if args.len() != 1 {
+                    return Err(RuntimeError {
+                        message: format!("`eprintln` expects 1 argument, got {}", args.len()),
+                    });
+                }
+                io.write_err(&format!("{}\n", args[0].show_text()));
+                Ok(Value::Unit)
+            }
+            BuiltinId::Show => {
+                if args.len() != 1 {
+                    return Err(RuntimeError {
+                        message: format!("`show` expects 1 argument, got {}", args.len()),
+                    });
+                }
+                Ok(Value::String(Rc::from(args[0].show_text())))
+            }
+            BuiltinId::Panic => {
+                if args.len() != 1 {
+                    return Err(RuntimeError {
+                        message: format!("`panic` expects 1 argument, got {}", args.len()),
+                    });
+                }
+                Err(RuntimeError {
+                    message: format!("panic: {}", args[0].show_text()),
+                })
+            }
+        }
+    }
+}

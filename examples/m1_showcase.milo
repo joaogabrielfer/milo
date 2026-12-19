@@ -1,0 +1,98 @@
+/// End-to-end Milestone 1 showcase: runnable right now on `milo run` and `milo test`.
+/// Demonstrates: 64-bit checked arithmetic, n-ary functions, closures & currying,
+/// pipes & holes, mutual recursion, local self-recursion, guaranteed tail calls,
+/// tuple destructuring, lexical shadowing, and string interpolation.
+@module.doc = "M1 compiler & VM showcase"
+
+// ---- Guaranteed constant-stack tail calls + 64-bit `Int` (`I64`) ----------------
+
+sum_to (n: Int) (acc: Int) -> Int =
+    if n == 0 then acc else sum_to (n - 1) (acc + n)
+
+@expect = 500000500000
+sum_one_million := sum_to 1_000_000 0
+
+// ---- Mutual recursion at module scope -------------------------------------------
+
+is_even (n: Int) -> Bool = if n == 0 then True else is_odd (n - 1)
+is_odd  (n: Int) -> Bool = if n == 0 then False else is_even (n - 1)
+
+@expect = True
+even_1000 := is_even 1000
+
+@expect = False
+odd_1000 := is_odd 1000
+
+// ---- Self-recursive local helper inside a block ---------------------------------
+
+factorial (n: Int) -> Int = (
+    loop k acc := if k <= 1 then acc else loop (k - 1) (acc * k);
+    loop n 1
+)
+
+@expect = 3628800
+fact_10 := factorial 10
+
+// ---- N-ary functions, explicit currying, closures, pipes, and holes -------------
+
+add x y := x + y
+sub x y := x - y
+mul x y := x * y
+
+make_adder (base: Int) := \x => base + x
+
+@expect = 42
+from_closure := (make_adder 40) 2
+
+// Data-first pipes `|>`, hole filling, reverse pipe `<|`, and composition `>>`:
+double := mul 2 _
+inc := (_ + 1)
+transform := double >> inc
+
+@expect = 21
+piped := 10 |> transform
+
+@expect = 7
+hole_piped := 3 |> sub 10 _
+
+// ---- Lexical shadowing (`x := x + 1` reads outer `x`) & tuple destructuring -----
+
+swap (a, b) := (b, a)
+
+@expect = (20, 10)
+swapped := swap (10, 20)
+
+@expect = 16
+shadowed := (
+    x := 5;
+    x := x + 1;
+    (a, b) := (x, x + 4);
+    a + b
+)
+
+// ---- String interpolation & formatting ------------------------------------------
+
+@expect = "sum(1..=100) = 5050, 10! = 3628800"
+summary := "sum(1..=100) = $(sum_to 100 0), 10! = $(factorial 10)"
+
+// ---- Tests (`milo test`) --------------------------------------------------------
+
+@test
+tail_call_gcd () := (
+    gcd a b := if b == 0 then a else gcd b (a % b);
+    gcd 1071 462 == 21
+)
+
+@test
+short_circuit_boolean () := (
+    // Right side would divide by zero if `and`/`or` did not short-circuit!
+    a := False and (1 / 0 == 0);
+    b := True or (1 / 0 == 0);
+    (not a) and b
+)
+
+main () := (
+    println summary;
+    println "sum(1..=1_000_000) = $(sum_one_million)";
+    println "piped=$(piped), hole_piped=$(hole_piped)"
+)

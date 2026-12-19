@@ -1,0 +1,10 @@
+ctor #11 Circle (arity=1)
+ctor #12 Rect (arity=2)
+global #0 area = fn#0
+global #1 recover = fn#1
+
+fn#0 area (arity=1, locals=4):
+  (case local#0 [(Circle local#1) => ((3.14 Mul local#1) Mul local#1) | (Rect local#2 local#3) => (local#2 Mul local#3)])
+
+fn#1 recover (arity=1, locals=1):
+  (with local#0 [(Err _) => 0])

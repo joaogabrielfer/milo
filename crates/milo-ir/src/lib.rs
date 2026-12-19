@@ -1,0 +1,506 @@
+use milo_syntax::Span;
+use std::fmt;
+
+/// Unique identifier for a compiled function (top-level or lifted closure).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FnId(pub u32);
+
+/// Unique identifier for an algebraic constructor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CtorId(pub u32);
+
+/// Reserved prelude constructor IDs shared across HIR and all backends.
+pub const CTOR_NIL: CtorId = CtorId(0);
+pub const CTOR_CONS: CtorId = CtorId(1);
+pub const CTOR_SOME: CtorId = CtorId(2);
+pub const CTOR_NONE: CtorId = CtorId(3);
+pub const CTOR_OK: CtorId = CtorId(4);
+pub const CTOR_ERR: CtorId = CtorId(5);
+pub const CTOR_CONTINUE: CtorId = CtorId(6);
+pub const CTOR_BREAK: CtorId = CtorId(7);
+pub const CTOR_LESS: CtorId = CtorId(8);
+pub const CTOR_EQUAL: CtorId = CtorId(9);
+pub const CTOR_GREATER: CtorId = CtorId(10);
+
+#[derive(Debug, Clone)]
+pub struct IrCtor {
+    pub id: CtorId,
+    pub name: String,
+    pub arity: u16,
+    pub is_prelude: bool,
+}
+
+/// Returns the fixed table of prelude constructors (`CtorId(0..=10)`).
+pub fn prelude_ctors() -> Vec<IrCtor> {
+    vec![
+        IrCtor { id: CTOR_NIL, name: "Nil".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_CONS, name: "Cons".into(), arity: 2, is_prelude: true },
+        IrCtor { id: CTOR_SOME, name: "Some".into(), arity: 1, is_prelude: true },
+        IrCtor { id: CTOR_NONE, name: "None".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_OK, name: "Ok".into(), arity: 1, is_prelude: true },
+        IrCtor { id: CTOR_ERR, name: "Err".into(), arity: 1, is_prelude: true },
+        IrCtor { id: CTOR_CONTINUE, name: "Continue".into(), arity: 1, is_prelude: true },
+        IrCtor { id: CTOR_BREAK, name: "Break".into(), arity: 1, is_prelude: true },
+        IrCtor { id: CTOR_LESS, name: "Less".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_EQUAL, name: "Equal".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_GREATER, name: "Greater".into(), arity: 0, is_prelude: true },
+    ]
+}
+
+/// Lexical block identifier — preserves control-flow hygiene for block-scoped `?`
+/// and future macro expansion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinId {
+    Println,
+    Eprintln,
+    Panic,
+    Show,
+}
+
+impl BuiltinId {
+    pub fn name(self) -> &'static str {
+        match self {
+            BuiltinId::Println => "println",
+            BuiltinId::Eprintln => "eprintln",
+            BuiltinId::Panic => "panic",
+            BuiltinId::Show => "show",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrUnaryOp {
+    Neg,
+    Not,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IrBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Concat,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+/// How an outer variable is captured by a closure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSource {
+    /// Captured from the immediately enclosing function's local slot.
+    Local(u16),
+    /// Re-captured from the immediately enclosing function's capture slot.
+    Capture(u16),
+}
+
+/// Runtime type tag for type-testing patterns (`(x: Int)`, `x is Shape`, `x is Int | String`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrTypeTag {
+    Int,
+    Float,
+    Number,
+    Bool,
+    BoolLit(bool),
+    String,
+    Atom,
+    AtomLit(String),
+    IntLit(i64),
+    StringLit(String),
+    Unit,
+    List,
+    Range,
+    Fn,
+    Any,
+    Ctor(CtorId),
+    Tuple(Vec<IrTypeTag>),
+    Union(Vec<IrTypeTag>),
+}
+
+/// Lowered pattern in Core IR.
+#[derive(Debug, Clone)]
+pub enum IrPat {
+    Wild,
+    Bind(u16),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    String(String),
+    Atom(String),
+    Unit,
+    Tuple(Vec<IrPat>),
+    Ctor {
+        ctor_id: CtorId,
+        args: Vec<IrPat>,
+    },
+    TypeTest {
+        pat: Box<IrPat>,
+        tag: IrTypeTag,
+    },
+    Range {
+        inclusive: bool,
+        start: Box<IrExpr>,
+        end: Box<IrExpr>,
+    },
+    Or(Vec<IrPat>),
+    As {
+        pat: Box<IrPat>,
+        slot: u16,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct IrBranch {
+    pub pat: IrPat,
+    pub guard: Option<IrExpr>,
+    pub body: IrExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrFn {
+    pub id: FnId,
+    pub name: String,
+    pub arity: u16,
+    pub num_locals: u16,
+    pub body: IrExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrGlobal {
+    pub slot: u16,
+    pub name: String,
+    pub is_fn: bool,
+    pub init: Option<IrExpr>,
+    pub fn_id: Option<FnId>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrTest {
+    pub name: String,
+    pub fn_id: FnId,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrExpect {
+    pub name: String,
+    pub actual_global: u16,
+    pub expected: IrExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct IrProgram {
+    pub constructors: Vec<IrCtor>,
+    pub functions: Vec<IrFn>,
+    pub globals: Vec<IrGlobal>,
+    pub main_fn: Option<FnId>,
+    pub tests: Vec<IrTest>,
+    pub expects: Vec<IrExpect>,
+}
+
+#[derive(Debug, Clone)]
+pub enum IrStmt {
+    StoreLocal { slot: u16, value: IrExpr },
+    Expr(IrExpr),
+}
+
+#[derive(Debug, Clone)]
+pub struct IrExpr {
+    pub kind: IrExprKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum IrExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    String(String),
+    Atom(String),
+    Unit,
+    Local(u16),
+    Capture(u16),
+    SelfClosure,
+    Global(u16),
+    Builtin(BuiltinId),
+    MakeClosure {
+        fn_id: FnId,
+        captures: Vec<CaptureSource>,
+    },
+    MakeCtor {
+        ctor_id: CtorId,
+        args: Vec<IrExpr>,
+    },
+    CtorFn(CtorId),
+    ConcatAll(Vec<IrExpr>),
+    Range {
+        inclusive: bool,
+        start: Box<IrExpr>,
+        end: Box<IrExpr>,
+    },
+    For {
+        pat: IrPat,
+        source: Box<IrExpr>,
+        body: Box<IrExpr>,
+    },
+    Case {
+        scrutinee: Box<IrExpr>,
+        branches: Vec<IrBranch>,
+        /// `false` for `case` (non-exhaustive panics), `true` for `with` (unmatched passes through).
+        pass_through: bool,
+    },
+    Tuple(Vec<IrExpr>),
+    TupleGet {
+        tuple: Box<IrExpr>,
+        index: u16,
+    },
+    Unary {
+        op: IrUnaryOp,
+        expr: Box<IrExpr>,
+    },
+    Binary {
+        op: IrBinOp,
+        lhs: Box<IrExpr>,
+        rhs: Box<IrExpr>,
+    },
+    If {
+        cond: Box<IrExpr>,
+        then_branch: Box<IrExpr>,
+        else_branch: Box<IrExpr>,
+    },
+    Block {
+        id: BlockId,
+        stmts: Vec<IrStmt>,
+        result: Box<IrExpr>,
+    },
+    Call {
+        callee: Box<IrExpr>,
+        args: Vec<IrExpr>,
+        is_tail: bool,
+    },
+    Todo(Option<Box<IrExpr>>),
+    EarlyReturn {
+        /// `Some(block_id)` for block-scoped `?`, `None` for function-scoped `?!`.
+        target: Option<BlockId>,
+        value: Box<IrExpr>,
+    },
+}
+
+impl IrProgram {
+    pub fn dump(&self) -> String {
+        let mut out = String::new();
+        for c in &self.constructors {
+            if !c.is_prelude {
+                out.push_str(&format!("ctor #{} {} (arity={})\n", c.id.0, c.name, c.arity));
+            }
+        }
+        for g in &self.globals {
+            if let Some(fid) = g.fn_id {
+                out.push_str(&format!("global #{} {} = fn#{}\n", g.slot, g.name, fid.0));
+            } else {
+                out.push_str(&format!("global #{} {} = <value>\n", g.slot, g.name));
+            }
+        }
+        for f in &self.functions {
+            out.push_str(&format!(
+                "\nfn#{} {} (arity={}, locals={}):\n  {}\n",
+                f.id.0,
+                f.name,
+                f.arity,
+                f.num_locals,
+                fmt_expr(&f.body, &self.constructors)
+            ));
+        }
+        out
+    }
+}
+
+fn ctor_name(ctors: &[IrCtor], id: CtorId) -> &str {
+    ctors
+        .get(id.0 as usize)
+        .map(|c| c.name.as_str())
+        .unwrap_or("?")
+}
+
+fn fmt_pat(p: &IrPat, ctors: &[IrCtor]) -> String {
+    match p {
+        IrPat::Wild => "_".into(),
+        IrPat::Bind(s) => format!("local#{s}"),
+        IrPat::Int(n) => n.to_string(),
+        IrPat::Float(x) => format!("{x:?}"),
+        IrPat::Bool(b) => if *b { "True" } else { "False" }.into(),
+        IrPat::String(s) => format!("{s:?}"),
+        IrPat::Atom(a) => format!("${a}"),
+        IrPat::Unit => "()".into(),
+        IrPat::Tuple(ps) => {
+            let parts: Vec<_> = ps.iter().map(|x| fmt_pat(x, ctors)).collect();
+            format!("({})", parts.join(", "))
+        }
+        IrPat::Ctor { ctor_id, args } => {
+            let name = ctor_name(ctors, *ctor_id);
+            if args.is_empty() {
+                name.into()
+            } else {
+                let parts: Vec<_> = args.iter().map(|x| fmt_pat(x, ctors)).collect();
+                format!("({name} {})", parts.join(" "))
+            }
+        }
+        IrPat::TypeTest { pat, tag } => format!("({}: {tag:?})", fmt_pat(pat, ctors)),
+        IrPat::Range {
+            inclusive,
+            start,
+            end,
+        } => {
+            let op = if *inclusive { "..=" } else { "..<" };
+            format!(
+                "({}{op}{})",
+                fmt_expr(start, ctors),
+                fmt_expr(end, ctors)
+            )
+        }
+        IrPat::Or(ps) => {
+            let parts: Vec<_> = ps.iter().map(|x| fmt_pat(x, ctors)).collect();
+            format!("({})", parts.join(" | "))
+        }
+        IrPat::As { pat, slot } => format!("({} as local#{slot})", fmt_pat(pat, ctors)),
+    }
+}
+
+fn fmt_expr(e: &IrExpr, ctors: &[IrCtor]) -> String {
+    match &e.kind {
+        IrExprKind::Int(n) => n.to_string(),
+        IrExprKind::Float(x) => format!("{x:?}"),
+        IrExprKind::Bool(b) => if *b { "True" } else { "False" }.into(),
+        IrExprKind::String(s) => format!("{s:?}"),
+        IrExprKind::Atom(a) => format!("${a}"),
+        IrExprKind::Unit => "()".into(),
+        IrExprKind::Local(s) => format!("local#{s}"),
+        IrExprKind::Capture(c) => format!("cap#{c}"),
+        IrExprKind::SelfClosure => "self_closure".into(),
+        IrExprKind::Global(g) => format!("global#{g}"),
+        IrExprKind::Builtin(b) => format!("builtin:{}", b.name()),
+        IrExprKind::MakeClosure { fn_id, captures } => {
+            format!("closure(fn#{}, caps={})", fn_id.0, captures.len())
+        }
+        IrExprKind::MakeCtor { ctor_id, args } => {
+            let name = ctor_name(ctors, *ctor_id);
+            if args.is_empty() {
+                format!("ctor({name})")
+            } else {
+                let a: Vec<_> = args.iter().map(|x| fmt_expr(x, ctors)).collect();
+                format!("ctor({name} [{}])", a.join(", "))
+            }
+        }
+        IrExprKind::CtorFn(id) => format!("ctor_fn({})", ctor_name(ctors, *id)),
+        IrExprKind::ConcatAll(parts) => {
+            let a: Vec<_> = parts.iter().map(|x| fmt_expr(x, ctors)).collect();
+            format!("(concat_all [{}])", a.join(", "))
+        }
+        IrExprKind::Range {
+            inclusive,
+            start,
+            end,
+        } => {
+            let op = if *inclusive { "..=" } else { "..<" };
+            format!(
+                "(range {} {op} {})",
+                fmt_expr(start, ctors),
+                fmt_expr(end, ctors)
+            )
+        }
+        IrExprKind::For { pat, source, body } => {
+            format!(
+                "(for {} in {} => {})",
+                fmt_pat(pat, ctors),
+                fmt_expr(source, ctors),
+                fmt_expr(body, ctors)
+            )
+        }
+        IrExprKind::Case {
+            scrutinee,
+            branches,
+            pass_through,
+        } => {
+            let kw = if *pass_through { "with" } else { "case" };
+            let bs: Vec<_> = branches
+                .iter()
+                .map(|b| {
+                    let g = b
+                        .guard
+                        .as_ref()
+                        .map(|g| format!(" if {}", fmt_expr(g, ctors)))
+                        .unwrap_or_default();
+                    format!(
+                        "{}{g} => {}",
+                        fmt_pat(&b.pat, ctors),
+                        fmt_expr(&b.body, ctors)
+                    )
+                })
+                .collect();
+            format!(
+                "({kw} {} [{}])",
+                fmt_expr(scrutinee, ctors),
+                bs.join(" | ")
+            )
+        }
+        IrExprKind::Tuple(items) => {
+            let parts: Vec<_> = items.iter().map(|x| fmt_expr(x, ctors)).collect();
+            format!("({})", parts.join(", "))
+        }
+        IrExprKind::TupleGet { tuple, index } => format!("{}.{}", fmt_expr(tuple, ctors), index),
+        IrExprKind::Unary { op, expr } => format!("({op:?} {})", fmt_expr(expr, ctors)),
+        IrExprKind::Binary { op, lhs, rhs } => {
+            format!("({} {op:?} {})", fmt_expr(lhs, ctors), fmt_expr(rhs, ctors))
+        }
+        IrExprKind::If {
+            cond,
+            then_branch,
+            else_branch,
+        } => format!(
+            "(if {} then {} else {})",
+            fmt_expr(cond, ctors),
+            fmt_expr(then_branch, ctors),
+            fmt_expr(else_branch, ctors)
+        ),
+        IrExprKind::Block { id, stmts, result } => {
+            format!(
+                "(block#{} [{} stmts] => {})",
+                id.0,
+                stmts.len(),
+                fmt_expr(result, ctors)
+            )
+        }
+        IrExprKind::Call {
+            callee,
+            args,
+            is_tail,
+        } => {
+            let tag = if *is_tail { "tail_call" } else { "call" };
+            let a: Vec<_> = args.iter().map(|x| fmt_expr(x, ctors)).collect();
+            format!("({tag} {} [{}])", fmt_expr(callee, ctors), a.join(", "))
+        }
+        IrExprKind::Todo(_) => "todo".into(),
+        IrExprKind::EarlyReturn { target, value } => match target {
+            Some(bid) => format!("(break#{} {})", bid.0, fmt_expr(value, ctors)),
+            None => format!("(return {})", fmt_expr(value, ctors)),
+        },
+    }
+}
+
+impl fmt::Display for IrProgram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.dump())
+    }
+}

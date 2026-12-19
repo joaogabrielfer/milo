@@ -1,0 +1,14 @@
+[package]
+name = "milo-driver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+milo-syntax = { path = "../milo-syntax" }
+milo-hir = { path = "../milo-hir" }
+milo-ir = { path = "../milo-ir" }
+milo-vm = { path = "../milo-vm" }
+
+[lints]
+workspace = true

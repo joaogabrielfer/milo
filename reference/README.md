@@ -1,0 +1,31 @@
+# The Milo Language Reference
+
+This directory is the **living reference** for what the Milo compiler (`milo`) actually implements and executes today. Every fenced `milo` code block in these chapters is automatically compiled and executed by `cargo test`, so the documentation cannot drift from compiler behavior.
+
+> For the full Core v0 target specification (including features scheduled for upcoming milestones), see [`docs/`](../docs/README.md).
+
+## Chapters
+
+1. [Basics, Literals, and Scope](./01-basics.md) — comments, primitive types (`Int` = `I64`, `Float` = `F64`, `Bool`, `String`, `Atom`, `()`), string interpolation, tuples, blocks, immutable shadowing, and operator precedence.
+2. [Functions, Pipes, and Control Flow](./02-functions-and-control.md) — n-ary functions, lambdas, closures, mutual & self-recursion, guaranteed tail calls, pipes (`|>`, `<|`), composition (`>>`, `<<`), holes (`_`), conditionals (`if`), `todo`, and `@expect` / `@test`.
+3. [Constructors, Lists, Patterns, and Iteration](./03-constructors-and-patterns.md) — algebraic constructors (`::=`, heads), first-class constructors, lists, `case … of`, `with`, multi-clause functions & lambdas, `if … is …` & `x is Type`, `?`/`?!`/`??`/`!!`, ranges (`..=`, `..<`), and `for`.
+
+## Command-Line Usage
+
+```text
+milo parse <file>                  # Parse using the full Core v0 grammar
+milo check <file>                  # Parse and lower to Core IR
+milo run <file>                    # Execute `main ()` on the Milo VM
+milo test <file...>                # Run `@expect` and `@test` bindings
+milo dump <tokens|ast|ir> <file>   # Inspect compiler representations
+```
+
+## Implementation Status
+
+| Milestone | Status | Summary |
+|---|---|---|
+| M0–M1 | **Implemented** | Full Core v0 lexer & parser, HIR → Core IR → bytecode VM, checked `I64`/`F64`, n-ary functions, closures, guaranteed tail calls, pipes/holes/composition, tuples, blocks, string interpolation, `@expect`/`@test`. |
+| M2 | **Implemented** | Algebraic constructors (`::=`, heads, first-class ctors), lists (`Cons`/`Nil`, `<>`), `case … of`, `with`, multi-clause defs & lambdas, `if … is …` & `x is Type`, `?`/`?!`/`??`/`!!`, ranges (`..=`, `..<`), `for`, `tree-sitter-milo`, LSP UTF-16 span helpers. |
+| M3 | Next | Structural type checker (`:=` vs `=`), unions/intersections/differences, exhaustiveness checking, static `Fallible`/`Status`/`Result` & `Try`, typed side-tables for LSP. |
+| M4 | Planned | Modules `{…}`, `?:` optional fields & exactness, `:>` sealing, `module :> S`, `import`/`use`. |
+| M5 | Planned | Modular implicits, operator overloading, tracked effects, `Pure (A -> B)`, `Interacts` / fake `@test` root. |
