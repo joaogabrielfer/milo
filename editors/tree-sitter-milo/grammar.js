@@ -295,9 +295,9 @@ module.exports = grammar({
           choice(
             repeat1(alias($._piped_branch, $.branch)),
             seq(
-              optional($.implicit_params),
-              repeat($._atom_pattern),
-              optional(seq("->", $._type)),
+              optional(field("implicits", $.implicit_params)),
+              repeat(field("param", $._atom_pattern)),
+              optional(seq("->", field("return_type", $._type))),
               "=>",
               field("body", $._expr)
             )

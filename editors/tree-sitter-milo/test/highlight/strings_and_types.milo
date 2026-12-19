@@ -1,0 +1,42 @@
+greet (name: String) := println "hi $(name |> upper) $(count + 1)"
+//     ^ variable.parameter
+//           ^ type.builtin
+//                      ^ function.builtin
+//                              ^ string
+//                                  ^ punctuation.special
+//                                    ^ variable
+//                                             ^ function.call
+//                                                   ^ punctuation.special
+
+Shape ::= Circle (radius: Float) | Rect Float Float
+// <- type.definition
+//        ^ constructor
+//                ^ property
+//                                 ^ constructor
+
+area: Shape -> Float
+// <- function
+//    ^ type
+
+area s = case s of
+    | Circle r => 3.14 * r * r
+//    ^ constructor
+//           ^ variable
+    | Rect w h => w * h
+
+none := None
+//      ^ constructor
+
+flag: Bool = True
+//           ^ boolean
+
+cfg := { port := 8080; push q x := q }
+//       ^ property
+//                     ^ function.method
+
+show_twice .{S: Showable 'T} (x: 'T) := "$(S.show x)"
+//           ^ variable.parameter
+//              ^ type
+//                       ^ type.parameter
+//                                         ^ variable.parameter
+//                                           ^ function.call

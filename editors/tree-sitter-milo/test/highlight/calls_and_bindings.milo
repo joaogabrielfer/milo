@@ -1,0 +1,26 @@
+@expect = 21
+piped := 10 |> transform
+// <- variable
+//              ^ function.call
+
+odd_1000 := is_odd 1000
+// <- variable
+//          ^ function.call
+
+transform x := x * 2 + 1
+// <- function
+//        ^ variable.parameter
+//             ^ variable
+
+composed := parse >> validate
+//          ^ function.call
+//                   ^ function.call
+
+total := std.list.fold xs 0 (+)
+//       ^ module.builtin
+//           ^ module
+//                ^ function.call
+
+lib := import "./lib.milo"
+// <- module
+//     ^ keyword.import

@@ -13,12 +13,31 @@ Tree-sitter grammar, external layout/comment scanner, and editor queries (`highl
   - `queries/locals.scm` — local scopes and references
   - `queries/indents.scm` — auto-indentation
 
+## Highlighting conventions
+
+The captures follow nvim-treesitter's names, so any colour scheme works. When two patterns capture the same node, the later one wins (Neovim and the `tree-sitter` CLI agree on this).
+
+| What | Capture | Example |
+|---|---|---|
+| Called function | `@function.call` | `is_odd 1000`, `10 \|> transform`, `parse >> validate`, `std.list.fold xs` |
+| Function definition | `@function` | `double x := …`, `area: Shape -> Float` |
+| Value binding | `@variable` | `odd := is_odd 1000` |
+| Parameter | `@variable.parameter` | `double x`, `\x => …`, `.{S: Showable 'T}`, `{ port := 80 }` |
+| Module member | `@property` / `@function.method` | `{ port := 80; push q x := … }` |
+| Module | `@module`, `@module.builtin` | `std.list`, `lib := import "…"`, `geo.Circle` |
+| Constructor | `@constructor` | `Circle r`, `None`, `map Some xs` |
+| Type | `@type`, `@type.builtin`, `@type.definition` | `Shape`, `Int`, `Shape ::= …` |
+| String text | `@string` | Only the text: code inside `$( … )` keeps its own highlighting |
+| Error operators | `@keyword.exception` | `?`, `?!`, `!!`, `todo` |
+
+Highlighting is syntactic, so a function passed as a value (`map _ area`) reads as a variable. The language server will colour those through semantic tokens.
+
 ## Usage
 
 ```bash
 cd editors/tree-sitter-milo
 tree-sitter generate
-tree-sitter test
+tree-sitter test        # parse corpus (test/corpus) + highlight assertions (test/highlight)
 tree-sitter parse ../../examples/fizzbuzz.milo
 ```
 
