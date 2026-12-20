@@ -27,7 +27,7 @@ Guidance for AI agents (and humans) working in this repository.
    - Don't apply one experiment's syntax elsewhere unless asked. Experiments can disagree with each other and with `docs/`.
 3. **Read before writing Milo.** Skim `docs/06-reference.md` once per session, and `docs/01-syntax-and-basics.md` (definitions, scope, LHS patterns, lambdas, application) before writing functions or modules. If a rule isn't in the docs, say so instead of inventing one.
 4. **Be an opinionated design partner.** When asked about a design, give a recommendation and the reasons for it, point out flaws (including in the maintainer's ideas), and suggest directions. Don't stop at a neutral survey. The maintainer decides.
-5. **Git:** commit or push only when asked. Never commit secrets. End commit messages with the attribution line your tool requires, if any.
+5. **Git:** commit each finished change once its tests pass, and push it to `origin/main` right away; don't let local commits pile up. Leave the maintainer's untracked files alone unless asked. Never commit secrets. End commit messages with the attribution line your tool requires, if any.
 6. **Notes outside the repo:** the maintainer keeps design notes in a separate notes vault. Sync with it only when explicitly asked.
 
 ## Milo basics agents get wrong
