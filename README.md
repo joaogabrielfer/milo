@@ -1,0 +1,50 @@
+# Milo
+
+**Milo** (`.milo`) is a strict, immutable-by-default, module-oriented functional language. It has structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
+
+```text
+fizzbuzz (n: Int) :=
+    for i in 1..=n => println <| case (i % 3 == 0, i % 5 == 0) of
+        | (True, True) => "FizzBuzz"
+        | (True, False) => "Fizz"
+        | (False, True) => "Buzz"
+        | (False, False) => "$(i)"
+
+main () := fizzbuzz 100
+```
+
+## Where to read
+
+| Path | What |
+|---|---|
+| [`docs/`](docs/README.md) | **The Core v0 specification**, the source of truth for the language design. Start with [`docs/06-reference.md`](docs/06-reference.md). |
+| [`reference/`](reference/README.md) | **What runs today.** Every `milo` block in it is compiled and executed by `cargo test`. |
+| [`examples/`](examples/) | Small programs; `fizzbuzz`, `m1_showcase` and `m2_patterns` run on the current compiler. |
+| [`std/`](std/), [`site/`](site/) | Drafts of the standard library and of the language website, written in Milo. |
+| [`experiments/`](experiments/) | Design proposals and historical records. Not rules. |
+| [`editors/tree-sitter-milo/`](editors/tree-sitter-milo/) | Tree-sitter grammar and highlight queries. |
+
+## The compiler
+
+The compiler is written in Rust (edition 2024, no `unsafe`) and runs programs on a bytecode VM.
+
+| Crate | Role |
+|---|---|
+| `milo-syntax` | Lexer, layout, parser, AST, diagnostics |
+| `milo-hir` | Name resolution and lowering to Core IR |
+| `milo-ir` | Core IR |
+| `milo-vm` | Bytecode compiler and VM |
+| `milo-driver` | Pipeline, source database, test runner |
+| `milo-cli` | The `milo` binary |
+
+Milestones M0–M2 are implemented: functions, closures, guaranteed tail calls, pipes, constructors, lists, pattern matching, error operators, ranges and `for`. M3, the structural type checker, is next. See [`reference/README.md`](reference/README.md#implementation-status) for the full status.
+
+## Usage
+
+```text
+cargo test                                          # compiler tests, golden snapshots, reference doctests
+cargo run -p milo-cli -- run examples/fizzbuzz.milo # run `main ()`
+cargo run -p milo-cli -- test examples/m2_patterns.milo  # check `@expect` and `@test` bindings
+```
+
+Install the binary with `cargo install --path crates/milo-cli`, then use `milo parse | check | run | test | dump <tokens|ast|ir>`.
