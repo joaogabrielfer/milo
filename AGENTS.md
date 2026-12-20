@@ -4,20 +4,41 @@ Guidance for AI agents (and humans) working in this repository.
 
 ## What this is
 
-**Milo** (`.milo`) is a programming language in its design phase: a strict, immutable-by-default, module-oriented functional language with structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
+**Milo** (`.milo`) is a strict, immutable-by-default, module-oriented functional language with structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
 
-- There is **no compiler yet**. Every `.milo` file is design material, checked by reading, not by running. When one exists, the compiler will be written in **Rust**.
-- The planned backend direction, not settled: one core IR feeding a bytecode VM (development and the live environment), Cranelift (native), and WebAssembly (web). The web is one target, not the main focus.
+- **A Rust compiler implements milestones M0–M2** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`. **M3, the structural type checker, is next**, then M4 (modules, sealing, `import`) and M5 (implicits, effects). Status: `reference/README.md`.
+- **The compiler doesn't cover all of `docs/` yet.** Code in `std/`, `site/`, and most of `experiments/` must parse, but uses features from later milestones, so it is still checked by reading.
+- The planned backend direction, not settled: one core IR feeding the bytecode VM (development and the live environment), Cranelift (native), and WebAssembly (web). The web is one target, not the main focus.
 
 ## Layout
 
 | Path | What | Status |
 |---|---|---|
-| `docs/` | The language reference, Core v0 (`01`–`06`) | **Source of truth** |
+| `docs/` | The language specification, Core v0 (`01`–`06`) | **Source of truth** |
 | `docs/06-reference.md` | Compact index: tokens, precedence, grammar sketch | Read first |
+| `reference/` | What the compiler runs today; every `milo` block is a doctest | Must match the compiler |
 | `examples/` | Small programs in Core v0 | Must follow `docs/` |
 | `std/`, `site/` | Drafts of standard modules and of the language website, written in Milo | Drafts on top of `docs/` |
 | `experiments/<topic>/` | Proposals and historical records (`constructors`, `effects`, `affine`, `backends`, `named-args`, …) | Ideas / records, not rules |
+| `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"`) | See below |
+| `tests/golden/` | Snapshots of diagnostics, tokens and IR | `UPDATE_GOLDEN=1 cargo test` regenerates |
+| `editors/tree-sitter-milo/` | Grammar, highlight queries, corpus and highlight tests | `tree-sitter test` |
+
+## The compiler
+
+| Crate | Role |
+|---|---|
+| `milo-syntax` | Lexer, layout, parser, AST, diagnostics and their rendering |
+| `milo-hir` | Name resolution, lowering to Core IR, most diagnostics |
+| `milo-ir` | Core IR |
+| `milo-vm` | Bytecode compiler and VM |
+| `milo-driver` | Pipeline over a `SourceDb` (no direct filesystem access), test runner |
+| `milo-cli` | The `milo` binary: `parse`, `check`, `run`, `test`, `dump <tokens\|ast\|ir>` |
+
+- **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect` and `@test` bindings.
+- **Diagnostics are Rust-quality:** a stable `$camelCase` code, labelled spans, notes, and suggestions with fix-its. Every new diagnostic gets a golden snapshot.
+- **When behaviour changes,** update `reference/` (its blocks must pass) and the golden files in the same commit.
+- **A feature that exists in `docs/` but not in the compiler** is implementation work. A feature in neither is a design proposal (rule 2).
 
 ## Rules
 
@@ -51,7 +72,7 @@ Guidance for AI agents (and humans) working in this repository.
 - **Atoms and nullary constructors never widen:** `state := $idle` has the singleton type `$idle`. Annotate when a wider type is meant (`(verbose: Bool = False)`).
 - **Blocks** are `( … )` with `;` between statements, keeping parentheses layout-free. Modules, signatures, and module patterns `{ … }` separate members by newlines or `;`.
 - **Postfix `?` binds looser than pipes:** `input |> parse ?` unwraps the whole pipeline.
-- **Code blocks in Markdown use ```` ```text ````,** since no highlighter knows Milo.
+- **Code blocks in Markdown use ```` ```text ````,** since no highlighter knows Milo. The exception is `reference/`, where ```` ```milo ```` marks a block the doctests compile and run (each block is its own file).
 
 ## Writing style for docs and experiments
 
