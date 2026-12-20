@@ -1,0 +1,16 @@
+error[$unknownLint]: unknown lint `as_type_tset`
+  --> lints.milo:1:8
+  |
+1 | @lints.as_type_tset = $allow
+  |        ^^^^^^^^^^^^ no lint has this name
+  |
+  = help: a lint with a similar name exists: `as_type_test`
+  |
+1 | @lints.as_type_test = $allow
+  |        ~~~~~~~~~~~~
+
+error[$invalidLintLevel]: invalid level for lint `shadowing`
+  --> lints.milo:2:20
+  |
+2 | @lints.shadowing = $nope
+  |                    ^^^^^ expected `$allow`, `$warn` or `$deny`

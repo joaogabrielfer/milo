@@ -429,3 +429,195 @@ fn golden_diag_bare_constructor_pattern_suggests_payload() {
     let rendered = render_diagnostics(&db, &out.diagnostics);
     assert_golden("diag_bare_ctor_pattern.golden", &rendered);
 }
+
+fn results_by_name(report: &milo_driver::TestReport) -> Vec<(String, bool)> {
+    report
+        .results
+        .iter()
+        .map(|r| (r.name.clone(), r.passed))
+        .collect()
+}
+
+#[test]
+fn warnings_do_not_block_run_or_test() {
+    let src = r#"Shape ::= Circle Float | Square Float
+
+describe x := case x of
+    | Shape as s => "shape $(s)"
+    | _ => "other"
+
+@expect = "shape Circle 1.0"
+d := describe (Circle 1.0)
+
+main () := println (describe (Square 2.0))
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("warn.milo", src);
+
+    let compiled = compile_file(&db, id);
+    assert!(compiled.program.is_some(), "a warning must not block compilation");
+    assert_eq!(compiled.diagnostics.len(), 1);
+    assert_eq!(compiled.diagnostics[0].code, "$asTypeTest");
+    assert_eq!(compiled.diagnostics[0].severity, milo_syntax::Severity::Warning);
+
+    let report = test_file(&db, id);
+    assert!(report.all_passed(), "{:?}", report.results);
+    assert_eq!(report.diagnostics.len(), 1);
+
+    let mut io = BufferedIo::default();
+    let out = run_file(&db, id, &mut io).expect("warnings must not block `run`");
+    assert_eq!(out.warnings.len(), 1);
+    assert_eq!(io.out, "shape Square 2.0\n");
+}
+
+#[test]
+fn golden_diag_as_type_test_lint() {
+    let src = r#"Shape ::= Circle Float | Square Float
+
+area x := case x of
+    | Shape as s => 1.0
+    | List Int as xs => 2.0
+    | Some y as whole => 3.0
+    | _ => 0.0
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("as_type.milo", src);
+    let out = compile_file(&db, id);
+    // `Some y as whole` names a destructured value: that is what `as` is for.
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["$asTypeTest", "$asTypeTest"]);
+    assert_eq!(out.diagnostics[0].suggestions[0].replacement, "(s: Shape)");
+    assert_eq!(out.diagnostics[1].suggestions[0].replacement, "(xs: List Int)");
+    assert_golden(
+        "diag_as_type_test.golden",
+        &render_diagnostics(&db, &out.diagnostics),
+    );
+}
+
+#[test]
+fn lint_levels_on_declarations_and_modules() {
+    let src = r#"@module.lints.as_type_test = $deny
+Shape ::= Circle Float | Square Float
+
+@lints.as_type_test = $allow
+quiet x := case x of
+    | Shape as s => s
+    | _ => Circle 0.0
+
+loud x := case x of
+    | Shape as s => s
+    | _ => Circle 0.0
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("levels.milo", src);
+    let out = compile_file(&db, id);
+    // `quiet` allows it; `loud` inherits the module's `$deny`, which makes it an error.
+    assert_eq!(out.diagnostics.len(), 1, "{}", render_diagnostics(&db, &out.diagnostics));
+    assert_eq!(out.diagnostics[0].code, "$asTypeTest");
+    assert_eq!(out.diagnostics[0].severity, milo_syntax::Severity::Error);
+    assert!(out.program.is_none());
+}
+
+#[test]
+fn golden_diag_unknown_lint_and_level() {
+    let src = r#"@lints.as_type_tset = $allow
+@lints.shadowing = $nope
+f x := x
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("lints.milo", src);
+    let out = compile_file(&db, id);
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["$unknownLint", "$invalidLintLevel"]);
+    assert_golden(
+        "diag_unknown_lint.golden",
+        &render_diagnostics(&db, &out.diagnostics),
+    );
+}
+
+#[test]
+fn expect_error_checks_the_code_in_isolation() {
+    let src = r#"Shape ::= Circle Float | Square Float
+
+@expect_error = $unboundName
+uses_missing := missing_value + 1
+
+@expect_error = $arityMismatch
+wrong_arity := Circle 1.0 2.0
+
+@expect_error = $arityMismatch
+compiles_fine := 1 + 2
+
+@expect_error = $unboundConstructor
+wrong_code := missing_value
+
+/// Every clause of a multi-clause function belongs to the binding.
+@expect_error = $unboundName
+clauses 0 := 1
+clauses n := n + nope
+
+@expect_error = $asTypeTest
+@lints.as_type_test = $deny
+strict x := case x of
+    | Shape as s => s
+    | _ => Circle 0.0
+
+@expect_error
+no_code := 1
+
+@expect = 3
+fine := 1 + 2
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("expect_error.milo", src);
+
+    // The broken bindings are excluded from the program, so it compiles and runs.
+    let compiled = compile_file(&db, id);
+    assert!(
+        compiled.diagnostics.is_empty(),
+        "{}",
+        render_diagnostics(&db, &compiled.diagnostics)
+    );
+
+    let report = test_file(&db, id);
+    assert_eq!(
+        results_by_name(&report),
+        [
+            ("@expect_error uses_missing".to_string(), true),
+            ("@expect_error wrong_arity".to_string(), true),
+            ("@expect_error compiles_fine".to_string(), false),
+            ("@expect_error wrong_code".to_string(), false),
+            ("@expect_error clauses".to_string(), true),
+            ("@expect_error strict".to_string(), true),
+            ("@expect_error no_code".to_string(), false),
+            ("@expect fine".to_string(), true),
+        ]
+    );
+    let detail = |name: &str| {
+        report
+            .results
+            .iter()
+            .find(|r| r.name == name)
+            .and_then(|r| r.detail.clone())
+            .unwrap()
+    };
+    assert_eq!(
+        detail("@expect_error compiles_fine"),
+        "expected the error `$arityMismatch`, but the binding compiled without errors"
+    );
+    assert!(detail("@expect_error wrong_code").starts_with("expected the error `$unboundConstructor`, got `$unboundName`"));
+}
+
+#[test]
+fn expect_error_bindings_are_not_in_the_program() {
+    let src = r#"@expect_error = $unboundName
+helper := missing + 1
+
+main () := println "$(helper)"
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("excluded.milo", src);
+    let out = compile_file(&db, id);
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["$unboundName"], "`helper` is excluded, so `main` can't see it");
+}

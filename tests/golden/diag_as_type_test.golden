@@ -1,0 +1,25 @@
+warning[$asTypeTest]: use a typed binder to bind a value of type `Shape`
+  --> as_type.milo:4:7
+  |
+4 |     | Shape as s => 1.0
+  |       ^^^^^^^^^^ tests the type `Shape` and names the value `s`
+  |
+  = help: write it as a typed binder
+  |
+4 |     | (s: Shape) => 1.0
+  |       ~~~~~~~~~~
+  = note: `as` names a value you also take apart, as in `Some x as whole`
+  = note: `as_type_test` is on by default; turn it off with `@lints.as_type_test = $allow`
+
+warning[$asTypeTest]: use a typed binder to bind a value of type `List Int`
+  --> as_type.milo:5:7
+  |
+5 |     | List Int as xs => 2.0
+  |       ^^^^^^^^^^^^^^ tests the type `List Int` and names the value `xs`
+  |
+  = help: write it as a typed binder
+  |
+5 |     | (xs: List Int) => 2.0
+  |       ~~~~~~~~~~~~~~
+  = note: `as` names a value you also take apart, as in `Some x as whole`
+  = note: `as_type_test` is on by default; turn it off with `@lints.as_type_test = $allow`

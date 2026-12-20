@@ -44,7 +44,7 @@ Milestones M0–M2 are implemented: functions, closures, guaranteed tail calls, 
 ```text
 cargo test                                          # compiler tests, golden snapshots, reference doctests
 cargo run -p milo-cli -- run examples/fizzbuzz.milo # run `main ()`
-cargo run -p milo-cli -- test examples/m2_patterns.milo  # check `@expect` and `@test` bindings
+cargo run -p milo-cli -- test examples/m2_patterns.milo  # check `@expect`, `@test` and `@expect_error` bindings
 ```
 
 Install the binary with `cargo install --path crates/milo-cli`, then use `milo parse | check | run | test | dump <tokens|ast|ir>`.

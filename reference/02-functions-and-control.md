@@ -95,3 +95,58 @@ no_else := if False then println "never"
 ```
 
 `todo` (or `todo "note"`) acts as a development hole that panics with the note if reached at runtime.
+
+## Tests: `@expect`, `@test`, and `@expect_error`
+
+`milo test` checks three kinds of binding:
+
+- **`@expect = value`** evaluates the binding and compares it with `value`.
+- **`@test`** runs a function against a fake effect root. It passes when it returns `()` or `True`.
+- **`@expect_error = $code`** says the binding must fail to compile with the diagnostic `$code`. The binding is left out of the program, so `run` and the other tests never see it. `milo test` compiles it on its own, together with the rest of the file, and checks for an error with that code inside the binding. A multi-clause function's clauses all belong to it.
+
+```milo
+square x := x * x
+
+@expect = 49
+seven_squared := square 7
+
+@test
+squares_are_positive () := square (-3) > 0
+
+@expect_error = $unboundName
+typo := sqaure 7
+
+@expect_error = $arityMismatch
+too_many := Some 1 2
+```
+
+An `@expect_error` binding fails the test when it compiles cleanly, or when it fails with a different code. A syntax error still fails the whole file, because the file must parse before bindings can be separated.
+
+## Warnings and Lints
+
+Errors stop `run`, `test`, and `check`. **Warnings are printed but never stop a build.**
+
+Lints are warnings with a name, and each lint has a level: `$allow` (silent), `$warn` (a warning), or `$deny` (an error). Set it on one declaration with `@lints.<name> = $level`, or for the whole file with `@module.lints.<name> = $level`. The declaration's level wins over the file's. An unknown lint name or level is an error, with a suggestion when the name is a typo.
+
+| Lint | Default | Reports |
+|---|---|---|
+| `as_type_test` | `$warn` | `Shape as s`, a type test bound with `as`. The fix-it rewrites it as the typed binder `(s: Shape)`. `as` stays for naming a value you also take apart (`Some x as whole`). |
+
+`shadowing`, `unused_value`, and `implicit_drop` are accepted in `@lints` (they are named in `docs/`), but nothing reports them yet.
+
+```milo
+Shape ::= Circle Float | Square Float
+
+@lints.as_type_test = $deny
+@expect_error = $asTypeTest
+strict x := case x of
+    | Shape as s => s
+    | _ => Circle 0.0
+
+canonical x := case x of
+    | (s: Shape) => s
+    | _ => Circle 0.0
+
+@expect = Square 2.0
+kept := canonical (Square 2.0)
+```

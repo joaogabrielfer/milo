@@ -5,8 +5,27 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{closest_match, Diagnostic, Span};
+use milo_syntax::{closest_match, Diagnostic, Severity, Span};
 use std::collections::{HashMap, HashSet};
+
+/// A lint level, set with `@lints.<name> = $allow | $warn | $deny` on a declaration or
+/// `@module.lints.<name>` for the whole file (docs/01, built-in attributes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LintLevel {
+    Allow,
+    Warn,
+    Deny,
+}
+
+/// The lints the compiler knows, with their default level. `shadowing`, `unused_value`
+/// and `implicit_drop` are named in `docs/` and accepted in `@lints`, but nothing
+/// reports them yet (they need the type checker or Phase 2).
+const LINTS: &[(&str, LintLevel)] = &[
+    ("as_type_test", LintLevel::Warn),
+    ("shadowing", LintLevel::Warn),
+    ("unused_value", LintLevel::Warn),
+    ("implicit_drop", LintLevel::Warn),
+];
 
 pub struct LowerResult {
     pub program: IrProgram,
@@ -98,6 +117,10 @@ struct Lowerer {
     next_block_id: u32,
     next_synth_id: u32,
     diagnostics: Vec<Diagnostic>,
+    /// Levels from `@module.lints.<name>`.
+    module_lints: HashMap<String, LintLevel>,
+    /// Levels from `@lints.<name>` on the top-level declaration being lowered.
+    item_lints: HashMap<String, LintLevel>,
 }
 
 impl Lowerer {
@@ -166,6 +189,103 @@ impl Lowerer {
             next_block_id: 0,
             next_synth_id: 0,
             diagnostics: Vec::new(),
+            module_lints: HashMap::new(),
+            item_lints: HashMap::new(),
+        }
+    }
+
+    /// Reads `lints.<name> = $level` attributes (after any `module.` prefix has been
+    /// stripped by the caller). Unknown lints and levels are errors, so typos don't
+    /// silently do nothing.
+    fn read_lint_attrs<'a>(
+        &mut self,
+        attrs: impl Iterator<Item = (&'a [Ident], &'a Attr)>,
+    ) -> HashMap<String, LintLevel> {
+        let mut levels = HashMap::new();
+        for (path, attr) in attrs {
+            if path.len() != 2 || path[0].name != "lints" {
+                continue;
+            }
+            let name = &path[1];
+            if !LINTS.iter().any(|(n, _)| *n == name.name) {
+                let known: Vec<&str> = LINTS.iter().map(|(n, _)| *n).collect();
+                let mut diag = Diagnostic::error(
+                    "$unknownLint",
+                    format!("unknown lint `{}`", name.name),
+                    name.span,
+                )
+                .with_label("no lint has this name");
+                if let Some(best) = closest_match(&name.name, known.iter().copied()) {
+                    diag = diag.with_suggestion(name.span, best, format!("a lint with a similar name exists: `{best}`"));
+                } else {
+                    diag = diag.with_note(format!("known lints: {}", known.join(", ")));
+                }
+                self.emit_diag(diag);
+                continue;
+            }
+            let level = match attr.value.as_ref().map(|v| &v.kind) {
+                Some(ExprKind::Atom(a)) if a == "allow" => LintLevel::Allow,
+                Some(ExprKind::Atom(a)) if a == "warn" => LintLevel::Warn,
+                Some(ExprKind::Atom(a)) if a == "deny" => LintLevel::Deny,
+                _ => {
+                    let span = attr.value.as_ref().map(|v| v.span).unwrap_or(attr.span);
+                    self.emit_diag(
+                        Diagnostic::error(
+                            "$invalidLintLevel",
+                            format!("invalid level for lint `{}`", name.name),
+                            span,
+                        )
+                        .with_label("expected `$allow`, `$warn` or `$deny`"),
+                    );
+                    continue;
+                }
+            };
+            levels.insert(name.name.clone(), level);
+        }
+        levels
+    }
+
+    /// Reports `diag` as the lint `name` at its effective level: the declaration's
+    /// `@lints`, else the file's `@module.lints`, else the lint's default.
+    fn lint(&mut self, name: &str, mut diag: Diagnostic) {
+        let default = LINTS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, l)| *l)
+            .unwrap_or(LintLevel::Warn);
+        let explicit = self.item_lints.get(name).or(self.module_lints.get(name)).copied();
+        let level = explicit.unwrap_or(default);
+        diag.severity = match level {
+            LintLevel::Allow => return,
+            LintLevel::Warn => Severity::Warning,
+            LintLevel::Deny => Severity::Error,
+        };
+        if explicit.is_none() {
+            diag = diag.with_note(format!(
+                "`{name}` is on by default; turn it off with `@lints.{name} = $allow`"
+            ));
+        }
+        self.emit_diag(diag);
+    }
+
+    /// Source text for a pattern that spells a type (`Shape`, `List Int`, `geo.Shape`).
+    fn type_pat_text(pat: &Pat) -> String {
+        match &pat.kind {
+            PatKind::Ctor { path, args } => {
+                let mut out = path.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(".");
+                for a in args {
+                    let t = Self::type_pat_text(a);
+                    if matches!(&a.kind, PatKind::Ctor { args, .. } if !args.is_empty()) {
+                        out.push_str(&format!(" ({t})"));
+                    } else {
+                        out.push(' ');
+                        out.push_str(&t);
+                    }
+                }
+                out
+            }
+            PatKind::Unit => "()".into(),
+            _ => "_".into(),
         }
     }
 
@@ -216,6 +336,37 @@ impl Lowerer {
             }),
             _ => None,
         }
+    }
+
+    /// `Shape as s` tests a type and binds the value; the canonical spelling is the
+    /// typed binder `(s: Shape)`. `as` is for naming a value you also destructure.
+    fn check_as_type_test(&mut self, pat: &Pat, inner: &Pat, name: &Ident) {
+        let PatKind::Ctor { path, .. } = &inner.kind else {
+            return;
+        };
+        let Some(head) = path.last() else { return };
+        if self.ctor_names.contains_key(&head.name)
+            || head.name == "True"
+            || head.name == "False"
+            || !self.is_type_name(&head.name)
+            || Self::pat_as_type(inner).is_none()
+        {
+            return;
+        }
+        let ty = Self::type_pat_text(inner);
+        let diag = Diagnostic::warning(
+            "$asTypeTest",
+            format!("use a typed binder to bind a value of type `{ty}`"),
+            pat.span,
+        )
+        .with_label(format!("tests the type `{ty}` and names the value `{}`", name.name))
+        .with_suggestion(
+            pat.span,
+            format!("({}: {ty})", name.name),
+            "write it as a typed binder",
+        )
+        .with_note("`as` names a value you also take apart, as in `Some x as whole`");
+        self.lint("as_type_test", diag);
     }
 
     fn emit_unbound_ctor(&mut self, name: &str, name_span: Span, in_pattern: bool) {
@@ -442,6 +593,14 @@ impl Lowerer {
     }
 
     fn lower_file(&mut self, file: &File) {
+        let module_attrs: Vec<(&[Ident], &Attr)> = file
+            .module_attrs
+            .iter()
+            .filter(|a| a.path.first().is_some_and(|p| p.name == "module"))
+            .map(|a| (&a.path[1..], a))
+            .collect();
+        self.module_lints = self.read_lint_attrs(module_attrs.into_iter());
+
         // Pass 0: register all top-level constructors & type definitions
         for item in &file.items {
             self.register_type_item(item);
@@ -570,6 +729,9 @@ impl Lowerer {
         // Pass 2: lower each top-level group
         for group in groups {
             let (first_item, first_def) = group.clauses[0];
+            let item_attrs: Vec<(&[Ident], &Attr)> =
+                first_item.attrs.iter().map(|a| (a.path.as_slice(), a)).collect();
+            self.item_lints = self.read_lint_attrs(item_attrs.into_iter());
             let is_test = first_item
                 .attrs
                 .iter()
@@ -1063,6 +1225,7 @@ impl Lowerer {
                 }
             }
             PatKind::As { pat: inner, name } => {
+                self.check_as_type_test(pat, inner, name);
                 let (ir_inner, slot) = match or_reuse {
                     Some(state) => {
                         let inner_p = self.lower_pat(inner, Some(state));

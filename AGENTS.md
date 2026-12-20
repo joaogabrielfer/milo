@@ -35,8 +35,9 @@ Guidance for AI agents (and humans) working in this repository.
 | `milo-driver` | Pipeline over a `SourceDb` (no direct filesystem access), test runner |
 | `milo-cli` | The `milo` binary: `parse`, `check`, `run`, `test`, `dump <tokens\|ast\|ir>` |
 
-- **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect` and `@test` bindings.
-- **Diagnostics are Rust-quality:** a stable `$camelCase` code, labelled spans, notes, and suggestions with fix-its. Every new diagnostic gets a golden snapshot.
+- **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect`, `@test` and `@expect_error` bindings.
+- **Diagnostics are Rust-quality:** a stable `$camelCase` code, labelled spans, notes, and suggestions with fix-its. Every new diagnostic gets a golden snapshot, and an `@expect_error` example in `reference/` when users can hit it.
+- **Only errors block a build;** warnings are printed. A lint is registered in `LINTS` (`milo-hir`) with a snake_case name and default level, reported through `Lowerer::lint`, and honours `@lints.<name>` / `@module.lints.<name>`.
 - **When behaviour changes,** update `reference/` (its blocks must pass) and the golden files in the same commit.
 - **A feature that exists in `docs/` but not in the compiler** is implementation work. A feature in neither is a design proposal (rule 2).
 

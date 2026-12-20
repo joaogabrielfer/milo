@@ -1,6 +1,6 @@
 use milo_driver::{
-    compile_file, lex_file, parse_file, render_diagnostics_with, run_file, test_file, InMemoryDb,
-    RunFailure,
+    compile_file, has_errors, lex_file, parse_file, render_diagnostics_with, run_program, test_file,
+    InMemoryDb, RunFailure,
 };
 use milo_syntax::{FileId, RenderConfig};
 use std::env;
@@ -27,8 +27,8 @@ fn main() {
             let path = require_path(&args, 1);
             let (db, file) = load_file(&path);
             let out = compile_file(&db, file);
-            if !out.diagnostics.is_empty() {
-                eprint!("{}", render_diagnostics_with(&db, &out.diagnostics, render_cfg()));
+            print_diagnostics(&db, &out.diagnostics);
+            if has_errors(&out.diagnostics) {
                 process::exit(1);
             }
             println!("ok: {path}");
@@ -37,8 +37,8 @@ fn main() {
             let path = require_path(&args, 1);
             let (db, file) = load_file(&path);
             let out = parse_file(&db, file);
-            if !out.diagnostics.is_empty() {
-                eprint!("{}", render_diagnostics_with(&db, &out.diagnostics, render_cfg()));
+            print_diagnostics(&db, &out.diagnostics);
+            if has_errors(&out.diagnostics) {
                 process::exit(1);
             }
             println!("parsed: {path} ({} top-level items)", out.file.items.len());
@@ -46,16 +46,19 @@ fn main() {
         "run" => {
             let path = require_path(&args, 1);
             let (db, file) = load_file(&path);
+            let compiled = compile_file(&db, file);
+            print_diagnostics(&db, &compiled.diagnostics);
+            let Some(program) = compiled.program else {
+                process::exit(1);
+            };
             let mut io = milo_vm::StdIo;
-            match run_file(&db, file, &mut io) {
-                Ok(out) => match out.value {
-                    milo_vm::Value::Bool(false) => process::exit(1),
-                    _ => {}
-                },
-                Err(RunFailure::Compile(diags)) => {
-                    eprint!("{}", render_diagnostics_with(&db, &diags, render_cfg()));
-                    process::exit(1);
+            match run_program(&program, &mut io, Vec::new()) {
+                Ok(out) => {
+                    if let milo_vm::Value::Bool(false) = out.value {
+                        process::exit(1);
+                    }
                 }
+                Err(RunFailure::Compile(_)) => process::exit(1),
                 Err(RunFailure::Runtime(err)) => {
                     eprintln!("{err}");
                     process::exit(1);
@@ -72,8 +75,8 @@ fn main() {
             for path in &args[1..] {
                 let (db, file) = load_file(path);
                 let report = test_file(&db, file);
-                if !report.diagnostics.is_empty() {
-                    eprint!("{}", render_diagnostics_with(&db, &report.diagnostics, render_cfg()));
+                print_diagnostics(&db, &report.diagnostics);
+                if has_errors(&report.diagnostics) {
                     failed += 1;
                     continue;
                 }
@@ -113,16 +116,16 @@ fn main() {
                             tok.line, tok.col, tok.kind, tok.preceded_by_newline, tok.preceded_by_space
                         );
                     }
-                    if !res.diagnostics.is_empty() {
-                        eprint!("{}", render_diagnostics_with(&db, &res.diagnostics, render_cfg()));
+                    print_diagnostics(&db, &res.diagnostics);
+                    if has_errors(&res.diagnostics) {
                         process::exit(1);
                     }
                 }
                 "ast" => {
                     let res = parse_file(&db, file);
                     println!("{:#?}", res.file);
-                    if !res.diagnostics.is_empty() {
-                        eprint!("{}", render_diagnostics_with(&db, &res.diagnostics, render_cfg()));
+                    print_diagnostics(&db, &res.diagnostics);
+                    if has_errors(&res.diagnostics) {
                         process::exit(1);
                     }
                 }
@@ -131,8 +134,8 @@ fn main() {
                     if let Some(prog) = res.program {
                         print!("{}", prog.dump());
                     }
-                    if !res.diagnostics.is_empty() {
-                        eprint!("{}", render_diagnostics_with(&db, &res.diagnostics, render_cfg()));
+                    print_diagnostics(&db, &res.diagnostics);
+                    if has_errors(&res.diagnostics) {
                         process::exit(1);
                     }
                 }
@@ -146,6 +149,13 @@ fn main() {
             print_usage();
             process::exit(2);
         }
+    }
+}
+
+/// Renders diagnostics (errors and warnings) to stderr, with a trailing blank line.
+fn print_diagnostics(db: &InMemoryDb, diagnostics: &[milo_syntax::Diagnostic]) {
+    if !diagnostics.is_empty() {
+        eprintln!("{}", render_diagnostics_with(db, diagnostics, render_cfg()));
     }
 }
 
@@ -178,6 +188,6 @@ fn print_usage() {
     eprintln!("  milo parse <file>                  Parse a file with full Core v0 grammar");
     eprintln!("  milo check <file>                  Parse and lower a file to Core IR");
     eprintln!("  milo run <file>                    Execute `main ()` on the Milo VM");
-    eprintln!("  milo test <file...>                Run `@expect` and `@test` bindings");
+    eprintln!("  milo test <file...>                Run `@expect`, `@test` and `@expect_error` bindings");
     eprintln!("  milo dump <tokens|ast|ir> <file>   Inspect compiler representations");
 }
