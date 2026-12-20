@@ -19,7 +19,7 @@ Db :: {
 }
 
 /// The promotion: unfinished transactions roll back at scope exit. The database module
-/// would put this in its own opt-in module, like `std.fs.auto_close`.
+/// would export this as an implicit, as `std.fs` exports `close_on_drop`.
 @implicit
 roll_back_unfinished .{D: Db} -> Drop D.Tx = {
     drop tx = D.rollback tx

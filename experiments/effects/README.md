@@ -229,7 +229,7 @@ A handle that must outlive a single call can't be threaded, for example one held
 
 ```text
 file_writer .{F: Files} (path: String) (flags: Flags) := (
-    held := std.slot.guarded.{close_dropped} (open path flags ?)
+    held := std.slot.guarded.{close_on_drop} (open path flags ?)
     {
         writes := {
             Channel :: $out
@@ -247,7 +247,7 @@ file_writer .{F: Files} (path: String) (flags: Flags) := (
 )
 ```
 
-- **`Drop` is used only where asked for.** `std.slot.guarded` is given a `Drop F.File` explicitly (`close_dropped`: close and ignore the result) and uses it if the slot is collected while still full. That's the roadmap's "explicit wrapping": `Drop` never makes `File` itself droppable.
+- **`guarded` drops what it still holds.** It is given `close_on_drop` (close and ignore the result) and uses it if the slot is collected while still full. *(Updated: this experiment originally kept `Drop` explicit only. `docs/05` Phase 2 §2 now has `std.fs` export `close_on_drop` as an implicit, which makes files close at any scope exit; see experiments/affine/.)*
 - **`finish ()` is the honest close.** It reports the close error, which a `Drop` can't.
 - **The trade:** layer 2 reintroduces the runtime "already closed" state (`$closed`) that layer 1 rules out. It's the escape hatch, in the same role as Rust's `RefCell`.
 

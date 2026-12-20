@@ -1,6 +1,11 @@
 # Experiment: usage kinds and `Drop` promotion
 
-**Status:** proposal, built on roadmap Phase 2 §1–2 (`Cell`/`Slot`, affine/linear ownership). Nothing in `docs/` changes until it is accepted. The effects experiment's file API (`experiments/effects/std/fs.milo`) is the main client.
+**Status:** accepted, with one change, into `docs/05-roadmap.md` Phase 2 §2 (merge review, December 2026). **`docs/` is authoritative; this file is the record of the proposal.**
+
+- **The change:** activation is not a separate module. `std.fs` exports `close_on_drop` as an implicit, so `use std.fs` makes files close at scope exit. This proposal's `use std.fs.auto_close` is superseded, and the sections below have been updated to match.
+- **Kept as proposed:** two kinds, `Drop` promotion, lookup at the binding, reverse drop order, visible drops, and the `implicit_drop` lint.
+
+The effects experiment's file API (`experiments/effects/std/fs.milo`) is the main client.
 
 Syntax is Core v0's. Blocks are written without semicolons, as in the effects experiment.
 
@@ -12,12 +17,12 @@ Syntax is Core v0's. Blocks are written without semicolons, as in the effects ex
 
   An affine type is not a third kind: **it is a linear type with a `Drop` in scope**.
 - **`Drop` promotion (your idea).** `File` is linear. Where a `Drop F.File` implicit resolves, a file left unconsumed at a scope exit is dropped there automatically, including the early exits of `?`. Underneath it stays linear: the compiler inserts the `drop` call, and the value is still consumed exactly once.
-- **Opting in is one visible line:** `use std.fs.auto_close`. A type's own module doesn't export its `Drop` implicitly.
+- **`std.fs` exports `close_on_drop` as an implicit,** so `use std.fs` makes files close at scope exit. (The proposal had a separate `use std.fs.auto_close`; see below for why the decision differs.)
 - **`Slot` is where linear values live when they can't be threaded.** `Cell` only holds `Type` values.
 
-## The conflict with the roadmap
+## The conflict with the roadmap (resolved)
 
-The roadmap (§5, Phase 2.2) currently says the opposite:
+The roadmap (§5, Phase 2.2) used to say the opposite:
 
 > Opt-in managed disposal via `Drop (T: LinearType) :: { drop: T -> () }` and explicit wrapping (never silently changing usage rules solely because a `Drop` implicit is in scope).
 
@@ -25,12 +30,10 @@ Your version changes the usage rules exactly *because* a `Drop` is in scope.
 
 **The risk the roadmap guards against:** a `use some_lib` that happens to export a `Drop File` would silently turn every "you forgot to close this" error in the file into a hidden close.
 
-**What this experiment does about it:**
-- **Activation stays explicit.** `std.fs` does not export a `Drop` as an implicit. It lives in a separate module, `std.fs.auto_close`, that a file `use`s on purpose. The roadmap's "never silently" holds; the wrapping is just per scope instead of per value.
+**The decision (now in `docs/05`):**
+- **`std.fs` owns the `Drop`.** It is the file type's own module, so `use std.fs` activating `close_on_drop` is no more surprising than it activating `Error IoError`. A *second* `Drop File` from another library is an ambiguity error, never a silent override. That answers the risk above. (The proposal put the `Drop` in a separate `std.fs.auto_close` module instead; that extra line bought little once ambiguity is an error.)
 - **Drops are visible.** Every inserted drop appears in `std.milo`'s elaborations, the same view that shows every inserted `.{…}`. Hovering over the end of a block shows "drops `target` (close_on_drop)".
-- **A lint for strict code.** `@module.lints.implicit_drop = $deny` makes inserted drops an error in a file that wants every resource closed by hand, such as a database layer.
-
-I'd adopt your version with these three guards. If you agree, the roadmap sentence is replaced.
+- **A lint for strict code.** `@module.lints.implicit_drop = $deny` makes inserted drops an error in a file that wants every resource closed by hand, such as a database layer. It keeps `std.fs`'s other implicits, which `except implicit` would also remove.
 
 ## Usage kinds
 
@@ -81,7 +84,7 @@ copy .{F: Files} (from: String) (to: String) -> Status IoError = (
 )
 ```
 
-With `use std.fs.auto_close` (`examples/copy.milo`):
+With `use std.fs` and its `close_on_drop` (`examples/copy.milo`):
 
 ```text
 copy .{F: Files} (from: String) (to: String) -> Status IoError = (
@@ -136,39 +139,38 @@ A linear value that has to outlive a single call can't be threaded. Examples are
 
 ## The other direction: `Clone`
 
-Symmetrically, `Clone T :: { clone: T -> (T * T) }` would let a linear value be duplicated, for example to duplicate an OS file handle. That's how Rust separates `Clone` from `Copy`. It's not proposed here, only noted, because no current example needs it.
+Symmetrically, `Clone T :: { clone: T -> (T * T) }` would let a linear value be duplicated, for example to duplicate an OS file handle. That's how Rust separates `Clone` from `Copy`. It was only noted, never proposed, and the merge review dropped it: no current example needs it.
 
 ## How it fits
 
 - **Effects experiment:**
   - Linear handles are why "a failing operation consumes the handle" works with `?`.
-  - With `auto_close`, its layer-1 code gets as short as layer 2, and keeps compile-time checking.
-  - Its `close_dropped` is passed explicitly to `guarded` and is never `@implicit`, so files don't become affine by accident.
+  - With `close_on_drop`, its layer-1 code gets as short as layer 2, and keeps compile-time checking.
+  - `guarded` uses the same `close_on_drop` for a slot collected while still full.
 - **Backends:** an inserted drop is an ordinary call, so it costs nothing beyond the call. On an interaction-net runtime (the IVM notes in `experiments/backends/`), linear values are the native discipline and `Drop` is an eraser.
 - **Live environment:** a binding that holds a linear value can't simply be re-run, because re-running would open the file twice. That is the same purity signal the effects experiment already gives.
 
-## What changes in `docs/` if accepted
+## What changed in `docs/`
 
-- §5 Phase 2.2: two kinds plus `Drop` promotion, replacing three kinds and "never silently…". Add the three guards (opt-in module, visible drops, `implicit_drop` lint).
-- §2: kind annotations in signatures (`File: LinearType`).
-- §3: implicit candidates must be `Type`; `Drop` resolution happens at the binding.
-- §4: the exit rules for `?`, `?!`, `!!`, loose propagation and `with`.
+- **Applied:** §5 Phase 2.2 now has two kinds plus `Drop` promotion, `close_on_drop` exported by `std.fs`, visible drops, the `implicit_drop` lint, inferred kinds declared only in signatures, `Type`-only implicit candidates, lookup at the binding (never forwarded), and the exit list for `?`, `?!`, `!!`, loose propagation and `with`.
+- **Still to write when Phase 2 lands in §2–§4:** kind annotations in signatures (§2), the candidate and lookup rules (§3), and the exit rules (§4). Today they live only in the roadmap.
 
 ## Files
 
 | File | What |
 |---|---|
 | `std/slot.milo` | `Slot`, `take`, `put`, `guarded` |
-| `std/auto_close.milo` | `std.fs.auto_close`: the opt-in `Drop F.File` |
 | `examples/copy.milo` | `copy` with promotion |
 | `examples/transfer.milo` | A transaction where `Drop` is the rollback |
 
-## Open questions
+## Questions (all answered in the merge review)
 
-1. **Promotion vs the roadmap's explicit wrapping** (above). I recommend promotion with the three guards.
-2. **Kind syntax for type variables.** Should a generic function write `('T: LinearType)`, or is the kind inferred from use, as kinds are today (§2)?
-3. **Standard library functions over linear values.** `length xs` consumes `xs` if the list is linear. Do std functions default to `'T: Type`, with linear-aware versions where they matter (`fold` yes, `length` no)?
-4. **Drop point:** the end of the scope (deterministic, like Rust), or right after the last use (earlier release, but harder to see)? I chose the end of the scope.
-5. **Errors in `drop`:** `drop: T -> ()` can't report failure. Should `Drop` allow `Status E`, with the error logged or turned into a panic?
-6. **A full `Slot` with no `Drop`** for its contents: leak and warn at run time, or allow only `guarded` for linear contents?
-7. **`Clone`**, if a need appears.
+| Question | Answer |
+|---|---|
+| 1. Promotion or explicit wrapping? | Promotion, with `close_on_drop` exported by `std.fs` and the `implicit_drop` lint for strict files. |
+| 2. Kind syntax for type variables | Inferred from use, as kinds are today. Declared only in signatures. |
+| 3. Std functions over linear values | Default to `Type`, with linear-aware versions where they matter (`fold` yes, `length` no). |
+| 4. Drop point | The end of the scope, the last binding first. |
+| 5. Errors in `drop` | `drop` returns `()`. Close explicitly to get the error. |
+| 6. A full slot with no `Drop` | Only `guarded` can hold linear values. |
+| 7. `Clone` | Removed. |

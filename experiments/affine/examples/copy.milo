@@ -1,8 +1,7 @@
 /// (Affine experiment: see experiments/affine/README.md.)
 /// Streaming copy with `Drop` promotion. Compare `copy` in experiments/effects/std/fs.milo,
 /// which closes the other handle by hand on every early exit.
-use std.fs { open }
-use std.fs.auto_close          // files left open at a scope exit are closed there
+use std.fs { open }            // also activates `close_on_drop`: files left open at a scope exit are closed there
 
 copy .{F: Files} (from: String) (to: String) -> Status IoError = (
     source := open from $read ?

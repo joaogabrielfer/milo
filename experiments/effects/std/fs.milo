@@ -164,11 +164,11 @@ pump .{F: Files} (source: F.File) (target: F.File) -> Status IoError =
 // linear value or nothing: `take` moves it out, `put` moves it back in. The checks move to
 // run time: using a slot that is already empty gives `$closed`.
 
-/// How to dispose of a file left in a slot: close it and ignore the result. Deliberately
-/// *not* `@implicit`. Under the affine experiment (experiments/affine/), an active
-/// `Drop F.File` would make files auto-close everywhere it's in scope, so that is opt-in,
-/// through `use std.fs.auto_close`. Here it is passed explicitly, to `guarded` only.
-close_dropped .{F: Files} -> Drop F.File = {
+/// How to dispose of a file left open: close it and ignore the result. Exported as an
+/// implicit (docs/05 Phase 2 §2), so `use std.fs` closes files left open at a scope exit,
+/// and `guarded` uses it for a slot collected while still full.
+@implicit
+close_on_drop .{F: Files} -> Drop F.File = {
     drop f = (_ := F.close f; ())
 }
 
@@ -180,7 +180,7 @@ close_dropped .{F: Files} -> Drop F.File = {
 /// called, the slot's `Drop` closes the file when the writer is collected, and any close
 /// error is lost.
 file_writer .{F: Files} (path: String) (flags: Flags) := (
-    held := std.slot.guarded.{close_dropped} (open path flags ?)
+    held := std.slot.guarded.{close_on_drop} (open path flags ?)
     {
         writes := {
             Channel :: $out
