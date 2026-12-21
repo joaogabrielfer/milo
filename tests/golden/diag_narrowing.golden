@@ -1,0 +1,87 @@
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `None`
+  --> narrowing.milo:1:32
+  |
+1 | unhandled (x: Nullable Int) := x + 1
+  |                                ^ this is `None`
+  |
+  = help: unwrap it first: `?` passes the failure on, and `?? default` replaces it
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `None`
+  --> narrowing.milo:2:59
+  |
+2 | wrong_side (x: Nullable Int) := if x is Int then "a" else x + 1
+  |                                                           ^ this is `None`
+  |
+  = help: unwrap it first: `?` passes the failure on, and `?? default` replaces it
+
+error[$typeMismatch]: `?` can return `Err String` here, which the declared result type doesn't allow
+  --> narrowing.milo:3:47
+  |
+3 | undeclared (x: Fallible Int String) -> Int = (x ?) + 1
+  |                                        --- `Int` is expected because of this
+  |                                               ^ this can fail with `Err String`
+
+error[$typeMismatch]: mismatched types
+  --> narrowing.milo:4:46
+  |
+4 | wrong_with (x: Fallible Int String) -> Int = x with Err _ => "none"
+  |                                        --- expected because of this annotation
+  |                                              ^^^^^^^^^^^^^^^^^^^^^^ expected `Int`, found `String | Int`
+  |
+  = note: `String` is not an `Int`
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
+  --> narrowing.milo:5:34
+  |
+5 | wrong_default (x: Option Int) := (x ?? "a") + 1
+  |                                  ^^^^^^^^^^ this is `String`
+
+error[$typeMismatch]: `for` can't loop over `Int`
+  --> narrowing.milo:6:27
+  |
+6 | loop_over_int := for x in 5 => println x
+  |                           ^ this is `Int`
+  |
+  = help: `for` walks a list, a range (`1..=10`) or a `String`
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
+  --> narrowing.milo:7:41
+  |
+7 | element := for x in ["a"] => println "$(x + 1)"
+  |                                         ^ this is `String`
+
+error[$typeMismatch]: mismatched types in argument 1 of `not_int`
+  --> narrowing.milo:9:19
+  |
+8 | not_int (x: Any \ Int) := x
+  |             --- `Any \ Int` is expected because of this
+9 | is_int := not_int 3
+  |                   ^ expected `Any \ Int`, found `Int`
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
+   --> narrowing.milo:11:17
+   |
+11 |     | Some n => n + 1
+   |                 ^ this is `String`
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `Err $b`
+   --> narrowing.milo:13:41
+   |
+13 | one_left (x: Fallible Int ($a | $b)) := (x with Err $a => 0) + 1
+   |                                         ^^^^^^^^^^^^^^^^^^^^ this is `Err $b`
+   |
+   = help: unwrap it first: `?` passes the failure on, and `?? default` replaces it
+
+error[$typeMismatch]: `<>` works on two `String`s or two lists, not `Float`
+   --> narrowing.milo:16:16
+   |
+16 |     | other => other <> "!"
+   |                ^^^^^ this is `Float`
+
+error[$nonExhaustiveMatch]: no branch matches a value of type `Some None`
+   --> narrowing.milo:17:41
+   |
+17 | nested (o: Option (Option Int)) := case o of
+   |                                         ^ this can be `Some None`
+   |
+   = help: add a branch for `Some None`, or a final `_ => …`

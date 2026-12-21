@@ -1,0 +1,709 @@
+//! Differences and narrowing (slice 3.2; see DESIGN.md, "Differences and narrowing").
+//!
+//! A *filter* keeps or drops the values of a type that a pattern matches: `T & P` or
+//! `T \ P`. On concrete types it is computed at once (`Option Int \ None` is `Some Int`).
+//! On a type variable it stays symbolic, as `TyKind::Filter`. Its dual, `TyKind::When`, is
+//! an upper bound: `x <: When(R, P)` says that what is left of `x` after the filter is an
+//! `R`. So `Filter(x, P) <: R` and `x <: When(R, P)` are the same constraint.
+
+use crate::solve::Solver;
+use crate::types::*;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// An interned pattern set: a type with no inference variables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PatId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FilterOp {
+    pub pat: PatId,
+    /// `true` keeps what the pattern matches (`T & P`), `false` drops it (`T \ P`).
+    pub keep: bool,
+}
+
+type OpsKey = (usize, Vec<FilterOp>, bool);
+
+/// Interned nodes. Filtering the same type by the same pattern always gives the same
+/// node, which is what lets the solver's cache see cycles.
+#[derive(Default)]
+pub struct NarrowTables {
+    pats: Vec<Ty>,
+    pat_ids: HashMap<String, PatId>,
+    memo: HashMap<(usize, FilterOp), (Ty, Ty)>,
+    nodes: HashMap<OpsKey, (Ty, Ty)>,
+}
+
+fn void() -> Ty {
+    mk(TyKind::Void, milo_syntax::Span::dummy())
+}
+
+pub fn is_void(t: &Ty) -> bool {
+    matches!(t.kind, TyKind::Void)
+}
+
+/// Whether `t` mentions an inference variable, a skolem, a template parameter or `?`.
+pub fn is_open(t: &Ty) -> bool {
+    match &t.kind {
+        TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown => true,
+        TyKind::Fn(ps, r) => ps.iter().any(is_open) || is_open(r),
+        TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
+            xs.iter().any(is_open)
+        }
+        TyKind::Filter(b, _) | TyKind::When(b, _) => is_open(b),
+        _ => false,
+    }
+}
+
+/// Whether narrowing to `t` can still leave a more precise type (`List Any`, `Number`).
+fn is_wide(t: &Ty) -> bool {
+    match &t.kind {
+        TyKind::Any | TyKind::Prim(Prim::Number | Prim::Atom) => true,
+        TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
+            xs.iter().any(is_wide)
+        }
+        TyKind::Filter(b, _) => is_wide(b),
+        _ => false,
+    }
+}
+
+/// `t` as a pattern set: the parts that can't be tested become `Any` (when `over`
+/// approximates from above) or `Void` (from below).
+pub fn as_pattern(t: &Ty, over: bool) -> Ty {
+    let all = |xs: &[Ty]| xs.iter().map(|x| as_pattern(x, over)).collect::<Vec<_>>();
+    let kind = match &t.kind {
+        TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown | TyKind::Fn(..) | TyKind::Inter(_) => {
+            if over { TyKind::Any } else { TyKind::Void }
+        }
+        TyKind::Filter(b, _) | TyKind::When(b, _) => return if over { as_pattern(b, over) } else { void() },
+        TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
+        TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
+        TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
+        TyKind::Union(xs) => TyKind::Union(all(xs)),
+        _ => return t.clone(),
+    };
+    mk(kind, t.prov)
+}
+
+impl Solver {
+    fn pat_key(t: &Ty, out: &mut String) {
+        let list = |xs: &[Ty], out: &mut String| {
+            for x in xs {
+                out.push(' ');
+                Self::pat_key(x, out);
+            }
+            out.push(')');
+        };
+        match &t.kind {
+            TyKind::Prim(p) => out.push_str(p.name()),
+            TyKind::AtomLit(a) => {
+                out.push('$');
+                out.push_str(a);
+            }
+            TyKind::Any => out.push_str("Any"),
+            TyKind::Void => out.push_str("Void"),
+            TyKind::Tuple(xs) => {
+                out.push_str("(*");
+                list(xs, out);
+            }
+            TyKind::Ctor(c, xs) => {
+                out.push_str("(c:");
+                out.push_str(c);
+                list(xs, out);
+            }
+            TyKind::Sum(c, xs) => {
+                out.push_str("(s:");
+                out.push_str(c);
+                list(xs, out);
+            }
+            TyKind::Union(xs) => {
+                out.push_str("(|");
+                list(xs, out);
+            }
+            _ => out.push('?'),
+        }
+    }
+
+    pub fn pattern(&self, t: &Ty) -> PatId {
+        let mut key = String::new();
+        Self::pat_key(t, &mut key);
+        let mut tb = self.narrow.borrow_mut();
+        if let Some(id) = tb.pat_ids.get(&key) {
+            return *id;
+        }
+        let id = PatId(tb.pats.len() as u32);
+        tb.pats.push(t.clone());
+        tb.pat_ids.insert(key, id);
+        id
+    }
+
+    pub fn pat_type(&self, id: PatId) -> Ty {
+        self.narrow.borrow().pats[id.0 as usize].clone()
+    }
+
+    pub fn op(&self, pat: &Ty, keep: bool) -> FilterOp {
+        FilterOp { pat: self.pattern(pat), keep }
+    }
+
+    /// `t \ pat`.
+    pub fn without(&self, t: &Ty, pat: &Ty) -> Ty {
+        self.filter(t, self.op(pat, false))
+    }
+
+    /// `t & pat`, always precise.
+    pub fn within(&self, t: &Ty, pat: &Ty) -> Ty {
+        self.filter(t, self.op(pat, true))
+    }
+
+    /// What `t` is known to be after a test for `pat` succeeds. For an unsolved variable
+    /// and a pattern with nothing left to refine, that is just the pattern.
+    pub fn narrow_to(&self, t: &Ty, pat: &Ty) -> Ty {
+        match &t.kind {
+            TyKind::Var(_) if !is_wide(pat) => pat.clone(),
+            _ => self.within(t, pat),
+        }
+    }
+
+    pub fn filter_all(&self, t: &Ty, ops: &[FilterOp]) -> Ty {
+        ops.iter().fold(t.clone(), |t, op| self.filter(&t, *op))
+    }
+
+    pub fn filter(&self, t: &Ty, op: FilterOp) -> Ty {
+        let key = (Rc::as_ptr(t) as usize, op);
+        if let Some((_, r)) = self.narrow.borrow().memo.get(&key) {
+            return r.clone();
+        }
+        let p = self.pat_type(op.pat);
+        let r = self.filter_uncached(t, &p, op);
+        self.narrow.borrow_mut().memo.insert(key, (t.clone(), r.clone()));
+        r
+    }
+
+    fn filter_uncached(&self, t: &Ty, p: &Ty, op: FilterOp) -> Ty {
+        let keep = op.keep;
+        match &p.kind {
+            TyKind::Any => return if keep { t.clone() } else { void() },
+            TyKind::Void => return if keep { void() } else { t.clone() },
+            _ => {}
+        }
+        match &t.kind {
+            TyKind::Void | TyKind::When(..) => return t.clone(),
+            TyKind::Any if keep => return p.clone(),
+            TyKind::Unknown if keep && !is_wide(p) => return p.clone(),
+            TyKind::Unknown => return t.clone(),
+            TyKind::Inter(ms) if !ms.is_empty() => {
+                let first = self.filter(&ms[0], op);
+                if is_void(&first) || Rc::ptr_eq(&first, &ms[0]) {
+                    return if is_void(&first) { first } else { t.clone() };
+                }
+                let mut ms = ms.clone();
+                ms[0] = first;
+                return mk(TyKind::Inter(ms), t.prov);
+            }
+            _ => {}
+        }
+        if let TyKind::Union(ps) = &p.kind {
+            if !keep {
+                return ps.iter().fold(t.clone(), |t, q| self.without(&t, q));
+            }
+            if !Self::is_symbolic(t) {
+                let parts: Vec<Ty> = ps.iter().map(|q| self.within(t, q)).collect();
+                if parts.iter().any(|x| Rc::ptr_eq(x, t)) {
+                    return t.clone();
+                }
+                return self.rebuild_union(t, &[], parts);
+            }
+        }
+        if let TyKind::Union(ms) = &t.kind {
+            // In `'T | Err 'E`, every `Err` goes to the second member, so `'T` has none.
+            // (Milestone slice 3.4 makes this `NonError 'T`.)
+            let claimed = match &p.kind {
+                TyKind::Ctor(c, _) => ms.iter().any(|m| match &m.kind {
+                    TyKind::Ctor(d, _) => c == d,
+                    TyKind::Sum(n, _) => self.owned_by(c, n),
+                    _ => false,
+                }),
+                _ => false,
+            };
+            let parts: Vec<Ty> = ms
+                .iter()
+                .map(|m| match &m.kind {
+                    TyKind::Var(_) | TyKind::Skolem(..) if claimed => {
+                        if keep { void() } else { m.clone() }
+                    }
+                    _ => self.filter(m, op),
+                })
+                .collect();
+            return self.rebuild_union(t, ms, parts);
+        }
+        if let TyKind::Var(v) = &t.kind {
+            match self.known_filter(*v, &[op]) {
+                Some(true) => return t.clone(),
+                Some(false) => return void(),
+                None => {}
+            }
+        }
+        if Self::is_symbolic(t) {
+            let (base, ops): (&Ty, &[FilterOp]) = match &t.kind {
+                TyKind::Filter(b, ops) => (b, ops),
+                _ => (t, &[]),
+            };
+            return match self.add_op(ops, op) {
+                None => void(),
+                Some(ops) => self.symbolic(base, ops, t),
+            };
+        }
+        self.filter_concrete(t, p, op)
+    }
+
+    /// Whether a variable's known upper bounds already decide a filter: `Some(true)` if
+    /// everything passes, `Some(false)` if nothing does.
+    pub fn known_filter(&self, v: VarId, ops: &[FilterOp]) -> Option<bool> {
+        let shared = self.display_bounds.borrow().get(&v).map(|b| b.all.clone()).unwrap_or_default();
+        if let Some(d) = shared.iter().find_map(|u| self.decides(u, ops)) {
+            return Some(d);
+        }
+        let mut seen = vec![v];
+        let mut i = 0;
+        while i < seen.len() {
+            for u in &self.vars[seen[i].0 as usize].upper {
+                match &u.kind {
+                    TyKind::Var(w) => {
+                        if !seen.contains(w) {
+                            seen.push(*w);
+                        }
+                    }
+                    TyKind::When(..) | TyKind::Filter(..) => {}
+                    _ if is_open(u) => {}
+                    _ => {
+                        if let Some(d) = self.decides(u, ops) {
+                            return Some(d);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// The same for just the part of `v` that the shown type's inputs supply, which is what
+    /// the name of `v` stands for there.
+    pub fn known_named_filter(&self, v: VarId, ops: &[FilterOp]) -> Option<bool> {
+        let named = self.display_bounds.borrow().get(&v).map(|b| b.named.clone()).unwrap_or_default();
+        named.iter().find_map(|u| self.decides(u, ops)).or_else(|| self.known_filter(v, ops))
+    }
+
+    /// Whether every value of `u` passes the filters, or none does.
+    pub fn decides(&self, u: &Ty, ops: &[FilterOp]) -> Option<bool> {
+        let left = self.filter_all(u, ops);
+        if is_void(&left) {
+            Some(false)
+        } else if Rc::ptr_eq(&left, u) {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    /// Types whose filters can't be computed yet (or have no simpler form).
+    fn is_symbolic(t: &Ty) -> bool {
+        matches!(
+            t.kind,
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Any | TyKind::Prim(Prim::Atom) | TyKind::Filter(..)
+        )
+    }
+
+    fn symbolic(&self, base: &Ty, ops: Vec<FilterOp>, t: &Ty) -> Ty {
+        // `Any & P` is `P`, and `Atom & P` is computable, so only drops stay symbolic.
+        if matches!(base.kind, TyKind::Any | TyKind::Prim(Prim::Atom)) {
+            if let Some(i) = ops.iter().position(|o| o.keep) {
+                let p = self.pat_type(ops[i].pat);
+                let start = match (&base.kind, &p.kind) {
+                    (TyKind::Any, _) => p,
+                    (_, TyKind::AtomLit(_)) => p,
+                    (_, TyKind::Prim(Prim::Atom)) => base.clone(),
+                    (_, TyKind::Union(ps)) => {
+                        let parts = ps.iter().map(|q| self.within(base, q)).collect();
+                        self.rebuild_union(t, &[], parts)
+                    }
+                    _ => void(),
+                };
+                let rest: Vec<FilterOp> = ops.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| *o).collect();
+                return self.filter_all(&start, &rest);
+            }
+            if matches!(base.kind, TyKind::Prim(_)) {
+                // Drops that aren't about atoms change nothing.
+                let atoms: Vec<FilterOp> = ops
+                    .iter()
+                    .copied()
+                    .filter(|o| matches!(self.pat_type(o.pat).kind, TyKind::AtomLit(_) | TyKind::Prim(Prim::Atom)))
+                    .collect();
+                if atoms.iter().any(|o| matches!(self.pat_type(o.pat).kind, TyKind::Prim(_))) {
+                    return void();
+                }
+                return self.node(base, atoms, false);
+            }
+        }
+        self.node(base, ops, false)
+    }
+
+    fn node(&self, base: &Ty, ops: Vec<FilterOp>, when: bool) -> Ty {
+        if ops.is_empty() {
+            return base.clone();
+        }
+        let key = (Rc::as_ptr(base) as usize, ops.clone(), when);
+        if let Some((_, t)) = self.narrow.borrow().nodes.get(&key) {
+            return t.clone();
+        }
+        let ops: Rc<[FilterOp]> = ops.into();
+        let kind = if when { TyKind::When(base.clone(), ops) } else { TyKind::Filter(base.clone(), ops) };
+        let t = mk(kind, base.prov);
+        self.narrow.borrow_mut().nodes.insert(key, (base.clone(), t.clone()));
+        t
+    }
+
+    /// The upper bound "after these filters, an `r`".
+    pub fn when(&self, r: &Ty, ops: &[FilterOp]) -> Ty {
+        let (base, mut acc) = match &r.kind {
+            TyKind::Any | TyKind::Unknown => return r.clone(),
+            TyKind::When(b, ops0) => (b.clone(), ops0.to_vec()),
+            _ => (r.clone(), Vec::new()),
+        };
+        for op in ops {
+            match self.add_op(&acc, *op) {
+                Some(next) => acc = next,
+                // Nothing passes the filters, so anything is accepted.
+                None => return mk(TyKind::Any, r.prov),
+            }
+        }
+        self.node(&base, acc, true)
+    }
+
+    /// Adds a filter to a set, dropping redundant ones. `None` if nothing passes.
+    fn add_op(&self, ops: &[FilterOp], new: FilterOp) -> Option<Vec<FilterOp>> {
+        let p = self.pat_type(new.pat);
+        match (&p.kind, new.keep) {
+            (TyKind::Any, true) | (TyKind::Void, false) => return Some(ops.to_vec()),
+            (TyKind::Any, false) | (TyKind::Void, true) => return None,
+            _ => {}
+        }
+        if let (TyKind::Union(ps), false) = (&p.kind, new.keep) {
+            return ps.iter().try_fold(ops.to_vec(), |ops, q| self.add_op(&ops, self.op(q, false)));
+        }
+        let disjoint = |a: &Ty, b: &Ty| is_void(&self.within(a, b));
+        let mut out = Vec::with_capacity(ops.len() + 1);
+        for o in ops {
+            if *o == new {
+                return Some(ops.to_vec());
+            }
+            let q = self.pat_type(o.pat);
+            match (o.keep, new.keep) {
+                (false, false) | (true, true) => {
+                    let (new_implied, old_implied) = if new.keep {
+                        (self.is_sub(&q, &p), self.is_sub(&p, &q))
+                    } else {
+                        (self.is_sub(&p, &q), self.is_sub(&q, &p))
+                    };
+                    if new_implied {
+                        return Some(ops.to_vec());
+                    }
+                    if old_implied {
+                        continue;
+                    }
+                    if new.keep && disjoint(&p, &q) {
+                        return None;
+                    }
+                }
+                (true, false) => {
+                    if self.is_sub(&q, &p) {
+                        return None;
+                    }
+                    if disjoint(&q, &p) {
+                        return Some(ops.to_vec());
+                    }
+                }
+                (false, true) => {
+                    if self.is_sub(&p, &q) {
+                        return None;
+                    }
+                    if disjoint(&p, &q) {
+                        continue;
+                    }
+                }
+            }
+            out.push(*o);
+        }
+        out.push(new);
+        out.sort_unstable();
+        Some(out)
+    }
+
+    /// A union of the non-empty `parts`; the original `t` when nothing changed.
+    fn rebuild_union(&self, t: &Ty, before: &[Ty], parts: Vec<Ty>) -> Ty {
+        if !before.is_empty() && before.len() == parts.len() && before.iter().zip(&parts).all(|(a, b)| Rc::ptr_eq(a, b)) {
+            return t.clone();
+        }
+        let mut out: Vec<Ty> = Vec::new();
+        for p in parts {
+            if !is_void(&p) && !out.iter().any(|o| Rc::ptr_eq(o, &p)) {
+                out.push(p);
+            }
+        }
+        match out.len() {
+            0 => void(),
+            1 => out.remove(0),
+            _ => mk(TyKind::Union(out), t.prov),
+        }
+    }
+
+    /// Filters a primitive, atom, function, tuple, constructor or sum.
+    fn filter_concrete(&self, t: &Ty, p: &Ty, op: FilterOp) -> Ty {
+        let keep = op.keep;
+        let inside = || if keep { t.clone() } else { void() };
+        let outside = || if keep { void() } else { t.clone() };
+        match (&t.kind, &p.kind) {
+            (TyKind::Prim(a), TyKind::Prim(b)) => {
+                if a == b || (*b == Prim::Number && matches!(a, Prim::Int | Prim::Float)) {
+                    inside()
+                } else if *a == Prim::Number && matches!(b, Prim::Int | Prim::Float) {
+                    let other = if *b == Prim::Int { Prim::Float } else { Prim::Int };
+                    prim(if keep { *b } else { other }, t.prov)
+                } else {
+                    outside()
+                }
+            }
+            (TyKind::AtomLit(a), TyKind::AtomLit(b)) if a == b => inside(),
+            (TyKind::AtomLit(_), TyKind::Prim(Prim::Atom)) => inside(),
+            (TyKind::Tuple(xs), TyKind::Tuple(ps)) if xs.len() == ps.len() => {
+                self.filter_product(t, xs, ps, keep, &|v| TyKind::Tuple(v))
+            }
+            (TyKind::Ctor(c, xs), TyKind::Ctor(d, ps)) if c == d && xs.len() == ps.len() => {
+                self.filter_product(t, xs, ps, keep, &|v| TyKind::Ctor(c.clone(), v))
+            }
+            (TyKind::Ctor(c, _), TyKind::Sum(n, args)) if self.owned_by(c, n) => {
+                let payload = self.ctors[c].payload.iter().map(|x| subst(x, args)).collect();
+                self.filter(t, self.op(&mk(TyKind::Ctor(c.clone(), payload), p.prov), keep))
+            }
+            (TyKind::Sum(n, _), TyKind::Ctor(c, _)) if self.owned_by(c, n) => self.filter_expanded(t, op),
+            (TyKind::Sum(n, xs), TyKind::Sum(m, ps)) if n == m && xs.len() == ps.len() => {
+                if self.is_sub(t, p) {
+                    return inside();
+                }
+                if !self.is_recursive(n) {
+                    return self.filter_expanded(t, op);
+                }
+                let covariant = (0..xs.len()).all(|i| self.sum_variance(n, i) == Variance::Covariant);
+                if !keep || !covariant {
+                    // Telling these apart would need a scan (`$deepTypeTest`, slice 3.3).
+                    return t.clone();
+                }
+                let args: Vec<Ty> = xs.iter().zip(ps).map(|(x, q)| self.within(x, q)).collect();
+                if args.iter().zip(xs).all(|(a, x)| Rc::ptr_eq(a, x)) {
+                    t.clone()
+                } else {
+                    mk(TyKind::Sum(n.clone(), args), t.prov)
+                }
+            }
+            _ => outside(),
+        }
+    }
+
+    fn filter_expanded(&self, t: &Ty, op: FilterOp) -> Ty {
+        let TyKind::Sum(n, args) = &t.kind else { return t.clone() };
+        let Some(expanded) = self.expand_sum(n, args, t.prov) else { return t.clone() };
+        let r = self.filter(&expanded, op);
+        if Rc::ptr_eq(&r, &expanded) { t.clone() } else { r }
+    }
+
+    /// `(A * B) & (P * Q)` is `(A & P) * (B & Q)`, and `(A * B) \ (P * Q)` is
+    /// `(A \ P) * B | A * (B \ Q)`.
+    fn filter_product(&self, t: &Ty, xs: &[Ty], ps: &[Ty], keep: bool, build: &dyn Fn(Vec<Ty>) -> TyKind) -> Ty {
+        if keep {
+            let parts: Vec<Ty> = xs.iter().zip(ps).map(|(x, p)| self.within(x, p)).collect();
+            if parts.iter().any(is_void) {
+                return void();
+            }
+            if parts.iter().zip(xs).all(|(a, b)| Rc::ptr_eq(a, b)) {
+                return t.clone();
+            }
+            return mk(build(parts), t.prov);
+        }
+        let mut alts = Vec::new();
+        for (i, (x, p)) in xs.iter().zip(ps).enumerate() {
+            let left = self.without(x, p);
+            if is_void(&left) {
+                continue;
+            }
+            if Rc::ptr_eq(&left, x) {
+                return t.clone();
+            }
+            let mut v = xs.to_vec();
+            v[i] = left;
+            alts.push(mk(build(v), t.prov));
+        }
+        self.rebuild_union(t, &[], alts)
+    }
+
+    pub fn owned_by(&self, ctor: &Rc<str>, sum: &Rc<str>) -> bool {
+        self.ctors.get(ctor).and_then(|i| i.owner.as_ref()) == Some(sum)
+    }
+
+    /// Whether values of a sum can contain values of the same sum (`List`, `Tree`).
+    pub fn is_recursive(&self, sum: &Rc<str>) -> bool {
+        let mut stack = vec![sum.clone()];
+        let mut seen: Vec<Rc<str>> = Vec::new();
+        while let Some(n) = stack.pop() {
+            let Some(info) = self.sums.get(&n) else { continue };
+            let mut found = Vec::new();
+            for c in &info.variants {
+                self.ctors[c].payload.iter().for_each(|p| mentioned_sums(p, &mut found));
+            }
+            for f in found {
+                if f == *sum {
+                    return true;
+                }
+                if !seen.contains(&f) {
+                    seen.push(f.clone());
+                    stack.push(f);
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether `a <: b` certainly holds, without recording anything. `false` also means
+    /// "not known yet".
+    pub fn is_sub(&self, a: &Ty, b: &Ty) -> bool {
+        self.sub(a, b, 0)
+    }
+
+    fn sub(&self, a: &Ty, b: &Ty, depth: u32) -> bool {
+        if Rc::ptr_eq(a, b) || matches!(b.kind, TyKind::Any) || is_void(a) {
+            return true;
+        }
+        if depth > 24 {
+            return false;
+        }
+        let go = |x: &Ty, y: &Ty| self.sub(x, y, depth + 1);
+        match (&a.kind, &b.kind) {
+            (TyKind::Union(xs), _) => xs.iter().all(|x| go(x, b)),
+            (TyKind::Prim(Prim::Number), TyKind::Union(_)) => {
+                go(&prim(Prim::Int, a.prov), b) && go(&prim(Prim::Float, a.prov), b)
+            }
+            (TyKind::Sum(..), TyKind::Union(ys)) if ys.iter().any(|y| go(a, y)) => true,
+            (TyKind::Sum(n, args), TyKind::Union(_) | TyKind::Ctor(..)) => {
+                self.expand_sum(n, args, a.prov).is_some_and(|e| go(&e, b))
+            }
+            (_, TyKind::Union(ys)) => ys.iter().any(|y| go(a, y)),
+            (TyKind::Filter(x, _), _) => go(x, b),
+            (TyKind::Prim(p), TyKind::Prim(q)) => {
+                p == q || (*q == Prim::Number && matches!(p, Prim::Int | Prim::Float))
+            }
+            (TyKind::AtomLit(x), TyKind::AtomLit(y)) => x == y,
+            (TyKind::AtomLit(_), TyKind::Prim(Prim::Atom)) => true,
+            (TyKind::Skolem(_, x), TyKind::Skolem(_, y)) => x == y,
+            (TyKind::Tuple(xs), TyKind::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y)),
+            (TyKind::Ctor(c, xs), TyKind::Ctor(d, ys)) => {
+                c == d && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y))
+            }
+            (TyKind::Ctor(c, xs), TyKind::Sum(n, args)) if self.owned_by(c, n) => {
+                xs.iter().zip(&self.ctors[c].payload).all(|(x, tmpl)| go(x, &subst(tmpl, args)))
+            }
+            (TyKind::Sum(n, xs), TyKind::Sum(m, ys)) if n == m && xs.len() == ys.len() => {
+                xs.iter().zip(ys).enumerate().all(|(i, (x, y))| match self.sum_variance(n, i) {
+                    Variance::Covariant => go(x, y),
+                    Variance::Contravariant => go(y, x),
+                    Variance::Invariant => go(x, y) && go(y, x),
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether some known value can reach `t`: follows variables to what flows into them.
+    pub fn has_values(&self, t: &Ty) -> bool {
+        self.inhabited(t, &mut Vec::new())
+    }
+
+    /// The types flowing into `t`, through variables. A variable nothing has flowed into
+    /// yet counts as unknown.
+    pub fn sources(&self, t: &Ty) -> Vec<Ty> {
+        let mut out = Vec::new();
+        self.collect_sources(t, &mut Vec::new(), &mut out);
+        out
+    }
+
+    fn collect_sources(&self, t: &Ty, seen: &mut Vec<Ty>, out: &mut Vec<Ty>) {
+        let (v, ops) = match &t.kind {
+            TyKind::Union(xs) => return xs.iter().for_each(|x| self.collect_sources(x, seen, out)),
+            TyKind::Var(v) => (*v, None),
+            TyKind::Filter(b, ops) if matches!(b.kind, TyKind::Var(_)) => {
+                let TyKind::Var(v) = b.kind else { unreachable!() };
+                (v, Some(ops.clone()))
+            }
+            _ => return out.push(t.clone()),
+        };
+        if seen.iter().any(|s| Rc::ptr_eq(s, t)) {
+            return;
+        }
+        seen.push(t.clone());
+        let lowers = &self.vars[v.0 as usize].lower;
+        if lowers.is_empty() {
+            out.push(unknown());
+        }
+        for l in lowers {
+            let l = ops.as_ref().map_or_else(|| l.clone(), |ops| self.filter_all(l, ops));
+            self.collect_sources(&l, seen, out);
+        }
+    }
+
+    fn inhabited(&self, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+        match &t.kind {
+            TyKind::Void => false,
+            TyKind::Var(v) => {
+                if seen.iter().any(|s| Rc::ptr_eq(s, t)) {
+                    return false;
+                }
+                seen.push(t.clone());
+                self.vars[v.0 as usize].lower.iter().any(|b| self.inhabited(b, seen))
+            }
+            TyKind::Filter(b, ops) => match &b.kind {
+                TyKind::Var(v) => {
+                    if seen.iter().any(|s| Rc::ptr_eq(s, t)) {
+                        return false;
+                    }
+                    seen.push(t.clone());
+                    self.vars[v.0 as usize].lower.iter().any(|b| self.inhabited(&self.filter_all(b, ops), seen))
+                }
+                _ => true,
+            },
+            TyKind::Union(xs) => xs.iter().any(|x| self.inhabited(x, seen)),
+            // A payload that is only filtered away makes the whole constructor empty.
+            TyKind::Ctor(_, xs) | TyKind::Tuple(xs) => xs.iter().all(|x| match &x.kind {
+                TyKind::Filter(b, _) if matches!(b.kind, TyKind::Var(_)) => self.inhabited(x, seen),
+                TyKind::Void => false,
+                _ => true,
+            }),
+            _ => true,
+        }
+    }
+}
+
+fn mentioned_sums(t: &Ty, out: &mut Vec<Rc<str>>) {
+    match &t.kind {
+        TyKind::Sum(n, xs) => {
+            out.push(n.clone());
+            xs.iter().for_each(|x| mentioned_sums(x, out));
+        }
+        TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
+            xs.iter().for_each(|x| mentioned_sums(x, out));
+        }
+        TyKind::Fn(ps, r) => {
+            ps.iter().for_each(|x| mentioned_sums(x, out));
+            mentioned_sums(r, out);
+        }
+        TyKind::Filter(b, _) | TyKind::When(b, _) => mentioned_sums(b, out),
+        _ => {}
+    }
+}

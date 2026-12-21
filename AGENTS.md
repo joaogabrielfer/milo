@@ -6,7 +6,7 @@ Guidance for AI agents (and humans) working in this repository.
 
 **Milo** (`.milo`) is a strict, immutable-by-default, module-oriented functional language with structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
 
-- **A Rust compiler implements milestones M0–M2** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`. **M3, the structural type checker, is in progress** (slice 3.1 of 5 done), then M4 (modules, sealing, `import`) and M5 (implicits, effects). Status: `reference/README.md`.
+- **A Rust compiler implements milestones M0–M2** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`. **M3, the structural type checker, is in progress** (slices 3.1 and 3.2 of 5 done), then M4 (modules, sealing, `import`) and M5 (implicits, effects). Status: `reference/README.md`.
 - **The compiler doesn't cover all of `docs/` yet.** Code in `std/`, `site/`, and most of `experiments/` must parse, but uses features from later milestones, so it is still checked by reading.
 - The planned backend direction, not settled: one core IR feeding the bytecode VM (development and the live environment), Cranelift (native), and WebAssembly (web). The web is one target, not the main focus.
 
@@ -22,6 +22,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `experiments/<topic>/` | Proposals not fully decided yet (`effects`, `comptime`, `constructors`, …) | Ideas, not rules; the README's status says what is merged |
 | `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"`) | See below |
 | `tests/golden/` | Snapshots of diagnostics, tokens and IR | `UPDATE_GOLDEN=1 cargo test` regenerates |
+| `tests/programs/` | Milo programs the Rust tests check and run | Every `@expect` must pass |
 | `editors/tree-sitter-milo/` | Grammar, highlight queries, corpus and highlight tests | `tree-sitter test` |
 
 ## The compiler

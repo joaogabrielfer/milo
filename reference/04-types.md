@@ -1,6 +1,6 @@
 # 4. Types
 
-The compiler type-checks every program before running it (milestone M3, slice 3.1). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
+The compiler type-checks every program before running it (milestone M3, slice 3.2). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
 
 `milo dump types <file>` prints the inferred type of each top-level binding.
 
@@ -135,15 +135,93 @@ either (o: Option Int) := case o of
 none_case := either None
 ```
 
-This is a first approximation of exhaustiveness checking. Full exhaustiveness, including literals, ranges, guards and nested patterns, arrives with slice 3.3.
+This is a first approximation of exhaustiveness checking. Nested constructors count (`Some None` is reported when only `Some (Some n)` and `None` have branches). Full exhaustiveness, including literals and ranges, arrives with slice 3.3.
+
+## Narrowing
+
+Testing a value changes its type. Each branch sees only what can still reach it: a `case` branch doesn't see what the branches above it took, and the `else` of `if x is T` sees `x` without `T`.
+
+```milo
+label (x: Nullable Int) := if x is Int then "port $(x + 1)" else "default"
+
+@expect = "port 81"
+custom := label 80
+
+join (x: Int | String) := case x of
+    | (n: Int) => "$(n + 1)"
+    | text => text <> "!"
+
+@expect = "hi!"
+text_left := join "hi"
+
+@expect_error = $typeMismatch
+wrong_side (x: Nullable Int) := if x is Int then 0 else x + 1
+```
+
+In the `else` of `wrong_side`, `x` can only be `None`, so `x + 1` is reported.
+
+- **`not` swaps the sides:** `if not (x is None) then …` narrows `x` in `then` to what isn't `None`.
+- **After `and`, `else` narrows nothing:** either test may have failed.
+- **A guard may fail,** so a guarded branch takes nothing away from the branches below it.
+
+The type of what is left is a **difference**, `T \ P`: the values of `T` that aren't in `P`. On known types it is worked out at once (`Nullable Int \ None` is `Int`). On a generic one it stays in the signature, and is worked out at each call:
+
+```milo
+// zero : 'A -> ('A \ None) | Int
+zero x := x with None => 0
+
+present (x: Nullable Int) := zero x + 1
+
+@expect = 1
+from_none := present None
+
+not_text (x: Any \ String) := x
+
+@expect_error = $typeMismatch
+text := not_text "a"
+```
+
+## Errors in Types
+
+`with` removes the errors it handles, and leaves the others in the type:
+
+```milo
+load (n: Int) -> Int | Err ($notFound | $denied) =
+    if n == 0 then Err $notFound else if n == 1 then Err $denied else n
+
+@expect = 1
+all_handled := (load 0 with Err _ => 0) + 1
+
+@expect_error = $typeMismatch
+one_left := (load 0 with Err $notFound => 0) + 1
+```
+
+The error says that `one_left` still has an `Err $denied`.
+
+| Expression | Its type | What else happens |
+|---|---|---|
+| `x ?` | `x` without `None` and `Err _`, and without the wrapper of `Some` and `Ok` | those failures join the type of the enclosing block, or of the function when there is none |
+| `x ?!` | the same | the failures join the type of the function |
+| `x ?? d` | the same, or the type of `d` | |
+| `x !!` | the same | it panics on a failure |
+
+When a function declares its result, that result must have room for what `?` returns:
+
+```milo
+safe_div a b := if b == 0 then Err $divByZero else a / b
+
+// half_of : ('A & Number, 'A & Number) -> 'A | Err $divByZero | Int
+half_of a b := (safe_div a b ?) / 2
+
+@expect = Err $divByZero
+failed := half_of 1 0
+
+@expect_error = $typeMismatch
+no_room (a: Int) -> Int = (safe_div a 2 ?) + 1
+```
+
+`for` loops over a list, a range or a `String`, and each element has that source's element type. Any other source is a `$typeMismatch`.
 
 ## Not Yet Checked
 
-Slice 3.1 leaves some types unknown. An unknown type is compatible with everything, so it never causes an error:
-
-- the results of `with`, `?`, `?!`, `!!` and `??`;
-- the narrowed type of `x` in the `else` of `if x is T`;
-- the elements of a `for` over a list;
-- module literals, field access, and implicits.
-
-Slice 3.2 adds type differences (`\`) and narrowing, which cover the first three.
+Module literals, field access and implicits have an unknown type for now. An unknown type is compatible with everything, so it never causes an error.

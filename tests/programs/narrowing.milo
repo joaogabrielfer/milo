@@ -1,0 +1,137 @@
+// Programs that only type-check because types are narrowed. Run by milo-driver/tests/types.rs.
+
+Shape ::= Circle Float | Rect Float Float
+Tree T ::= Leaf | Node (Tree T) T (Tree T)
+Json ::= JNull | JNum Float | JList (List Json) | JObj (List (String * Json))
+
+insert t v := case t of
+    | Leaf => Node Leaf v Leaf
+    | Node l x r if v < x => Node (insert l v) x r
+    | Node l x r => Node l x (insert r v)
+
+to_list t := case t of
+    | Leaf => []
+    | Node l x r => to_list l <> [x] <> to_list r
+
+@expect = [1, 2, 3]
+sorted := to_list (insert (insert (insert Leaf 2) 1) 3)
+
+size j := case j of
+    | JNull | JNum _ => 1
+    | JList xs => sum_sizes xs
+    | JObj kvs => obj kvs
+sum_sizes xs := case xs of
+    | [] => 0
+    | [x, ..r] => size x + sum_sizes r
+obj kvs := case kvs of
+    | [] => 0
+    | [(_, v), ..r] => size v + obj r
+
+@expect = 2
+js := size (JList [JNull, JObj [("a", JNum 1.0)]])
+
+first xs := case xs of
+    | [] => None
+    | [x, .._] => x
+
+@expect = 11
+ff := (first [10, 20] ?? 0) + 1
+
+parse s := if s == "" then Err $empty else if s == "x" then Err ($bad, s) else 7
+
+@expect = 8
+p1 := (parse "a" with
+    | Err $empty => 0
+    | Err ($bad, _) => -1) + 1
+
+chain s := (
+    a := parse s ?;
+    b := parse s ?;
+    a + b
+)
+@expect = 14
+c1 := chain "q" !!
+
+lookup kvs k := case kvs of
+    | [] => None
+    | [(k2, v), .._] if k == k2 => v
+    | [_, ..r] => lookup r k
+
+@expect = "p=1"
+lk := (
+    p := lookup [("a", 1), ("b", 2)] "a";
+    if p is Int then "p=$(p + 0)" else "no"
+)
+
+find xs pred := case xs of
+    | [] => None
+    | [x, ..r] => if pred x then Some x else find r pred
+@expect = 3
+fnd := (find [1, 3, 5] (\n => n > 2) ?? 0)
+
+@expect = 6
+total := (
+    go acc xs := case xs of
+        | [] => acc
+        | [x, ..r] => go (acc + x) r;
+    go 0 [1, 2, 3]
+)
+
+swap_opt o := case o of
+    | Some (a, b) => Some (b, a)
+    | None => None
+@expect = Some ("a", 1)
+sw := swap_opt (Some (1, "a"))
+
+filter_map xs f := case xs of
+    | [] => []
+    | [x, ..r] => case f x of
+        | Some y => [y, ..filter_map r f]
+        | None => filter_map r f
+@expect = 4
+ints := (
+    ns := filter_map [1, "a", 3] (\ | (n: Int) => Some n | _ => None);
+    go xs := case xs of
+        | [] => 0
+        | [x, ..r] => x + go r;
+    go ns
+)
+@expect = 5
+fmi := (
+    ns := filter_map [2, "a", 3] (\v => if v is Int then Some v else None);
+    fold ns 0 (+)
+)
+fold xs acc f := case xs of
+    | [] => acc
+    | [x, ..r] => fold r (f acc x) f
+
+describe x := case x of
+    | None => "none"
+    | Some None => "some none"
+    | Some (Some n) => "n=$(n + 1)"
+@expect = "n=2"
+nested := describe (Some (Some 1))
+
+xor a b := case (a, b) of
+    | (True, False) | (False, True) => True
+    | _ => False
+@expect = True
+xo := xor True False
+
+unwrap2 r := case r of
+    | Ok v => v
+    | Err e => e
+@expect = 3
+u2 := unwrap2 (if 1 < 2 then Ok 3 else Err 4)
+
+peel x := if x is None then 0 else x
+@expect = 5
+pl := peel 4 + 1
+
+@expect = 3
+loop_pat := (
+    for (k, v) in [("a", 1)] => println "$(k)$(v + 1)";
+    for i in 1..=2 => println "$(i + 1)";
+    for c in "ab" => println (c <> "!");
+    3
+)

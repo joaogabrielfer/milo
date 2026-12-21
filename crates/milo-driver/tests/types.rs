@@ -1,4 +1,4 @@
-//! The M3 type checker (`milo-types`), slice 3.1.
+//! The M3 type checker (`milo-types`), slices 3.1 and 3.2.
 
 use milo_driver::{compile_file, infer_types, render_diagnostics, test_file, InMemoryDb};
 use std::env;
@@ -129,6 +129,8 @@ fn reports_each_kind_of_type_error() {
         ("$typeMismatch", "id: 'A -> 'A\nid x = x + 1"),
         ("$typeMismatch", "y := (1, 2) <> (3, 4)"),
         ("$typeMismatch", "y := not 3"),
+        ("$typeMismatch", "y := -\"a\""),
+        ("$typeMismatch", "neg x := -x\ny := neg \"a\""),
     ];
     for (code, src) in cases {
         let codes = error_codes(src);
@@ -199,4 +201,147 @@ fine := 1 + 2
         assert!(r.passed, "{}: {:?}", r.name, r.detail);
     }
     assert_eq!(report.results.len(), 3);
+}
+
+/// Check the types of the named bindings.
+fn assert_types(src: &str, expected: &[(&str, &str)]) {
+    let types = types_of(src);
+    for (name, ty) in expected {
+        let found = types.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no binding `{name}`"));
+        assert_eq!(&found.1, ty, "type of `{name}`");
+    }
+}
+
+#[test]
+fn with_and_is_narrow() {
+    let src = r#"Shape ::= Circle Float | Rect Float Float
+
+zero x := x with None => 0
+rec r := r with
+    | Err $notFound => 0
+    | Err $denied => -1
+part (r: Fallible Int ($notFound | $denied)) := r with Err $notFound => 0
+clean (r: Fallible Int ($notFound | $denied)) := r with
+    | Err $notFound => 0
+    | Err $denied => -1
+
+label (x: Nullable Int) := if x is Int then "$(x + 1)" else x
+notnull (x: Nullable Int) := if not (x is Int) then x else x + 1
+gen x := if x is Int then x + 1 else x
+swp (x: Shape | Int) := if x is Shape then 1.0 else x
+
+rest (o: Option Int | String) := case o of
+    | Some n => "n"
+    | other => other
+"#;
+    assert_types(
+        src,
+        &[
+            ("zero", "'A -> ('A \\ None) | Int"),
+            ("rec", "'A -> ('A \\ (Err $notFound | Err $denied)) | Int"),
+            ("part", "(Int | Err ($notFound | $denied)) -> Int | Err $denied"),
+            ("clean", "(Int | Err ($notFound | $denied)) -> Int"),
+            ("label", "(Int | None) -> String | None"),
+            ("notnull", "(Int | None) -> None | Int"),
+            ("gen", "'A -> ('A \\ Int) | Int"),
+            ("swp", "(Shape | Int) -> Float | Int"),
+            ("rest", "(Option Int | String) -> String | None"),
+        ],
+    );
+}
+
+#[test]
+fn error_operators_have_types() {
+    let src = r#"map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
+    x with Err e => Err (f e)
+me (r: Fallible Int String) := map_err r (\s => s <> "!")
+
+safe_div a b := if b == 0 then Err $divByZero else a / b
+handled := ((safe_div 1 2) with Err $divByZero => 0) + 1
+
+forced (o: Option Int) := (o !!) + 1
+default (o: Option Int) := o ?? "none"
+returned (o: Result Int String) := o ?
+from_generic a b := safe_div a b ?
+in_operator a b := (safe_div a b ?) / 2
+declared (x: Fallible Int $bad) -> Fallible Int $bad = (x ?) + 1
+"#;
+    assert_types(
+        src,
+        &[
+            ("map_err", "('A | Err 'B, 'B -> 'C) -> 'A | Err 'C"),
+            ("me", "(Int | Err String) -> Int | Err String"),
+            ("safe_div", "('A & Number, 'A & Number) -> 'A | Err $divByZero"),
+            ("handled", "Int"),
+            ("forced", "Option Int -> Int"),
+            ("default", "Option Int -> Int | String"),
+            ("returned", "(Ok Int | Err String) -> Err String | Int"),
+            // The failure isn't a number, so `'A & Number` must not hide it.
+            ("from_generic", "('A & Number, 'A & Number) -> 'A | Err $divByZero"),
+            ("in_operator", "('A & Number, 'A & Number) -> 'A | Err $divByZero | Int"),
+            ("declared", "(Int | Err $bad) -> Int | Err $bad"),
+        ],
+    );
+}
+
+#[test]
+fn differences_in_annotations() {
+    let src = r#"diff (x: Any \ Int) := x
+inter (x: 'T & Number) -> 'T & Number = x
+three := inter 3
+"#;
+    assert_types(
+        src,
+        &[("diff", "(Any \\ Int) -> Any \\ Int"), ("inter", "('A & Number) -> 'A & Number"), ("three", "Int")],
+    );
+}
+
+#[test]
+fn values_of_unbounded_types_terminate() {
+    let src = r#"grow x := Some (grow x)
+nat n := if n == 0 then None else Some (nat (n - 1))
+"#;
+    assert_types(src, &[("grow", "Any -> Some (Some …)"), ("nat", "('A & Number) -> Option (Option …)")]);
+}
+
+/// Programs that need narrowing to type-check, run to be sure the types tell the truth.
+#[test]
+fn narrowed_programs_check_and_run() {
+    let src = fs::read_to_string(repo_root().join("tests/programs/narrowing.milo")).unwrap();
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("tests/programs/narrowing.milo", src);
+    let report = test_file(&db, id);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), 16);
+    for r in &report.results {
+        assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
+    }
+}
+
+#[test]
+fn golden_narrowing_diagnostics() {
+    let src = r#"unhandled (x: Nullable Int) := x + 1
+wrong_side (x: Nullable Int) := if x is Int then "a" else x + 1
+undeclared (x: Fallible Int String) -> Int = (x ?) + 1
+wrong_with (x: Fallible Int String) -> Int = x with Err _ => "none"
+wrong_default (x: Option Int) := (x ?? "a") + 1
+loop_over_int := for x in 5 => println x
+element := for x in ["a"] => println "$(x + 1)"
+not_int (x: Any \ Int) := x
+is_int := not_int 3
+payload (o: Option String) := case o of
+    | Some n => n + 1
+    | None => 0
+one_left (x: Fallible Int ($a | $b)) := (x with Err $a => 0) + 1
+rest (x: Int | String | Float) := case x of
+    | (n: Int) => n
+    | other => other <> "!"
+nested (o: Option (Option Int)) := case o of
+    | None => 0
+    | Some (Some n) => n
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("narrowing.milo", src);
+    let out = compile_file(&db, id);
+    assert_golden("diag_narrowing.golden", &render_diagnostics(&db, &out.diagnostics));
 }

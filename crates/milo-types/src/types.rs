@@ -1,5 +1,6 @@
 //! Type representation for the Simple-sub style solver.
 
+use crate::narrow::FilterOp;
 use milo_syntax::Span;
 use std::rc::Rc;
 
@@ -54,6 +55,11 @@ pub enum TyKind {
     Sum(Rc<str>, Vec<Ty>),
     Union(Vec<Ty>),
     Inter(Vec<Ty>),
+    /// A type narrowed by patterns: `T \ P` and `T & P`. Kept only for types whose
+    /// result isn't known yet (variables) or has no simpler form (`Any \ Int`).
+    Filter(Ty, Rc<[FilterOp]>),
+    /// An upper bound only: what passes the filters must be a `T`. See `narrow.rs`.
+    When(Ty, Rc<[FilterOp]>),
     /// A rigid type variable from a checked declaration (`id: 'A -> 'A`).
     Skolem(Rc<str>, u32),
     /// A placeholder in a constructor payload or sum template, replaced on use.

@@ -1,8 +1,10 @@
 //! The constraint solver: `constrain(a, b)` records `a <: b` (Simple-sub, extended with
 //! primitives, constructors, sums, unions and intersections).
 
+use crate::narrow::*;
 use crate::types::*;
 use milo_syntax::Span;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -51,6 +53,15 @@ pub struct Mismatch {
     pub kind: MismatchKind,
 }
 
+/// See `Solver::shared_bounds`.
+#[derive(Default)]
+pub struct SharedBounds {
+    /// Bounds of the values that the shown type's inputs put in the variable.
+    pub named: Vec<Ty>,
+    /// The ones that everything else in the variable satisfies too.
+    pub all: Vec<Ty>,
+}
+
 pub struct Solver {
     pub vars: Vec<VarState>,
     pub ctors: HashMap<Rc<str>, CtorInfo>,
@@ -60,7 +71,14 @@ pub struct Solver {
     cache: HashMap<(usize, usize), (Ty, Ty)>,
     /// Memoized sum expansions, so a recursive type (`List Int` inside `Cons`) expands
     /// to the same nodes every time and the cache above can see the cycle.
-    expansions: HashMap<(Rc<str>, Vec<usize>), (Vec<Ty>, Ty)>,
+    expansions: RefCell<HashMap<(Rc<str>, Vec<usize>), (Vec<Ty>, Ty)>>,
+    pub narrow: RefCell<NarrowTables>,
+    /// Variables being displayed, to cut recursive types short.
+    showing: RefCell<Vec<(VarId, bool)>>,
+    /// Bounds shared by a variable's input occurrences in the type being displayed.
+    pub display_bounds: RefCell<HashMap<VarId, SharedBounds>>,
+    /// How many trial renderings are nested.
+    trials: Cell<u32>,
     next_skolem: u32,
 }
 
@@ -85,7 +103,11 @@ impl Solver {
             sums: HashMap::new(),
             op_vars: Vec::new(),
             cache: HashMap::new(),
-            expansions: HashMap::new(),
+            expansions: RefCell::default(),
+            narrow: RefCell::default(),
+            showing: RefCell::default(),
+            display_bounds: RefCell::default(),
+            trials: Cell::new(0),
             next_skolem: 0,
         }
     }
@@ -130,6 +152,7 @@ impl Solver {
             | TyKind::Sum(_, xs)
             | TyKind::Union(xs)
             | TyKind::Inter(xs) => xs.iter().map(|x| self.level_of(x)).max().unwrap_or(0),
+            TyKind::Filter(b, _) | TyKind::When(b, _) => self.level_of(b),
             _ => 0,
         }
     }
@@ -142,9 +165,9 @@ impl Solver {
     }
 
     /// `Option Int` as `Some Int | None`.
-    pub fn expand_sum(&mut self, name: &Rc<str>, args: &[Ty], prov: Span) -> Option<Ty> {
+    pub fn expand_sum(&self, name: &Rc<str>, args: &[Ty], prov: Span) -> Option<Ty> {
         let key = (name.clone(), args.iter().map(|a| Rc::as_ptr(a) as usize).collect::<Vec<_>>());
-        if let Some((_, t)) = self.expansions.get(&key) {
+        if let Some((_, t)) = self.expansions.borrow().get(&key) {
             return Some(t.clone());
         }
         let sum = self.sums.get(name)?;
@@ -158,7 +181,7 @@ impl Solver {
             })
             .collect();
         let t = mk(TyKind::Union(members), prov);
-        self.expansions.insert(key, (args.to_vec(), t.clone()));
+        self.expansions.borrow_mut().insert(key, (args.to_vec(), t.clone()));
         Some(t)
     }
 
@@ -171,6 +194,7 @@ impl Solver {
             TyKind::Tuple(xs) => Head::Tuple(xs.len()),
             TyKind::Fn(ps, _) => Head::Fn(ps.len()),
             TyKind::Skolem(_, id) => Head::Skolem(*id),
+            TyKind::Filter(b, _) => self.head(b),
             _ => Head::Other,
         }
     }
@@ -178,6 +202,7 @@ impl Solver {
     /// Whether a value with head `h` can belong to a type with head `member`.
     fn head_fits(&self, h: &Head, member: &Ty) -> bool {
         match (h, &member.kind) {
+            (_, TyKind::Filter(b, _)) => self.head_fits(h, b),
             (Head::Prim(p), TyKind::Prim(q)) => {
                 p == q || (matches!(p, Prim::Int | Prim::Float) && *q == Prim::Number)
             }
@@ -253,9 +278,22 @@ impl Solver {
                 }
                 return Ok(());
             }
-            (TyKind::Unknown, _) | (_, TyKind::Unknown) => return Ok(()),
+            // `'A <: 'A | …` says nothing.
+            (TyKind::Var(_), TyKind::Union(ms)) if ms.iter().any(|m| Rc::ptr_eq(m, lhs)) => return Ok(()),
+            (TyKind::Filter(b, _), TyKind::Union(ms)) if ms.iter().any(|m| Rc::ptr_eq(m, b)) => return Ok(()),
+            (TyKind::Unknown, _) => {
+                self.flood_unknown(lhs, rhs);
+                return Ok(());
+            }
+            (_, TyKind::Unknown) => return Ok(()),
             (_, TyKind::Any) | (TyKind::Void, _) => return Ok(()),
             _ => {}
+        }
+        // A variable already known to be a `Number`, say, has no `None` to filter out.
+        if let (TyKind::Var(v), TyKind::When(r, ops)) = (&lhs.kind, &rhs.kind) {
+            if let Some(passes) = self.known_filter(*v, ops) {
+                return if passes { self.constrain(lhs, r) } else { Ok(()) };
+            }
         }
         let involves_var = matches!(lhs.kind, TyKind::Var(_)) || matches!(rhs.kind, TyKind::Var(_));
         if involves_var {
@@ -297,9 +335,30 @@ impl Solver {
                     self.constrain(&l2, rhs)
                 }
             }
+            // `x \ P <: R` is `x <: R | P`, recorded on `x` itself.
+            (TyKind::Filter(b, ops), _) if matches!(b.kind, TyKind::Var(_)) => {
+                let bound = self.when(rhs, ops);
+                self.constrain(b, &bound)
+            }
+            (_, TyKind::When(r, ops)) => {
+                let left = self.filter_all(lhs, ops);
+                self.constrain(&left, r)
+            }
+            (TyKind::When(r, _), _) => self.constrain(r, rhs),
             (TyKind::Union(ms), _) => {
                 for m in ms {
                     self.constrain(m, rhs)?;
+                }
+                Ok(())
+            }
+            // `a <: T \ P` is `a <: T`, with nothing of `P` in `a`.
+            (_, TyKind::Filter(b, ops)) => {
+                self.constrain(lhs, b)?;
+                for op in ops.iter() {
+                    let bad = self.filter(lhs, FilterOp { pat: op.pat, keep: !op.keep });
+                    if !is_void(&bad) {
+                        self.constrain(&bad, &mk(TyKind::Void, rhs.prov)).map_err(|_| Self::mismatch(&bad, rhs))?;
+                    }
                 }
                 Ok(())
             }
@@ -328,13 +387,21 @@ impl Solver {
                 }
                 Ok(())
             }
-            (TyKind::Ctor(c, a), TyKind::Sum(n, targs))
-                if self.ctors.get(c).and_then(|i| i.owner.as_ref()) == Some(n) =>
-            {
-                let info = self.ctors[c].clone();
-                for (x, tmpl) in a.iter().zip(&info.payload) {
-                    let y = subst(tmpl, targs);
-                    self.constrain(x, &y)?;
+            (TyKind::Ctor(c, a), TyKind::Sum(n, targs)) if self.owned_by(c, n) => {
+                // Through the memoized expansion, so recursive payloads reuse their nodes.
+                let Some(expanded) = self.expand_sum(n, targs, rhs.prov) else {
+                    return Err(Self::mismatch(lhs, rhs));
+                };
+                let TyKind::Union(ms) = &expanded.kind else { unreachable!() };
+                for m in ms {
+                    match &m.kind {
+                        TyKind::Ctor(d, b) if c == d => {
+                            for (x, y) in a.iter().zip(b) {
+                                self.constrain(x, y)?;
+                            }
+                        }
+                        _ => {}
+                    }
                 }
                 Ok(())
             }
@@ -357,11 +424,13 @@ impl Solver {
                 let fitting: Vec<Ty> = ms.iter().filter(|m| self.head_fits(&h, m)).cloned().collect();
                 if fitting.len() > 1 {
                     if let Some(merged) = self.merge_same_head(&fitting) {
-                        // Flow the value into every alternative so each one's binders get
-                        // a type, then accept it if the merged shape does. (Exact coverage
-                        // is exhaustiveness checking, slice 3.3.)
-                        for m in &fitting {
-                            let _ = self.constrain(lhs, m);
+                        // Flow the matching part of the value into each alternative, so its
+                        // binders get a type, then accept the value if the merged shape
+                        // does. (Exact coverage is exhaustiveness checking, slice 3.3.)
+                        for m in fitting.iter().filter(|m| is_open(m)) {
+                            let part = self.op(&as_pattern(m, true), true);
+                            let bound = self.when(m, &[part]);
+                            let _ = self.constrain(lhs, &bound);
                         }
                         return self.constrain(lhs, &merged).map_err(|_| Self::mismatch(lhs, rhs));
                     }
@@ -374,6 +443,7 @@ impl Solver {
                             matches!(m.kind, TyKind::Var(_) | TyKind::Any | TyKind::Unknown)
                         })
                     })
+                    .or_else(|| ms.iter().find(|m| matches!(&m.kind, TyKind::Filter(b, _) if is_open(b))))
                     .cloned();
                 match chosen {
                     Some(m) => self.constrain(lhs, &m),
@@ -396,7 +466,7 @@ impl Solver {
                             .collect();
                         match flat.iter().find(|m| self.head_fits(&h, m)).cloned() {
                             Some(m) => self.constrain(lhs, &m),
-                            None => Err(Self::mismatch(lhs, rhs)),
+                            None => self.empty_or_mismatch(lhs, rhs),
                         }
                     }
                 }
@@ -408,6 +478,15 @@ impl Solver {
                     Some(m) => self.constrain(&m, rhs),
                     None => Ok(()),
                 }
+            }
+            // A narrowed rigid variable (or `Any`, `Atom`) is still a value of its base,
+            // and of every type it was narrowed to.
+            (TyKind::Filter(b, ops), _) => {
+                let kept: Vec<Ty> = ops.iter().filter(|o| o.keep).map(|o| self.pat_type(o.pat)).collect();
+                if kept.iter().any(|k| self.is_sub(k, rhs)) {
+                    return Ok(());
+                }
+                self.constrain(b, rhs).map_err(|_| Self::mismatch(lhs, rhs))
             }
             (TyKind::Fn(p1, r1), TyKind::Fn(p2, r2)) => {
                 if p1.len() != p2.len() {
@@ -439,7 +518,38 @@ impl Solver {
             (TyKind::AtomLit(a), TyKind::AtomLit(b)) if a == b => Ok(()),
             (TyKind::AtomLit(_), TyKind::Prim(Prim::Atom)) => Ok(()),
             (TyKind::Skolem(_, a), TyKind::Skolem(_, b)) if a == b => Ok(()),
-            _ => Err(Self::mismatch(lhs, rhs)),
+            _ => self.empty_or_mismatch(lhs, rhs),
+        }
+    }
+
+    /// `Err (e \\ $timeout)` fits any type if nothing is left of `e`. So where shapes
+    /// disagree, a filtered payload may still make the constraint hold, by being empty.
+    fn empty_or_mismatch(&mut self, lhs: &Ty, rhs: &Ty) -> Result<(), Mismatch> {
+        if let TyKind::Ctor(_, xs) | TyKind::Tuple(xs) = &lhs.kind {
+            for x in xs {
+                if matches!(&x.kind, TyKind::Filter(b, _) if matches!(b.kind, TyKind::Var(_)))
+                    && self.constrain(x, &mk(TyKind::Void, rhs.prov)).is_ok()
+                {
+                    return Ok(());
+                }
+            }
+        }
+        Err(Self::mismatch(lhs, rhs))
+    }
+
+    /// Marks what an unknown value flows into as unknown, so it doesn't look empty.
+    fn flood_unknown(&mut self, u: &Ty, t: &Ty) {
+        match &t.kind {
+            TyKind::Var(_) => {
+                let _ = self.constrain(u, t);
+            }
+            TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
+                for x in xs {
+                    self.flood_unknown(u, x);
+                }
+            }
+            TyKind::When(b, _) | TyKind::Filter(b, _) => self.flood_unknown(u, b),
+            _ => {}
         }
     }
 
@@ -497,6 +607,14 @@ impl Solver {
             TyKind::Inter(xs) => {
                 let xs = xs.iter().map(|x| self.extrude(x, positive, level, seen)).collect();
                 mk(TyKind::Inter(xs), t.prov)
+            }
+            TyKind::Filter(b, ops) => {
+                let b = self.extrude(b, positive, level, seen);
+                self.filter_all(&b, ops)
+            }
+            TyKind::When(b, ops) => {
+                let b = self.extrude(b, positive, level, seen);
+                self.when(&b, ops)
             }
             _ => t.clone(),
         }
@@ -568,6 +686,14 @@ impl Solver {
                 let xs = xs.iter().map(|x| self.freshen(x, gen_level, at_level, inst_span, map)).collect();
                 mk(TyKind::Inter(xs), t.prov)
             }
+            TyKind::Filter(b, ops) => {
+                let b = self.freshen(b, gen_level, at_level, inst_span, map);
+                self.filter_all(&b, ops)
+            }
+            TyKind::When(b, ops) => {
+                let b = self.freshen(b, gen_level, at_level, inst_span, map);
+                self.when(&b, ops)
+            }
             _ => t.clone(),
         }
     }
@@ -597,6 +723,17 @@ impl Solver {
                     self.collect_ty_heads(x, seen, out);
                 }
             }
+            TyKind::Filter(b, ops) => {
+                if let TyKind::Var(w) = &b.kind {
+                    if seen.insert(*w) {
+                        for l in &self.vars[w.0 as usize].lower {
+                            self.collect_ty_heads(&self.filter_all(l, ops), seen, out);
+                        }
+                        // Another filter of the same variable may keep something else.
+                        seen.remove(w);
+                    }
+                }
+            }
             TyKind::Prim(p) => out.push((p.name().to_string(), t.prov)),
             TyKind::Sum(n, _) if &**n == "List" => out.push(("List".into(), t.prov)),
             TyKind::Ctor(c, _) if &**c == "Cons" || &**c == "Nil" => out.push(("List".into(), t.prov)),
@@ -609,16 +746,96 @@ impl Solver {
     /// Renders a type as Milo source. `positive` is true for an output position (a value
     /// that flows out), where a variable shows what flows into it.
     pub fn display(&self, t: &Ty, positive: bool) -> String {
+        let mut bounds = HashMap::new();
+        self.shared_bounds(t, positive, &mut bounds, &mut HashSet::new());
+        *self.display_bounds.borrow_mut() = bounds;
         let mut occ: HashMap<VarId, (bool, bool)> = HashMap::new();
-        self.occurrences(t, positive, &mut occ, &mut HashSet::new());
+        self.occurrences(t, positive, &mut occ, &mut HashSet::new(), &mut Vec::new());
         let both: HashSet<VarId> = occ.into_iter().filter(|(_, (p, n))| *p && *n).map(|(v, _)| v).collect();
         let mut names = BTreeMap::new();
         let mut visiting = HashSet::new();
-        self.show(t, positive, &both, &mut names, &mut visiting, 0)
+        let shown = self.show(t, positive, &both, &mut names, &mut visiting, 0);
+        self.display_bounds.borrow_mut().clear();
+        shown
+    }
+
+    /// Finds the concrete bounds that a variable always comes with in input positions.
+    /// In `'A & Number -> 'A \\ None`, `'A` may as well be a `Number`, so the `\\ None` can
+    /// go. That holds only if every input occurrence of `'A` has the bound.
+    fn shared_bounds(
+        &self,
+        t: &Ty,
+        positive: bool,
+        out: &mut HashMap<VarId, SharedBounds>,
+        seen: &mut HashSet<(VarId, bool)>,
+    ) {
+        match &t.kind {
+            TyKind::Var(v) if positive => {
+                if seen.insert((*v, true)) {
+                    for b in &self.vars[v.0 as usize].lower {
+                        self.shared_bounds(b, true, out, seen);
+                    }
+                }
+            }
+            TyKind::Var(v) => {
+                if !seen.insert((*v, false)) {
+                    return;
+                }
+                let mut chain = vec![*v];
+                let mut solid: Vec<Ty> = Vec::new();
+                let mut i = 0;
+                while i < chain.len() {
+                    for u in &self.vars[chain[i].0 as usize].upper {
+                        match &u.kind {
+                            TyKind::Var(w) if !chain.contains(w) => chain.push(*w),
+                            TyKind::Var(_) => {}
+                            _ if !is_open(u) && !matches!(u.kind, TyKind::When(..) | TyKind::Filter(..)) => {
+                                solid.push(u.clone());
+                            }
+                            _ => self.shared_bounds(u, false, out, seen),
+                        }
+                    }
+                    i += 1;
+                }
+                for w in chain {
+                    // `w` also holds what flows into it from elsewhere (`Err $divByZero`
+                    // next to `'A & Number`), so its bounds have to fit that too.
+                    let lower = &self.vars[w.0 as usize].lower;
+                    let fits = |s: &Ty| {
+                        w == *v
+                            || lower.iter().all(|l| matches!(l.kind, TyKind::Var(_)) || !is_open(l) && self.is_sub(l, s))
+                    };
+                    let all: Vec<Ty> = solid.iter().filter(|s| fits(s)).cloned().collect();
+                    let implied = |bounds: &[Ty], o: &Ty| bounds.iter().any(|s| self.is_sub(s, o));
+                    match out.get_mut(&w) {
+                        Some(old) => {
+                            old.named.retain(|o| implied(&solid, o));
+                            old.all.retain(|o| implied(&all, o));
+                        }
+                        None => {
+                            out.insert(w, SharedBounds { named: solid.clone(), all });
+                        }
+                    }
+                }
+            }
+            TyKind::Fn(ps, r) => {
+                for p in ps {
+                    self.shared_bounds(p, !positive, out, seen);
+                }
+                self.shared_bounds(r, positive, out, seen);
+            }
+            TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
+                for x in xs {
+                    self.shared_bounds(x, positive, out, seen);
+                }
+            }
+            TyKind::Filter(b, _) | TyKind::When(b, _) => self.shared_bounds(b, positive, out, seen),
+            _ => {}
+        }
     }
 
     /// Records in which polarities each variable occurs, following bounds.
-    fn occurrences(&self, t: &Ty, positive: bool, occ: &mut HashMap<VarId, (bool, bool)>, seen: &mut HashSet<(VarId, bool)>) {
+    fn occurrences(&self, t: &Ty, positive: bool, occ: &mut HashMap<VarId, (bool, bool)>, seen: &mut HashSet<(VarId, bool)>, seen_filters: &mut Vec<Ty>) {
         match &t.kind {
             TyKind::Var(v) => {
                 let e = occ.entry(*v).or_insert((false, false));
@@ -629,20 +846,50 @@ impl Solver {
                 let st = &self.vars[v.0 as usize];
                 let bounds = if positive { st.lower.clone() } else { st.upper.clone() };
                 for b in &bounds {
-                    self.occurrences(b, positive, occ, seen);
+                    if let TyKind::When(r, ops) = &b.kind {
+                        match self.known_named_filter(*v, ops) {
+                            Some(false) => continue,
+                            Some(true) => {
+                                self.occurrences(r, positive, occ, seen, seen_filters);
+                                continue;
+                            }
+                            None => {}
+                        }
+                    }
+                    self.occurrences(b, positive, occ, seen, seen_filters);
                 }
             }
             TyKind::Fn(ps, r) => {
                 for p in ps {
-                    self.occurrences(p, !positive, occ, seen);
+                    self.occurrences(p, !positive, occ, seen, seen_filters);
                 }
-                self.occurrences(r, positive, occ, seen);
+                self.occurrences(r, positive, occ, seen, seen_filters);
             }
             TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
                 for x in xs {
-                    self.occurrences(x, positive, occ, seen);
+                    self.occurrences(x, positive, occ, seen, seen_filters);
                 }
             }
+            TyKind::Filter(b, ops) => match (&b.kind, positive) {
+                (TyKind::Var(v), true) if self.known_filter(*v, ops) == Some(false) => {}
+                (TyKind::Var(v), true) if self.known_filter(*v, ops) == Some(true) => {
+                    self.occurrences(b, positive, occ, seen, seen_filters);
+                }
+                (TyKind::Var(v), true) => {
+                    if self.known_named_filter(*v, ops) != Some(false) {
+                        occ.entry(*v).or_insert((false, false)).0 = true;
+                    }
+                    // Only what the filter lets through occurs.
+                    if !seen_filters.iter().any(|s| Rc::ptr_eq(s, t)) {
+                        seen_filters.push(t.clone());
+                        for l in &self.vars[v.0 as usize].lower {
+                            self.occurrences(&self.filter_all(l, ops), positive, occ, seen, seen_filters);
+                        }
+                    }
+                }
+                _ => self.occurrences(b, positive, occ, seen, seen_filters),
+            },
+            TyKind::When(b, _) => self.occurrences(b, positive, occ, seen, seen_filters),
             _ => {}
         }
     }
@@ -694,6 +941,32 @@ impl Solver {
                 }
                 visiting.remove(&v);
             }
+            TyKind::Filter(b, ops) if positive => {
+                let TyKind::Var(v) = b.kind else {
+                    out.push(t.clone());
+                    return;
+                };
+                match self.known_filter(v, ops) {
+                    Some(true) => return self.flat_members(b, positive, both, visiting, out),
+                    Some(false) => return,
+                    None => {}
+                }
+                if visiting.contains(&v) {
+                    return;
+                }
+                if both.contains(&v) {
+                    match self.known_named_filter(v, ops) {
+                        Some(true) => out.push(b.clone()),
+                        Some(false) => {}
+                        None => out.push(t.clone()),
+                    }
+                }
+                visiting.insert(v);
+                for l in &self.vars[v.0 as usize].lower {
+                    self.flat_members(&self.filter_all(l, ops), positive, both, visiting, out);
+                }
+                visiting.remove(&v);
+            }
             TyKind::Union(xs) if positive => {
                 for x in xs {
                     self.flat_members(x, positive, both, visiting, out);
@@ -704,6 +977,15 @@ impl Solver {
                     self.flat_members(x, positive, both, visiting, out);
                 }
             }
+            // A constructor whose payload was filtered away has no values.
+            TyKind::Ctor(_, xs) | TyKind::Tuple(xs)
+                if positive
+                    && xs.iter().any(|x| match &x.kind {
+                        TyKind::Filter(b, _) => {
+                            matches!(b.kind, TyKind::Var(v) if !both.contains(&v)) && !self.has_values(x)
+                        }
+                        _ => false,
+                    }) => {}
             _ => out.push(t.clone()),
         }
     }
@@ -765,6 +1047,17 @@ impl Solver {
         }
     }
 
+    /// Whether `t`, in an input position, accepts everything (`Any`, or a variable with no
+    /// bounds that isn't linked to an output).
+    fn is_full_input(&self, t: &Ty, both: &HashSet<VarId>) -> bool {
+        match &t.kind {
+            TyKind::Any => true,
+            TyKind::Var(v) => !both.contains(v) && self.vars[v.0 as usize].upper.is_empty(),
+            TyKind::Union(xs) => xs.iter().any(|x| self.is_full_input(x, both)),
+            _ => false,
+        }
+    }
+
     /// Whether `t`, in an output position, has no values (`Void`, or a variable nothing
     /// flows into).
     fn is_empty_output(&self, t: &Ty, both: &HashSet<VarId>) -> bool {
@@ -773,6 +1066,155 @@ impl Solver {
             TyKind::Var(v) => !both.contains(v) && self.vars[v.0 as usize].lower.is_empty(),
             _ => false,
         }
+    }
+
+    /// Drops union members that another member contains (`Nil` next to `List Int`).
+    fn drop_covered(&self, members: Vec<Ty>) -> Vec<Ty> {
+        let mut out: Vec<Ty> = Vec::new();
+        for (i, m) in members.iter().enumerate() {
+            let covered = members.iter().enumerate().any(|(j, o)| {
+                i != j && !matches!(o.kind, TyKind::Var(_)) && self.is_sub(m, o) && (!self.is_sub(o, m) || j < i)
+            });
+            if !covered {
+                out.push(m.clone());
+            }
+        }
+        out
+    }
+
+    /// Turns `When` bounds into readable unions. `When(R, \\ P)` reads as `R | P`: what
+    /// the function handles, plus what it removes first. A bound on one alternative
+    /// (`When(Some Int, & Some Any)`) refines that alternative where it is listed.
+    fn merge_whens(
+        &self,
+        members: Vec<Ty>,
+        both: &HashSet<VarId>,
+        names: &BTreeMap<VarId, String>,
+        visiting: &HashSet<VarId>,
+    ) -> Vec<Ty> {
+        // Trial rendering, without claiming variable names.
+        let text = |t: &Ty| {
+            self.trials.set(self.trials.get() + 1);
+            let s = self.show(t, false, both, &mut names.clone(), &mut visiting.clone(), 0);
+            self.trials.set(self.trials.get() - 1);
+            s
+        };
+        let is_name = |t: &Ty| match &t.kind {
+            TyKind::Var(_) => true,
+            TyKind::Filter(b, _) => matches!(b.kind, TyKind::Var(_)),
+            _ => false,
+        };
+        if self.trials.get() > 1 {
+            return members.into_iter().filter(|m| !matches!(m.kind, TyKind::When(..))).collect();
+        }
+        // Next to `Number`, a bound about `None` or `Err` is already decided.
+        let solid: Vec<Ty> = members.iter().filter(|m| !matches!(m.kind, TyKind::When(..)) && !is_open(m)).cloned().collect();
+        let mut decided: Vec<Ty> = Vec::new();
+        for m in members {
+            let TyKind::When(r, ops) = &m.kind else {
+                decided.push(m);
+                continue;
+            };
+            match solid.iter().find_map(|s| self.decides(s, ops)) {
+                Some(true) => self.flat_members(r, false, both, &mut visiting.clone(), &mut decided),
+                Some(false) => {}
+                None => decided.push(m),
+            }
+        }
+        let members = decided;
+        let mut plain: Vec<Ty> = Vec::new();
+        let mut unions: Vec<Vec<Ty>> = Vec::new();
+        let mut refine: Vec<(Ty, Ty)> = Vec::new();
+        for m in members {
+            let TyKind::When(r, ops) = &m.kind else {
+                plain.push(m);
+                continue;
+            };
+            if let [FilterOp { pat, keep: true }] = ops[..] {
+                refine.push((r.clone(), self.pat_type(pat)));
+                continue;
+            }
+            let mut alts: Vec<Ty> = Vec::new();
+            match &r.kind {
+                TyKind::Union(xs) => flatten_written(xs, true, &mut alts),
+                TyKind::Void => {}
+                _ => alts.push(r.clone()),
+            }
+            for op in ops.iter() {
+                let p = self.pat_type(op.pat);
+                alts.push(if op.keep { self.without(&mk(TyKind::Any, p.prov), &p) } else { p });
+            }
+            if !alts.iter().any(|a| text(a) == "Any") {
+                unions.push(self.drop_covered(alts));
+            }
+        }
+        for (r, p) in refine {
+            let (rt, pt) = (text(&r), text(&p));
+            if rt == pt || rt == "Any" {
+                continue;
+            }
+            let mut placed = false;
+            for u in &mut unions {
+                for a in u.iter_mut() {
+                    if text(a) == pt {
+                        *a = r.clone();
+                        placed = true;
+                    }
+                }
+            }
+            placed = placed
+                || plain.iter().any(|m| !is_name(m) && text(&self.within(m, &p)) == rt)
+                || unions.iter().flatten().any(|m| !is_name(m) && text(&self.within(m, &p)) == rt);
+            if !placed {
+                let rest = self.without(&mk(TyKind::Any, p.prov), &p);
+                unions.push(vec![r, rest]);
+            }
+        }
+        // A union that a plain member already implies says nothing new.
+        let implied = |u: &Vec<Ty>, plain: &[Ty]| {
+            plain.iter().filter(|m| !is_name(m)).any(|m| u.iter().any(|a| self.is_sub(m, a) || text(m) == text(a)))
+        };
+        unions.retain(|u| !implied(u, &plain));
+        for mut u in unions {
+            plain.push(if u.len() == 1 { u.remove(0) } else { mk(TyKind::Union(u), Span::dummy()) });
+        }
+        plain
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_filter(
+        &self,
+        base: &Ty,
+        ops: &[FilterOp],
+        positive: bool,
+        both: &HashSet<VarId>,
+        names: &mut BTreeMap<VarId, String>,
+        visiting: &mut HashSet<VarId>,
+        paren: bool,
+    ) -> String {
+        let mut s = match &base.kind {
+            TyKind::Var(v) if both.contains(v) => Self::var_name(names, *v),
+            TyKind::Var(_) => "Any".into(),
+            _ => self.show(base, positive, both, names, visiting, 2),
+        };
+        let mut side = |keep: bool, prec: u8, visiting: &mut HashSet<VarId>| -> Vec<String> {
+            let pats: Vec<Ty> = ops.iter().filter(|o| o.keep == keep).map(|o| self.pat_type(o.pat)).collect();
+            pats.iter().map(|p| self.show(p, positive, both, names, visiting, prec)).collect()
+        };
+        let kept = side(true, 1, visiting);
+        let n_dropped = ops.iter().filter(|o| !o.keep).count();
+        let dropped = side(false, 1, visiting);
+        for k in &kept {
+            s = format!("{s} & {k}");
+        }
+        if n_dropped > 0 {
+            if !kept.is_empty() {
+                s = format!("({s})");
+            }
+            let d = dropped.join(" | ");
+            s = if n_dropped > 1 { format!("{s} \\ ({d})") } else { format!("{s} \\ {d}") };
+        }
+        if paren { format!("({s})") } else { s }
     }
 
     fn show(
@@ -786,9 +1228,30 @@ impl Solver {
     ) -> String {
         // prec: 0 = top or a comma-separated list, 1 = function parameter or union member,
         // 2 = constructor argument or tuple element
+        if let TyKind::Var(v) = &t.kind {
+            if self.showing.borrow().contains(&(*v, positive)) {
+                return if both.contains(v) { Self::var_name(names, *v) } else { "…".into() };
+            }
+            self.showing.borrow_mut().push((*v, positive));
+            let s = self.show_node(t, positive, both, names, visiting, prec);
+            self.showing.borrow_mut().pop();
+            return s;
+        }
+        self.show_node(t, positive, both, names, visiting, prec)
+    }
+
+    fn show_node(
+        &self,
+        t: &Ty,
+        positive: bool,
+        both: &HashSet<VarId>,
+        names: &mut BTreeMap<VarId, String>,
+        visiting: &mut HashSet<VarId>,
+        prec: u8,
+    ) -> String {
         let wrap = |s: String, needs: bool| if needs { format!("({s})") } else { s };
         match &t.kind {
-            TyKind::Var(_) | TyKind::Union(_) | TyKind::Inter(_) => {
+            TyKind::Var(_) | TyKind::Union(_) | TyKind::Inter(_) | TyKind::Filter(..) | TyKind::When(..) => {
                 let mut members = Vec::new();
                 // A union in input position (or an intersection in output position) is
                 // shown as written.
@@ -797,16 +1260,35 @@ impl Solver {
                     TyKind::Inter(xs) if positive => flatten_written(xs, false, &mut members),
                     _ => self.flat_members(t, positive, both, visiting, &mut members),
                 }
+                let written = match &t.kind {
+                    TyKind::Union(_) => !positive,
+                    TyKind::Inter(_) => positive,
+                    _ => false,
+                };
                 let is_union = match &t.kind {
                     TyKind::Union(_) => true,
                     TyKind::Inter(_) => false,
                     _ => positive,
                 };
-                if is_union && members.iter().any(|m| matches!(m.kind, TyKind::Any)) {
+                let full = |m: &Ty| if positive { matches!(m.kind, TyKind::Any) } else { self.is_full_input(m, both) };
+                if is_union && members.iter().any(full) {
                     return "Any".into();
                 }
                 if !is_union {
+                    if !positive {
+                        members.retain(|m| !self.is_full_input(m, both));
+                        // `'A & ('A | …)` is `'A`.
+                        let names: Vec<VarId> =
+                            members.iter().filter_map(|m| if let TyKind::Var(v) = m.kind { Some(v) } else { None }).collect();
+                        members.retain(|m| match &m.kind {
+                            TyKind::Union(xs) => !xs.iter().any(|x| matches!(x.kind, TyKind::Var(v) if names.contains(&v))),
+                            _ => true,
+                        });
+                    }
                     members.retain(|m| !matches!(m.kind, TyKind::Any));
+                    members = self.merge_whens(members, both, names, visiting);
+                } else {
+                    members = self.drop_covered(members);
                 }
                 // Constructors of one sum fold back into it: `True | False` is `Bool`, and
                 // `List Void | Cons 'B (List 'B)` (or `Nil | Cons …`) is `List 'B`.
@@ -833,7 +1315,11 @@ impl Solver {
                 let mut parts: Vec<String> = Vec::new();
                 for m in &members {
                     let s = match &m.kind {
-                        TyKind::Var(v) => Self::var_name(names, *v),
+                        TyKind::Var(v) if !written => Self::var_name(names, *v),
+                        TyKind::Filter(b, ops) => {
+                            let alone = members.len() == 1 && prec == 0;
+                            self.show_filter(b, ops, positive, both, names, visiting, !alone)
+                        }
                         _ => self.show(m, positive, both, names, visiting, if members.len() == 1 { prec } else { 1 }),
                     };
                     if !parts.contains(&s) {
@@ -841,8 +1327,8 @@ impl Solver {
                     }
                 }
                 let mut parts = simplify_parts(parts, is_union);
-                // Variable names first: `'A & Number`, `'A | Int`.
-                parts.sort_by_key(|p| !p.starts_with('\''));
+                // Variable names first: `'A & Number`, `'A | Int`, `('A \\ None) | Int`.
+                parts.sort_by_key(|p| !p.trim_start_matches('(').starts_with('\''));
                 match parts.len() {
                     0 => if is_union { "Void".into() } else { "Any".into() },
                     1 => parts.into_iter().next().unwrap(),

@@ -29,13 +29,13 @@ label_unset : String
 is_shape_check : Bool
 is_not_int : Bool
 safe_div : ('A & Number, 'A & Number) -> 'A | Err $divByZero
-recovered_with : ?
-recovered_pass_through : ?
-coalesced : ?
-recover_block : Number -> ?
-block_try_ok : ?
-block_try_err : ?
-abort_fn : Number -> ? | Int
-fn_try_err : ? | Int
+recovered_with : Int
+recovered_pass_through : Int
+coalesced : Int
+recover_block : ('A & Number) -> 'A | Int
+block_try_ok : Int
+block_try_err : Int
+abort_fn : ('A & Number) -> 'A | Err $divByZero | Int
+fn_try_err : Err $divByZero | Int
 for_loops_and_destructuring : () -> Bool
-main : () -> ?
+main : () -> ()

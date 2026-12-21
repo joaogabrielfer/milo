@@ -1,5 +1,6 @@
-//! The inference walk over the AST (slice 3.1; see DESIGN.md).
+//! The inference walk over the AST (slices 3.1 and 3.2; see DESIGN.md).
 
+use crate::narrow::*;
 use crate::solve::*;
 use crate::types::*;
 use milo_syntax::ast::*;
@@ -61,12 +62,32 @@ enum Ctx<'a> {
     Pattern,
     ListItem,
     Ctor(&'a str),
+    /// The failure a `?` or `?!` sends out of a function with a declared result.
+    Propagate(&'static str),
 }
 
 pub struct BindingInfo {
     pub name: String,
     pub span: Span,
     pub scheme: Scheme,
+}
+
+/// Where `?` and `?!` go inside the function being checked.
+struct FnExits {
+    /// The function's result.
+    ret: Ty,
+    /// The function's declared result, if it has one.
+    declared: Option<Span>,
+    ret_used: bool,
+    /// The result of each open block, innermost last, and whether an error reaches it.
+    blocks: Vec<(Ty, bool)>,
+}
+
+/// What a condition says about names in each branch.
+#[derive(Default)]
+struct CondNames {
+    then: Vec<(String, Ty)>,
+    else_: Vec<(String, Ty)>,
 }
 
 pub struct Checker {
@@ -79,6 +100,7 @@ pub struct Checker {
     pub diags: Vec<Diagnostic>,
     pub top: Vec<BindingInfo>,
     fresh_names: u32,
+    exits: Vec<FnExits>,
 }
 
 const DUMMY: Span = Span::dummy();
@@ -95,6 +117,7 @@ impl Checker {
             diags: Vec::new(),
             top: Vec::new(),
             fresh_names: 0,
+            exits: Vec::new(),
         };
         c.register_prelude();
         c
@@ -332,15 +355,33 @@ impl Checker {
                 mk(TyKind::Union(xs), sp)
             }
             TypeKind::Inter(xs) => {
-                let xs = xs.iter().map(|x| self.ty_of(x, cx)).collect();
-                mk(TyKind::Inter(xs), sp)
+                let xs: Vec<Ty> = xs.iter().map(|x| self.ty_of(x, cx)).collect();
+                let open: Vec<&Ty> = xs.iter().filter(|x| is_open(x) || matches!(x.kind, TyKind::Fn(..))).collect();
+                match open[..] {
+                    // `(Int | String) & Number` is `Int`; `'T & Number` narrows `'T`.
+                    [] => xs[1..].iter().fold(xs[0].clone(), |t, x| self.s.within(&t, x)),
+                    [v] if matches!(v.kind, TyKind::Var(_) | TyKind::Skolem(..)) => {
+                        let v = v.clone();
+                        xs.iter().filter(|x| !Rc::ptr_eq(x, &v)).fold(v.clone(), |t, x| self.s.within(&t, x))
+                    }
+                    _ => mk(TyKind::Inter(xs), sp),
+                }
             }
             TypeKind::Fn { params, ret, .. } => {
                 let ps = params.iter().map(|x| self.ty_of(x, cx)).collect();
                 let r = self.ty_of(ret, cx);
                 mk(TyKind::Fn(ps, r), sp)
             }
-            TypeKind::Diff(..) | TypeKind::Sig(_) | TypeKind::Error => unknown(),
+            TypeKind::Diff(a, b) => {
+                let a = self.ty_of(a, cx);
+                let b = self.ty_of(b, cx);
+                // A difference with a variable on the right isn't a set we can test for.
+                if is_open(&b) || matches!(cx.mode, TvMode::Template) && is_open(&a) {
+                    return unknown();
+                }
+                self.s.without(&a, &as_pattern(&b, true))
+            }
+            TypeKind::Sig(_) | TypeKind::Error => unknown(),
         }
     }
 
@@ -495,6 +536,11 @@ impl Checker {
                 "list elements must share a type".to_string(),
                 format!("expected `{outer_e}`, found `{outer_f}`"),
             ),
+            Ctx::Propagate(op) => (
+                "$typeMismatch",
+                format!("`{op}` can return `{inner_f}` here, which the declared result type doesn't allow"),
+                format!("this can fail with `{outer_f}`"),
+            ),
             Ctx::Declaration(_) => (
                 "$typeMismatch",
                 "this definition doesn't match its declared type".to_string(),
@@ -510,6 +556,9 @@ impl Checker {
         match ctx {
             Ctx::Annotation(s) if s != span => d = d.with_secondary(s, "expected because of this annotation"),
             Ctx::Declaration(s) => d = d.with_secondary(s, "declared here"),
+            Ctx::Operator(..) | Ctx::Arg(..) if is_failure(&m.found) => {
+                d = d.with_help("unwrap it first: `?` passes the failure on, and `?? default` replaces it");
+            }
             Ctx::Case => {
                 d = d.with_help(format!("add a branch for `{inner_f}`, or a final `_ => …`"));
             }
@@ -520,8 +569,8 @@ impl Checker {
                 }
             }
         }
-        if !matches!(ctx, Ctx::Case | Ctx::Operator(..)) && (inner_f != outer_f || inner_e != outer_e) {
-            d = d.with_note(format!("`{inner_f}` is not a `{inner_e}`"));
+        if !matches!(ctx, Ctx::Case | Ctx::Operator(..) | Ctx::Propagate(_)) && (inner_f != outer_f || inner_e != outer_e) {
+            d = d.with_note(format!("`{inner_f}` is not {} `{inner_e}`", article(&inner_e)));
         }
         self.diags.push(d);
     }
@@ -649,7 +698,20 @@ impl Checker {
             None => None,
         };
         if def0.params.is_empty() {
-            let body = self.infer(&def0.body);
+            // A top-level value acts as its own block for `?`.
+            let top = self.exits.is_empty();
+            if top {
+                let ret = self.fresh(def0.body.span);
+                self.exits.push(FnExits { ret, declared: None, ret_used: false, blocks: Vec::new() });
+            }
+            let mut body = self.infer(&def0.body);
+            if top {
+                let ex = self.exits.pop().expect("pushed above");
+                if ex.ret_used {
+                    self.check(&body, &ex.ret, def0.body.span, Ctx::Plain);
+                    body = ex.ret;
+                }
+            }
             return match ret_ann {
                 Some((t, s)) => {
                     self.check(&body, &t, def0.body.span, Ctx::Annotation(s));
@@ -664,14 +726,38 @@ impl Checker {
             Some((t, _)) => t.clone(),
             None => self.fresh(def0.body.span),
         };
+        self.exits.push(FnExits {
+            ret: r.clone(),
+            declared: ret_ann.as_ref().map(|(_, s)| *s),
+            ret_used: false,
+            blocks: Vec::new(),
+        });
         let mut accepts: Vec<Vec<Option<Ty>>> = vec![Vec::new(); n];
+        // Parameters where some clause accepts anything: no coverage check fills in
+        // what the other clauses bind, so each clause does it for itself.
+        let open: Vec<bool> =
+            (0..n).map(|i| clauses.iter().any(|(_, d)| d.params.get(i).is_some_and(is_irrefutable))).collect();
+        // What earlier clauses already handled, per parameter.
+        let mut rest: Vec<Ty> = ps.clone();
         for (_, def) in clauses {
             self.push();
             for (i, pat) in def.params.iter().enumerate().take(n) {
                 let mut binds = Vec::new();
-                let acc = self.pat_ty(pat, Some(&ps[i]), &mut binds, &mut tv);
+                let acc = self.pat_ty(pat, Some(&rest[i]), &mut binds, &mut tv);
+                if let (true, Some(a)) = (open[i], &acc) {
+                    self.flow_into_pattern(&ps[i], a, pat, &mut tv);
+                }
                 accepts[i].push(acc);
                 self.bind_all(binds);
+            }
+            // A clause removes its pattern from later ones only if nothing else could
+            // have made it fail.
+            for (i, pat) in def.params.iter().enumerate().take(n) {
+                let others = def.params.iter().enumerate().all(|(j, p)| j == i || is_irrefutable(p));
+                if others {
+                    let matched = self.pattern_set(pat, false, &mut tv);
+                    rest[i] = self.s.without(&rest[i], &matched);
+                }
             }
             let body = self.infer(&def.body);
             let ctx = match &ret_ann {
@@ -681,6 +767,7 @@ impl Checker {
             self.check(&body, &r, def.body.span, ctx);
             self.pop();
         }
+        self.exits.pop();
         for (i, accs) in accepts.into_iter().enumerate() {
             if accs.iter().any(Option::is_none) {
                 continue;
@@ -688,7 +775,7 @@ impl Checker {
             let members: Vec<Ty> = accs.into_iter().flatten().collect();
             let p = ps[i].clone();
             let ctx = if clauses.len() > 1 { Ctx::Case } else { Ctx::Pattern };
-            self.check_coverage(&p, members, def0.params[i].span, ctx);
+            self.check_coverage(&p, members, Vec::new(), def0.params[i].span, ctx);
         }
         mk(TyKind::Fn(ps, r), clauses[0].0.span)
     }
@@ -703,7 +790,8 @@ impl Checker {
     fn pat_ty(&mut self, pat: &Pat, scrut: Option<&Ty>, binds: &mut Vec<(String, Ty)>, tv: &mut TvCtx) -> Option<Ty> {
         let sp = pat.span;
         match &pat.kind {
-            PatKind::Wild => scrut.is_none().then(|| mk(TyKind::Any, sp)),
+            // A variable rather than `Any`, so `Cons _ _ as whole` keeps the payload types.
+            PatKind::Wild => scrut.is_none().then(|| self.fresh(sp)),
             PatKind::Bind(x) => match scrut {
                 Some(t) => {
                     binds.push((x.clone(), t.clone()));
@@ -797,12 +885,179 @@ impl Checker {
             }
             PatKind::As { pat: inner, name } => {
                 let acc = self.pat_ty(inner, scrut, binds, tv);
-                let whole = acc.clone().or_else(|| scrut.cloned()).unwrap_or_else(unknown);
+                let whole = self.whole_type(&acc, scrut, inner, tv);
                 binds.push((name.name.clone(), whole));
                 acc
             }
             PatKind::Error => None,
         }
+    }
+
+    /// The type of `pat as name`: the matched part of the scrutinee.
+    fn whole_type(&mut self, acc: &Option<Ty>, scrut: Option<&Ty>, pat: &Pat, tv: &mut TvCtx) -> Ty {
+        match (acc, scrut) {
+            (Some(_), Some(s)) => {
+                let set = self.pattern_set(pat, true, tv);
+                self.s.narrow_to(s, &set)
+            }
+            (Some(a), None) => a.clone(),
+            (None, Some(s)) => s.clone(),
+            (None, None) => unknown(),
+        }
+    }
+
+    /// The values a pattern matches, as a type without variables. With `over`, every
+    /// value it could match (`0` counts as `Int`); without, only values it always matches.
+    fn pattern_set(&mut self, pat: &Pat, over: bool, tv: &mut TvCtx) -> Ty {
+        let sp = pat.span;
+        let any = || mk(TyKind::Any, sp);
+        let edge = |t: Ty| if over { t } else { mk(TyKind::Void, sp) };
+        match &pat.kind {
+            PatKind::Wild | PatKind::Bind(_) => any(),
+            PatKind::Int(_) | PatKind::Range { .. } => edge(prim(Prim::Int, sp)),
+            PatKind::Float(_) => edge(prim(Prim::Float, sp)),
+            PatKind::String(_) => edge(prim(Prim::String, sp)),
+            PatKind::Atom(a) => mk(TyKind::AtomLit(Rc::from(a.as_str())), sp),
+            PatKind::Unit => prim(Prim::Unit, sp),
+            PatKind::Ctor { path, args } => {
+                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
+                if self.s.ctors.contains_key(name) && path.len() == 1 {
+                    let sub = args.iter().map(|a| self.pattern_set(a, over, tv)).collect();
+                    return mk(TyKind::Ctor(Rc::from(name), sub), sp);
+                }
+                match pat_as_type(pat) {
+                    Some(te) => as_pattern(&self.ty_of(&te, tv), over),
+                    None => edge(any()),
+                }
+            }
+            PatKind::Typed { pat: inner, ty } => {
+                if !over && !is_irrefutable(inner) {
+                    return mk(TyKind::Void, sp);
+                }
+                as_pattern(&self.ty_of(ty, tv), over)
+            }
+            PatKind::Tuple(ps) => {
+                let xs = ps.iter().map(|p| self.pattern_set(p, over, tv)).collect();
+                mk(TyKind::Tuple(xs), sp)
+            }
+            PatKind::List { items, rest } => {
+                let mut tail = match rest {
+                    Some(r) => self.pattern_set(r, over, tv),
+                    None => mk(TyKind::Ctor(Rc::from("Nil"), vec![]), sp),
+                };
+                for it in items.iter().rev() {
+                    let h = self.pattern_set(it, over, tv);
+                    tail = mk(TyKind::Ctor(Rc::from("Cons"), vec![h, tail]), sp);
+                }
+                tail
+            }
+            PatKind::Or(alts) => {
+                let xs = alts.iter().map(|a| self.pattern_set(a, over, tv)).collect();
+                mk(TyKind::Union(xs), sp)
+            }
+            PatKind::As { pat: inner, .. } => self.pattern_set(inner, over, tv),
+            PatKind::Module(_) | PatKind::Error => edge(any()),
+        }
+    }
+
+    /// Gives a pattern's binders their types when the match isn't required to cover the
+    /// scrutinee: only the part the pattern matches flows in.
+    fn flow_into_pattern(&mut self, s: &Ty, acc: &Ty, pat: &Pat, tv: &mut TvCtx) {
+        if !is_open(acc) {
+            return;
+        }
+        let set = self.pattern_set(pat, true, tv);
+        let bound = self.s.when(acc, &[self.s.op(&set, true)]);
+        let _ = self.s.constrain(s, &bound);
+    }
+
+    // ---- Failure and propagation --------------------------------------------------------
+
+    /// What `?`, `?!`, `!!` and `??` treat as a failure: `None | Err Any`. (Choosing by the
+    /// `Try` implementation of a named type comes with slice 3.4.)
+    fn failure_set(sp: Span) -> Ty {
+        mk(
+            TyKind::Union(vec![
+                mk(TyKind::Ctor(Rc::from("None"), vec![]), sp),
+                mk(TyKind::Ctor(Rc::from("Err"), vec![mk(TyKind::Any, sp)]), sp),
+            ]),
+            sp,
+        )
+    }
+
+    /// The success part of `t`: `Some x` and `Ok x` give `x`, and other values stay.
+    fn unwrapped(&mut self, t: &Ty, sp: Span) -> Ty {
+        let r = self.fresh(sp);
+        let mut drops = vec![self.s.op(&Self::failure_set(sp), false)];
+        for c in ["Some", "Ok"] {
+            let tagged = |x: Ty| mk(TyKind::Ctor(Rc::from(c), vec![x]), sp);
+            let set = tagged(mk(TyKind::Any, sp));
+            let bound = self.s.when(&tagged(r.clone()), &[self.s.op(&set, true)]);
+            let _ = self.s.constrain(t, &bound);
+            drops.push(self.s.op(&set, false));
+        }
+        let bound = self.s.when(&r, &drops);
+        let _ = self.s.constrain(t, &bound);
+        r
+    }
+
+    /// Sends the failure part of `t` to the block or function that `?` / `?!` leaves.
+    fn propagate(&mut self, t: &Ty, block: bool, sp: Span) {
+        let failure = self.s.within(t, &Self::failure_set(sp));
+        let Some(ex) = self.exits.last_mut() else { return };
+        let (target, declared) = match ex.blocks.last_mut() {
+            Some((b, used)) if block => {
+                *used = true;
+                (b.clone(), None)
+            }
+            _ => {
+                ex.ret_used = true;
+                (ex.ret.clone(), ex.declared)
+            }
+        };
+        match declared {
+            Some(_) => {
+                self.check(&failure, &target, sp, Ctx::Propagate(if block { "?" } else { "?!" }));
+            }
+            None => {
+                let _ = self.s.constrain(&failure, &target);
+            }
+        }
+    }
+
+    /// The element type of `for … in source`, or `?` if the source isn't known yet.
+    fn element_type(&mut self, src: &Ty, span: Span) -> Ty {
+        let elem = self.fresh(span);
+        let list = |x: Ty| mk(TyKind::Sum(Rc::from("List"), vec![x]), span);
+        let sources = self.s.sources(src);
+        let mut known = !sources.is_empty();
+        for t in &sources {
+            match &t.kind {
+                TyKind::Prim(p @ (Prim::Range | Prim::String)) => {
+                    let item = if *p == Prim::Range { Prim::Int } else { Prim::String };
+                    let _ = self.s.constrain(&prim(item, span), &elem);
+                }
+                TyKind::Sum(n, _) if &**n == "List" => {}
+                TyKind::Ctor(c, _) if matches!(&**c, "Cons" | "Nil") => {}
+                TyKind::Unknown | TyKind::Any | TyKind::Skolem(..) | TyKind::Inter(_) | TyKind::Filter(..) => known = false,
+                _ => {
+                    let shown = self.s.display(t, true);
+                    self.diags.push(
+                        Diagnostic::error("$typeMismatch", format!("`for` can't loop over `{shown}`"), span)
+                            .with_label(format!("this is `{shown}`"))
+                            .with_help("`for` walks a list, a range (`1..=10`) or a `String`"),
+                    );
+                    return unknown();
+                }
+            }
+        }
+        if !known {
+            return unknown();
+        }
+        let set = list(mk(TyKind::Any, span));
+        let bound = self.s.when(&list(elem.clone()), &[self.s.op(&set, true)]);
+        let _ = self.s.constrain(src, &bound);
+        elem
     }
 
     // ---- Expressions -------------------------------------------------------------------
@@ -888,6 +1143,7 @@ impl Checker {
                 match op {
                     UnaryOp::Neg => {
                         let n = self.s.op_var(self.level, OpClass::Numeric, "-", sp);
+                        let _ = self.s.constrain(&n, &prim(Prim::Number, sp));
                         self.check(&t, &n, expr.span, Ctx::Operator("-", OpClass::Numeric));
                         n
                     }
@@ -906,18 +1162,28 @@ impl Checker {
             }
             ExprKind::Is { expr, target } => {
                 let t = self.infer(expr);
-                let mut binds = Vec::new();
-                self.is_target(&t, target, &mut binds);
+                self.is_target(&t, target, &mut Vec::new());
                 Self::bool_ty(sp)
             }
-            ExprKind::Postfix { expr, .. } => {
-                self.infer(expr);
-                unknown()
+            ExprKind::Postfix { op, expr } => {
+                let t = self.infer(expr);
+                match op {
+                    PostfixOp::TryBlock => self.propagate(&t, true, expr.span),
+                    PostfixOp::TryFn => self.propagate(&t, false, expr.span),
+                    PostfixOp::Unwrap => {}
+                }
+                self.unwrapped(&t, sp)
             }
             ExprKind::Lambda { params, ret, body, .. } => self.infer_lambda(params, ret.as_ref(), body, sp),
             ExprKind::MultiLambda(branches) => {
                 let p = self.fresh(sp);
-                let r = self.infer_branches(&p, branches, sp, true);
+                let ret = self.fresh(sp);
+                self.exits.push(FnExits { ret: ret.clone(), declared: None, ret_used: false, blocks: Vec::new() });
+                let mut r = self.infer_branches(&p, branches, sp, true);
+                if self.exits.pop().is_some_and(|ex| ex.ret_used) {
+                    self.check(&r, &ret, sp, Ctx::Plain);
+                    r = ret;
+                }
                 mk(TyKind::Fn(vec![p], r), sp)
             }
             ExprKind::Case { scrutinee, branches } => {
@@ -926,19 +1192,12 @@ impl Checker {
             }
             ExprKind::With { scrutinee, branches } => {
                 let s = self.infer(scrutinee);
-                self.infer_branches(&s, branches, scrutinee.span, false);
-                unknown()
+                self.infer_branches(&s, branches, scrutinee.span, false)
             }
             ExprKind::If { cond, then_branch, else_branch } => self.infer_if(cond, then_branch, else_branch.as_deref(), sp),
             ExprKind::For { pat, source, body } => {
                 let src = self.infer(source);
-                let elem = match &source.kind {
-                    ExprKind::Range { .. } => prim(Prim::Int, source.span),
-                    _ => match &src.kind {
-                        TyKind::Prim(Prim::Range) => prim(Prim::Int, source.span),
-                        _ => unknown(),
-                    },
-                };
+                let elem = self.element_type(&src, source.span);
                 self.push();
                 let mut binds = Vec::new();
                 let mut tv = TvCtx::flex(self.level);
@@ -948,7 +1207,7 @@ impl Checker {
                 self.bind_all(binds);
                 self.infer(body);
                 self.pop();
-                unknown()
+                prim(Prim::Unit, sp)
             }
         }
     }
@@ -979,7 +1238,17 @@ impl Checker {
                         let _ = i;
                         self.check(t, p, args[i].span, Ctx::Ctor(name));
                     }
-                    return mk(TyKind::Ctor(info.name.clone(), payload), sp);
+                    // `Err $timeout` is exactly that, whatever `Err` accepts.
+                    // (Not for recursive sums: a list keeps one element type.)
+                    let recursive = info.owner.as_ref().is_some_and(|o| self.s.is_recursive(o));
+                    let exact = info
+                        .payload
+                        .iter()
+                        .zip(payload)
+                        .zip(arg_tys)
+                        .map(|((tmpl, p), t)| if !recursive && matches!(tmpl.kind, TyKind::Param(_)) { t } else { p })
+                        .collect();
+                    return mk(TyKind::Ctor(info.name.clone(), exact), sp);
                 }
                 return unknown();
             }
@@ -1075,9 +1344,11 @@ impl Checker {
                 b
             }
             BinOp::Coalesce => {
-                self.infer(lhs);
-                self.infer(rhs);
-                unknown()
+                let l = self.infer(lhs);
+                let r = self.unwrapped(&l, sp);
+                let fallback = self.infer(rhs);
+                self.check(&fallback, &r, rhs.span, Ctx::Plain);
+                r
             }
             BinOp::Eq | BinOp::Ne => {
                 self.infer(lhs);
@@ -1139,12 +1410,20 @@ impl Checker {
             self.bind_all(binds);
             ps.push(v);
         }
+        let declared = ret.map(|te| (self.ty_of(te, &mut tv), te.span));
+        let target = declared.as_ref().map(|(t, _)| t.clone()).unwrap_or_else(|| self.fresh(body.span));
+        let span = declared.as_ref().map(|(_, s)| *s);
+        self.exits.push(FnExits { ret: target.clone(), declared: span, ret_used: false, blocks: Vec::new() });
         let b = self.infer(body);
-        let r = match ret {
-            Some(te) => {
-                let t = self.ty_of(te, &mut tv);
-                self.check(&b, &t, body.span, Ctx::Annotation(te.span));
+        let used = self.exits.pop().is_some_and(|ex| ex.ret_used);
+        let r = match declared {
+            Some((t, s)) => {
+                self.check(&b, &t, body.span, Ctx::Annotation(s));
                 t
+            }
+            None if used => {
+                self.check(&b, &target, body.span, Ctx::Plain);
+                target
             }
             None => b,
         };
@@ -1156,8 +1435,11 @@ impl Checker {
     fn infer_branches(&mut self, s: &Ty, branches: &[Branch], scrut_span: Span, total_match: bool) -> Ty {
         let r = self.fresh(scrut_span);
         let mut accepts = Vec::new();
-        let mut covers_all = false;
+        let mut covers = Vec::new();
         let mut tv = TvCtx::flex(self.level);
+        let covers_all = branches.iter().any(|b| b.guard.is_none() && b.patterns.iter().any(is_irrefutable));
+        // What earlier branches left over: the type of a binder in this one.
+        let mut rest = s.clone();
         for br in branches {
             self.push();
             let mut binds = Vec::new();
@@ -1166,34 +1448,37 @@ impl Checker {
             } else {
                 Pat { kind: PatKind::Or(br.patterns.clone()), span: br.span }
             };
-            let acc = self.pat_ty(&pat, Some(s), &mut binds, &mut tv);
+            let acc = self.pat_ty(&pat, Some(&rest), &mut binds, &mut tv);
             if let Some(n) = &br.as_name {
-                binds.push((n.name.clone(), acc.clone().unwrap_or_else(|| s.clone())));
+                let whole = self.whole_type(&acc, Some(&rest), &pat, &mut tv);
+                binds.push((n.name.clone(), whole));
             }
-            match &acc {
-                None if br.guard.is_none() => covers_all = true,
-                None => {}
-                Some(a) => {
-                    if total_match {
-                        accepts.push(a.clone());
-                    } else {
-                        // `with`: flow the matched part into the binders, let the rest pass.
-                        let open = mk(TyKind::Union(vec![a.clone(), mk(TyKind::Any, br.span)]), br.span);
-                        let _ = self.s.constrain(s, &open);
-                    }
+            if let Some(a) = &acc {
+                // A total match is also checked for coverage below. Flowing known values in
+                // first makes a bad use of a binder an error where it's used.
+                if !total_match || covers_all || self.s.has_values(s) {
+                    self.flow_into_pattern(s, a, &pat, &mut tv);
                 }
+                accepts.push(a.clone());
+                covers.push(self.pattern_set(&pat, true, &mut tv));
             }
             self.bind_all(binds);
             if let Some(g) = &br.guard {
                 let t = self.infer(g);
                 self.check(&t, &Self::bool_ty(g.span), g.span, Ctx::Guard);
+            } else {
+                let matched = self.pattern_set(&pat, false, &mut tv);
+                rest = self.s.without(&rest, &matched);
             }
             let b = self.infer(&br.body);
             self.check(&b, &r, br.body.span, Ctx::Plain);
             self.pop();
         }
-        if total_match && !covers_all && !accepts.is_empty() {
-            self.check_coverage(s, accepts, scrut_span, Ctx::Case);
+        if !total_match {
+            // `with` passes on what no branch matched.
+            self.check(&rest, &r, scrut_span, Ctx::Plain);
+        } else if !covers_all && !accepts.is_empty() {
+            self.check_coverage(s, accepts, covers, scrut_span, Ctx::Case);
         }
         r
     }
@@ -1202,7 +1487,31 @@ impl Checker {
     /// constructor of one sum, the scrutinee is first checked against that sum, so
     /// messages say `Shape` rather than listing constructors, and a missing constructor
     /// is reported on its own.
-    fn check_coverage(&mut self, s: &Ty, accepts: Vec<Ty>, span: Span, ctx: Ctx<'_>) {
+    fn check_coverage(&mut self, s: &Ty, accepts: Vec<Ty>, covers: Vec<Ty>, span: Span, ctx: Ctx<'_>) {
+        if matches!(ctx, Ctx::Case) && self.s.has_values(s) {
+            let left = covers.iter().fold(s.clone(), |t, c| self.s.without(&t, c));
+            if !self.s.has_values(&left) {
+                // Every value has a branch. A failure below is about how a branch uses its
+                // binders, and was reported there.
+                let u = mk(TyKind::Union(accepts), span);
+                let _ = self.s.constrain(s, &u);
+                return;
+            }
+            // Name exactly what is missing (`Some None`), once the scrutinee is known to
+            // be of the right sum at all.
+            let right_sum = match self.common_owner(&accepts) {
+                Some((name, n)) => {
+                    let targs = (0..n).map(|_| self.fresh(span)).collect();
+                    self.check(s, &mk(TyKind::Sum(name, targs), span), span, Ctx::Plain)
+                }
+                None => true,
+            };
+            if right_sum {
+                let m = Mismatch { found: left.clone(), expected: left.clone(), kind: MismatchKind::Types };
+                self.report(&left, &left, m, span, ctx);
+            }
+            return;
+        }
         let owner = self.common_owner(&accepts);
         let u = if accepts.len() == 1 { accepts[0].clone() } else { mk(TyKind::Union(accepts), span) };
         match owner {
@@ -1242,68 +1551,74 @@ impl Checker {
         Some((name, n))
     }
 
-    /// Binds what an `is` target introduces. Returns the narrowed type for the
-    /// `x is T` shorthand.
-    fn is_target(&mut self, t: &Ty, target: &IsTarget, binds: &mut Vec<(String, Ty)>) -> Option<Ty> {
+    /// Binds what an `is` target introduces. For a target that is a plain type, returns
+    /// the values it always matches and could match, for narrowing.
+    fn is_target(&mut self, t: &Ty, target: &IsTarget, binds: &mut Vec<(String, Ty)>) -> Option<(Ty, Ty)> {
         let mut tv = TvCtx::flex(self.level);
-        let acc = match target {
-            IsTarget::Type(te) => Some(self.ty_of(te, &mut tv)),
-            IsTarget::Pat(p) => self.pat_ty(p, Some(t), binds, &mut tv),
-        };
-        if let Some(a) = &acc {
-            let open = mk(TyKind::Union(vec![a.clone(), mk(TyKind::Any, DUMMY)]), DUMMY);
-            let _ = self.s.constrain(t, &open);
+        match target {
+            IsTarget::Type(te) => {
+                let ty = self.ty_of(te, &mut tv);
+                Some((as_pattern(&ty, false), as_pattern(&ty, true)))
+            }
+            IsTarget::Pat(p) => {
+                if let Some(acc) = self.pat_ty(p, Some(t), binds, &mut tv) {
+                    self.flow_into_pattern(t, &acc, p, &mut tv);
+                }
+                let plain = binds.is_empty() && pat_as_type(p).is_some();
+                plain.then(|| (self.pattern_set(p, false, &mut tv), self.pattern_set(p, true, &mut tv)))
+            }
         }
-        let plain_type = match target {
-            IsTarget::Type(_) => true,
-            IsTarget::Pat(p) => binds.is_empty() && pat_as_type(p).is_some(),
-        };
-        if plain_type { acc } else { None }
     }
 
-    /// The bindings a condition makes for `then`: pattern binders and narrowed names.
-    fn infer_cond(&mut self, cond: &Expr, out: &mut Vec<(String, Ty)>, narrowed: &mut Vec<String>) {
+    /// What a condition binds in `then` (pattern binders), and what it says about the
+    /// names it tests in each branch.
+    fn infer_cond(&mut self, cond: &Expr) -> CondNames {
         match &cond.kind {
-            ExprKind::Paren(inner) => self.infer_cond(inner, out, narrowed),
+            ExprKind::Paren(inner) => self.infer_cond(inner),
             ExprKind::Binary { op: BinOp::And, lhs, rhs } => {
-                self.infer_cond(lhs, out, narrowed);
+                let l = self.infer_cond(lhs);
                 self.push();
-                self.bind_all(out.clone());
-                self.infer_cond(rhs, out, narrowed);
+                self.bind_all(l.then.clone());
+                let r = self.infer_cond(rhs);
                 self.pop();
+                let mut then = l.then;
+                then.extend(r.then);
+                // `else` can't tell which side failed.
+                CondNames { then, else_: Vec::new() }
+            }
+            ExprKind::Unary { op: UnaryOp::Not, expr } => {
+                let c = self.infer_cond(expr);
+                CondNames { then: c.else_, else_: c.then }
             }
             ExprKind::Is { expr, target } => {
                 let t = self.infer(expr);
-                let mut binds = Vec::new();
-                let narrow = self.is_target(&t, target, &mut binds);
-                out.extend(binds);
-                if let (Some(n), ExprKind::Ident(x)) = (narrow, &expr.kind) {
-                    out.push((x.clone(), n));
-                    narrowed.push(x.clone());
+                let mut then = Vec::new();
+                let narrow = self.is_target(&t, target, &mut then);
+                let mut else_ = Vec::new();
+                if let (Some((under, over)), ExprKind::Ident(x)) = (narrow, &expr.kind) {
+                    then.push((x.clone(), self.s.narrow_to(&t, &over)));
+                    else_.push((x.clone(), self.s.without(&t, &under)));
                 }
+                CondNames { then, else_ }
             }
             _ => {
                 let t = self.infer(cond);
                 self.check(&t, &Self::bool_ty(cond.span), cond.span, Ctx::IfCond);
+                CondNames::default()
             }
         }
     }
 
     fn infer_if(&mut self, cond: &Expr, then_b: &Expr, else_b: Option<&Expr>, sp: Span) -> Ty {
-        let mut binds = Vec::new();
-        let mut narrowed = Vec::new();
-        self.infer_cond(cond, &mut binds, &mut narrowed);
+        let names = self.infer_cond(cond);
         let r = self.fresh(sp);
         self.push();
-        self.bind_all(binds);
+        self.bind_all(names.then);
         let t = self.infer(then_b);
         self.check(&t, &r, then_b.span, Ctx::Plain);
         self.pop();
         self.push();
-        // The `else` side narrows to `Type(x) \ T`, which needs slice 3.2.
-        for x in narrowed {
-            self.bind(&x, Scheme::Mono(unknown()));
-        }
+        self.bind_all(names.else_);
         let e = match else_b {
             Some(eb) => self.infer(eb),
             None => prim(Prim::Unit, sp),
@@ -1315,6 +1630,10 @@ impl Checker {
 
     fn infer_block(&mut self, stmts: &[Stmt], trailing_semi: bool, sp: Span) -> Ty {
         self.push();
+        let exit = self.fresh(sp);
+        if let Some(ex) = self.exits.last_mut() {
+            ex.blocks.push((exit.clone(), false));
+        }
         let mut result = prim(Prim::Unit, sp);
         let mut decls: HashMap<String, TypeExpr> = HashMap::new();
         let mut i = 0;
@@ -1357,6 +1676,11 @@ impl Checker {
             result = prim(Prim::Unit, sp);
         }
         self.pop();
+        let used = self.exits.last_mut().and_then(|ex| ex.blocks.pop()).is_some_and(|(_, used)| used);
+        if used {
+            self.check(&result, &exit, sp, Ctx::Plain);
+            return exit;
+        }
         result
     }
 
@@ -1537,6 +1861,25 @@ fn holes_to_lambda(e: &Expr, counter: &mut u32) -> Expr {
     Expr {
         kind: ExprKind::Lambda { implicits: Vec::new(), params, ret: None, body: Box::new(body) },
         span: e.span,
+    }
+}
+
+/// `None` or `Err …`: what `?` and `??` handle.
+fn is_failure(t: &Ty) -> bool {
+    matches!(&t.kind, TyKind::Ctor(c, _) if matches!(&**c, "None" | "Err"))
+}
+
+fn article(ty: &str) -> &'static str {
+    if ty.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" }
+}
+
+/// Whether a pattern matches every value it can be given, by its shape alone.
+fn is_irrefutable(p: &Pat) -> bool {
+    match &p.kind {
+        PatKind::Wild | PatKind::Bind(_) => true,
+        PatKind::As { pat, .. } => is_irrefutable(pat),
+        PatKind::Or(alts) => alts.iter().any(is_irrefutable),
+        _ => false,
     }
 }
 
