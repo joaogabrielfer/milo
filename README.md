@@ -32,12 +32,13 @@ The compiler is written in Rust (edition 2024, no `unsafe`) and runs programs on
 |---|---|
 | `milo-syntax` | Lexer, layout, parser, AST, diagnostics |
 | `milo-hir` | Name resolution and lowering to Core IR |
+| `milo-types` | The type checker (M3, in progress) |
 | `milo-ir` | Core IR |
 | `milo-vm` | Bytecode compiler and VM |
 | `milo-driver` | Pipeline, source database, test runner |
 | `milo-cli` | The `milo` binary |
 
-Milestones M0–M2 are implemented: functions, closures, guaranteed tail calls, pipes, constructors, lists, pattern matching, error operators, ranges and `for`. M3, the structural type checker, is next. See [`reference/README.md`](reference/README.md#implementation-status) for the full status.
+Milestones M0–M2 are implemented: functions, closures, guaranteed tail calls, pipes, constructors, lists, pattern matching, error operators, ranges and `for`. M3, the structural type checker, is in progress: programs are type-checked, with inference and no annotations required. See [`reference/README.md`](reference/README.md#implementation-status) for the full status.
 
 ## Usage
 
@@ -47,4 +48,4 @@ cargo run -p milo-cli -- run examples/fizzbuzz.milo # run `main ()`
 cargo run -p milo-cli -- test examples/m2_patterns.milo  # check `@expect`, `@test` and `@expect_error` bindings
 ```
 
-Install the binary with `cargo install --path crates/milo-cli`, then use `milo parse | check | run | test | dump <tokens|ast|ir>`.
+Install the binary with `cargo install --path crates/milo-cli`, then use `milo parse | check | run | test | dump <tokens|ast|ir|types>`.

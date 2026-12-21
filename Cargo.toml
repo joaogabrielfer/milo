@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/milo-syntax",
     "crates/milo-hir",
+    "crates/milo-types",
     "crates/milo-ir",
     "crates/milo-vm",
     "crates/milo-driver",

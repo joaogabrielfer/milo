@@ -1,5 +1,5 @@
 use milo_driver::{
-    compile_file, has_errors, lex_file, parse_file, render_diagnostics_with, run_program, test_file,
+    compile_file, has_errors, infer_types, lex_file, parse_file, render_diagnostics_with, run_program, test_file,
     InMemoryDb, RunFailure,
 };
 use milo_syntax::{FileId, RenderConfig};
@@ -101,7 +101,7 @@ fn main() {
         }
         "dump" => {
             if args.len() < 3 {
-                eprintln!("usage: milo dump <tokens|ast|ir> <file>");
+                eprintln!("usage: milo dump <tokens|ast|ir|types> <file>");
                 process::exit(2);
             }
             let mode = args[1].as_str();
@@ -139,8 +139,19 @@ fn main() {
                         process::exit(1);
                     }
                 }
+                "types" => match infer_types(&db, file) {
+                    Ok(bindings) => {
+                        for b in bindings {
+                            println!("{} : {}", b.name, b.ty);
+                        }
+                    }
+                    Err(diags) => {
+                        print_diagnostics(&db, &diags);
+                        process::exit(1);
+                    }
+                },
                 other => {
-                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, or ir)");
+                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, ir, or types)");
                     process::exit(2);
                 }
             }
@@ -189,5 +200,5 @@ fn print_usage() {
     eprintln!("  milo check <file>                  Parse and lower a file to Core IR");
     eprintln!("  milo run <file>                    Execute `main ()` on the Milo VM");
     eprintln!("  milo test <file...>                Run `@expect`, `@test` and `@expect_error` bindings");
-    eprintln!("  milo dump <tokens|ast|ir> <file>   Inspect compiler representations");
+    eprintln!("  milo dump <tokens|ast|ir|types> <file>   Inspect compiler representations");
 }

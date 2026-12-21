@@ -9,6 +9,7 @@ This directory is the **living reference** for what the Milo compiler (`milo`) a
 1. [Basics, Literals, and Scope](./01-basics.md) — comments, primitive types (`Int` = `I64`, `Float` = `F64`, `Bool`, `String`, `Atom`, `()`), string interpolation, tuples, blocks, immutable shadowing, and operator precedence.
 2. [Functions, Pipes, and Control Flow](./02-functions-and-control.md) — n-ary functions, lambdas, closures, mutual & self-recursion, guaranteed tail calls, pipes (`|>`, `<|`), composition (`>>`, `<<`), holes (`_`), conditionals (`if`), `todo`, tests (`@expect`, `@test`, `@expect_error`), and warnings and lint levels (`@lints`).
 3. [Constructors, Lists, Patterns, and Iteration](./03-constructors-and-patterns.md) — algebraic constructors (`::=`, heads), first-class constructors, lists, `case … of`, `with`, multi-clause functions & lambdas, `if … is …` & `x is Type`, `?`/`?!`/`??`/`!!`, ranges (`..=`, `..<`), and `for`.
+4. [Types](./04-types.md) — inference without annotations, generic functions, exact call arity, operator typing (`$mixedOperands`), `Bool` conditions, annotations and rigid declarations, constructor coverage, and what slice 3.1 leaves unchecked.
 
 ## Command-Line Usage
 
@@ -17,7 +18,7 @@ milo parse <file>                  # Parse using the full Core v0 grammar
 milo check <file>                  # Parse and lower to Core IR
 milo run <file>                    # Execute `main ()` on the Milo VM
 milo test <file...>                # Run `@expect`, `@test`, and `@expect_error` bindings
-milo dump <tokens|ast|ir> <file>   # Inspect compiler representations
+milo dump <tokens|ast|ir|types> <file>   # Inspect compiler representations
 ```
 
 ## Implementation Status
@@ -26,6 +27,6 @@ milo dump <tokens|ast|ir> <file>   # Inspect compiler representations
 |---|---|---|
 | M0–M1 | **Implemented** | Full Core v0 lexer & parser, HIR → Core IR → bytecode VM, checked `I64`/`F64`, n-ary functions, closures, guaranteed tail calls, pipes/holes/composition, tuples, blocks, string interpolation, `@expect`/`@test`. |
 | M2 | **Implemented** | Algebraic constructors (`::=`, heads, first-class ctors), lists (`Cons`/`Nil`, `<>`), `case … of`, `with`, multi-clause defs & lambdas, `if … is …` & `x is Type`, `?`/`?!`/`??`/`!!`, ranges (`..=`, `..<`), `for`, `tree-sitter-milo`, LSP UTF-16 span helpers, `@expect_error`, non-fatal warnings and `@lints` levels. |
-| M3 | Next | Structural type checker (`:=` vs `=`), unions/intersections/differences, exhaustiveness checking, static `Fallible`/`Status`/`Result` & `Try`, typed side-tables for LSP. |
+| M3 | **In progress** (slice 3.1 done) | Structural type checker (`milo-types`). Done: inference without annotations, generic functions, exact call arity, operators, constructors and sums, annotations and rigid declarations, constructor coverage. Next: differences (`\`) and narrowing, full exhaustiveness, static `Fallible`/`Status`/`Try`, typed side-tables for LSP. |
 | M4 | Planned | Modules `{…}`, `?:` optional fields & exactness, `:>` sealing, `module :> S`, `import`/`use`. |
 | M5 | Planned | Modular implicits, operator overloading, tracked effects, `Pure (A -> B)`, `Interacts` / fake `@test` root. |

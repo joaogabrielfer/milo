@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 milo-syntax = { path = "../milo-syntax" }
 milo-hir = { path = "../milo-hir" }
+milo-types = { path = "../milo-types" }
 milo-ir = { path = "../milo-ir" }
 milo-vm = { path = "../milo-vm" }
 

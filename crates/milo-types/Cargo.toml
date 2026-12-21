@@ -1,0 +1,11 @@
+[package]
+name = "milo-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+milo-syntax = { path = "../milo-syntax" }
+
+[lints]
+workspace = true

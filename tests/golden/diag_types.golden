@@ -1,0 +1,59 @@
+error[$typeMismatch]: mismatched types in argument 1 of `area`
+  --> types.milo:9:17
+  |
+3 | area s := case s of
+  |                - `Shape` is expected because of this
+...
+9 | bad_arg := area 5
+  |                 ^ expected `Shape`, found `Int`
+
+error[$arityMismatch]: this function takes 2 arguments but 1 was supplied
+   --> types.milo:10:14
+   |
+10 | bad_arity := add 1
+   |              ^^^^^ expected 2 arguments, found 1
+   |
+   = note: functions are n-ary and never curried: `f a b` is one call with two arguments
+
+error[$mixedOperands]: `+` can't combine `Int` and `Float`
+   --> types.milo:11:10
+   |
+ 7 | add x y := x + y
+   |            ----- both reach this `+`
+...
+11 | mixed := add 1 2.5
+   |          ^^^ `Int` and `Float` meet here
+   |              - this is `Int`
+   |                --- this is `Float`
+   |
+   = help: `Int` and `Float` never mix implicitly; convert one side so both have the same type
+
+error[$typeMismatch]: `if` needs a `Bool` condition, found `Int`
+   --> types.milo:12:16
+   |
+12 | not_bool := if 1 then "a" else "b"
+   |                ^ expected `Bool`, found `Int`
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
+   --> types.milo:13:13
+   |
+13 | str_plus := "a" + 1
+   |             ^^^ this is `String`
+
+error[$nonExhaustiveMatch]: no branch matches a value of type `None`
+   --> types.milo:14:40
+   |
+14 | missing_branch (o: Option Int) := case o of
+   |                                        ^ this can be `None`
+   |
+   = help: add a branch for `None`, or a final `_ => …`
+
+error[$typeMismatch]: this definition doesn't match its declared type
+   --> types.milo:18:1
+   |
+17 | id_check: 'A -> 'A
+   |           -------- declared here
+18 | id_check x = x + 1
+   | ^^^^^^^^ expected `'A -> 'A`, found `('A & Number) -> 'A | Int`
+   |
+   = note: `'A` is not a `Number`

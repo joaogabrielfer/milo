@@ -1,0 +1,41 @@
+area : Shape -> Float
+rect_area : Float
+map : (List 'A, 'A -> 'B) -> List 'B
+fold : (List 'A, 'B & 'C, ('B, 'A) -> 'B & 'C) -> 'C
+reverse : List 'A -> List 'A
+wrapped : List (Some Int)
+scaled_areas : List Float
+reversed : List Int
+joined : List Int
+eval : Expr -> Int
+ast_result : Int
+classify : (Int | Float | String) -> String
+classified : List String
+unwrap_either : (Option Int | Ok Int | Err String) -> Int
+from_or_pattern : Int
+describe_list : List Any -> String
+list_desc : String
+describe_dyn : Any -> String
+dyn_int : String
+dyn_shape : String
+dyn_some : String
+dyn_str : String
+greeting : Any -> String
+greet_ana : String
+greet_nobody : String
+port_label : Any -> String
+label_set : String
+label_unset : String
+is_shape_check : Bool
+is_not_int : Bool
+safe_div : ('A & Number, 'A & Number) -> 'A | Err $divByZero
+recovered_with : ?
+recovered_pass_through : ?
+coalesced : ?
+recover_block : Number -> ?
+block_try_ok : ?
+block_try_err : ?
+abort_fn : Number -> ? | Int
+fn_try_err : ? | Int
+for_loops_and_destructuring : () -> Bool
+main : () -> ?

@@ -1,0 +1,25 @@
+sum_to : (Int, Int) -> Int
+sum_one_million : Int
+is_even : Int -> Bool
+is_odd : Int -> Bool
+even_1000 : Bool
+odd_1000 : Bool
+factorial : Int -> Int
+fact_10 : Int
+add : ('A & Number, 'A & Number) -> 'A
+sub : ('A & Number, 'A & Number) -> 'A
+mul : ('A & Number, 'A & Number) -> 'A
+make_adder : Int -> ('A & Number) -> 'A | Int
+from_closure : Int
+double : ('A & Number) -> 'A | Int
+inc : ('A & Number) -> 'A | Int
+transform : ('A & Number) -> 'A | Int
+piped : Int
+hole_piped : Int
+swap : ('A * 'B) -> 'B * 'A
+swapped : Int * Int
+shadowed : Int
+summary : String
+tail_call_gcd : () -> Bool
+short_circuit_boolean : () -> Bool
+main : () -> () | Err ?

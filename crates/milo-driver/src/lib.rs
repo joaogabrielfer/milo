@@ -191,14 +191,17 @@ fn check_expect_error(
             .collect(),
         span: file.span,
     };
-    let lowered = lower_file(&isolated);
+    let mut diagnostics = lower_file(&isolated).diagnostics;
+    if !has_errors(&diagnostics) {
+        diagnostics.extend(milo_types::check_file(&isolated).diagnostics);
+    }
     let inside = |d: &&Diagnostic| {
         d.severity == Severity::Error
             && d.span.file == group.span.file
             && d.span.start >= group.span.start
             && d.span.end <= group.span.end
     };
-    let errors: Vec<&Diagnostic> = lowered.diagnostics.iter().filter(inside).collect();
+    let errors: Vec<&Diagnostic> = diagnostics.iter().filter(inside).collect();
     if errors.iter().any(|d| &d.code == code) {
         return TestCaseResult {
             name: test_name,
@@ -227,6 +230,25 @@ pub fn parse_file(db: &dyn SourceDb, file: FileId) -> ParseResult {
     parse(file, db.source(file))
 }
 
+/// The inferred types of `file`'s top-level bindings, or the diagnostics that stopped
+/// checking. `@expect_error` bindings are left out, as in `compile_file`.
+pub fn infer_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<milo_types::BindingType>, Vec<Diagnostic>> {
+    let parsed = parse(file, db.source(file));
+    if has_errors(&parsed.diagnostics) {
+        return Err(parsed.diagnostics);
+    }
+    let (program_file, _) = split_expect_errors(&parsed.file);
+    let lowered = lower_file(&program_file);
+    if has_errors(&lowered.diagnostics) {
+        return Err(lowered.diagnostics);
+    }
+    let checked = milo_types::check_file(&program_file);
+    if has_errors(&checked.diagnostics) {
+        return Err(checked.diagnostics);
+    }
+    Ok(checked.bindings)
+}
+
 /// Parses and lowers `file`. `@expect_error` bindings are excluded from the program;
 /// `test_file` checks them.
 pub fn compile_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
@@ -242,6 +264,10 @@ pub fn compile_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
     let (program_file, _) = split_expect_errors(&parsed.file);
     let lowered = lower_file(&program_file);
     diagnostics.extend(lowered.diagnostics);
+    // Types are checked once names resolve, so the checker can assume they do.
+    if !has_errors(&diagnostics) {
+        diagnostics.extend(milo_types::check_file(&program_file).diagnostics);
+    }
     let program = if has_errors(&diagnostics) {
         None
     } else {

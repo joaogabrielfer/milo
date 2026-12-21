@@ -1,0 +1,202 @@
+//! The M3 type checker (`milo-types`), slice 3.1.
+
+use milo_driver::{compile_file, infer_types, render_diagnostics, test_file, InMemoryDb};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap().to_path_buf()
+}
+
+fn assert_golden(rel_path: &str, actual: &str) {
+    let path = repo_root().join("tests/golden").join(rel_path);
+    if env::var("UPDATE_GOLDEN").is_ok() {
+        fs::write(&path, actual).unwrap();
+        return;
+    }
+    let expected = fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("missing golden `{}`; run with UPDATE_GOLDEN=1", path.display()));
+    assert_eq!(actual, expected, "golden mismatch in `{}` (UPDATE_GOLDEN=1 to update)", path.display());
+}
+
+fn types_of(src: &str) -> Vec<(String, String)> {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("t.milo", src);
+    match infer_types(&db, id) {
+        Ok(bs) => bs.into_iter().map(|b| (b.name, b.ty)).collect(),
+        Err(d) => panic!("unexpected errors:\n{}", render_diagnostics(&db, &d)),
+    }
+}
+
+fn type_of(src: &str, name: &str) -> String {
+    types_of(src)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, t)| t)
+        .unwrap_or_else(|| panic!("no binding `{name}`"))
+}
+
+fn error_codes(src: &str) -> Vec<String> {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("t.milo", src);
+    compile_file(&db, id).diagnostics.into_iter().map(|d| d.code).collect()
+}
+
+fn dump(rel: &str) -> String {
+    let src = fs::read_to_string(repo_root().join(rel)).unwrap();
+    let mut db = InMemoryDb::new();
+    let id = db.add_file(rel, src);
+    let bindings = infer_types(&db, id).unwrap_or_else(|d| panic!("{}", render_diagnostics(&db, &d)));
+    bindings.iter().map(|b| format!("{} : {}\n", b.name, b.ty)).collect()
+}
+
+#[test]
+fn golden_types_of_examples() {
+    assert_golden("types_m1_showcase.golden", &dump("examples/m1_showcase.milo"));
+    assert_golden("types_m2_patterns.golden", &dump("examples/m2_patterns.milo"));
+}
+
+#[test]
+fn infers_without_annotations() {
+    let src = r#"Shape ::= Circle Float | Rect Float Float
+
+area s := case s of
+    | Circle r => 3.14 * r * r
+    | Rect w h => w * h
+
+is_even n := if n == 0 then True else is_odd (n - 1)
+is_odd n := if n == 0 then False else is_even (n - 1)
+
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => Cons (f x) (map rest f)
+
+swap (a, b) := (b, a)
+lengths := map ["a", "bb"] (\s => s <> "!")
+"#;
+    assert_eq!(type_of(src, "area"), "Shape -> Float");
+    // Only `n - 1` and `n == 0` constrain `n`: any number type works.
+    assert_eq!(type_of(src, "is_even"), "('A & Number) -> Bool");
+    assert_eq!(type_of(src, "is_odd"), "('A & Number) -> Bool");
+    assert_eq!(type_of(src, "map"), "(List 'A, 'A -> 'B) -> List 'B");
+    assert_eq!(type_of(src, "swap"), "('A * 'B) -> 'B * 'A");
+    assert_eq!(type_of(src, "lengths"), "List String");
+}
+
+#[test]
+fn let_polymorphism_at_top_level_and_in_blocks() {
+    let src = r#"id x := x
+a := id 1
+b := id "s"
+c := (
+    pair x := (x, x);
+    (pair 1, pair "s")
+)
+"#;
+    assert_eq!(type_of(src, "id"), "'A -> 'A");
+    assert_eq!(type_of(src, "a"), "Int");
+    assert_eq!(type_of(src, "b"), "String");
+    assert_eq!(type_of(src, "c"), "(Int * Int) * (String * String)");
+}
+
+#[test]
+fn annotations_and_declarations() {
+    let src = r#"sub: (Int, Int) -> Int
+sub x y = x - y
+
+twice (f: Int -> Int) (x: Int) -> Int = f (f x)
+port: Int = 8080
+"#;
+    assert_eq!(type_of(src, "sub"), "(Int, Int) -> Int");
+    assert_eq!(type_of(src, "twice"), "(Int -> Int, Int) -> Int");
+    assert_eq!(type_of(src, "port"), "Int");
+}
+
+#[test]
+fn reports_each_kind_of_type_error() {
+    let cases: &[(&str, &str)] = &[
+        ("$typeMismatch", "f (x: Int) := x\ny := f \"a\""),
+        ("$arityMismatch", "add x y := x + y\ny := add 1"),
+        ("$typeMismatch", "y := if 1 then 2 else 3"),
+        ("$typeMismatch", "y := \"a\" + 1"),
+        ("$mixedOperands", "add x y := x + y\ny := add 1 2.5"),
+        ("$mixedOperands", "y := 1 + 2.5"),
+        ("$notAFunction", "y := 5 3"),
+        ("$nonExhaustiveMatch", "f (o: Option Int) := case o of\n    | Some n => n"),
+        ("$typeMismatch", "Shape ::= Circle Float\ny := Circle \"big\""),
+        ("$typeMismatch", "y: Int = \"no\""),
+        ("$typeMismatch", "id: 'A -> 'A\nid x = x + 1"),
+        ("$typeMismatch", "y := (1, 2) <> (3, 4)"),
+        ("$typeMismatch", "y := not 3"),
+    ];
+    for (code, src) in cases {
+        let codes = error_codes(src);
+        assert_eq!(codes, [code.to_string()], "for:\n{src}");
+    }
+}
+
+#[test]
+fn valid_programs_have_no_type_errors() {
+    for src in [
+        // Untagged unions: a list may hold several types.
+        "xs := [1, \"two\"]",
+        // `if` without `else` is `()` on the false side.
+        "f b := if b then println \"yes\"",
+        // A generic function used at two types.
+        "first (a, _) := a\nx := first (1, \"a\")\ny := first (\"a\", 1)",
+        // Comparison on strings.
+        "lt := \"a\" < \"b\"",
+        // Holes, pipes and composition.
+        "add x y := x + y\ninc := add 1 _\nz := 3 |> inc\nw := (inc >> inc) 1",
+    ] {
+        assert_eq!(error_codes(src), Vec::<String>::new(), "for:\n{src}");
+    }
+}
+
+#[test]
+fn golden_type_diagnostics() {
+    let src = r#"Shape ::= Circle Float | Rect Float Float
+
+area s := case s of
+    | Circle r => 3.14 * r * r
+    | Rect w h => w * h
+
+add x y := x + y
+
+bad_arg := area 5
+bad_arity := add 1
+mixed := add 1 2.5
+not_bool := if 1 then "a" else "b"
+str_plus := "a" + 1
+missing_branch (o: Option Int) := case o of
+    | Some n => n
+
+id_check: 'A -> 'A
+id_check x = x + 1
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("types.milo", src);
+    let out = compile_file(&db, id);
+    assert_golden("diag_types.golden", &render_diagnostics(&db, &out.diagnostics));
+}
+
+#[test]
+fn expect_error_sees_type_errors() {
+    let src = r#"@expect_error = $typeMismatch
+bad := 1 + "a"
+
+@expect_error = $arityMismatch
+short := (\x y => x) 1
+
+@expect = 3
+fine := 1 + 2
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("t.milo", src);
+    let report = test_file(&db, id);
+    for r in &report.results {
+        assert!(r.passed, "{}: {:?}", r.name, r.detail);
+    }
+    assert_eq!(report.results.len(), 3);
+}
