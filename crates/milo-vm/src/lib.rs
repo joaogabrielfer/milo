@@ -283,7 +283,6 @@ enum Op {
     LoadCapture(u16),
     LoadSelf,
     LoadGlobal(u16),
-    StoreGlobal(u16),
     LoadBuiltin(BuiltinId),
     Pop,
     MakeClosure(u32, u16),
@@ -930,7 +929,12 @@ pub struct Vm {
     ctors: Vec<CtorInfo>,
     chunks: Vec<Chunk>,
     globals: Vec<Value>,
-    init_chunk: usize,
+    global_names: Vec<Rc<str>>,
+    /// Which globals have a value yet. Only checked until initialization ends.
+    global_ready: Vec<bool>,
+    initialized: bool,
+    /// The top-level values in evaluation order, with the chunk that computes each.
+    value_inits: Vec<(u16, usize)>,
     main_fn: Option<FnId>,
     max_frame_depth: usize,
 }
@@ -956,36 +960,36 @@ impl Vm {
             chunks.push(chunk);
         }
 
-        // Synthesize module initialization chunk for top-level globals
-        let init_idx = chunks.len();
-        let init_base_locals = program
-            .globals
-            .iter()
-            .filter_map(|g| g.init.as_ref())
-            .map(min_locals_for_expr)
-            .max()
-            .unwrap_or(0);
-        let mut init_chunk = Chunk::new("<module_init>".into(), 0, init_base_locals);
-        let mut init_exits = Vec::new();
+        // One chunk per top-level value, so a `?` outside any block ends that value only.
+        let mut value_inits = Vec::with_capacity(program.init_order.len());
+        for &slot in &program.init_order {
+            let g = &program.globals[slot as usize];
+            let init = g.init.as_ref().expect("only values are listed in `init_order`");
+            let mut chunk = Chunk::new(g.name.clone(), 0, min_locals_for_expr(init));
+            compile_expr(&mut chunk, init, &mut Vec::new());
+            chunk.emit(Op::Return);
+            value_inits.push((slot, chunks.len()));
+            chunks.push(chunk);
+        }
+
+        // Functions are ready from the start: a value may call one defined further down.
+        let mut globals = vec![Value::Unit; program.globals.len()];
+        let mut global_ready = vec![false; program.globals.len()];
         for g in &program.globals {
-            if let Some(fid) = g.fn_id {
-                init_chunk.emit(Op::MakeClosure(fid.0, 0));
-                init_chunk.emit(Op::StoreGlobal(g.slot));
-            } else if let Some(init_expr) = &g.init {
-                compile_expr(&mut init_chunk, init_expr, &mut init_exits);
-                init_chunk.emit(Op::StoreGlobal(g.slot));
+            if let Some(fn_id) = g.fn_id {
+                globals[g.slot as usize] =
+                    Value::Closure(Rc::new(ClosureObj { fn_id, captures: Vec::new() }));
+                global_ready[g.slot as usize] = true;
             }
         }
-        init_chunk.emit(Op::Unit);
-        init_chunk.emit(Op::Return);
-        chunks.push(init_chunk);
-
-        let globals = vec![Value::Unit; program.globals.len()];
         Self {
             ctors,
             chunks,
             globals,
-            init_chunk: init_idx,
+            global_names: program.globals.iter().map(|g| Rc::from(g.name.as_str())).collect(),
+            global_ready,
+            initialized: false,
+            value_inits,
             main_fn: program.main_fn,
             max_frame_depth: 0,
         }
@@ -997,7 +1001,11 @@ impl Vm {
     }
 
     pub fn initialize(&mut self, io: &mut dyn RuntimeIo) -> Result<(), RuntimeError> {
-        let _ = self.call_chunk(self.init_chunk, Vec::new(), Vec::new(), io)?;
+        for (slot, chunk) in self.value_inits.clone() {
+            self.globals[slot as usize] = self.call_chunk(chunk, Vec::new(), Vec::new(), io)?;
+            self.global_ready[slot as usize] = true;
+        }
+        self.initialized = true;
         Ok(())
     }
 
@@ -1119,11 +1127,17 @@ impl Vm {
                     })));
                 }
                 Op::LoadGlobal(slot) => {
+                    // A value stored in a function that runs too early, which the static
+                    // check of `$cyclicValue` can't see.
+                    if !self.initialized && !self.global_ready[slot as usize] {
+                        return Err(RuntimeError {
+                            message: format!(
+                                "`{}` is used before it has a value",
+                                self.global_names[slot as usize]
+                            ),
+                        });
+                    }
                     stack.push(self.globals[slot as usize].clone());
-                }
-                Op::StoreGlobal(slot) => {
-                    let val = stack.pop().unwrap();
-                    self.globals[slot as usize] = val;
                 }
                 Op::LoadBuiltin(b) => stack.push(Value::Builtin(b)),
                 Op::Pop => {

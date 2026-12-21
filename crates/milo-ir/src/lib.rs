@@ -205,6 +205,9 @@ pub struct IrProgram {
     pub constructors: Vec<IrCtor>,
     pub functions: Vec<IrFn>,
     pub globals: Vec<IrGlobal>,
+    /// Slots of the top-level values, each after the values it needs. Functions are not
+    /// listed: they are ready before any value is evaluated.
+    pub init_order: Vec<u16>,
     pub main_fn: Option<FnId>,
     pub tests: Vec<IrTest>,
     pub expects: Vec<IrExpect>,
@@ -296,6 +299,101 @@ pub enum IrExprKind {
         target: Option<BlockId>,
         value: Box<IrExpr>,
     },
+}
+
+impl IrExpr {
+    /// Visit the direct subexpressions, including the bounds of range patterns and guards.
+    /// The body of a closure is not one: it belongs to its `IrFn`.
+    pub fn for_each_child(&self, f: &mut dyn FnMut(&IrExpr)) {
+        match &self.kind {
+            IrExprKind::Int(_)
+            | IrExprKind::Float(_)
+            | IrExprKind::Bool(_)
+            | IrExprKind::String(_)
+            | IrExprKind::Atom(_)
+            | IrExprKind::Unit
+            | IrExprKind::Local(_)
+            | IrExprKind::Capture(_)
+            | IrExprKind::SelfClosure
+            | IrExprKind::Global(_)
+            | IrExprKind::Builtin(_)
+            | IrExprKind::MakeClosure { .. }
+            | IrExprKind::CtorFn(_) => {}
+            IrExprKind::MakeCtor { args: es, .. }
+            | IrExprKind::ConcatAll(es)
+            | IrExprKind::Tuple(es) => es.iter().for_each(f),
+            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } => {
+                f(a);
+                f(b);
+            }
+            IrExprKind::For { pat, source, body } => {
+                pat.for_each_expr(f);
+                f(source);
+                f(body);
+            }
+            IrExprKind::Case { scrutinee, branches, .. } => {
+                f(scrutinee);
+                for b in branches {
+                    b.pat.for_each_expr(f);
+                    if let Some(g) = &b.guard {
+                        f(g);
+                    }
+                    f(&b.body);
+                }
+            }
+            IrExprKind::TupleGet { tuple: e, .. }
+            | IrExprKind::Unary { expr: e, .. }
+            | IrExprKind::EarlyReturn { value: e, .. } => f(e),
+            IrExprKind::If { cond, then_branch, else_branch } => {
+                f(cond);
+                f(then_branch);
+                f(else_branch);
+            }
+            IrExprKind::Block { stmts, result, .. } => {
+                for s in stmts {
+                    match s {
+                        IrStmt::StoreLocal { value, .. } | IrStmt::Expr(value) => f(value),
+                    }
+                }
+                f(result);
+            }
+            IrExprKind::Call { callee, args, .. } => {
+                f(callee);
+                args.iter().for_each(f);
+            }
+            IrExprKind::Todo(e) => {
+                if let Some(e) = e {
+                    f(e);
+                }
+            }
+        }
+    }
+}
+
+impl IrPat {
+    /// Visit the expressions a pattern evaluates: range bounds.
+    pub fn for_each_expr(&self, f: &mut dyn FnMut(&IrExpr)) {
+        match self {
+            IrPat::Range { start, end, .. } => {
+                f(start);
+                f(end);
+            }
+            IrPat::Tuple(ps) | IrPat::Or(ps) | IrPat::Ctor { args: ps, .. } => {
+                for p in ps {
+                    p.for_each_expr(f);
+                }
+            }
+            IrPat::TypeTest { pat, .. } | IrPat::As { pat, .. } => pat.for_each_expr(f),
+            IrPat::Wild
+            | IrPat::Bind(_)
+            | IrPat::Int(_)
+            | IrPat::Float(_)
+            | IrPat::Bool(_)
+            | IrPat::String(_)
+            | IrPat::Atom(_)
+            | IrPat::Unit => {}
+        }
+    }
 }
 
 impl IrProgram {

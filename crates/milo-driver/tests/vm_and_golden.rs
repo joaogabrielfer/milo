@@ -148,6 +148,71 @@ fn self_referential_top_level_value_is_rejected() {
 }
 
 #[test]
+fn top_level_values_are_evaluated_in_dependency_order() {
+    let src = r#"@expect = 9
+total := double base + offset
+double n := n * factor
+offset := 3
+factor := base + 1
+base := 2
+
+@expect = Err 1
+stopped := (Err 1) ?
+
+@expect = 5
+after_stopped := 5
+
+@expect = 4
+via_stored := size + 0
+handlers := [step]
+step x := x + size
+size := 4
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("order.milo", src);
+    let report = test_file(&db, id);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), 4);
+    for r in &report.results {
+        assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
+    }
+}
+
+#[test]
+fn golden_diag_cyclic_values() {
+    let src = r#"a := b + 1
+b := c
+c := a
+
+start := next 1
+next x := helper x
+helper x := x + start
+
+uses_a_cycle := a
+fine := [\x => fine_too]
+fine_too := 1
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("cycle.milo", src);
+    let out = compile_file(&db, id);
+    assert_golden("diag_cyclic_value.golden", &render_diagnostics(&db, &out.diagnostics));
+}
+
+#[test]
+fn value_read_too_early_through_a_stored_function_stops_the_program() {
+    let src = "k := run (\\x => late + x)\nrun f := f 1\nlate := 5 + run (\\_ => k)\nmain () := ()\n";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("early.milo", src);
+    let mut io = BufferedIo::default();
+    match run_file(&db, id, &mut io) {
+        Err(RunFailure::Runtime(e)) => {
+            assert_eq!(e.message, "`late` is used before it has a value");
+        }
+        other => panic!("expected a runtime error, got {other:?}"),
+    }
+}
+
+#[test]
 fn golden_lexer_tokens() {
     let src = r#"/// Adds two numbers.
 add (x: Int) (y: Int) -> Int = x + y

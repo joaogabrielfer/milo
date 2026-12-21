@@ -44,6 +44,31 @@ tripled := (make_multiplier 3) 7
 fact_5 := factorial 5
 ```
 
+## Evaluation Order of Top-Level Values
+
+Top-level values are evaluated once, before `main` or any test, and each one comes after the values and functions it needs. The order in the file doesn't matter:
+
+```milo
+@expect = 9
+total := double base + offset
+
+double n := n * factor
+offset := 3
+factor := base + 1
+base := 2
+```
+
+Values that need each other have no such order, even when the dependency goes through a function they call. That is a `$cyclicValue` error:
+
+```text
+start := next 1
+         ^^^^ `start` calls `next`
+next x := x + start
+              ----- `next` needs `start`
+```
+
+A function that is only stored or passed along doesn't count as called. If it does run before a value it reads is ready, the program stops with ``runtime error: `x` is used before it has a value``.
+
 ## Guaranteed Tail Calls
 
 Every call in tail position—the body of a function, a branch of `if`, or the final expression of a block in tail position—reuses the current call frame in constant stack space:

@@ -1,3 +1,5 @@
+mod init_order;
+
 use milo_ir::{
     prelude_ctors, BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrBranch, IrCtor,
     IrExpect, IrExpr, IrExprKind, IrFn, IrGlobal, IrPat, IrProgram, IrStmt, IrTest, IrTypeTag,
@@ -38,11 +40,16 @@ pub struct LowerResult {
 pub fn lower_file(file: &File) -> LowerResult {
     let mut lowerer = Lowerer::new();
     lowerer.lower_file(file);
+    let (init_order, cycles) = init_order::init_order(&lowerer.globals, &lowerer.functions);
+    for diag in cycles {
+        lowerer.emit_diag(diag);
+    }
     LowerResult {
         program: IrProgram {
             constructors: lowerer.constructors,
             functions: lowerer.functions,
             globals: lowerer.globals,
+            init_order,
             main_fn: lowerer.main_fn,
             tests: lowerer.tests,
             expects: lowerer.expects,

@@ -1,0 +1,25 @@
+error[$cyclicValue]: the value of `a` depends on itself
+  --> cycle.milo:1:6
+  |
+1 | a := b + 1
+  |      ^ `a` needs `b`
+2 | b := c
+  |      - `b` needs `c`
+3 | c := a
+  |      - `c` needs `a`
+  |
+  = help: make one of them a function (`name () := …`), or compute both from a third value
+  = note: top-level values are evaluated once, each after the values it needs
+
+error[$cyclicValue]: the value of `start` depends on itself
+  --> cycle.milo:5:10
+  |
+5 | start := next 1
+  |          ^^^^ `start` calls `next`
+6 | next x := helper x
+  |           ------ `next` calls `helper`
+7 | helper x := x + start
+  |                 ----- `helper` needs `start`
+  |
+  = help: make one of them a function (`name () := …`), or compute both from a third value
+  = note: top-level values are evaluated once, each after the values it needs
