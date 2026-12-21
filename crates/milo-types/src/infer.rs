@@ -1,8 +1,11 @@
-//! The inference walk over the AST (slices 3.1 and 3.2; see DESIGN.md).
+//! The inference walk over the AST (see DESIGN.md).
+
+mod coverage;
 
 use crate::narrow::*;
 use crate::solve::*;
 use crate::types::*;
+use coverage::{Match, Site};
 use milo_syntax::ast::*;
 use milo_syntax::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
@@ -32,17 +35,19 @@ struct TvCtx {
     params: Vec<String>,
     /// Names bound while expanding an alias.
     bound: HashMap<String, Ty>,
+    /// Keep literal types exact (`5`, not `Int`), for pattern sets.
+    literals: bool,
 }
 
 impl TvCtx {
     fn flex(level: u32) -> Self {
-        Self { mode: TvMode::Flex(level), vars: HashMap::new(), params: Vec::new(), bound: HashMap::new() }
+        Self { mode: TvMode::Flex(level), vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false }
     }
     fn rigid() -> Self {
-        Self { mode: TvMode::Rigid, vars: HashMap::new(), params: Vec::new(), bound: HashMap::new() }
+        Self { mode: TvMode::Rigid, vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false }
     }
     fn template(params: Vec<String>) -> Self {
-        Self { mode: TvMode::Template, vars: HashMap::new(), params, bound: HashMap::new() }
+        Self { mode: TvMode::Template, vars: HashMap::new(), params, bound: HashMap::new(), literals: false }
     }
 }
 
@@ -58,7 +63,6 @@ enum Ctx<'a> {
     Guard,
     Logic(&'static str),
     Operator(&'static str, OpClass),
-    Case,
     Pattern,
     ListItem,
     Ctor(&'a str),
@@ -101,6 +105,12 @@ pub struct Checker {
     pub top: Vec<BindingInfo>,
     fresh_names: u32,
     exits: Vec<FnExits>,
+    /// The parameters of the functions being inferred.
+    params: Vec<VarId>,
+    /// The types written in patterns, as nodes of what `pat_ty` returns.
+    written: Vec<Ty>,
+    /// Matches to check once the current group of definitions is inferred.
+    matches: Vec<Match>,
 }
 
 const DUMMY: Span = Span::dummy();
@@ -118,6 +128,9 @@ impl Checker {
             top: Vec::new(),
             fresh_names: 0,
             exits: Vec::new(),
+            params: Vec::new(),
+            written: Vec::new(),
+            matches: Vec::new(),
         };
         c.register_prelude();
         c
@@ -342,6 +355,9 @@ impl Checker {
                 }
             }
             TypeKind::Atom(a) => mk(TyKind::AtomLit(Rc::from(a.as_str())), sp),
+            TypeKind::IntLit(n) if cx.literals => mk(TyKind::Lit(Lit::Ints(*n, *n)), sp),
+            TypeKind::FloatLit(x) if cx.literals => mk(TyKind::Lit(Lit::Float(x.to_bits())), sp),
+            TypeKind::StringLit(s) if cx.literals => mk(TyKind::Lit(Lit::Str(Rc::from(s.as_str()))), sp),
             TypeKind::IntLit(_) => prim(Prim::Int, sp),
             TypeKind::FloatLit(_) => prim(Prim::Float, sp),
             TypeKind::StringLit(_) => prim(Prim::String, sp),
@@ -374,12 +390,16 @@ impl Checker {
             }
             TypeKind::Diff(a, b) => {
                 let a = self.ty_of(a, cx);
+                let literals = std::mem::replace(&mut cx.literals, true);
                 let b = self.ty_of(b, cx);
+                cx.literals = literals;
                 // A difference with a variable on the right isn't a set we can test for.
                 if is_open(&b) || matches!(cx.mode, TvMode::Template) && is_open(&a) {
                     return unknown();
                 }
-                self.s.without(&a, &as_pattern(&b, true))
+                let b = as_pattern(&b, true);
+                // `Int \ 0` is still an `Int`: a literal has no type of its own.
+                self.s.without(&a, &if literals { b } else { self.s.coarsen(&b, false) })
             }
             TypeKind::Sig(_) | TypeKind::Error => unknown(),
         }
@@ -483,11 +503,6 @@ impl Checker {
         let inner_f = self.s.display(&m.found, true);
         let inner_e = self.s.display(&m.expected, false);
         let (code, msg, label) = match ctx {
-            Ctx::Case => (
-                "$nonExhaustiveMatch",
-                format!("no branch matches a value of type `{inner_f}`"),
-                format!("this can be `{inner_f}`"),
-            ),
             Ctx::Operator(op, class) => {
                 let wants = match class {
                     OpClass::Numeric => "numbers (`Int` or `Float`)",
@@ -559,9 +574,6 @@ impl Checker {
             Ctx::Operator(..) | Ctx::Arg(..) if is_failure(&m.found) => {
                 d = d.with_help("unwrap it first: `?` passes the failure on, and `?? default` replaces it");
             }
-            Ctx::Case => {
-                d = d.with_help(format!("add a branch for `{inner_f}`, or a final `_ => …`"));
-            }
             _ => {
                 let p = m.expected.prov;
                 if p != Span::dummy() && p != span && !matches!(ctx, Ctx::Operator(..)) {
@@ -569,7 +581,7 @@ impl Checker {
                 }
             }
         }
-        if !matches!(ctx, Ctx::Case | Ctx::Operator(..) | Ctx::Propagate(_)) && (inner_f != outer_f || inner_e != outer_e) {
+        if !matches!(ctx, Ctx::Operator(..) | Ctx::Propagate(_)) && (inner_f != outer_f || inner_e != outer_e) {
             d = d.with_note(format!("`{inner_f}` is not {} `{inner_e}`", article(&inner_e)));
         }
         self.diags.push(d);
@@ -673,6 +685,9 @@ impl Checker {
                 }
             }
         }
+        self.check_matches();
+        self.params.clear();
+        self.written.clear();
         self.level = outer;
         for (k, &i) in scc.iter().enumerate() {
             let (name, clauses) = &groups[i];
@@ -729,11 +744,13 @@ impl Checker {
             ret_used: false,
             blocks: Vec::new(),
         });
+        self.params.extend(ps.iter().filter_map(|p| match p.kind {
+            TyKind::Var(v) => Some(v),
+            _ => None,
+        }));
+        // With no clause that takes anything, the clauses say what the parameters are.
+        let covers_all = clauses.iter().any(|(_, d)| d.params.iter().all(is_irrefutable));
         let mut accepts: Vec<Vec<Option<Ty>>> = vec![Vec::new(); n];
-        // Parameters where some clause accepts anything: no coverage check fills in
-        // what the other clauses bind, so each clause does it for itself.
-        let open: Vec<bool> =
-            (0..n).map(|i| clauses.iter().any(|(_, d)| d.params.get(i).is_some_and(is_irrefutable))).collect();
         // What earlier clauses already handled, per parameter.
         let mut rest: Vec<Ty> = ps.clone();
         for (_, def) in clauses {
@@ -741,8 +758,8 @@ impl Checker {
             for (i, pat) in def.params.iter().enumerate().take(n) {
                 let mut binds = Vec::new();
                 let acc = self.pat_ty(pat, Some(&rest[i]), &mut binds, &mut tv);
-                if let (true, Some(a)) = (open[i], &acc) {
-                    self.flow_into_pattern(&ps[i], a, pat, &mut tv);
+                if let (true, Some(a)) = (covers_all, &acc) {
+                    self.flow_into_pattern(&ps[i], &rest[i], a, pat, &mut tv);
                 }
                 accepts[i].push(acc);
                 self.bind_all(binds);
@@ -765,16 +782,77 @@ impl Checker {
             self.pop();
         }
         self.exits.pop();
-        for (i, accs) in accepts.into_iter().enumerate() {
-            if accs.iter().any(Option::is_none) {
-                continue;
-            }
-            let members: Vec<Ty> = accs.into_iter().flatten().collect();
-            let p = ps[i].clone();
-            let ctx = if clauses.len() > 1 { Ctx::Case } else { Ctx::Pattern };
-            self.check_coverage(&p, members, Vec::new(), def0.params[i].span, ctx);
-        }
+        self.check_clauses(clauses, &ps, accepts, covers_all, &mut tv);
         mk(TyKind::Fn(ps, r), clauses[0].0.span)
+    }
+
+    /// The parameters of a function's clauses, as one match on all of them together.
+    fn check_clauses(
+        &mut self,
+        clauses: &[(&Item, &Def)],
+        ps: &[Ty],
+        accepts: Vec<Vec<Option<Ty>>>,
+        covers_all: bool,
+        tv: &mut TvCtx,
+    ) {
+        let n = ps.len();
+        let whole = |def: &Def| match &def.params[..] {
+            [p] => p.clone(),
+            ps => Pat {
+                kind: PatKind::Tuple(ps.to_vec()),
+                span: Span { end: ps[n - 1].span.end, ..ps[0].span },
+            },
+        };
+        let clauses: Vec<&Def> = clauses.iter().map(|(_, d)| *d).filter(|d| d.params.len() == n).collect();
+        let rows: Vec<(Pat, bool)> = clauses.iter().map(|d| (whole(d), false)).collect();
+        let sp = clauses[0].params[0].span;
+        let tuple = |xs: Vec<Ty>| if n == 1 { xs[0].clone() } else { mk(TyKind::Tuple(xs), sp) };
+        // What each clause accepts, with `?` for a parameter that takes anything.
+        let accs: Vec<Ty> = (0..clauses.len())
+            .map(|k| tuple((0..n).map(|i| accepts[i].get(k).cloned().flatten().unwrap_or_else(unknown)).collect()))
+            .collect();
+        if !covers_all {
+            let covers: Vec<Ty> = rows.iter().map(|(p, _)| self.exact_set(p, false, tv)).collect();
+            let shape = self.shape_match(&accs, &covers, sp);
+            let columns: Vec<Ty> = match &shape.kind {
+                TyKind::Tuple(xs) if n > 1 => xs.clone(),
+                _ => vec![shape.clone()],
+            };
+            for (i, column) in columns.iter().enumerate() {
+                if accepts[i].iter().all(Option::is_none) {
+                    continue;
+                }
+                if !self.check(&ps[i], column, clauses[0].params[i].span, Ctx::Pattern) {
+                    return;
+                }
+            }
+        }
+        let name = match &clauses[0].lhs {
+            DefLhs::Name(id) if clauses.len() > 1 => Some(id),
+            _ => None,
+        };
+        let (site, span) = match name {
+            Some(id) => (Site::Clauses(id.name.clone(), n), id.span),
+            None => (Site::Binding, rows[0].0.span),
+        };
+        self.add_match(&tuple(ps.to_vec()), &rows, accs, site, span);
+    }
+
+    /// Gives one pattern that must match all of `s` its type, and binds its names.
+    fn destructure(&mut self, s: &Ty, pat: &Pat, tv: &mut TvCtx) -> Vec<(String, Ty)> {
+        let mut binds = Vec::new();
+        let Some(acc) = self.pat_ty(pat, Some(s), &mut binds, tv) else { return binds };
+        if self.needs_shape(s) {
+            let covers = self.exact_set(pat, false, tv);
+            let shape = self.shape_match(&[acc.clone()], &[covers], pat.span);
+            if !self.check(s, &shape, pat.span, Ctx::Pattern) {
+                return binds;
+            }
+        } else {
+            self.flow_into_pattern(s, s, &acc, pat, tv);
+        }
+        self.add_match(s, &[(pat.clone(), false)], vec![acc], Site::Binding, pat.span);
+        binds
     }
 
     // ---- Patterns ----------------------------------------------------------------------
@@ -812,10 +890,9 @@ impl Checker {
                     return Some(mk(TyKind::Ctor(Rc::from(name), sub), sp));
                 }
                 // A plain type used as a pattern: `| Int =>`, `| List Int =>`.
-                match pat_as_type(pat) {
-                    Some(te) => Some(self.ty_of(&te, tv)),
-                    None => Some(unknown()),
-                }
+                let t = pat_as_type(pat).map_or_else(unknown, |te| self.ty_of(&te, tv));
+                self.written.push(t.clone());
+                Some(t)
             }
             PatKind::Typed { pat: inner, ty } => {
                 let t = self.ty_of(ty, tv);
@@ -824,6 +901,7 @@ impl Checker {
                     self.check(&t, &acc, inner.span, Ctx::Pattern);
                 }
                 binds.extend(inner_binds);
+                self.written.push(t.clone());
                 Some(t)
             }
             PatKind::Tuple(ps) => {
@@ -903,69 +981,21 @@ impl Checker {
         }
     }
 
-    /// The values a pattern matches, as a type without variables. With `over`, every
-    /// value it could match (`0` counts as `Int`); without, only values it always matches.
-    fn pattern_set(&mut self, pat: &Pat, over: bool, tv: &mut TvCtx) -> Ty {
-        let sp = pat.span;
-        let any = || mk(TyKind::Any, sp);
-        let edge = |t: Ty| if over { t } else { mk(TyKind::Void, sp) };
-        match &pat.kind {
-            PatKind::Wild | PatKind::Bind(_) => any(),
-            PatKind::Int(_) | PatKind::Range { .. } => edge(prim(Prim::Int, sp)),
-            PatKind::Float(_) => edge(prim(Prim::Float, sp)),
-            PatKind::String(_) => edge(prim(Prim::String, sp)),
-            PatKind::Atom(a) => mk(TyKind::AtomLit(Rc::from(a.as_str())), sp),
-            PatKind::Unit => prim(Prim::Unit, sp),
-            PatKind::Ctor { path, args } => {
-                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
-                if self.s.ctors.contains_key(name) && path.len() == 1 {
-                    let sub = args.iter().map(|a| self.pattern_set(a, over, tv)).collect();
-                    return mk(TyKind::Ctor(Rc::from(name), sub), sp);
-                }
-                match pat_as_type(pat) {
-                    Some(te) => as_pattern(&self.ty_of(&te, tv), over),
-                    None => edge(any()),
-                }
-            }
-            PatKind::Typed { pat: inner, ty } => {
-                if !over && !is_irrefutable(inner) {
-                    return mk(TyKind::Void, sp);
-                }
-                as_pattern(&self.ty_of(ty, tv), over)
-            }
-            PatKind::Tuple(ps) => {
-                let xs = ps.iter().map(|p| self.pattern_set(p, over, tv)).collect();
-                mk(TyKind::Tuple(xs), sp)
-            }
-            PatKind::List { items, rest } => {
-                let mut tail = match rest {
-                    Some(r) => self.pattern_set(r, over, tv),
-                    None => mk(TyKind::Ctor(Rc::from("Nil"), vec![]), sp),
-                };
-                for it in items.iter().rev() {
-                    let h = self.pattern_set(it, over, tv);
-                    tail = mk(TyKind::Ctor(Rc::from("Cons"), vec![h, tail]), sp);
-                }
-                tail
-            }
-            PatKind::Or(alts) => {
-                let xs = alts.iter().map(|a| self.pattern_set(a, over, tv)).collect();
-                mk(TyKind::Union(xs), sp)
-            }
-            PatKind::As { pat: inner, .. } => self.pattern_set(inner, over, tv),
-            PatKind::Module(_) | PatKind::Error => edge(any()),
-        }
-    }
-
-    /// Gives a pattern's binders their types when the match isn't required to cover the
-    /// scrutinee: only the part the pattern matches flows in.
-    fn flow_into_pattern(&mut self, s: &Ty, acc: &Ty, pat: &Pat, tv: &mut TvCtx) {
-        if !is_open(acc) {
+    /// Gives a pattern's binders their types: the part of the scrutinee `s` that the pattern
+    /// matches flows in. A binder whose type can't be tested (`(f: Int -> Int)`) must fit
+    /// all that earlier branches left, `rest`.
+    fn flow_into_pattern(&mut self, s: &Ty, rest: &Ty, acc: &Ty, pat: &Pat, tv: &mut TvCtx) {
+        let checked = untestable(acc).is_some_and(|t| !matches!(t.kind, TyKind::Var(_)));
+        if !is_open(acc) && !checked {
             return;
         }
         let set = self.pattern_set(pat, true, tv);
         let bound = self.s.when(acc, &[self.s.op(&set, true)]);
-        let _ = self.s.constrain(s, &bound);
+        if checked {
+            self.check(rest, &bound, pat.span, Ctx::Pattern);
+        } else {
+            let _ = self.s.constrain(s, &bound);
+        }
     }
 
     // ---- Failure and propagation --------------------------------------------------------
@@ -1159,7 +1189,7 @@ impl Checker {
             }
             ExprKind::Is { expr, target } => {
                 let t = self.infer(expr);
-                self.is_target(&t, target, &mut Vec::new());
+                self.is_target(&t, target, sp, &mut Vec::new());
                 Self::bool_ty(sp)
             }
             ExprKind::Postfix { op, expr } => {
@@ -1196,11 +1226,8 @@ impl Checker {
                 let src = self.infer(source);
                 let elem = self.element_type(&src, source.span);
                 self.push();
-                let mut binds = Vec::new();
                 let mut tv = TvCtx::flex(self.level);
-                if let Some(acc) = self.pat_ty(pat, Some(&elem), &mut binds, &mut tv) {
-                    self.check(&elem, &acc, pat.span, Ctx::Pattern);
-                }
+                let binds = self.destructure(&elem, pat, &mut tv);
                 self.bind_all(binds);
                 self.infer(body);
                 self.pop();
@@ -1400,10 +1427,7 @@ impl Checker {
         let mut ps = Vec::new();
         for p in params {
             let v = self.fresh(p.span);
-            let mut binds = Vec::new();
-            if let Some(acc) = self.pat_ty(p, Some(&v), &mut binds, &mut tv) {
-                self.check(&v, &acc, p.span, Ctx::Pattern);
-            }
+            let binds = self.destructure(&v, p, &mut tv);
             self.bind_all(binds);
             ps.push(v);
         }
@@ -1431,10 +1455,12 @@ impl Checker {
     /// Branches of `case`, multi-clause lambdas (`total`) and `with` (not total).
     fn infer_branches(&mut self, s: &Ty, branches: &[Branch], scrut_span: Span, total_match: bool) -> Ty {
         let r = self.fresh(scrut_span);
-        let mut accepts = Vec::new();
-        let mut covers = Vec::new();
         let mut tv = TvCtx::flex(self.level);
         let covers_all = branches.iter().any(|b| b.guard.is_none() && b.patterns.iter().any(is_irrefutable));
+        // The patterns of a total match say what a scrutinee is when nothing else does.
+        let shaped = total_match && !covers_all && self.needs_shape(s);
+        let mut accepts = Vec::new();
+        let mut rows = Vec::new();
         // What earlier branches left over: the type of a binder in this one.
         let mut rest = s.clone();
         for br in branches {
@@ -1450,14 +1476,9 @@ impl Checker {
                 let whole = self.whole_type(&acc, Some(&rest), &pat, &mut tv);
                 binds.push((n.name.clone(), whole));
             }
-            if let Some(a) = &acc {
-                // A total match is also checked for coverage below. Flowing known values in
-                // first makes a bad use of a binder an error where it's used.
-                if !total_match || covers_all || self.s.has_values(s) {
-                    self.flow_into_pattern(s, a, &pat, &mut tv);
-                }
-                accepts.push(a.clone());
-                covers.push(self.pattern_set(&pat, true, &mut tv));
+            if let (Some(a), false) = (&acc, shaped) {
+                // Before the body, so a bad use of a binder is an error where it's used.
+                self.flow_into_pattern(s, &rest, a, &pat, &mut tv);
             }
             self.bind_all(binds);
             if let Some(g) = &br.guard {
@@ -1467,6 +1488,8 @@ impl Checker {
                 let matched = self.pattern_set(&pat, false, &mut tv);
                 rest = self.s.without(&rest, &matched);
             }
+            accepts.push(acc.unwrap_or_else(unknown));
+            rows.push((pat, br.guard.is_some()));
             let b = self.infer(&br.body);
             self.check(&b, &r, br.body.span, Ctx::Plain);
             self.pop();
@@ -1474,97 +1497,41 @@ impl Checker {
         if !total_match {
             // `with` passes on what no branch matched.
             self.check(&rest, &r, scrut_span, Ctx::Plain);
-        } else if !covers_all && !accepts.is_empty() {
-            self.check_coverage(s, accepts, covers, scrut_span, Ctx::Case);
         }
+        if shaped {
+            let covers: Vec<Ty> =
+                rows.iter().filter(|(_, guarded)| !guarded).map(|(p, _)| self.exact_set(p, false, &mut tv)).collect();
+            let shape = self.shape_match(&accepts, &covers, scrut_span);
+            if !self.check(s, &shape, scrut_span, Ctx::Plain) {
+                return r;
+            }
+        }
+        let site = if total_match { Site::Case } else { Site::With };
+        self.add_match(s, &rows, accepts, site, scrut_span);
         r
-    }
-
-    /// Checks that the scrutinee `s` is matched by one of `accepts`. When every pattern is a
-    /// constructor of one sum, the scrutinee is first checked against that sum, so
-    /// messages say `Shape` rather than listing constructors, and a missing constructor
-    /// is reported on its own.
-    fn check_coverage(&mut self, s: &Ty, accepts: Vec<Ty>, covers: Vec<Ty>, span: Span, ctx: Ctx<'_>) {
-        if matches!(ctx, Ctx::Case) && self.s.has_values(s) {
-            let left = covers.iter().fold(s.clone(), |t, c| self.s.without(&t, c));
-            if !self.s.has_values(&left) {
-                // Every value has a branch. A failure below is about how a branch uses its
-                // binders, and was reported there.
-                let u = mk(TyKind::Union(accepts), span);
-                let _ = self.s.constrain(s, &u);
-                return;
-            }
-            // Name exactly what is missing (`Some None`), once the scrutinee is known to
-            // be of the right sum at all.
-            let right_sum = match self.common_owner(&accepts) {
-                Some((name, n)) => {
-                    let targs = (0..n).map(|_| self.fresh(span)).collect();
-                    self.check(s, &mk(TyKind::Sum(name, targs), span), span, Ctx::Plain)
-                }
-                None => true,
-            };
-            if right_sum {
-                let m = Mismatch { found: left.clone(), expected: left.clone(), kind: MismatchKind::Types };
-                self.report(&left, &left, m, span, ctx);
-            }
-            return;
-        }
-        let owner = self.common_owner(&accepts);
-        let u = if accepts.len() == 1 { accepts[0].clone() } else { mk(TyKind::Union(accepts), span) };
-        match owner {
-            Some((name, n)) => {
-                let targs: Vec<Ty> = (0..n).map(|_| self.fresh(span)).collect();
-                let sum = mk(TyKind::Sum(name, targs), span);
-                if self.check(s, &sum, span, Ctx::Plain) {
-                    self.check(&sum, &u, span, ctx);
-                }
-            }
-            None => {
-                self.check(s, &u, span, ctx);
-            }
-        }
-    }
-
-    /// The sum that every accepted type's constructor belongs to, with its arity.
-    fn common_owner(&self, accepts: &[Ty]) -> Option<(Rc<str>, u32)> {
-        let mut owner: Option<Rc<str>> = None;
-        for a in accepts {
-            let o = match &a.kind {
-                TyKind::Ctor(c, _) => self.s.ctors.get(c)?.owner.clone()?,
-                TyKind::Union(ms) => {
-                    let (o, _) = self.common_owner(ms)?;
-                    o
-                }
-                _ => return None,
-            };
-            match &owner {
-                None => owner = Some(o),
-                Some(x) if *x == o => {}
-                _ => return None,
-            }
-        }
-        let name = owner?;
-        let n = self.s.sums.get(&name)?.n_params;
-        Some((name, n))
     }
 
     /// Binds what an `is` target introduces. For a target that is a plain type, returns
     /// the values it always matches and could match, for narrowing.
-    fn is_target(&mut self, t: &Ty, target: &IsTarget, binds: &mut Vec<(String, Ty)>) -> Option<(Ty, Ty)> {
+    fn is_target(&mut self, t: &Ty, target: &IsTarget, sp: Span, binds: &mut Vec<(String, Ty)>) -> Option<(Ty, Ty)> {
         let mut tv = TvCtx::flex(self.level);
-        match target {
+        let (row, sets) = match target {
             IsTarget::Type(te) => {
-                let ty = self.ty_of(te, &mut tv);
-                Some((as_pattern(&ty, false), as_pattern(&ty, true)))
+                let sets = (self.target_set(te, false, &mut tv), self.target_set(te, true, &mut tv));
+                let any = Box::new(Pat { kind: PatKind::Wild, span: te.span });
+                (Pat { kind: PatKind::Typed { pat: any, ty: te.clone() }, span: te.span }, Some(sets))
             }
             IsTarget::Pat(p) => {
                 if let Some(acc) = self.pat_ty(p, Some(t), binds, &mut tv) {
-                    self.flow_into_pattern(t, &acc, p, &mut tv);
+                    self.flow_into_pattern(t, t, &acc, p, &mut tv);
                 }
                 let plain = binds.is_empty() && pat_as_type(p).is_some();
-                plain.then(|| (self.pattern_set(p, false, &mut tv), self.pattern_set(p, true, &mut tv)))
+                let sets = plain.then(|| (self.pattern_set(p, false, &mut tv), self.pattern_set(p, true, &mut tv)));
+                (p.clone(), sets)
             }
-        }
+        };
+        self.add_match(t, &[(row, false)], Vec::new(), Site::Is, sp);
+        sets
     }
 
     /// What a condition binds in `then` (pattern binders), and what it says about the
@@ -1590,7 +1557,7 @@ impl Checker {
             ExprKind::Is { expr, target } => {
                 let t = self.infer(expr);
                 let mut then = Vec::new();
-                let narrow = self.is_target(&t, target, &mut then);
+                let narrow = self.is_target(&t, target, cond.span, &mut then);
                 let mut else_ = Vec::new();
                 if let (Some((under, over)), ExprKind::Ident(x)) = (narrow, &expr.kind) {
                     then.push((x.clone(), self.s.narrow_to(&t, &over)));
@@ -1719,11 +1686,8 @@ impl Checker {
             }
             DefLhs::Pat(p) => {
                 let t = self.infer(&def.body);
-                let mut binds = Vec::new();
                 let mut tv = TvCtx::flex(self.level);
-                if let Some(acc) = self.pat_ty(p, Some(&t), &mut binds, &mut tv) {
-                    self.check(&t, &acc, p.span, Ctx::Pattern);
-                }
+                let binds = self.destructure(&t, p, &mut tv);
                 self.bind_all(binds);
             }
             DefLhs::Op(..) => {}

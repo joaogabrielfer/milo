@@ -1,0 +1,119 @@
+error[$nonExhaustiveMatch]: this `case` doesn't cover `Rect _ _` and `Tri _`
+  --> coverage.milo:3:24
+  |
+3 | two (s: Shape) := case s of
+  |                        ^ no branch for `Rect _ _` and `Tri _`
+  |
+  = help: add a branch for them, or a final `_ => …`
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `-1` and `10`
+  --> coverage.milo:5:20
+  |
+5 | literals n := case n of
+  |                    ^ no branch for `-1` and `10`
+  |
+  = help: add a branch for them, or a final `_ => …`
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover any other `String`
+  --> coverage.milo:8:19
+  |
+8 | strings s := case s of
+  |                   ^ no branch for any other `String`
+  |
+  = help: add a branch for it, or a final `_ => …`
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover any other value
+   --> coverage.milo:10:28
+   |
+10 | any_value (x: Any) := case x of
+   |                            ^ no branch for any other value
+   |
+   = help: add a branch for it, or a final `_ => …`
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `Some 0`
+   --> coverage.milo:12:32
+   |
+12 | nested (o: Option Int) := case o of
+   |                                ^ no branch for `Some 0`
+   |
+   = help: add a branch for it, or a final `_ => …`
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `(Blue, Green)` and `(Green, Blue)`
+   --> coverage.milo:15:18
+   |
+15 | pair a b := case (a, b) of
+   |                  ^^^^^^ no branch for `(Blue, Green)` and `(Green, Blue)`
+   |
+   = help: add a branch for them, or a final `_ => …`
+
+error[$nonExhaustiveMatch]: no clause of `xor` covers `False True` and `True False`
+   --> coverage.milo:19:1
+   |
+19 | xor True True := False
+   | ^^^ no clause for `False True` and `True False`
+   |
+   = help: add a clause for them, or a final one with binders
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `[_, _, .._]`
+   --> coverage.milo:21:18
+   |
+21 | lists xs := case xs of
+   |                  ^^ no branch for `[_, _, .._]`
+   |
+   = help: add a branch for it, or a final `_ => …`
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `-1` and `1`
+   --> coverage.milo:24:19
+   |
+24 | guarded n := case n of
+   |                   ^ no branch for `-1` and `1`
+   |
+   = help: add a branch for them, or a final `_ => …`
+   = note: a branch with a guard doesn't count: the guard may be `False`
+
+error[$nonExhaustiveMatch]: this pattern doesn't cover `None`
+   --> coverage.milo:27:9
+   |
+27 | head_of (Some x) := x
+   |         ^^^^^^^^ the value here can also be `None`
+   |
+   = help: a pattern here has to match every value; use `case`, `with` or `if … is` to choose between them
+
+error[$unreachableBranch]: this branch is never reached
+   --> coverage.milo:30:7
+   |
+29 |     | 0..=9 => "digit"
+   |       ----- this one matches everything it would
+30 |     | 3 => "three"
+   |       ^ this pattern is already covered
+
+error[$unreachableBranch]: this branch is never reached
+   --> coverage.milo:35:7
+   |
+35 |     | _ => 4
+   |       ^ the branches above cover everything it would match
+
+error[$unreachableBranch]: this branch can never match
+   --> coverage.milo:37:11
+   |
+37 |     | Err $timout => 0
+   |           ^^^^^^^ the value here is `$timeout | $offline`
+   |
+   = help: did you mean `$timeout`?
+   |
+37 |     | Err $timeout => 0
+   |           ~~~~~~~~
+
+error[$irrefutablePattern]: this test is always true
+   --> coverage.milo:39:20
+   |
+39 | always (x: Int) := x is Int
+   |                    ^^^^^^^^ the value here is always `Int`
+   |
+   = help: remove the test, or give the value a wider type
+
+error[$unreachableBranch]: this test is always false
+   --> coverage.milo:40:24
+   |
+40 | never (x: Int) := x is String
+   |                        ^^^^^^ the value here is `Int`

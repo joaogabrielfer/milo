@@ -1,0 +1,68 @@
+error[$deepTypeTest]: testing for `List Int` would have to visit every element
+  --> type_tests.milo:4:27
+  |
+4 | elements (x: Any) := x is List Int
+  |                           ^^^^^^^^ the value here is `Any`
+  |
+  = help: test for `List Any` and check the elements with `all`, or keep the ones that match with `filter_map`
+  = note: a type test has a fixed cost, so it can't walk a value of any size
+
+error[$deepTypeTest]: testing for `List Int` would have to visit every element
+  --> type_tests.milo:5:40
+  |
+5 | mixed (x: List (Int | String)) := x is List Int
+  |                                        ^^^^^^^^ the value here is `List (Int | String)`
+  |
+  = help: test for `List Any` and check the elements with `all`, or keep the ones that match with `filter_map`
+  = note: a type test has a fixed cost, so it can't walk a value of any size
+
+error[$deepTypeTest]: testing for `Tree Int` would have to visit every element
+  --> type_tests.milo:7:11
+  |
+7 |     | (t: Tree Int) => 1
+  |           ^^^^^^^^ the value here is `Any`
+  |
+  = help: test for `Tree Any` and check the parts where they are used
+  = note: a type test has a fixed cost, so it can't walk a value of any size
+
+error[$deepTypeTest]: testing for `List Int` would have to visit every element
+  --> type_tests.milo:9:26
+  |
+9 | through (x: Any) := x is Wrap Int
+  |                          ^^^^^^^^ the value here is `Any`
+  |
+  = help: test for `List Any` and check the elements with `all`, or keep the ones that match with `filter_map`
+  = note: a type test has a fixed cost, so it can't walk a value of any size
+
+error[$deepTypeTest]: testing for `List Int` would have to visit every element
+   --> type_tests.milo:10:27
+   |
+10 | excluded (x: Any) := x is Any \ List Int
+   |                           ^^^^^^^^^^^^^^ the value here is `Any`
+   |
+   = help: test for `List Any` and check the elements with `all`, or keep the ones that match with `filter_map`
+   = note: a type test has a fixed cost, so it can't walk a value of any size
+
+error[$untestableType]: a function type can't be tested at run time
+   --> type_tests.milo:11:27
+   |
+11 | function (x: Any) := x is (Int -> Int)
+   |                           ^^^^^^^^^^^^ not known at run time
+   |
+   = note: only types that values can be told apart by can be tested: primitives, atoms, constructors, tuples and lists
+
+error[$untestableType]: a function type can't be tested at run time
+   --> type_tests.milo:12:25
+   |
+12 | hidden (x: Any) := x is Handler Int
+   |                         ^^^^^^^^^^^ not known at run time
+   |
+   = note: only types that values can be told apart by can be tested: primitives, atoms, constructors, tuples and lists
+
+error[$untestableType]: a type variable can't be tested at run time
+   --> type_tests.milo:13:27
+   |
+13 | variable (x: Any) := x is 'T
+   |                           ^^ not known at run time
+   |
+   = note: only types that values can be told apart by can be tested: primitives, atoms, constructors, tuples and lists

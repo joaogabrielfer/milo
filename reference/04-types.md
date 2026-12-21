@@ -1,6 +1,6 @@
 # 4. Types
 
-The compiler type-checks every program before running it (milestone M3, slice 3.2). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
+The compiler type-checks every program before running it (milestone M3, slice 3.3). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
 
 `milo dump types <file>` prints the inferred type of each top-level binding.
 
@@ -120,12 +120,25 @@ not_generic x = x + 1
 
 ## Matches Must Cover the Value
 
-When a `case` (or a multi-clause function) names constructors of one sum, its scrutinee must be of that sum, and a constructor with no branch is reported:
+A `case`, a multi-clause function, and every pattern that has no alternative (a parameter, a `for` binder, the left side of `:=`) must match every value that can reach it. The error names what is missing:
 
 ```milo
+Color ::= Red | Green | Blue
+
 @expect_error = $nonExhaustiveMatch
 only_some (o: Option Int) := case o of
     | Some n => n
+
+// Missing: `(Green, Blue)` and `(Blue, Green)`.
+@expect_error = $nonExhaustiveMatch
+mix a b := case (a, b) of
+    | (Red, _) => 1
+    | (_, Red) => 2
+    | (Green, Green) => 3
+    | (Blue, Blue) => 4
+
+@expect_error = $nonExhaustiveMatch
+head_of (Some x) := x
 
 either (o: Option Int) := case o of
     | Some n => n
@@ -135,7 +148,35 @@ either (o: Option Int) := case o of
 none_case := either None
 ```
 
-This is a first approximation of exhaustiveness checking. Nested constructors count (`Some None` is reported when only `Some (Some n)` and `None` have branches). Full exhaustiveness, including literals and ranges, arrives with slice 3.3.
+- **Literals and ranges are exact.** After `| 0..=9 =>`, what is left of an `Int` is everything else, so the match needs a final `_`. The smallest `Int` can't be written yet (`std.int.MIN` arrives with modules), so ranges alone never cover `Int`.
+- **A guard may fail,** so a guarded branch covers nothing.
+- **An unannotated scrutinee** gets the type its branches describe: constructors stand for their whole sum, and literals for `Int`, `Float` or `String`.
+- **`with` never needs to cover everything:** the rest passes through.
+
+## Branches Must Be Reachable
+
+A branch that no value can reach is `$unreachableBranch`: the branches above it already took everything, or the value never has that shape. Often it is a typo:
+
+```milo
+load (n: Int) -> Fallible Int $timeout = if n == 0 then Err $timeout else n
+
+@expect_error = $unreachableBranch
+typo := load 0 with Err $timout => 0
+
+@expect_error = $unreachableBranch
+taken (n: Int) := case n of
+    | 0..=9 => "digit"
+    | 3 => "three"
+    | _ => "big"
+
+@expect_error = $unreachableBranch
+all_taken (o: Option Int) := case o of
+    | Some n => n
+    | None => 0
+    | _ => 1
+```
+
+The last one applies to a final `_` too. A branch that can't run today would silently swallow a constructor added tomorrow; without it, the new constructor is reported as missing.
 
 ## Narrowing
 

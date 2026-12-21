@@ -559,7 +559,7 @@ fn golden_diag_as_type_test_lint() {
 
 area x := case x of
     | Shape as s => 1.0
-    | List Int as xs => 2.0
+    | List Any as xs => 2.0
     | Some y as whole => 3.0
     | _ => 0.0
 "#;
@@ -570,7 +570,7 @@ area x := case x of
     let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert_eq!(codes, ["$asTypeTest", "$asTypeTest"]);
     assert_eq!(out.diagnostics[0].suggestions[0].replacement, "(s: Shape)");
-    assert_eq!(out.diagnostics[1].suggestions[0].replacement, "(xs: List Int)");
+    assert_eq!(out.diagnostics[1].suggestions[0].replacement, "(xs: List Any)");
     assert_golden(
         "diag_as_type_test.golden",
         &render_diagnostics(&db, &out.diagnostics),

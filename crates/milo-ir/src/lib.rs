@@ -114,15 +114,23 @@ pub enum IrTypeTag {
     Atom,
     AtomLit(String),
     IntLit(i64),
+    FloatLit(f64),
     StringLit(String),
     Unit,
+    /// Any list, whatever its elements: a test has a fixed cost.
     List,
     Range,
     Fn,
     Any,
     Ctor(CtorId),
+    /// A constructor whose payloads are checked too (`Some Int`).
+    CtorOf(CtorId, Vec<IrTypeTag>),
     Tuple(Vec<IrTypeTag>),
     Union(Vec<IrTypeTag>),
+    /// Every one of these (`A & B`).
+    All(Vec<IrTypeTag>),
+    /// None of this (`A \ B` is `All [A, Not B]`).
+    Not(Box<IrTypeTag>),
 }
 
 /// Lowered pattern in Core IR.

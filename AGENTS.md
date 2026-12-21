@@ -6,7 +6,7 @@ Guidance for AI agents (and humans) working in this repository.
 
 **Milo** (`.milo`) is a strict, immutable-by-default, module-oriented functional language with structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
 
-- **A Rust compiler implements milestones M0–M2** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`. **M3, the structural type checker, is in progress** (slices 3.1 and 3.2 of 5 done), then M4 (modules, sealing, `import`) and M5 (implicits, effects). Status: `reference/README.md`.
+- **A Rust compiler implements milestones M0–M2** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`. **M3, the structural type checker, is in progress** (slices 3.1 to 3.3 of 5 done), then M4 (modules, sealing, `import`) and M5 (implicits, effects). Status: `reference/README.md`.
 - **The compiler doesn't cover all of `docs/` yet.** Code in `std/`, `site/`, and most of `experiments/` must parse, but uses features from later milestones, so it is still checked by reading.
 - The planned backend direction, not settled: one core IR feeding the bytecode VM (development and the live environment), Cranelift (native), and WebAssembly (web). The web is one target, not the main focus.
 

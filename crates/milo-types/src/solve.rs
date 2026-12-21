@@ -1337,6 +1337,12 @@ impl Solver {
             }
             TyKind::Prim(p) => p.name().to_string(),
             TyKind::AtomLit(a) => format!("${a}"),
+            TyKind::Lit(l) => match l {
+                Lit::Ints(a, b) if a == b => a.to_string(),
+                Lit::Ints(a, b) => format!("{a}..={b}"),
+                Lit::Str(s) => format!("{s:?}"),
+                Lit::Float(x) => format!("{:?}", f64::from_bits(*x)),
+            },
             TyKind::Any => "Any".into(),
             TyKind::Void => "Void".into(),
             TyKind::Unknown => "?".into(),

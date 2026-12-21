@@ -78,10 +78,10 @@ error[$typeMismatch]: `<>` works on two `String`s or two lists, not `Float`
 16 |     | other => other <> "!"
    |                ^^^^^ this is `Float`
 
-error[$nonExhaustiveMatch]: no branch matches a value of type `Some None`
+error[$nonExhaustiveMatch]: this `case` doesn't cover `Some None`
    --> narrowing.milo:17:41
    |
 17 | nested (o: Option (Option Int)) := case o of
-   |                                         ^ this can be `Some None`
+   |                                         ^ no branch for `Some None`
    |
-   = help: add a branch for `Some None`, or a final `_ => …`
+   = help: add a branch for it, or a final `_ => …`

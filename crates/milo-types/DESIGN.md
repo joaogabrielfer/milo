@@ -10,7 +10,7 @@ parse → milo-hir (names, lowering to Core IR) → milo-types (AST) → milo-vm
 
 - **It checks the AST, not the Core IR.** The IR has no types: constructors keep only their arity, annotations and aliases are dropped, locals are slots, and `?`, pipes and holes are already desugared. The AST keeps all of that, and diagnostics can point at what the user wrote.
 - **It runs only after lowering succeeds.** `milo-hir` already reports unbound names and arity errors, so the checker can assume every name resolves. Its own scope tracking is just enough to find types.
-- **Later,** lowering will read the `TypeTable` (for example, to compile type tests exactly; see [Runtime type tests](#runtime-type-tests-slice-33)). Then the order becomes parse → check → lower.
+- **Later,** lowering will read the `TypeTable` (for example, to skip the parts of a type test that the static type already settles; see [Runtime type tests](#runtime-type-tests-slice-33)). Then the order becomes parse → check → lower.
 
 ## The algorithm: algebraic subtyping
 
@@ -53,7 +53,7 @@ M5 replaces these variables with real `Add`, `Ord` and `Concat` implicits, and k
 
 ## Unknown, for staged delivery
 
-Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown. Slices 3.1 and 3.2 are done.
+Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown. Slices 3.1 to 3.3 are done.
 
 | Slice | Adds | Still `?` after it |
 |---|---|---|
@@ -67,7 +67,7 @@ Constructs that the current slice doesn't type get the unknown type `?`. It is c
 
 Every construct that tests a value asks the same two questions: which values pass, and which are left. `narrow.rs` answers both with one mechanism.
 
-**Filters.** A *pattern set* is a type with no variables. `Filter(T, P)` is `T & P` (keep) or `T \ P` (drop).
+**Filters.** A *pattern set* is a type with no variables. It can be a complement (`Any \ Int`). `Filter(T, P)` is `T & P` (keep) or `T \ P` (drop).
 - On a known type it is computed at once: `Option Int \ None` is `Some Int`.
 - On a variable, a skolem or `Any` it stays symbolic, and is computed when a type flows into the variable. That is how `zero x := x with None => 0` gets `'A -> ('A \ None) | Int`.
 - Its dual is an upper bound, `When(R, P)`: "what is left of you after the filter must be an `R`". So `Filter(x, P) <: R` and `x <: When(R, P)` are one constraint, and nothing has to be decided early.
@@ -93,22 +93,41 @@ This is less than MLstruct's negation, which allows `¬A` anywhere. Milo only su
 - **`'T | Err 'E` routes by constructor.** When a union has a variable next to a constructor, a value of that constructor goes to the constructor member only, so `map_err` is `('A | Err 'B, 'B -> 'C) -> 'A | Err 'C`. Slice 3.4 makes this explicit with `NonError`.
 - **Unwrapping follows the VM.** `?` treats any `Some`/`Ok` as a wrapper and any `None`/`Err _` as a failure. `docs/04` decides that by the `Try` implicit of the operand's type; slice 3.4 brings that.
 
+## Exhaustiveness and reachability (slice 3.3)
+
+`infer/coverage.rs`. A match is checked by subtracting, with the filters above: start from the scrutinee's type, take each row away, and look at what is left.
+
+- **A row that meets nothing** of what is left is `$unreachableBranch`.
+- **Something left at the end** is `$nonExhaustiveMatch`, and the leftover type is the example shown (`Some None`, `(Blue, Green)`).
+- **Multi-clause functions** are one match on the tuple of their parameters. Lambda parameters, `for` binders and left-hand sides are matches with one row.
+
+**Pattern sets are exact here.** Narrowing rounds `5` to `Int` or to nothing. Coverage uses `Lit` (an `Int` interval, a `String`, or a `Float`), so `0..=9` and `10..=20` really add up. `coarsen` turns an exact set into what narrowing uses. No binding ever gets a `Lit` type.
+
+**It takes two steps,** because a match can come before anything is known about its scrutinee:
+
+1. **Where the match is written** (`shape_match`), a scrutinee that is a parameter, or that has no known values yet, gets the type its patterns describe. A constructor stands for its whole sum, and a literal for its primitive. If the patterns are complete with a position left open (`Some x` and `_`), it stays open; otherwise it is closed. Types written in patterns are taken as they are.
+2. **At the end of each group of mutually recursive bindings** (`check_matches`), before generalizing, the scrutinee's variables are replaced by the values that can reach them: lower bounds for ordinary variables, upper bounds for those that callers fill. A cycle becomes unknown, which is never reported. Then the rows are subtracted.
+
+**Subtracting a product keeps the pieces disjoint:** `(A * B) \ (P * Q)` is `(A \ P) * B | (A & P) * (B \ Q)`. With overlapping pieces, a wide tuple would grow exponentially.
+
+**Limits:**
+- Bindings have no literal types, so `f (x: 1)` counts as a pattern that misses the other `Int`s.
+- Ranges with constants as bounds (`0..<MAX_SIZE`) cover nothing until constants are evaluated. `std.int.MIN` and `MAX` come with modules (M4).
+
 ## Runtime type tests (slice 3.3)
 
-`docs/04` (Runtime Type Tests) has the rule: a test's cost is bounded by its pattern. To test target `T` on a scrutinee of static type `S`:
+`docs/04` (Runtime Type Tests) has the rule: a test's cost is bounded by its pattern. To test target `T` on a scrutinee of static type `S` (`check_test`, `scans`):
 
 1. **Split `S` into its members** (the parts of its union, after expanding aliases and sums).
 2. **Classify each member against `T`:** *covered* (`member <: T`), *disjoint* (`member & T = Void`), or *partial*.
 3. **Covered and disjoint members** are told apart by one tag: constructor, primitive, atom, tuple arity, list or not.
-4. **A partial member** needs a check of what `T` spells out. It is allowed unless it unfolds a recursive type, which is `$deepTypeTest`. Recursion is found through the type definitions, mutual recursion included, and a module field's type follows the same rule.
+4. **A partial member** needs a check of what `T` spells out. It is allowed unless it unfolds a recursive type, which is `$deepTypeTest`, or reaches a function type, which is `$untestableType`. Recursion is found through the type definitions, mutual recursion included. A payload with no type parameter is fixed by its constructor, so it needs no check.
 
 `$deepTypeTest` is a plain error, not a lint: `$allow` would bring back the hidden loop.
 
-Lowering then changes in two places:
-- **`IrTypeTag` stays shallow.** It gains payload and element tags only where step 4 allows them (`Option Int` from `Any` is `None | Some (Int tag)`).
-- **The VM's list tag becomes O(1).** Today it walks the list to check that it ends in `Nil` (`as_proper_list`). With static types every list is proper.
+A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the test accepts anything there, and the binder's type is enforced statically.
 
-**Until then the VM ignores type arguments in tests,** so `["a"]` matches `(xs: List Int)`. That is unsound and is fixed by this slice.
+**At run time,** `milo-hir` turns the type into an `IrTypeTag` without looking at `S`. It checks payloads and tuple elements, and stops at recursive types: `Option Int` is `None | Some Int`, `Tree Int` is `Leaf | Node`, `List Int` is "a list". Stopping there is sound because step 4 has rejected every test where it would matter.
 
 ## Diagnostics
 
@@ -118,4 +137,8 @@ Lowering then changes in two places:
 | `$arityMismatch` | A function is called with the wrong number of arguments. |
 | `$notAFunction` | A non-function value is called. |
 | `$nonExhaustiveMatch` | Something is left after every branch. It names the case (`Some None`). |
+| `$unreachableBranch` | A branch or clause meets nothing, or an `is` test is always false. |
+| `$irrefutablePattern` | An `is` test is always true. |
+| `$deepTypeTest` | A type test would have to walk a recursive value. |
+| `$untestableType` | A type test names a function type or a type variable. |
 | `$mixedOperands` | An operator variable receives both `Int` and `Float` (or `String` and a list). |

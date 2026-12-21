@@ -1,0 +1,140 @@
+// Matches that cover their value, and type tests that check what they spell out (slice 3.3).
+
+Color ::= Red | Green | Blue
+Token ::= TNum Int | TPlus | TMul | TEnd
+Pair A B ::= Pair A B
+Tree T ::= Leaf | Node (Tree T) T (Tree T)
+Boxed T ::= Boxed (Option T)
+IntOr T :: T | Int
+
+// ---- Coverage ----
+
+mix a b := case (a, b) of
+    | (Red, Red) => 1
+    | (Green, _) => 2
+    | (_, Green) => 3
+    | (Blue, _) => 4
+    | (_, Blue) => 5
+
+@expect = [1, 3, 4, 5]
+mixed := [mix Red Red, mix Blue Green, mix Blue Red, mix Red Blue]
+
+merge xs ys := case (xs, ys) of
+    | ([], _) => ys
+    | (_, []) => xs
+    | ([x, ..xt], [y, ..yt]) => if x < y then [x, ..merge xt ys] else [y, ..merge xs yt]
+
+@expect = [1, 2, 3]
+merged := merge [1, 3] [2]
+
+zip [] _ := []
+zip _ [] := []
+zip [x, ..xs] [y, ..ys] := [(x, y), ..zip xs ys]
+
+@expect = [(1, "a")]
+zipped := zip [1, 2] ["a"]
+
+eval tokens := case tokens of
+    | [TNum n, TPlus, ..rest] => n + eval rest
+    | [TNum n, TMul, ..rest] => n * eval rest
+    | [TNum n] => n
+    | [TEnd, .._] => 0
+    | [] => 0
+    | [_, ..rest] => eval rest
+
+@expect = 5
+evaluated := eval [TNum 2, TPlus, TNum 3]
+
+first pair := case pair of
+    | (Some a, _) | (None, Some a) => a
+    | (None, None) => 0
+
+@expect = 3
+second := first (None, Some 3)
+
+digit (n: Int) := case n of
+    | 0..=4 => "low"
+    | 5..<10 => "high"
+    | _ => "none"
+
+@expect = ["low", "high", "none"]
+digits := [digit 0, digit 9, digit 10]
+
+// ---- Type tests ----
+
+is_opt_int (x: Any) := x is Option Int
+
+@expect = [True, True, False, False]
+opt_int := [is_opt_int (Some 1), is_opt_int None, is_opt_int (Some "a"), is_opt_int 1]
+
+is_timed (x: Any) := x is Fallible Int $timeout
+
+@expect = [True, True, False, False]
+timed := [is_timed 1, is_timed (Err $timeout), is_timed (Err $other), is_timed "a"]
+
+is_pair (x: Any) := x is Pair Int String
+
+@expect = [True, False, False]
+pairs := [is_pair (Pair 1 "a"), is_pair (Pair "a" 1), is_pair None]
+
+// The parameter reaches the payload through another sum and an alias.
+is_boxed (x: Any) := x is Boxed (IntOr String)
+
+@expect = [True, True, True, False]
+boxed := [is_boxed (Boxed (Some 1)), is_boxed (Boxed (Some "a")), is_boxed (Boxed None), is_boxed (Boxed (Some 1.0))]
+
+is_list (x: Any) := x is List Any
+
+@expect = [True, True, False]
+lists := [is_list [1, "a"], is_list [], is_list (Some 1)]
+
+// The static type says what the elements are, so the tag is enough.
+is_int_tree (x: Tree Int | Int) := x is Tree Int
+
+@expect = [True, False]
+trees := [is_int_tree (Node Leaf 1 Leaf), is_int_tree 2]
+
+is_float (x: Any) := x is Number \ Int
+
+@expect = [False, True, False]
+floats := [is_float 1, is_float 1.5, is_float "a"]
+
+not_int (x: Any) := x is Any \ Int
+
+@expect = [False, True]
+not_ints := [not_int 1, not_int "a"]
+
+is_half (x: Any) := x is 0.5
+
+@expect = [True, False]
+halves := [is_half 0.5, is_half 2.5]
+
+is_row (x: Any) := x is Int * Option String
+
+@expect = [True, False, False]
+rows := [is_row (1, Some "a"), is_row (1, Some 1), is_row (1, 2, 3)]
+
+classify (x: Any) := case x of
+    | (o: Option Int) => 1
+    | Ok (s: String) => 2
+    | _ => 3
+
+@expect = [1, 3, 2, 3]
+classes := [classify (Some 1), classify (Some "a"), classify (Ok "a"), classify (Ok 1)]
+
+// ---- Nested patterns after `is` ----
+
+inner (x: Any) := x is Some (Some _)
+
+@expect = [True, False]
+inners := [inner (Some (Some 1)), inner (Some 1)]
+
+flagged (x: Option Int * Bool) := if x is (Some n, True) then n else 0
+
+@expect = [5, 0]
+flags := [flagged (Some 5, True), flagged (Some 5, False)]
+
+types_in_tuple (x: Any) := x is (Int, String)
+
+@expect = [True, False]
+in_tuple := [types_in_tuple (1, "a"), types_in_tuple ("a", 1)]

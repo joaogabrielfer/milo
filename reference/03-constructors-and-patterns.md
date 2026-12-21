@@ -246,11 +246,51 @@ port_label port := if port is Int then "port $(port)" else "default port"
 @expect = "default port"
 p1 := port_label None
 
-@expect = True
-check_type := (Circle 1.0) is Shape
+is_shape (x: Any) := x is Shape
 
 @expect = True
-check_pat := (Some 42) is Some _
+check_type := is_shape (Circle 1.0)
+
+is_found port := port is Some _
+
+@expect = False
+check_pat := is_found None
+```
+
+A test whose answer is already known is an error: `$irrefutablePattern` when it is always true, `$unreachableBranch` when it is always false.
+
+```milo
+@expect_error = $irrefutablePattern
+always (n: Int) := n is Int
+
+@expect_error = $unreachableBranch
+never (n: Int) := n is String
+```
+
+### What a Type Test Checks
+
+A test checks what its type spells out, and its cost never depends on the size of the value:
+
+- **Payloads and tuple elements are checked.** `x is Option Int` accepts `None` and `Some 1`, but not `Some "a"`.
+- **A type that contains itself** (`List`, `Tree`) is only told apart by its constructors. `List Any` tests for any list. `List Int` is allowed when the static type already says what the elements are, and is `$deepTypeTest` otherwise: it would have to visit them all.
+- **Functions and type variables can't be tested.** `x is (Int -> Int)` is `$untestableType`.
+
+```milo
+is_opt_int (x: Any) := x is Option Int
+
+@expect = [True, True, False]
+payloads := [is_opt_int (Some 1), is_opt_int None, is_opt_int (Some "a")]
+
+size (x: List Int | String) := if x is List Int then "a list" else "a string"
+
+@expect = "a list"
+told_apart := size [1, 2]
+
+@expect_error = $deepTypeTest
+scan (x: Any) := x is List Int
+
+@expect_error = $untestableType
+callable (x: Any) := x is (Int -> Int)
 ```
 ---
 

@@ -75,6 +75,8 @@ pub fn as_pattern(t: &Ty, over: bool) -> Ty {
         TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown | TyKind::Fn(..) | TyKind::Inter(_) => {
             if over { TyKind::Any } else { TyKind::Void }
         }
+        // `Any \ Int` has no variable, so it is a set as it stands.
+        TyKind::Filter(b, _) if matches!(b.kind, TyKind::Any | TyKind::Prim(_)) => return t.clone(),
         TyKind::Filter(b, _) | TyKind::When(b, _) => return if over { as_pattern(b, over) } else { void() },
         TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
         TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
@@ -85,12 +87,69 @@ pub fn as_pattern(t: &Ty, over: bool) -> Ty {
     mk(kind, t.prov)
 }
 
+/// Whether a type has a part that no run-time test can check. Returns that part.
+pub fn untestable(t: &Ty) -> Option<Ty> {
+    match &t.kind {
+        TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) => Some(t.clone()),
+        TyKind::Inter(xs) | TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) => {
+            xs.iter().find_map(untestable)
+        }
+        TyKind::Filter(b, _) => untestable(b),
+        _ => None,
+    }
+}
+
 impl Solver {
-    fn pat_key(t: &Ty, out: &mut String) {
+    /// The part of `t` that a run-time test checks. Parts that can't be tested (type
+    /// variables, functions) accept anything: the type of the binder enforces them statically.
+    pub fn testable(&self, t: &Ty) -> Ty {
+        let all = |xs: &[Ty]| xs.iter().map(|x| self.testable(x)).collect::<Vec<_>>();
+        let kind = match &t.kind {
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown => TyKind::Any,
+            TyKind::Fn(..) | TyKind::Inter(_) | TyKind::When(..) => TyKind::Any,
+            // `'T & Number` still tests for a `Number`.
+            TyKind::Filter(b, ops) => return self.filter_all(&self.testable(b), ops),
+            TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
+            TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
+            TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
+            TyKind::Union(xs) => TyKind::Union(all(xs)),
+            _ => return t.clone(),
+        };
+        mk(kind, t.prov)
+    }
+
+    /// The values a run-time test for `t` accepts, as a pattern set.
+    pub fn test_set(&self, t: &Ty, over: bool) -> Ty {
+        as_pattern(&self.testable(t), over)
+    }
+
+    /// A pattern set as a type for narrowing, where literals have no types of their own:
+    /// `0` becomes `Int` (`over`, everything it could be) or nothing (what it always is).
+    pub fn coarsen(&self, t: &Ty, over: bool) -> Ty {
+        let all = |xs: &[Ty]| xs.iter().map(|x| self.coarsen(x, over)).collect::<Vec<_>>();
+        let kind = match &t.kind {
+            TyKind::Lit(l) => if over { TyKind::Prim(l.base()) } else { TyKind::Void },
+            TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
+            TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
+            TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
+            TyKind::Union(xs) => TyKind::Union(all(xs)),
+            // Taking away less leaves more.
+            TyKind::Filter(b, ops) => {
+                return ops.iter().fold(self.coarsen(b, over), |t, op| {
+                    let pat = self.coarsen(&self.pat_type(op.pat), over == op.keep);
+                    self.filter(&t, self.op(&pat, op.keep))
+                });
+            }
+            _ => return t.clone(),
+        };
+        mk(kind, t.prov)
+    }
+
+    fn pat_key(&self, t: &Ty, out: &mut String) {
         let list = |xs: &[Ty], out: &mut String| {
             for x in xs {
                 out.push(' ');
-                Self::pat_key(x, out);
+                self.pat_key(x, out);
             }
             out.push(')');
         };
@@ -100,6 +159,7 @@ impl Solver {
                 out.push('$');
                 out.push_str(a);
             }
+            TyKind::Lit(l) => out.push_str(&format!("{l:?}")),
             TyKind::Any => out.push_str("Any"),
             TyKind::Void => out.push_str("Void"),
             TyKind::Tuple(xs) => {
@@ -120,13 +180,19 @@ impl Solver {
                 out.push_str("(|");
                 list(xs, out);
             }
+            TyKind::Filter(b, ops) => {
+                out.push_str("(\\ ");
+                self.pat_key(b, out);
+                ops.iter().for_each(|o| out.push_str(&format!(" {}{}", if o.keep { '&' } else { '-' }, o.pat.0)));
+                out.push(')');
+            }
             _ => out.push('?'),
         }
     }
 
     pub fn pattern(&self, t: &Ty) -> PatId {
         let mut key = String::new();
-        Self::pat_key(t, &mut key);
+        self.pat_key(t, &mut key);
         let mut tb = self.narrow.borrow_mut();
         if let Some(id) = tb.pat_ids.get(&key) {
             return *id;
@@ -185,6 +251,19 @@ impl Solver {
             TyKind::Any => return if keep { t.clone() } else { void() },
             TyKind::Void => return if keep { void() } else { t.clone() },
             _ => {}
+        }
+        // `T & (A \ P)` is `(T & A) \ P`, and `T \ (A \ P)` is `(T \ A) | (T & A & P)`.
+        if let TyKind::Filter(base, ops) = &p.kind {
+            let inside = self.within(t, base);
+            if keep {
+                return self.filter_all(&inside, ops);
+            }
+            let mut parts = vec![self.without(t, base)];
+            parts.extend(ops.iter().map(|o| self.filter(&inside, FilterOp { pat: o.pat, keep: !o.keep })));
+            return match parts.iter().find(|x| Rc::ptr_eq(x, t)) {
+                Some(all) => all.clone(),
+                None => self.rebuild_union(t, &[], parts),
+            };
         }
         match &t.kind {
             TyKind::Void | TyKind::When(..) => return t.clone(),
@@ -315,34 +394,34 @@ impl Solver {
     }
 
     fn symbolic(&self, base: &Ty, ops: Vec<FilterOp>, t: &Ty) -> Ty {
-        // `Any & P` is `P`, and `Atom & P` is computable, so only drops stay symbolic.
-        if matches!(base.kind, TyKind::Any | TyKind::Prim(Prim::Atom)) {
+        // `Any & P` is `P`, and a primitive's `& P` is computable, so only drops stay symbolic.
+        if matches!(base.kind, TyKind::Any | TyKind::Prim(_)) {
             if let Some(i) = ops.iter().position(|o| o.keep) {
                 let p = self.pat_type(ops[i].pat);
                 let start = match (&base.kind, &p.kind) {
                     (TyKind::Any, _) => p,
-                    (_, TyKind::AtomLit(_)) => p,
-                    (_, TyKind::Prim(Prim::Atom)) => base.clone(),
                     (_, TyKind::Union(ps)) => {
                         let parts = ps.iter().map(|q| self.within(base, q)).collect();
                         self.rebuild_union(t, &[], parts)
                     }
-                    _ => void(),
+                    (_, TyKind::AtomLit(_)) if matches!(base.kind, TyKind::Prim(Prim::Atom)) => p,
+                    _ => self.filter_concrete(base, &p, ops[i]),
                 };
                 let rest: Vec<FilterOp> = ops.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, o)| *o).collect();
                 return self.filter_all(&start, &rest);
             }
-            if matches!(base.kind, TyKind::Prim(_)) {
-                // Drops that aren't about atoms change nothing.
-                let atoms: Vec<FilterOp> = ops
-                    .iter()
-                    .copied()
-                    .filter(|o| matches!(self.pat_type(o.pat).kind, TyKind::AtomLit(_) | TyKind::Prim(Prim::Atom)))
-                    .collect();
-                if atoms.iter().any(|o| matches!(self.pat_type(o.pat).kind, TyKind::Prim(_))) {
-                    return void();
+            if let TyKind::Prim(prim) = base.kind {
+                // Drops that aren't about this primitive change nothing.
+                let mut own = Vec::new();
+                for o in ops {
+                    match &self.pat_type(o.pat).kind {
+                        TyKind::Prim(q) if *q == prim || *q == Prim::Number && prim == Prim::Float => return void(),
+                        TyKind::AtomLit(_) if prim == Prim::Atom => own.push(o),
+                        TyKind::Lit(l) if l.base() == prim => own.push(o),
+                        _ => {}
+                    }
                 }
-                return self.node(base, atoms, false);
+                return self.node(base, own, false);
             }
         }
         self.node(base, ops, false)
@@ -387,6 +466,10 @@ impl Solver {
             (TyKind::Any, true) | (TyKind::Void, false) => return Some(ops.to_vec()),
             (TyKind::Any, false) | (TyKind::Void, true) => return None,
             _ => {}
+        }
+        if let (TyKind::Filter(b, own), true) = (&p.kind, new.keep) {
+            let ops = self.add_op(ops, self.op(b, true))?;
+            return own.iter().try_fold(ops, |ops, o| self.add_op(&ops, *o));
         }
         if let (TyKind::Union(ps), false) = (&p.kind, new.keep) {
             return ps.iter().try_fold(ops.to_vec(), |ops, q| self.add_op(&ops, self.op(q, false)));
@@ -475,6 +558,47 @@ impl Solver {
             }
             (TyKind::AtomLit(a), TyKind::AtomLit(b)) if a == b => inside(),
             (TyKind::AtomLit(_), TyKind::Prim(Prim::Atom)) => inside(),
+            (TyKind::Lit(l), TyKind::Prim(b)) if l.base() == *b || *b == Prim::Number && l.base() != Prim::String => {
+                inside()
+            }
+            (TyKind::Prim(Prim::Number), TyKind::Lit(l)) => {
+                if keep {
+                    return p.clone();
+                }
+                let other = if l.base() == Prim::Int { Prim::Float } else { Prim::Int };
+                let part = self.filter(&prim(l.base(), t.prov), op);
+                self.rebuild_union(t, &[], vec![prim(other, t.prov), part])
+            }
+            (TyKind::Prim(b), TyKind::Lit(l)) if l.base() == *b => {
+                if keep {
+                    return p.clone();
+                }
+                match l {
+                    Lit::Ints(..) => self.filter(&mk(TyKind::Lit(Lit::Ints(i64::MIN, i64::MAX)), t.prov), op),
+                    _ => self.node(t, vec![op], false),
+                }
+            }
+            (TyKind::Lit(Lit::Ints(a, b)), TyKind::Lit(Lit::Ints(c, d))) => {
+                let ints = |a: i64, b: i64| mk(TyKind::Lit(Lit::Ints(a, b)), t.prov);
+                if d < a || c > b {
+                    return outside();
+                }
+                if c <= a && d >= b {
+                    return inside();
+                }
+                if keep {
+                    return ints(*a.max(c), *b.min(d));
+                }
+                let mut parts = Vec::new();
+                if c > a {
+                    parts.push(ints(*a, c - 1));
+                }
+                if d < b {
+                    parts.push(ints(d + 1, *b));
+                }
+                self.rebuild_union(t, &[], parts)
+            }
+            (TyKind::Lit(a), TyKind::Lit(b)) if a == b => inside(),
             (TyKind::Tuple(xs), TyKind::Tuple(ps)) if xs.len() == ps.len() => {
                 self.filter_product(t, xs, ps, keep, &|v| TyKind::Tuple(v))
             }
@@ -495,7 +619,7 @@ impl Solver {
                 }
                 let covariant = (0..xs.len()).all(|i| self.sum_variance(n, i) == Variance::Covariant);
                 if !keep || !covariant {
-                    // Telling these apart would need a scan (`$deepTypeTest`, slice 3.3).
+                    // Telling these apart would need a scan, which is `$deepTypeTest`.
                     return t.clone();
                 }
                 let args: Vec<Ty> = xs.iter().zip(ps).map(|(x, q)| self.within(x, q)).collect();
@@ -529,18 +653,27 @@ impl Solver {
             }
             return mk(build(parts), t.prov);
         }
+        // On known types the alternatives are kept disjoint (`(A & P) * (B \ Q)`), or
+        // subtracting many patterns in a row would grow exponentially.
+        let known = !xs.iter().any(is_open);
+        let mut before = xs.to_vec();
         let mut alts = Vec::new();
         for (i, (x, p)) in xs.iter().zip(ps).enumerate() {
             let left = self.without(x, p);
-            if is_void(&left) {
-                continue;
-            }
             if Rc::ptr_eq(&left, x) {
                 return t.clone();
             }
-            let mut v = xs.to_vec();
-            v[i] = left;
-            alts.push(mk(build(v), t.prov));
+            if !is_void(&left) {
+                let mut v = before.clone();
+                v[i] = left;
+                alts.push(mk(build(v), t.prov));
+            }
+            if known {
+                before[i] = self.within(x, p);
+                if is_void(&before[i]) {
+                    break;
+                }
+            }
         }
         self.rebuild_union(t, &[], alts)
     }
@@ -596,11 +729,21 @@ impl Solver {
                 self.expand_sum(n, args, a.prov).is_some_and(|e| go(&e, b))
             }
             (_, TyKind::Union(ys)) => ys.iter().any(|y| go(a, y)),
+            (_, TyKind::Filter(y, ops)) => {
+                go(a, y)
+                    && ops.iter().all(|o| {
+                        let q = self.pat_type(o.pat);
+                        if o.keep { go(a, &q) } else { is_void(&self.within(a, &q)) }
+                    })
+            }
             (TyKind::Filter(x, _), _) => go(x, b),
             (TyKind::Prim(p), TyKind::Prim(q)) => {
                 p == q || (*q == Prim::Number && matches!(p, Prim::Int | Prim::Float))
             }
             (TyKind::AtomLit(x), TyKind::AtomLit(y)) => x == y,
+            (TyKind::Lit(Lit::Ints(a, b)), TyKind::Lit(Lit::Ints(c, d))) => c <= a && b <= d,
+            (TyKind::Lit(a), TyKind::Lit(b)) => a == b,
+            (TyKind::Lit(l), TyKind::Prim(q)) => l.base() == *q || *q == Prim::Number && l.base() != Prim::String,
             (TyKind::AtomLit(_), TyKind::Prim(Prim::Atom)) => true,
             (TyKind::Skolem(_, x), TyKind::Skolem(_, y)) => x == y,
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y)),

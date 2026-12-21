@@ -182,17 +182,25 @@ impl Value {
             IrTypeTag::Atom => matches!(self, Value::Atom(_)),
             IrTypeTag::AtomLit(a) => matches!(self, Value::Atom(v) if v.as_ref() == a.as_str()),
             IrTypeTag::IntLit(n) => matches!(self, Value::Int(v) if v == n),
+            IrTypeTag::FloatLit(x) => matches!(self, Value::Float(v) if v == x),
             IrTypeTag::StringLit(s) => {
                 matches!(self, Value::String(v) if v.as_ref() == s.as_str())
             }
             IrTypeTag::Unit => matches!(self, Value::Unit),
-            IrTypeTag::List => self.as_proper_list().is_some(),
+            IrTypeTag::List => matches!(self, Value::Ctor { id, .. } if *id == CTOR_NIL || *id == CTOR_CONS),
             IrTypeTag::Range => matches!(self, Value::Range { .. }),
             IrTypeTag::Fn => matches!(
                 self,
                 Value::Closure(_) | Value::Builtin(_) | Value::CtorFn { .. }
             ),
             IrTypeTag::Ctor(cid) => matches!(self, Value::Ctor { id, .. } if id == cid),
+            IrTypeTag::CtorOf(cid, tags) => match self {
+                Value::Ctor { id, fields, .. } if id == cid && fields.len() == tags.len() => fields
+                    .iter()
+                    .zip(tags)
+                    .all(|(v, t)| v.matches_type_tag(t)),
+                _ => false,
+            },
             IrTypeTag::Tuple(tags) => match self {
                 Value::Tuple(elems) if elems.len() == tags.len() => elems
                     .iter()
@@ -201,6 +209,8 @@ impl Value {
                 _ => false,
             },
             IrTypeTag::Union(tags) => tags.iter().any(|t| self.matches_type_tag(t)),
+            IrTypeTag::All(tags) => tags.iter().all(|t| self.matches_type_tag(t)),
+            IrTypeTag::Not(tag) => !self.matches_type_tag(tag),
         }
     }
 }

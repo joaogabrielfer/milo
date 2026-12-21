@@ -26,6 +26,8 @@ greet_nobody : String
 port_label : Any -> String
 label_set : String
 label_unset : String
+is_shape : Any -> Bool
+is_int : Any -> Bool
 is_shape_check : Bool
 is_not_int : Bool
 safe_div : ('A & Number, 'A & Number) -> 'A | Err $divByZero

@@ -35,12 +35,35 @@ impl Prim {
     }
 }
 
+/// A set of literals, only used in pattern sets (never the type of an expression).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Lit {
+    /// The integers from the first to the second, both included.
+    Ints(i64, i64),
+    Str(Rc<str>),
+    /// A `Float` by its bits.
+    Float(u64),
+}
+
+impl Lit {
+    /// The primitive that the literals belong to.
+    pub fn base(&self) -> Prim {
+        match self {
+            Lit::Ints(..) => Prim::Int,
+            Lit::Str(_) => Prim::String,
+            Lit::Float(_) => Prim::Float,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum TyKind {
     Var(VarId),
     Prim(Prim),
     /// A singleton atom: `$timeout`.
     AtomLit(Rc<str>),
+    /// Literals, in pattern sets.
+    Lit(Lit),
     Any,
     Void,
     /// Not typed by the current slice: compatible with everything, both ways.

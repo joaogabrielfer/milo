@@ -1295,11 +1295,8 @@ impl Parser {
     }
 
     fn parse_is_target(&mut self) -> IsTarget {
-        // Heuristically decide between Type and Pattern:
-        // - `.Name` -> Pattern
-        // - `(name: Type)` -> Pattern (typed binder)
-        // - `UpperIdent` followed by lowercase binder/wildcard/literal -> Pattern (e.g. `Some n`, `Some _`)
-        // - `UpperIdent` alone or applied to `UpperIdent` / `'T` / `|` / `{ field: Type }` -> Type
+        // `Some (Ok Int)` and `Some (Ok n)` only differ further in, so look ahead for something
+        // that only a pattern has.
         match self.peek() {
             TokenKind::Dot
             | TokenKind::Underscore
@@ -1313,63 +1310,57 @@ impl Parser {
                     IsTarget::Pat(self.parse_pat())
                 }
             }
-            TokenKind::LParen => {
-                // `(x: Int)` -> Pat, `(Int * String)` or `(Int | String)` -> Type
-                if matches!(self.peek_at(1), TokenKind::Ident(_))
-                    && self.peek_at(2) == &TokenKind::Colon
-                {
-                    IsTarget::Pat(self.parse_pat())
-                } else if matches!(self.peek_at(1), TokenKind::UpperIdent(_) | TokenKind::TypeVar(_))
-                {
-                    IsTarget::Type(self.parse_type())
-                } else {
-                    IsTarget::Pat(self.parse_pat())
-                }
-            }
-            TokenKind::UpperIdent(_) => {
-                // If followed (on the same item, not across a layout break!) by a lowercase binder,
-                // wildcard, literal, atom, list, or parenthesized pattern -> Pat (`Some x`, `Some _`, `Some 0`)
-                let next_tok = self.tokens.get(self.pos + 1);
-                let next_is_break = match (next_tok, self.layout_stack.last().copied().flatten()) {
-                    (Some(t), Some(col)) => t.line > self.cur().line && t.col <= col,
-                    _ => false,
-                };
-                let next_is_pat_arg = if next_is_break {
-                    false
-                } else {
-                    match self.peek_at(1) {
-                        TokenKind::Ident(_)
-                        | TokenKind::Underscore
-                        | TokenKind::Int(_)
-                        | TokenKind::Float(_)
-                        | TokenKind::String(_)
-                        | TokenKind::Atom(_)
-                        | TokenKind::Dot
-                        | TokenKind::LBracket => true,
-                        TokenKind::LParen => matches!(
-                            self.peek_at(2),
-                            TokenKind::Ident(_)
-                                | TokenKind::Underscore
-                                | TokenKind::Int(_)
-                                | TokenKind::Float(_)
-                                | TokenKind::String(_)
-                                | TokenKind::Atom(_)
-                                | TokenKind::RParen
-                                | TokenKind::LParen
-                                | TokenKind::LBracket
-                                | TokenKind::Dot
-                        ),
-                        _ => false,
-                    }
-                };
-                if next_is_pat_arg {
-                    IsTarget::Pat(self.parse_pat())
-                } else {
-                    IsTarget::Type(self.parse_type())
-                }
+            TokenKind::UpperIdent(_) | TokenKind::TypeVar(_) | TokenKind::LParen if !self.is_target_is_pattern() => {
+                IsTarget::Type(self.parse_type())
             }
             _ => IsTarget::Pat(self.parse_pat()),
         }
+    }
+
+    /// Whether the `is` target ahead has a part that types don't: a binder, `_`, a list, or a
+    /// tuple written with commas. A constructor applied to a literal (`Some 0`) counts too.
+    fn is_target_is_pattern(&self) -> bool {
+        let start = self.cur().line;
+        let layout = self.layout_stack.last().copied().flatten();
+        if matches!(self.peek(), TokenKind::LParen)
+            && !matches!(self.peek_at(1), TokenKind::UpperIdent(_) | TokenKind::TypeVar(_) | TokenKind::LParen)
+        {
+            return true;
+        }
+        let mut depth = 0;
+        for i in 0.. {
+            let Some(tok) = self.tokens.get(self.pos + i) else { return false };
+            if i > 0 && depth == 0 && layout.is_some_and(|col| tok.line > start && tok.col <= col) {
+                return false;
+            }
+            match &tok.kind {
+                TokenKind::Underscore | TokenKind::LBracket => return true,
+                // `shapes.Circle` is a type; so is what `{ … }` holds.
+                TokenKind::Ident(_) if self.peek_at(i + 1) != &TokenKind::Dot => return true,
+                TokenKind::Comma if depth > 0 => return true,
+                TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::String(_) | TokenKind::Atom(_) if i == 1 => {
+                    return true;
+                }
+                TokenKind::LParen => depth += 1,
+                TokenKind::RParen if depth > 0 => depth -= 1,
+                TokenKind::LBrace | TokenKind::Eof => return false,
+                TokenKind::UpperIdent(_)
+                | TokenKind::TypeVar(_)
+                | TokenKind::Ident(_)
+                | TokenKind::Dot
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::String(_)
+                | TokenKind::Atom(_)
+                | TokenKind::Pipe
+                | TokenKind::Star
+                | TokenKind::Amp
+                | TokenKind::Backslash => {}
+                _ if depth == 0 => return false,
+                _ => {}
+            }
+        }
+        false
     }
 
     fn parse_range(&mut self) -> Expr {

@@ -127,11 +127,14 @@ label_set := port_label 8080
 @expect = "default port"
 label_unset := port_label None
 
+is_shape x := x is Shape
+is_int x := x is Int
+
 @expect = True
-is_shape_check := (Circle 1.0) is Shape
+is_shape_check := is_shape (Circle 1.0)
 
 @expect = False
-is_not_int := "hello" is Int
+is_not_int := is_int "hello"
 
 safe_div a b :=
     if b == 0 then Err $divByZero else a / b

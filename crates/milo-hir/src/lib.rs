@@ -114,12 +114,59 @@ impl FnCtx {
     }
 }
 
+/// A sum type as run-time tests see it.
+#[derive(Clone)]
+struct SumShape {
+    params: Vec<String>,
+    variants: Vec<SumVariant>,
+}
+
+#[derive(Clone)]
+struct SumVariant {
+    /// The test for the variant alone.
+    tag: IrTypeTag,
+    /// The payload types; `None` for a payload without a written type.
+    payload: Vec<Option<TypeExpr>>,
+}
+
+/// The type names that `ty` mentions.
+fn mentioned_types<'a>(ty: &'a TypeExpr, out: &mut Vec<&'a str>) {
+    match &ty.kind {
+        TypeKind::Named { path, args } => {
+            out.extend(path.last().map(|i| i.name.as_str()));
+            args.iter().for_each(|a| mentioned_types(a, out));
+        }
+        TypeKind::Var { args: ts, .. } | TypeKind::Tuple(ts) | TypeKind::Union(ts) | TypeKind::Inter(ts) => {
+            ts.iter().for_each(|t| mentioned_types(t, out));
+        }
+        TypeKind::Diff(a, b) => {
+            mentioned_types(a, out);
+            mentioned_types(b, out);
+        }
+        TypeKind::Fn { params, ret, .. } => {
+            params.iter().for_each(|t| mentioned_types(t, out));
+            mentioned_types(ret, out);
+        }
+        _ => {}
+    }
+}
+
+fn ctor_tag(id: CtorId, payload: Vec<IrTypeTag>) -> IrTypeTag {
+    if payload.iter().all(|t| *t == IrTypeTag::Any) {
+        IrTypeTag::Ctor(id)
+    } else {
+        IrTypeTag::CtorOf(id, payload)
+    }
+}
+
 struct Lowerer {
     constructors: Vec<IrCtor>,
     ctor_names: HashMap<String, CtorId>,
     ctor_spans: HashMap<CtorId, Span>,
     type_tags: HashMap<String, IrTypeTag>,
-    type_aliases: HashMap<String, TypeExpr>,
+    /// Parameters and body of each `::` definition.
+    type_aliases: HashMap<String, (Vec<String>, TypeExpr)>,
+    sums: HashMap<String, SumShape>,
     functions: Vec<IrFn>,
     globals: Vec<IrGlobal>,
     global_names: HashMap<String, u16>,
@@ -192,6 +239,7 @@ impl Lowerer {
             ctor_spans: HashMap::new(),
             type_tags,
             type_aliases: HashMap::new(),
+            sums: HashMap::new(),
             functions: Vec::new(),
             globals: Vec::new(),
             global_names: HashMap::new(),
@@ -575,7 +623,7 @@ impl Lowerer {
 
     fn register_type_item(&mut self, item: &Item) {
         match &item.kind {
-            ItemKind::QuickEnum { name, variants, .. } => {
+            ItemKind::QuickEnum { name, params, variants } => {
                 let mut variant_tags = Vec::new();
                 for v in variants {
                     if v.name.name == "True" {
@@ -588,6 +636,22 @@ impl Lowerer {
                     }
                 }
                 if name.name != "Bool" && name.name != "List" {
+                    let payload = |v: &CtorDecl| {
+                        let written = |p: &CtorParam| match p {
+                            CtorParam::Type(ty) | CtorParam::Named { ty, .. } => Some(ty.clone()),
+                            CtorParam::Untyped(_) => None,
+                        };
+                        v.params.iter().map(written).collect()
+                    };
+                    let shape = SumShape {
+                        params: params.iter().map(|p| p.name.name.clone()).collect(),
+                        variants: variant_tags
+                            .iter()
+                            .zip(variants)
+                            .map(|(tag, v)| SumVariant { tag: tag.clone(), payload: payload(v) })
+                            .collect(),
+                    };
+                    self.sums.insert(name.name.clone(), shape);
                     let tag = if variant_tags.len() == 1 {
                         variant_tags.pop().unwrap()
                     } else {
@@ -599,8 +663,9 @@ impl Lowerer {
             ItemKind::CtorHead(decl) => {
                 self.register_ctor(decl);
             }
-            ItemKind::TypeDef { name, body, .. } => {
-                self.type_aliases.insert(name.name.clone(), body.clone());
+            ItemKind::TypeDef { name, params, body } => {
+                let params = params.iter().map(|p| p.name.name.clone()).collect();
+                self.type_aliases.insert(name.name.clone(), (params, body.clone()));
             }
             _ => {}
         }
@@ -1005,80 +1070,167 @@ impl Lowerer {
 
     // ---- Patterns & Runtime Type Tags ---------------------------------------
 
+    /// The run-time test for a type. It costs no more than the type is long: a type that
+    /// contains itself is only told apart by its constructors. When that isn't enough, the
+    /// type checker has already reported `$deepTypeTest`.
     fn lower_type_tag(&mut self, ty: &TypeExpr) -> IrTypeTag {
-        let mut visiting = HashSet::new();
-        self.lower_type_tag_inner(ty, &mut visiting)
+        self.type_tag(ty, &HashMap::new(), &mut HashSet::new())
     }
 
-    fn lower_type_tag_inner(&mut self, ty: &TypeExpr, visiting: &mut HashSet<String>) -> IrTypeTag {
+    /// `env` holds the tests for the type parameters in scope.
+    fn type_tag(
+        &mut self,
+        ty: &TypeExpr,
+        env: &HashMap<String, IrTypeTag>,
+        visiting: &mut HashSet<String>,
+    ) -> IrTypeTag {
         match &ty.kind {
             TypeKind::Unit => IrTypeTag::Unit,
             TypeKind::Atom(a) => IrTypeTag::AtomLit(a.clone()),
             TypeKind::IntLit(n) => IrTypeTag::IntLit(*n),
+            TypeKind::FloatLit(x) => IrTypeTag::FloatLit(*x),
             TypeKind::StringLit(s) => IrTypeTag::StringLit(s.clone()),
-            TypeKind::Tuple(ts) => IrTypeTag::Tuple(
-                ts.iter()
-                    .map(|t| self.lower_type_tag_inner(t, visiting))
-                    .collect(),
-            ),
+            TypeKind::Tuple(ts) => IrTypeTag::Tuple(self.type_tags_of(ts, env, visiting)),
             TypeKind::Union(ts) => {
                 let mut flat = Vec::new();
-                for t in ts {
-                    match self.lower_type_tag_inner(t, visiting) {
+                for tag in self.type_tags_of(ts, env, visiting) {
+                    match tag {
                         IrTypeTag::Union(inner) => flat.extend(inner),
                         other => flat.push(other),
                     }
                 }
                 IrTypeTag::Union(flat)
             }
+            TypeKind::Inter(ts) => IrTypeTag::All(self.type_tags_of(ts, env, visiting)),
+            TypeKind::Diff(a, b) => {
+                let a = self.type_tag(a, env, visiting);
+                let b = self.type_tag(b, env, visiting);
+                IrTypeTag::All(vec![a, IrTypeTag::Not(Box::new(b))])
+            }
             TypeKind::Fn { .. } => IrTypeTag::Fn,
-            TypeKind::Var { .. } => IrTypeTag::Any,
             TypeKind::Named { path, args } => {
                 let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
-                // Special prelude parameterized aliases
-                match name {
-                    "Nullable" if args.len() == 1 => {
-                        let inner = self.lower_type_tag_inner(&args[0], visiting);
-                        return IrTypeTag::Union(vec![inner, IrTypeTag::Ctor(CTOR_NONE)]);
-                    }
-                    "Fallible" if !args.is_empty() => {
-                        let inner = self.lower_type_tag_inner(&args[0], visiting);
-                        return IrTypeTag::Union(vec![inner, IrTypeTag::Ctor(CTOR_ERR)]);
-                    }
-                    "Status" => {
-                        return IrTypeTag::Union(vec![
-                            IrTypeTag::Unit,
-                            IrTypeTag::Ctor(CTOR_ERR),
-                        ]);
-                    }
-                    _ => {}
+                if let (Some(tag), true) = (env.get(name), args.is_empty()) {
+                    return tag.clone();
                 }
-                if let Some(tag) = self.type_tags.get(name).cloned() {
-                    return tag;
-                }
-                if let Some(alias_body) = self.type_aliases.get(name).cloned() {
-                    if visiting.insert(name.to_string()) {
-                        let resolved = self.lower_type_tag_inner(&alias_body, visiting);
-                        visiting.remove(name);
-                        return resolved;
-                    }
-                }
-                let mut type_cands: Vec<&str> = self.type_tags.keys().map(String::as_str).collect();
-                type_cands.extend(self.type_aliases.keys().map(String::as_str));
-                let mut diag = Diagnostic::error(
-                    "$unknownType",
-                    format!("unknown type `{name}` in runtime type test"),
-                    ty.span,
-                )
-                .with_label("not found in this scope");
-                if let Some(best) = closest_match(name, type_cands).map(str::to_string) {
-                    diag = diag.with_suggestion(ty.span, best.clone(), format!("did you mean `{best}`?"));
-                }
-                self.emit_diag(diag);
-                IrTypeTag::Any
+                let args = self.type_tags_of(args, env, visiting);
+                self.named_type_tag(name, args, ty.span, visiting)
             }
-            _ => IrTypeTag::Any,
+            TypeKind::Var { .. } | TypeKind::Sig(_) | TypeKind::Error => IrTypeTag::Any,
         }
+    }
+
+    fn type_tags_of(
+        &mut self,
+        ts: &[TypeExpr],
+        env: &HashMap<String, IrTypeTag>,
+        visiting: &mut HashSet<String>,
+    ) -> Vec<IrTypeTag> {
+        ts.iter().map(|t| self.type_tag(t, env, visiting)).collect()
+    }
+
+    fn named_type_tag(
+        &mut self,
+        name: &str,
+        args: Vec<IrTypeTag>,
+        span: Span,
+        visiting: &mut HashSet<String>,
+    ) -> IrTypeTag {
+        // Prelude types with parameters.
+        match (name, &args[..]) {
+            ("Nullable", [t]) => return IrTypeTag::Union(vec![t.clone(), IrTypeTag::Ctor(CTOR_NONE)]),
+            ("Fallible", [t, e]) => return IrTypeTag::Union(vec![t.clone(), ctor_tag(CTOR_ERR, vec![e.clone()])]),
+            ("Status", [e]) => return IrTypeTag::Union(vec![IrTypeTag::Unit, ctor_tag(CTOR_ERR, vec![e.clone()])]),
+            ("Option", [t]) => {
+                return IrTypeTag::Union(vec![ctor_tag(CTOR_SOME, vec![t.clone()]), IrTypeTag::Ctor(CTOR_NONE)]);
+            }
+            ("Result", [t, e]) => {
+                return IrTypeTag::Union(vec![ctor_tag(CTOR_OK, vec![t.clone()]), ctor_tag(CTOR_ERR, vec![e.clone()])]);
+            }
+            ("ControlFlow", [b, c]) => {
+                return IrTypeTag::Union(vec![ctor_tag(CTOR_CONTINUE, vec![c.clone()]), ctor_tag(CTOR_BREAK, vec![b.clone()])]);
+            }
+            _ => {}
+        }
+        if let Some(sum) = self.sums.get(name).cloned() {
+            if !args.is_empty() && sum.params.len() == args.len() && !self.is_recursive_type(name) {
+                return self.sum_tag(&sum, args, visiting);
+            }
+        }
+        if let Some(tag) = self.type_tags.get(name).cloned() {
+            return match tag {
+                IrTypeTag::Ctor(id) if self.constructors[id.0 as usize].arity as usize == args.len() => {
+                    ctor_tag(id, args)
+                }
+                tag => tag,
+            };
+        }
+        if let Some((params, body)) = self.type_aliases.get(name).cloned() {
+            if !visiting.insert(name.to_string()) {
+                return IrTypeTag::Any;
+            }
+            let env = params.into_iter().zip(args).collect();
+            let tag = self.type_tag(&body, &env, visiting);
+            visiting.remove(name);
+            return tag;
+        }
+        let mut type_cands: Vec<&str> = self.type_tags.keys().map(String::as_str).collect();
+        type_cands.extend(self.type_aliases.keys().map(String::as_str));
+        let mut diag = Diagnostic::error(
+            "$unknownType",
+            format!("unknown type `{name}` in runtime type test"),
+            span,
+        )
+        .with_label("not found in this scope");
+        if let Some(best) = closest_match(name, type_cands).map(str::to_string) {
+            diag = diag.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"));
+        }
+        self.emit_diag(diag);
+        IrTypeTag::Any
+    }
+
+    /// Only payloads that mention a parameter are checked: the constructor fixes the others.
+    fn sum_tag(&mut self, sum: &SumShape, args: Vec<IrTypeTag>, visiting: &mut HashSet<String>) -> IrTypeTag {
+        let env: HashMap<String, IrTypeTag> = sum.params.iter().cloned().zip(args).collect();
+        let mut tags = Vec::new();
+        for v in &sum.variants {
+            let IrTypeTag::Ctor(id) = v.tag else {
+                tags.push(v.tag.clone());
+                continue;
+            };
+            let mut payload = Vec::new();
+            for ty in &v.payload {
+                let mut names = Vec::new();
+                if let Some(ty) = ty {
+                    mentioned_types(ty, &mut names);
+                }
+                payload.push(match ty {
+                    Some(ty) if names.iter().any(|n| env.contains_key(*n)) => self.type_tag(ty, &env, visiting),
+                    _ => IrTypeTag::Any,
+                });
+            }
+            tags.push(ctor_tag(id, payload));
+        }
+        if tags.len() == 1 { tags.remove(0) } else { IrTypeTag::Union(tags) }
+    }
+
+    /// Whether a value of this type can contain another one.
+    fn is_recursive_type(&self, name: &str) -> bool {
+        let mut stack = vec![name];
+        let mut seen = HashSet::new();
+        while let Some(n) = stack.pop() {
+            let mut found = Vec::new();
+            if let Some(sum) = self.sums.get(n) {
+                sum.variants.iter().flat_map(|v| v.payload.iter().flatten()).for_each(|t| mentioned_types(t, &mut found));
+            } else if let Some((_, body)) = self.type_aliases.get(n) {
+                mentioned_types(body, &mut found);
+            }
+            if found.contains(&name) {
+                return true;
+            }
+            stack.extend(found.into_iter().filter(|f| seen.insert(*f)));
+        }
+        false
     }
 
     fn lower_pat(

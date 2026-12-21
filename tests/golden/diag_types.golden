@@ -40,13 +40,13 @@ error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
 13 | str_plus := "a" + 1
    |             ^^^ this is `String`
 
-error[$nonExhaustiveMatch]: no branch matches a value of type `None`
+error[$nonExhaustiveMatch]: this `case` doesn't cover `None`
    --> types.milo:14:40
    |
 14 | missing_branch (o: Option Int) := case o of
-   |                                        ^ this can be `None`
+   |                                        ^ no branch for `None`
    |
-   = help: add a branch for `None`, or a final `_ => …`
+   = help: add a branch for it, or a final `_ => …`
 
 error[$typeMismatch]: this definition doesn't match its declared type
    --> types.milo:18:1

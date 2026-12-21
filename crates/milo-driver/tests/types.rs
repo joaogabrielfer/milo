@@ -1,4 +1,4 @@
-//! The M3 type checker (`milo-types`), slices 3.1 and 3.2.
+//! The M3 type checker (`milo-types`), slices 3.1 to 3.3.
 
 use milo_driver::{compile_file, infer_types, render_diagnostics, test_file, InMemoryDb};
 use std::env;
@@ -304,18 +304,28 @@ nat n := if n == 0 then None else Some (nat (n - 1))
     assert_types(src, &[("grow", "Any -> Some (Some …)"), ("nat", "('A & Number) -> Option (Option …)")]);
 }
 
-/// Programs that need narrowing to type-check, run to be sure the types tell the truth.
-#[test]
-fn narrowed_programs_check_and_run() {
-    let src = fs::read_to_string(repo_root().join("tests/programs/narrowing.milo")).unwrap();
+fn assert_program_passes(rel: &str, expected: usize) {
+    let src = fs::read_to_string(repo_root().join(rel)).unwrap();
     let mut db = InMemoryDb::new();
-    let id = db.add_file("tests/programs/narrowing.milo", src);
+    let id = db.add_file(rel, src);
     let report = test_file(&db, id);
     assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
-    assert_eq!(report.results.len(), 16);
+    assert_eq!(report.results.len(), expected);
     for r in &report.results {
         assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
     }
+}
+
+/// Programs that need narrowing to type-check, run to be sure the types tell the truth.
+#[test]
+fn narrowed_programs_check_and_run() {
+    assert_program_passes("tests/programs/narrowing.milo", 16);
+}
+
+/// Matches that are complete, and type tests whose answer depends on payloads.
+#[test]
+fn covered_programs_check_and_run() {
+    assert_program_passes("tests/programs/coverage.milo", 20);
 }
 
 #[test]
@@ -344,4 +354,109 @@ nested (o: Option (Option Int)) := case o of
     let id = db.add_file("narrowing.milo", src);
     let out = compile_file(&db, id);
     assert_golden("diag_narrowing.golden", &render_diagnostics(&db, &out.diagnostics));
+}
+
+/// What each match is told, with one definition per case.
+#[test]
+fn golden_coverage_diagnostics() {
+    let src = r#"Shape ::= Circle Float | Rect Float Float | Tri Float
+Color ::= Red | Green | Blue
+two (s: Shape) := case s of
+    | Circle _ => 1
+literals n := case n of
+    | 0 => "a"
+    | 1..=9 => "b"
+strings s := case s of
+    | "a" => 1
+any_value (x: Any) := case x of
+    | Int => 1
+nested (o: Option Int) := case o of
+    | Some 1 => 1
+    | None => 2
+pair a b := case (a, b) of
+    | (Red, _) => 1
+    | (_, Red) => 2
+    | (Green, Green) => 3
+xor True True := False
+xor False False := False
+lists xs := case xs of
+    | [] => 0
+    | [x] => 1
+guarded n := case n of
+    | x if x > 0 => 1
+    | 0 => 2
+head_of (Some x) := x
+taken n := case n of
+    | 0..=9 => "digit"
+    | 3 => "three"
+    | _ => "big"
+all_taken (o: Option Int) := case o of
+    | Some _ => 2
+    | None => 3
+    | _ => 4
+typo (x: Fallible Int ($timeout | $offline)) := x with
+    | Err $timout => 0
+    | Err $offline => 1
+always (x: Int) := x is Int
+never (x: Int) := x is String
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("coverage.milo", src);
+    let out = compile_file(&db, id);
+    assert_golden("diag_coverage.golden", &render_diagnostics(&db, &out.diagnostics));
+}
+
+#[test]
+fn golden_type_test_diagnostics() {
+    let src = r#"Tree T ::= Leaf | Node (Tree T) T (Tree T)
+Wrap T ::= Wrap (List T)
+Handler T ::= Handler (T -> Int)
+elements (x: Any) := x is List Int
+mixed (x: List (Int | String)) := x is List Int
+in_case (x: Any) := case x of
+    | (t: Tree Int) => 1
+    | _ => 0
+through (x: Any) := x is Wrap Int
+excluded (x: Any) := x is Any \ List Int
+function (x: Any) := x is (Int -> Int)
+hidden (x: Any) := x is Handler Int
+variable (x: Any) := x is 'T
+"#
+    .replace("\\\\", "\\");
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("type_tests.milo", src);
+    let out = compile_file(&db, id);
+    assert_golden("diag_type_tests.golden", &render_diagnostics(&db, &out.diagnostics));
+}
+
+#[test]
+fn matches_that_cover_everything_are_accepted() {
+    let ok = [
+        "f o := case o of\n    | None => 0\n    | Some n => n\n",
+        "f (x: List Int | String) := if x is List Int then 1 else 2\n",
+        "f (x: Any) := if x is Option Int then 1 else 2\n",
+        "f (x: Bool) := case x of\n    | True => 1\n    | False => 0\n",
+        "f (x: $on | $off) := case x of\n    | $on => 1\n    | $off => 0\n",
+        "f (x: Int | String) := case x of\n    | Int => 1\n    | s => 0\n",
+        "a := (\\(Some x) => x) (Some 1)\n",
+        "f (g: Int -> Int) 0 := 0\nf (g: Int -> Int) n := g n\n",
+    ];
+    for src in ok {
+        assert_eq!(error_codes(src), Vec::<String>::new(), "in:\n{src}");
+    }
+}
+
+/// Splitting a tuple by its columns must not multiply the pieces.
+#[test]
+fn wide_matches_stay_small() {
+    let n = 12;
+    let names: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
+    let mut src = format!("f {} := case ({}) of\n", names.join(" "), names.join(", "));
+    for i in 0..n {
+        let row: Vec<&str> = (0..n).map(|j| if i == j { "True" } else { "_" }).collect();
+        src += &format!("    | ({}) => {i}\n", row.join(", "));
+    }
+    assert_eq!(error_codes(&src), ["$nonExhaustiveMatch"]);
+    src += &format!("    | ({}) => {n}\n", vec!["False"; n].join(", "));
+    assert_eq!(error_codes(&src), Vec::<String>::new());
 }
