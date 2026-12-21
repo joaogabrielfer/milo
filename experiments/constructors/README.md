@@ -1,6 +1,25 @@
 # Experiment: constructors
 
-**Status:** proposal. Nothing in `docs/` changes until it is accepted. This folder holds the design (constructors, plus **views** and module conventions with a typed `std.css`, added in later rounds), its theory, an analysis against the rest of the language, and a full translation of the website (`site/`, `std/`) and the stack-machine example (`examples/`).
+**Status:** partly merged. `docs/` is authoritative for everything marked merged or rejected below, and this file is only the record of it. **The open parts are why this experiment stays.**
+
+| Part | Status |
+|---|---|
+| Constructor heads, `::=`, payload-free atoms, set-theoretic labels, `Bool ::= True \| False`, `$unreachableBranch` | Merged (§1, §2, §4) |
+| `Sequence` and `Try` returning constructors | Merged, as plain functions (§2, §4) |
+| Naming (`counter.Counter`, `…Sig`), std layout, `use m { self, X }` | Merged (§2) |
+| `std.css` | Planned for Phase 2 (`docs/05` §7); the draft lives in [`std/css.milo`](../../std/css.milo) |
+| Arity overloading (`Ok` / `Ok v`, `Bg Hue Int \| Bg Plain`) | Rejected: one arity per constructor |
+| `.Name` patterns | Rejected: bare `Name` or `mod.Name` |
+| Lists without tags (`Nil \| (T * List T)`) | Rejected: `List T ::= Nil \| Cons T (List T)` |
+| Bare `$err` and nullary `Ok` | Rejected: `Err ()`, and `Status E :: Fallible () E` |
+| Sealing a file with a top-level spread | Replaced by `module :> S = …` |
+| Resolution tier 4 (views brought in by `use`) | Rejected: call the view explicitly |
+| **[Views](#views) (`@view`)** | **Planned for Phase 2** (`docs/05` §3). The details here (evaluation, narrowing, `as`, `with`, vocabularies, uniqueness, std views) are not in `docs/` yet. |
+| **[Copatterns and lazy codata](#data-and-codata-possible-later)** | **Open** |
+| **Internal files and `"std:…"` paths** ([Layout](#layout)) | **Open**, waiting on the privacy design |
+| **Field access on union values** | **Open** |
+
+The code below is as proposed, so it still uses the rejected forms. The translated copies of `std/`, `site/` and the stack machine that lived here were deleted once the real ones caught up; git history has them.
 
 ## Summary
 
@@ -286,7 +305,7 @@ A sealed queue has both a view declared next to it (`queue.uncons`) and a `Seque
 
 ### Views in signatures: `Sequence`
 
-`Sequence` ([`std/prelude.milo`](./std/prelude.milo)) replaces `Iterator`, and its generic functions live in [`std/sequence.milo`](./std/sequence.milo). `Iterator.next` was already a hand-written view, returning `Option (Item * Source)`.
+`Sequence` ([`std/prelude.milo`](../../std/prelude.milo)) replaces `Iterator`, and its generic functions live in [`std/sequence.milo`](../../std/sequence.milo). `Iterator.next` was already a hand-written view, returning `Option (Item * Source)`.
 
 ```text
 Cons (head: 'T) (rest: 'S)                // in the prelude next to Nil, shared with List
@@ -321,7 +340,7 @@ Try T :: {
 - **`split` has its own constructors,** `Continue` and `Break`, as the vocabulary guideline asks of single-purpose views. An earlier draft reused `Ok`/`Err`: a `Result` then split into `Err (Err e)`, and `Option` would have propagated `Err None` instead of `None`.
 - **`Failure` is what leaves the block, unchanged:** `Err 'E` for `Result`, `Fallible` and `Status`, and `None` for `Option`.
 - **The associated types are renamed** `Value` and `Failure`, because `Ok` is now a constructor and constructors share the type namespace.
-- **Prelude instances** are drafted in [`std/prelude.milo`](./std/prelude.milo).
+- **Prelude instances** are drafted in [`std/prelude.milo`](../../std/prelude.milo).
 
 ### Views in the standard library
 
@@ -462,7 +481,7 @@ q := queue.empty |> queue.push _ 1     // functions stay qualified
 
 ## Styling: `std.css`
 
-Tailwind-style utilities as typed data ([`std/css.milo`](./std/css.milo)). Utilities are constructors and a `css` attribute takes a list of them:
+Tailwind-style utilities as typed data ([`std/css.milo`](../../std/css.milo)). Utilities are constructors and a `css` attribute takes a list of them:
 
 ```text
 use std.html.*
@@ -544,32 +563,16 @@ The site uses it for navigation links (`site/lib/layout.milo`) and the landing h
   - `Error` implementations as multi-clause definitions over constructors.
 - **§5 and §6:** non-goals (`data` keyword, dotted declarations, atom payloads); the operator table gains `::=`; copatterns and view purity join the exploratory list; `std.css` joins Phase 2's tooling libraries.
 
-## The website and example in this folder
+## Files
 
-| File | Change |
+| File | What |
 |---|---|
-| `std/std.milo` (new) | The root: one `import` binding per module |
-| `std/prelude.milo` (new) | Standard constructors and types, `Cons`, `Sequence` and its instances, `Try` with `Continue`/`Break` and its instances |
-| `std/queue/queue.milo`, `std/queue/impl/` (new) | `QueueSig`, the two-list default sealed by a top-level spread, `banker` as an alternative, the `Sequence` instance |
-| `std/css.milo` (new) | Utility styles: `Style ::=`, flattening, `normalize`, `sheet`, the `info` table |
-| `std/html.milo` | `Html ::= Element (tag: String) (attrs: Attrs) (children: List Html) \| Text String \| Raw String`. The `css` attribute; `styles_of`; `document` emits the page's utility styles |
-| `std/milo.milo` | `Fact`, `LoadError`, `RunError` use `::=`. `TokenClass` and `Severity` stay atoms, because they become CSS classes. Opaque `Node` with `Syntax ::= Apply … \| Other …` and `@view syntax`, plus `node_at` and `span_of` |
-| `std/sequence.milo` (new) | Generic `fold`, `length`, `to_list`, `equal`; `Snoc` and the `unsnoc` view |
-| `std/web.milo` | `Element` renamed `DomNode` (it clashed with `Html`'s `Element` constructor); `@view snapshot: DomNode -> Html` |
-| `std/inspect.milo` | Abstract types are displayed through their home view by default |
-| `std/trace.milo` | `Event ::= Probe Span Any \| Effect Span String \| …` |
-| `site/lib/snippet.milo` | `Overlay ::= Types \| Implicits \| Propagation`; compiler facts matched with `.InferredType`, `.Resolved`, … without importing them |
-| `site/content/tour/definitions.milo` | `Some`/`None`, `Shape ::=` with named parameters, `.Circle` patterns |
-| `site/content/tour/errors.milo` | `FileError ::=`, `Err (FileNotFound p)`, `map_err` over a shared `Err`, simple atom errors, typo examples for constructors and atoms |
-| `site/content/tour/views.milo` (new) | Tour chapter 3: the point with two views, the sealed queue, `Sequence` and `length`, `last` through `unsnoc` |
-| `site/pages.milo`, `site/README.md` | The views page added to navigation and the layout tree; `std.css` in the features table |
-| `site/lib/layout.milo`, `site/content/index.milo`, `site/style.css` | Navigation links and the landing heading use `std.css`; the stylesheet's current-link rule is gone |
-| `site/lib/snippet.milo` | A stray comma before the first doc comment removed |
-| `examples/vm_test.milo` | `Instr ::= Push Int \| Add \| Print`: the operand travels inside `Push` |
+| `README.md` | The design, and the status of each part |
+| `examples/views_tour.milo` | A draft tour chapter on views: a point with two views, a sealed queue, `Sequence`, `unsnoc` |
 
-CSS classes (`$sidebar`, `$snippet`, …) stay atoms throughout.
+## Open questions (as asked at the time)
 
-## Open questions
+Still open: 9, 11 and 12. The rest are answered in the status table above and in `docs/`.
 
 1. **Is `::=` the operator?** It was my pick, after `::>` (which reads like sealing) and `::|`.
 2. **`Bool` as constructors** `True | False`: recommended, not yet confirmed.

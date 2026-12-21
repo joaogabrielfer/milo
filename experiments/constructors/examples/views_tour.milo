@@ -1,4 +1,6 @@
-/// Tour, chapter 3: views. (Constructors variant: see experiments/constructors/README.md#views.)
+/// Draft of a tour chapter on views, for site/content/tour/ when they land (Phase 2).
+/// (Constructors experiment: see experiments/constructors/README.md#views.)
+/// Written before `.Name` patterns were dropped: read `.Polar r t` as `Polar r t`.
 use std.html.*
 use std.math { sqrt, cos, sin, atan2 }
 use std.sequence { Snoc, unsnoc, length }        // Cons and Sequence are in the prelude

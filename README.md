@@ -21,7 +21,7 @@ main () := fizzbuzz 100
 | [`reference/`](reference/README.md) | **What runs today.** Every `milo` block in it is compiled and executed by `cargo test`. |
 | [`examples/`](examples/) | Small programs; `fizzbuzz`, `m1_showcase` and `m2_patterns` run on the current compiler. |
 | [`std/`](std/), [`site/`](site/) | Drafts of the standard library and of the language website, written in Milo. |
-| [`experiments/`](experiments/) | Design proposals and historical records. Not rules. |
+| [`experiments/`](experiments/) | Design proposals that aren't fully decided yet. Not rules. |
 | [`editors/tree-sitter-milo/`](editors/tree-sitter-milo/) | Tree-sitter grammar and highlight queries. |
 
 ## The compiler

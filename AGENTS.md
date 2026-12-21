@@ -19,7 +19,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `reference/` | What the compiler runs today; every `milo` block is a doctest | Must match the compiler |
 | `examples/` | Small programs in Core v0 | Must follow `docs/` |
 | `std/`, `site/` | Drafts of standard modules and of the language website, written in Milo | Drafts on top of `docs/` |
-| `experiments/<topic>/` | Proposals and historical records (`constructors`, `effects`, `affine`, `backends`, `named-args`, …) | Ideas / records, not rules |
+| `experiments/<topic>/` | Proposals not fully decided yet (`effects`, `comptime`, `constructors`, …) | Ideas, not rules; the README's status says what is merged |
 | `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"`) | See below |
 | `tests/golden/` | Snapshots of diagnostics, tokens and IR | `UPDATE_GOLDEN=1 cargo test` regenerates |
 | `editors/tree-sitter-milo/` | Grammar, highlight queries, corpus and highlight tests | `tree-sitter test` |
@@ -47,6 +47,7 @@ Guidance for AI agents (and humans) working in this repository.
 1. **`docs/` changes only with the maintainer's explicit approval, after a review round.** First show what would change (a summary or a diff), wait for approval, then edit. Liking an idea in conversation is not approval to edit `docs/`.
 2. **New ideas go in an experiment.** Write a `experiments/<topic>/README.md` with, roughly: **Status**, **Summary**, the design, examples, **What changes in `docs/` if accepted**, **Files**, and **Open questions**. Put example code next to it (`examples/`, `std/`).
    - Say at the top which syntax the experiment uses if it differs from `docs/`.
+   - Keep its **Status** current. Once every part is merged or rejected, delete the experiment; git history keeps it.
    - Don't apply one experiment's syntax elsewhere unless asked. Experiments can disagree with each other and with `docs/`.
 3. **Read before writing Milo.** Skim `docs/06-reference.md` once per session, and `docs/01-syntax-and-basics.md` (definitions, scope, LHS patterns, lambdas, application) before writing functions or modules. If a rule isn't in the docs, say so instead of inventing one.
 4. **Be an opinionated design partner.** When asked about a design, give a recommendation and the reasons for it, point out flaws (including in the maintainer's ideas), and suggest directions. Don't stop at a neutral survey. The maintainer decides.

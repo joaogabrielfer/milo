@@ -1,6 +1,6 @@
 # Experiment: usage kinds and `Drop` promotion
 
-**Status:** accepted, with one change, into `docs/05-roadmap.md` Phase 2 §2 (merge review, December 2026). **`docs/` is authoritative; this file is the record of the proposal.**
+**Status:** accepted, with one change, into `docs/05-roadmap.md` Phase 2 §2 (merge review, December 2026). **`docs/` is authoritative where they overlap.** This file stays because the details that Phase 2 still has to put in §2–§4 (how linearity spreads to containers and closures, subkinding, branches, exits, `Slot`) are only here.
 
 - **The change:** activation is not a separate module. `std.fs` exports `close_on_drop` as an implicit, so `use std.fs` makes files close at scope exit. This proposal's `use std.fs.auto_close` is superseded, and the sections below have been updated to match.
 - **Kept as proposed:** two kinds, `Drop` promotion, lookup at the binding, reverse drop order, visible drops, and the `implicit_drop` lint.

@@ -1,6 +1,6 @@
 # Experiment: options as modules (named and default arguments)
 
-**Status:** proposal. Nothing in `docs/` changes until it is accepted. The syntax is Core v0's (atoms and tags), with the docs' block layout (`;`).
+**Status:** merged into `docs/01` and `docs/02` (options as modules, `?:`, defaults, `=name` puns, exactness, static-type spreads). `docs/` is authoritative; this file is the record. **Still open, and why it stays:** defaults in multi-clause definitions, default members in signatures, and `main`'s options as command-line flags (all three are on the exploratory list in `docs/05`). The code uses the syntax of the time (`$none`, `$false`).
 
 **Round 3.** Round 1 added a new kind of optional named parameter, and round 2 added paren forms that desugar to modules. Both are dropped as bloat. **Modules handle named and default arguments,** with four small additions.
 

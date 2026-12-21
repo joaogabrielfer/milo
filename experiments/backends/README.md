@@ -1,6 +1,6 @@
 # Experiment: HVM2 and HVM4 as Milo backends
 
-**Status:** a measurement, not a proposal. Milo has no compiler yet, so each program was translated by hand into every target.
+**Status:** a measurement, not a proposal. It was made before Milo had a compiler, so each program was translated by hand into every target. It stays because the backend choice (VM, Cranelift, Wasm) isn't settled.
 
 ## The programs
 

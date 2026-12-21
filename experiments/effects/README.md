@@ -1,10 +1,15 @@
 # Experiment: effects as implicits
 
-**Status:** proposal. Nothing in `docs/` changes until it is accepted.
-- It starts from the effects note in the Obsidian vault (`software/milo/notes.md`).
-- The syntax is Core v0's (atoms and tags), not the constructors experiment's.
-- Blocks are written **without semicolons** (see [Layout](#layout-blocks-without-semicolons)).
-- The file API uses Phase 2's usage kinds, `Slot` and `Drop` hypothetically, to show what a complete API on top of them could look like. That is not a decision to adopt them.
+**Status:** partly merged. `docs/` is authoritative for the merged parts. The code uses the syntax of the time (atom tags such as `$err e`, and blocks without semicolons).
+
+| Part | Status |
+|---|---|
+| Effects as signatures, forwarding, the root `Interacts`, lambdas receiving implicits, `implicit e` resolving first | Merged (§3) |
+| Blocks without semicolons | Rejected: `( … )` blocks keep `;` |
+| Borrowing, effect bundles (`.{..Console}`), merging two candidates for an intersection | Rejected |
+| **`@effects.allowed` / `@effects.forbidden`** | **Planned for Phase 2** (`docs/05` §4). The matching rules are only here. |
+| **The libraries: `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`** | **Planned for Phase 2** (`docs/05` §5). These drafts are the only ones. |
+| **`Bytes`, buffered writers, a slot of linear values** | **Open**, with the libraries |
 
 ## Summary
 
