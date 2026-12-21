@@ -698,19 +698,16 @@ impl Checker {
             None => None,
         };
         if def0.params.is_empty() {
-            // A top-level value acts as its own block for `?`.
+            // A top-level value has no function around it, but its blocks need a place to
+            // register. `milo-hir` rejects a `?` outside them (`$nothingToExit`).
             let top = self.exits.is_empty();
             if top {
                 let ret = self.fresh(def0.body.span);
                 self.exits.push(FnExits { ret, declared: None, ret_used: false, blocks: Vec::new() });
             }
-            let mut body = self.infer(&def0.body);
+            let body = self.infer(&def0.body);
             if top {
-                let ex = self.exits.pop().expect("pushed above");
-                if ex.ret_used {
-                    self.check(&body, &ex.ret, def0.body.span, Ctx::Plain);
-                    body = ex.ret;
-                }
+                self.exits.pop();
             }
             return match ret_ann {
                 Some((t, s)) => {

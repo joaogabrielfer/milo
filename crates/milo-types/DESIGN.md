@@ -92,7 +92,6 @@ This is less than MLstruct's negation, which allows `¬A` anywhere. Milo only su
 **Decisions to keep in mind:**
 - **`'T | Err 'E` routes by constructor.** When a union has a variable next to a constructor, a value of that constructor goes to the constructor member only, so `map_err` is `('A | Err 'B, 'B -> 'C) -> 'A | Err 'C`. Slice 3.4 makes this explicit with `NonError`.
 - **Unwrapping follows the VM.** `?` treats any `Some`/`Ok` as a wrapper and any `None`/`Err _` as a failure. `docs/04` decides that by the `Try` implicit of the operand's type; slice 3.4 brings that.
-- **A `?` outside any block or function** ends its own top-level value, with the failure as the value. The docs don't say what it should do there.
 
 ## Runtime type tests (slice 3.3)
 

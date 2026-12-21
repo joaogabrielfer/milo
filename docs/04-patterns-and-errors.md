@@ -318,6 +318,7 @@ save config := (
   ```
 - A function body that is not a block acts as one: in `add_parsed a b := (parse a ?) + (parse b ?)`, both `?` exit the function, since the parentheses only group.
 - `?!` exits the innermost function, lambdas included: inside `xs |> map (\x => parse x ?!)` it exits the lambda, not the enclosing named function.
+- **A top-level value has nothing to exit:** `?` outside any block and `?!` outside any function are errors there (`$nothingToExit`). In `top := load path ?`, write `!!`, `?? default`, or a block.
 - Inside a **loose** `if` or `for` statement, `?` exits the branch or body block, and loose propagation then carries the resulting error out of the outer block too.
 
 ### Unconditional Propagation & Reachability

@@ -60,6 +60,8 @@ pub fn lower_file(file: &File) -> LowerResult {
 
 struct FnCtx {
     self_name: Option<String>,
+    /// A top-level value's expression, which isn't inside any function.
+    is_value: bool,
     scopes: Vec<HashMap<String, u16>>,
     block_stack: Vec<BlockId>,
     next_local: u16,
@@ -70,11 +72,16 @@ impl FnCtx {
     fn new(self_name: Option<String>) -> Self {
         Self {
             self_name,
+            is_value: false,
             scopes: vec![HashMap::new()],
             block_stack: Vec::new(),
             next_local: 0,
             captures: Vec::new(),
         }
+    }
+
+    fn for_value() -> Self {
+        Self { is_value: true, ..Self::new(None) }
     }
 
     fn alloc_local(&mut self, name: Option<String>) -> u16 {
@@ -772,13 +779,13 @@ impl Lowerer {
                 }
             } else {
                 // Value binding: evaluate in a temporary root context (never sees itself!)
-                self.fn_stack.push(FnCtx::new(None));
+                self.fn_stack.push(FnCtx::for_value());
                 let init = self.lower_expr_excluding(&first_def.body, Some(&group.name), false);
                 self.fn_stack.pop();
                 self.globals[group.slot as usize].init = Some(init);
 
                 if let Some(exp_ast) = expect_expr {
-                    self.fn_stack.push(FnCtx::new(None));
+                    self.fn_stack.push(FnCtx::for_value());
                     let expected = self.lower_expr(&exp_ast, false);
                     self.fn_stack.pop();
                     self.expects.push(IrExpect {
@@ -2403,6 +2410,31 @@ impl Lowerer {
         }
     }
 
+    /// `?` and `?!` leave a block or a function. A top-level value has neither around it.
+    fn check_exit_target(&mut self, op: PostfixOp, span: Span) {
+        let ctx = self.fn_stack.last().expect("expressions are lowered inside a context");
+        let in_block = !ctx.block_stack.is_empty();
+        let (sym, missing) = match op {
+            PostfixOp::TryBlock if ctx.is_value && !in_block => ("?", "block or function"),
+            PostfixOp::TryFn if ctx.is_value => ("?!", "function"),
+            _ => return,
+        };
+        let op_span = Span { start: span.end - sym.len() as u32, ..span };
+        let mut diag = Diagnostic::error(
+            "$nothingToExit",
+            format!("`{sym}` has no {missing} to exit here"),
+            op_span,
+        )
+        .with_label("this is part of a top-level value");
+        diag = if in_block {
+            diag.with_suggestion(op_span, "?", "exit the enclosing block instead")
+        } else {
+            diag.with_suggestion(op_span, "!!", "stop the program on a failure")
+                .with_help("`?? default` replaces the failure, and without an operator the value keeps it")
+        };
+        self.emit_diag(diag);
+    }
+
     fn lower_postfix(
         &mut self,
         op: PostfixOp,
@@ -2410,6 +2442,7 @@ impl Lowerer {
         span: Span,
         exclude: Option<&str>,
     ) -> IrExpr {
+        self.check_exit_target(op, span);
         let scrutinee = self.lower_expr_excluding(inner, exclude, false);
         let err_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
         let some_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);

@@ -295,6 +295,24 @@ a_err := abort_whole 0
 fallback := (safe_div 10 0) ?? 42
 ```
 
+A top-level value isn't inside a function, so `?!` has nothing to exit there, and neither does a `?` outside any block. Both are errors:
+
+```milo
+load n := if n == 0 then Err $zero else n
+
+@expect_error = $nothingToExit
+top := load 1 ?
+
+@expect = 2
+in_block := (
+    n := load 1 ?;
+    n + 1
+)
+
+@expect = 1
+forced := load 1 !!
+```
+
 ---
 
 ## Ranges and `for` Loops

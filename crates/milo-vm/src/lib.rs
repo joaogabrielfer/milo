@@ -960,7 +960,7 @@ impl Vm {
             chunks.push(chunk);
         }
 
-        // One chunk per top-level value, so a `?` outside any block ends that value only.
+        // One chunk per top-level value.
         let mut value_inits = Vec::with_capacity(program.init_order.len());
         for &slot in &program.init_order {
             let g = &program.globals[slot as usize];

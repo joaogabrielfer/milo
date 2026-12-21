@@ -156,12 +156,6 @@ offset := 3
 factor := base + 1
 base := 2
 
-@expect = Err 1
-stopped := (Err 1) ?
-
-@expect = 5
-after_stopped := 5
-
 @expect = 4
 via_stored := size + 0
 handlers := [step]
@@ -172,10 +166,34 @@ size := 4
     let id = db.add_file("order.milo", src);
     let report = test_file(&db, id);
     assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
-    assert_eq!(report.results.len(), 4);
+    assert_eq!(report.results.len(), 2);
     for r in &report.results {
         assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
     }
+}
+
+#[test]
+fn golden_diag_nothing_to_exit() {
+    let src = r#"load n := if n == 0 then Err $zero else n
+
+top := load 1 ?
+grouped := (load 1 ?) + 1
+inside := (
+    x := load 1 ?!;
+    x + 1
+)
+
+in_block := (
+    x := load 1 ?;
+    x + 1
+)
+in_lambda := (\n => load n ?!) 1
+in_function n := load n ?
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("exit.milo", src);
+    let out = compile_file(&db, id);
+    assert_golden("diag_nothing_to_exit.golden", &render_diagnostics(&db, &out.diagnostics));
 }
 
 #[test]
