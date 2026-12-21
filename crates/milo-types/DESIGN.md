@@ -10,7 +10,7 @@ parse → milo-hir (names, lowering to Core IR) → milo-types (AST) → milo-vm
 
 - **It checks the AST, not the Core IR.** The IR has no types: constructors keep only their arity, annotations and aliases are dropped, locals are slots, and `?`, pipes and holes are already desugared. The AST keeps all of that, and diagnostics can point at what the user wrote.
 - **It runs only after lowering succeeds.** `milo-hir` already reports unbound names and arity errors, so the checker can assume every name resolves. Its own scope tracking is just enough to find types.
-- **Later,** lowering will read the `TypeTable` (for example, to compile type tests exactly; see `experiments/shallow-type-tests/`). Then the order becomes parse → check → lower.
+- **Later,** lowering will read the `TypeTable` (for example, to compile type tests exactly; see [Runtime type tests](#runtime-type-tests-slice-33)). Then the order becomes parse → check → lower.
 
 ## The algorithm: algebraic subtyping
 
@@ -61,6 +61,23 @@ Constructs that the current slice doesn't type get the unknown type `?`. It is c
 | **3.3** | exhaustiveness and reachability, `$deepTypeTest` | modules, fields, implicits |
 | **3.4** | `NonError`, `Try`, loose-statement propagation, `unused_value` | modules, fields, implicits |
 | **3.5** | the `TypeTable` for the LSP and `std.milo`, `@expect_type` | modules (M4), implicits (M5) |
+
+## Runtime type tests (slice 3.3)
+
+`docs/04` (Runtime Type Tests) has the rule: a test's cost is bounded by its pattern. To test target `T` on a scrutinee of static type `S`:
+
+1. **Split `S` into its members** (the parts of its union, after expanding aliases and sums).
+2. **Classify each member against `T`:** *covered* (`member <: T`), *disjoint* (`member & T = Void`), or *partial*.
+3. **Covered and disjoint members** are told apart by one tag: constructor, primitive, atom, tuple arity, list or not.
+4. **A partial member** needs a check of what `T` spells out. It is allowed unless it unfolds a recursive type, which is `$deepTypeTest`. Recursion is found through the type definitions, mutual recursion included, and a module field's type follows the same rule.
+
+`$deepTypeTest` is a plain error, not a lint: `$allow` would bring back the hidden loop.
+
+Lowering then changes in two places:
+- **`IrTypeTag` stays shallow.** It gains payload and element tags only where step 4 allows them (`Option Int` from `Any` is `None | Some (Int tag)`).
+- **The VM's list tag becomes O(1).** Today it walks the list to check that it ends in `Nil` (`as_proper_list`). With static types every list is proper.
+
+**Until then the VM ignores type arguments in tests,** so `["a"]` matches `(xs: List Int)`. That is unsound and is fixed by this slice.
 
 ## Diagnostics
 

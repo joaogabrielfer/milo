@@ -81,7 +81,21 @@ step op stack := case op of
 
 ### Runtime Type Tests
 
-Typed binder patterns, plain type patterns, and `is` tests check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (constructors, tuples, lists, module fields). Testing `List Int` checks every element. Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.Counter)` would break the abstraction) and are rejected in patterns.
+Typed binder patterns, plain type patterns, and `is` tests check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (constructors, tuples, lists, module fields). Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.Counter)` would break the abstraction) and are rejected in patterns.
+
+**A test checks only what its pattern spells out; the static type covers the rest.** Its cost is bounded by the size of the pattern, never by the size of the value:
+
+- **Members of the static type are told apart by their tag.** With `x: List Int | String`, testing `List Int` only asks "list or string?", because the elements are already known to be `Int`.
+- **Spelled-out structure is checked:** literals, constructor payloads, tuple elements, module fields. Testing `Option Int` on an `Any` checks for `None`, or for `Some` with an `Int` inside.
+- **A test that would have to scan a recursive type is an error (`$deepTypeTest`).** `List Int` tested on an `Any` or on a `List (Int | String)` would visit every element, and so would the type argument of any type that contains itself (`Tree Int`). Check the elements with `all`, or keep the matching ones with `filter_map`, so the loop is visible.
+- **`List Any` tests for any list,** since every list is a `List Any`.
+
+| Static type of `x` | Test | Result |
+|---|---|---|
+| `List Int \| String` | `x is List Int` | ok: list or string |
+| `Any` | `x is List Any` | ok: list or not |
+| `Any`, `List (Int \| String)` | `x is List Int` | `$deepTypeTest` |
+| `Any`, `Option (Int \| String)` | `x is Option Int` | ok: `Option` isn't recursive |
 
 ### Partial Matching (`expr with`)
 
@@ -147,7 +161,7 @@ ints := values |> filter_map (\v => if v is Int then Some v else None)
 
 - **Types and patterns are unambiguous:** `PascalCase` names are never binders, tuple types use `*` while tuple patterns use `,`, and signatures use `:` while module patterns use `;`/`=`. Nullary constructors (`None`) and atoms (`$timeout`) denote the same value set as a pattern or a singleton type.
 - **Runtime-testable subset only:** the same restriction as [Runtime Type Tests](#runtime-type-tests).
-- **Static checks:** if `expr`'s static type is already a subtype of `target` (or `target` is an irrefutable pattern like `x is a`), the compiler reports `$irrefutablePattern`. If `expr` and `target` are disjoint, the compiler reports `$unreachableBranch`.
+- **Static checks:** if `expr`'s static type is already a subtype of `target` (or `target` is an irrefutable pattern like `x is a`), the compiler reports `$irrefutablePattern`. If `expr` and `target` are disjoint, the compiler reports `$unreachableBranch`. If the test would have to scan a recursive type, it reports `$deepTypeTest` ([Runtime Type Tests](#runtime-type-tests)).
 - **Expression vs. `if` condition:**
   - **Without new binders** (`x is Int`, `opt is Some _`, `res is Err $timeout`): an ordinary `Bool` expression usable anywhere.
   - **With binders** (`opt is Some v`, `shape is Circle r`, `x is (n: Int)`): allowed only in the positive condition of `if` (alone or chained with `and`, never under `or` or `not`). Bindings are in scope to the right of `and` and throughout `then`.
