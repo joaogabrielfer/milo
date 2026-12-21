@@ -309,6 +309,12 @@ pub enum IrExprKind {
     },
 }
 
+impl IrExprKind {
+    pub fn at(self, span: Span) -> IrExpr {
+        IrExpr { kind: self, span }
+    }
+}
+
 impl IrExpr {
     /// Visit the direct subexpressions, including the bounds of range patterns and guards.
     /// The body of a closure is not one: it belongs to its `IrFn`.

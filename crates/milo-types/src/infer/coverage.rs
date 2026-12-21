@@ -43,7 +43,7 @@ pub(super) struct Match {
 }
 
 /// Variables whose values come from outside the code being checked.
-type Inputs = HashSet<VarId>;
+pub(super) type Inputs = HashSet<VarId>;
 
 /// Stop looking for uncovered values when a match splits into more cases than this.
 const MAX_CASES: usize = 2000;
@@ -276,7 +276,7 @@ impl Checker {
 
     /// The variables that hold values from outside: parameters, and everything that flows
     /// out of them.
-    fn inputs(&self) -> Inputs {
+    pub(super) fn inputs(&self) -> Inputs {
         let mut seen: Inputs = self.params.iter().copied().collect();
         let mut work: Vec<VarId> = self.params.clone();
         while let Some(v) = work.pop() {
@@ -292,7 +292,7 @@ impl Checker {
     }
 
     fn closed(&self, t: &Ty, inputs: &Inputs) -> Ty {
-        Closing { s: &self.s, inputs: Some(inputs), seen: Vec::new(), budget: 20_000 }.close(t)
+        Closing::new(&self.s, inputs).close(t)
     }
 
     /// `closed` for a type made by `shape`, whose variables stand for anything.
@@ -791,7 +791,7 @@ impl Checker {
 }
 
 /// Resolves a type's variables to the values they can hold.
-struct Closing<'a> {
+pub(super) struct Closing<'a> {
     s: &'a Solver,
     /// Variables with values from outside; `None` if every variable is one.
     inputs: Option<&'a Inputs>,
@@ -799,7 +799,17 @@ struct Closing<'a> {
     budget: u32,
 }
 
-impl Closing<'_> {
+impl<'a> Closing<'a> {
+    pub(super) fn new(s: &'a Solver, inputs: &'a Inputs) -> Self {
+        Self { s, inputs: Some(inputs), seen: Vec::new(), budget: 20_000 }
+    }
+
+    /// What `v`'s upper bounds say about the values that pass `ops`.
+    pub(super) fn upper_of(&mut self, v: VarId, ops: &[FilterOp]) -> Option<Ty> {
+        self.seen.push((v, false));
+        self.upper(v, ops)
+    }
+
     fn is_input(&self, v: VarId) -> bool {
         self.inputs.is_none_or(|i| i.contains(&v))
     }
@@ -916,7 +926,7 @@ fn split_alternatives(pat: &Pat, out: &mut Vec<Pat>) {
     }
 }
 
-fn flatten_union(ts: &[Ty], out: &mut Vec<Ty>) {
+pub(super) fn flatten_union(ts: &[Ty], out: &mut Vec<Ty>) {
     for t in ts {
         match &t.kind {
             TyKind::Union(xs) => flatten_union(xs, out),

@@ -1,0 +1,109 @@
+warning[$unusedValue]: the value of this statement is dropped
+  --> lints.milo:3:5
+  |
+3 |     1 + 1;
+  |     ^^^^^ this is `Int`
+  |
+  = help: write `_ := …` to drop it on purpose
+  = note: `unused_value` is on by default; turn it off with `@lints.unused_value = $allow`
+
+warning[$unusedValue]: the value of this statement is dropped
+  --> lints.milo:4:5
+  |
+4 |     None;
+  |     ^^^^ this is `None`
+  |
+  = help: write `_ := …` to drop it on purpose
+  = note: `unused_value` is on by default; turn it off with `@lints.unused_value = $allow`
+
+warning[$unusedValue]: the value of this statement is dropped
+  --> lints.milo:9:39
+  |
+9 | dropped_in_loop () := for x in [1] => x + 1
+  |                                       ^^^^^ this is `Int`
+  |
+  = help: write `_ := …` to drop it on purpose
+  = note: `unused_value` is on by default; turn it off with `@lints.unused_value = $allow`
+
+warning[$uselessTry]: `?` does nothing here
+   --> lints.milo:10:24
+   |
+10 | no_failure (x: Int) := x ?
+   |                        ^^^ this is `Int`, which can't fail
+   |
+   = help: remove the `?`
+   = note: `useless_try` is on by default; turn it off with `@lints.useless_try = $allow`
+
+warning[$uselessTry]: `??` does nothing here
+   --> lints.milo:11:31
+   |
+11 | no_default (x: Option Int) := (x ?? 0) ?? 1
+   |                               ^^^^^^^^^^^^^ this is `Int`, which can't fail
+   |
+   = help: remove the `??`
+   = note: `useless_try` is on by default; turn it off with `@lints.useless_try = $allow`
+
+error[$unusedValue]: the value of this statement is dropped
+   --> lints.milo:14:5
+   |
+14 |     1;
+   |     ^ this is `Int`
+   |
+   = help: write `_ := …` to drop it on purpose
+
+error[$typeMismatch]: mismatched types
+  --> failures.milo:2:30
+  |
+2 | undeclared (n: Int) -> Int = (
+  |                        --- expected because of this annotation
+  |                              ^ expected `Int`, found `Int | Err $full`
+3 |     write n;
+  |     ------- `Err $full` leaves the block here
+  |
+  = help: handle the failure, or add it to the declared result
+  = note: `Err $full` is not an `Int`
+
+error[$unclearFailure]: `?` needs to know this type earlier
+  --> failures.milo:6:38
+  |
+6 | late n := if n == 0 then Some 1 else late (n - 1) ?
+  |                                      ^^^^^^^^^^^^ this turns out to be `Some Int | Int`
+  |
+  = help: annotate the parameter or the function that this value comes from
+  = note: what counts as a failure depends on the type
+
+error[$errorInSuccess]: the success part of `Fallible` can't be `Any`
+  --> failures.milo:7:17
+  |
+7 | any_success (x: Fallible Any $e) := x
+  |                 ^^^^^^^^^^^^^^^ `Any` includes every `Err`
+  |
+  = help: use `Result`, which keeps success apart with `Ok`
+  = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
+
+error[$errorInSuccess]: the success part of `Fallible` can't be `Int | Err $a`
+  --> failures.milo:8:12
+  |
+8 | nested (x: Fallible (Fallible Int $a) $b) := x
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this can be an `Err` too
+  |
+  = help: use `Result`, which keeps success apart with `Ok`
+  = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
+
+error[$errorInSuccess]: the success part of `Fallible` can't be `Any`
+   --> failures.milo:10:19
+   |
+10 | through_alias (x: Parsed Any) := x
+   |                   ^^^^^^^^^^ `Any` includes every `Err`
+   |
+   = help: use `Result`, which keeps success apart with `Ok`
+   = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
+
+error[$typeMismatch]: mismatched types in argument 1 of `wrap`
+   --> failures.milo:13:17
+   |
+13 | wrapped := wrap (Err 1)
+   |                 ^^^^^^^ expected `Any \ Err Any`, found `Err Int`
+   |
+   = help: handle the failure first, or use `Result`, which can hold any type
+   = note: this becomes the success part of a `Fallible`, which can't be an `Err`

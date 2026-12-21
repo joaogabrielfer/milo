@@ -1,11 +1,14 @@
 //! The inference walk over the AST (see DESIGN.md).
 
 mod coverage;
+mod failure;
 
 use crate::narrow::*;
 use crate::solve::*;
 use crate::types::*;
+use crate::Facts;
 use coverage::{Match, Site};
+use failure::{Failing, Loose};
 use milo_syntax::ast::*;
 use milo_syntax::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
@@ -101,6 +104,8 @@ pub struct Checker {
     globals: HashMap<String, Scheme>,
     aliases: HashMap<String, (Vec<String>, TypeExpr)>,
     alias_depth: u32,
+    /// Where the outermost alias being expanded is used.
+    alias_use: Option<Span>,
     pub diags: Vec<Diagnostic>,
     pub top: Vec<BindingInfo>,
     fresh_names: u32,
@@ -111,6 +116,9 @@ pub struct Checker {
     written: Vec<Ty>,
     /// Matches to check once the current group of definitions is inferred.
     matches: Vec<Match>,
+    /// The `?`s and loose statements of the current group.
+    failing: Vec<Failing>,
+    pub facts: Facts,
 }
 
 const DUMMY: Span = Span::dummy();
@@ -124,6 +132,7 @@ impl Checker {
             globals: HashMap::new(),
             aliases: HashMap::new(),
             alias_depth: 0,
+            alias_use: None,
             diags: Vec::new(),
             top: Vec::new(),
             fresh_names: 0,
@@ -131,6 +140,8 @@ impl Checker {
             params: Vec::new(),
             written: Vec::new(),
             matches: Vec::new(),
+            failing: Vec::new(),
+            facts: Facts::default(),
         };
         c.register_prelude();
         c
@@ -292,7 +303,10 @@ impl Checker {
                     ("Any", 0) => mk(TyKind::Any, sp),
                     ("Void", 0) => mk(TyKind::Void, sp),
                     ("Nullable", 1) => mk(TyKind::Union(vec![targs[0].clone(), none()]), sp),
-                    ("Fallible", 2) => mk(TyKind::Union(vec![targs[0].clone(), err(targs[1].clone())]), sp),
+                    ("Fallible", 2) => {
+                        self.require_non_error(&targs[0], sp);
+                        mk(TyKind::Union(vec![targs[0].clone(), err(targs[1].clone())]), sp)
+                    }
                     ("Status", 1) => mk(TyKind::Union(vec![prim(Prim::Unit, sp), err(targs[0].clone())]), sp),
                     ("Result", 2) => mk(
                         TyKind::Union(vec![mk(TyKind::Ctor(Rc::from("Ok"), vec![targs[0].clone()]), sp), err(targs[1].clone())]),
@@ -316,11 +330,16 @@ impl Checker {
                                 return unknown();
                             }
                             self.alias_depth += 1;
+                            let outermost = self.alias_use.is_none();
+                            self.alias_use.get_or_insert(sp);
                             let saved = std::mem::take(&mut cx.bound);
                             cx.bound = params.into_iter().zip(targs).collect();
                             let t = self.ty_of(&body, cx);
                             cx.bound = saved;
                             self.alias_depth -= 1;
+                            if outermost {
+                                self.alias_use = None;
+                            }
                             return t;
                         }
                         unknown()
@@ -568,7 +587,18 @@ impl Checker {
             ),
         };
         let mut d = Diagnostic::error(code, msg, span).with_label(label);
+        let non_error = failure::is_non_error(&self.s, &m.expected);
+        let source = self.failure_source(&m.found, span);
         match ctx {
+            Ctx::Annotation(s) if source.is_some() => {
+                d = d
+                    .with_secondary(source.expect("just checked"), format!("`{inner_f}` leaves the block here"))
+                    .with_secondary(s, "expected because of this annotation")
+                    .with_help("handle the failure, or add it to the declared result");
+            }
+            _ if non_error => {
+                d = d.with_help("handle the failure first, or use `Result`, which can hold any type");
+            }
             Ctx::Annotation(s) if s != span => d = d.with_secondary(s, "expected because of this annotation"),
             Ctx::Declaration(s) => d = d.with_secondary(s, "declared here"),
             Ctx::Operator(..) | Ctx::Arg(..) if is_failure(&m.found) => {
@@ -581,7 +611,9 @@ impl Checker {
                 }
             }
         }
-        if !matches!(ctx, Ctx::Operator(..) | Ctx::Propagate(_)) && (inner_f != outer_f || inner_e != outer_e) {
+        if non_error {
+            d = d.with_note("this becomes the success part of a `Fallible`, which can't be an `Err`");
+        } else if !matches!(ctx, Ctx::Operator(..) | Ctx::Propagate(_)) && (inner_f != outer_f || inner_e != outer_e) {
             d = d.with_note(format!("`{inner_f}` is not {} `{inner_e}`", article(&inner_e)));
         }
         self.diags.push(d);
@@ -647,6 +679,7 @@ impl Checker {
             }
         }
 
+        self.record_failures();
         self.check_op_vars();
     }
 
@@ -685,7 +718,9 @@ impl Checker {
                 }
             }
         }
+        self.decide_failures(outer + 1);
         self.check_matches();
+        self.record_failures();
         self.params.clear();
         self.written.clear();
         self.level = outer;
@@ -998,60 +1033,6 @@ impl Checker {
         }
     }
 
-    // ---- Failure and propagation --------------------------------------------------------
-
-    /// What `?`, `?!`, `!!` and `??` treat as a failure: `None | Err Any`. (Choosing by the
-    /// `Try` implementation of a named type comes with slice 3.4.)
-    fn failure_set(sp: Span) -> Ty {
-        mk(
-            TyKind::Union(vec![
-                mk(TyKind::Ctor(Rc::from("None"), vec![]), sp),
-                mk(TyKind::Ctor(Rc::from("Err"), vec![mk(TyKind::Any, sp)]), sp),
-            ]),
-            sp,
-        )
-    }
-
-    /// The success part of `t`: `Some x` and `Ok x` give `x`, and other values stay.
-    fn unwrapped(&mut self, t: &Ty, sp: Span) -> Ty {
-        let r = self.fresh(sp);
-        let mut drops = vec![self.s.op(&Self::failure_set(sp), false)];
-        for c in ["Some", "Ok"] {
-            let tagged = |x: Ty| mk(TyKind::Ctor(Rc::from(c), vec![x]), sp);
-            let set = tagged(mk(TyKind::Any, sp));
-            let bound = self.s.when(&tagged(r.clone()), &[self.s.op(&set, true)]);
-            let _ = self.s.constrain(t, &bound);
-            drops.push(self.s.op(&set, false));
-        }
-        let bound = self.s.when(&r, &drops);
-        let _ = self.s.constrain(t, &bound);
-        r
-    }
-
-    /// Sends the failure part of `t` to the block or function that `?` / `?!` leaves.
-    fn propagate(&mut self, t: &Ty, block: bool, sp: Span) {
-        let failure = self.s.within(t, &Self::failure_set(sp));
-        let Some(ex) = self.exits.last_mut() else { return };
-        let (target, declared) = match ex.blocks.last_mut() {
-            Some((b, used)) if block => {
-                *used = true;
-                (b.clone(), None)
-            }
-            _ => {
-                ex.ret_used = true;
-                (ex.ret.clone(), ex.declared)
-            }
-        };
-        match declared {
-            Some(_) => {
-                self.check(&failure, &target, sp, Ctx::Propagate(if block { "?" } else { "?!" }));
-            }
-            None => {
-                let _ = self.s.constrain(&failure, &target);
-            }
-        }
-    }
-
     /// The element type of `for … in source`, or `?` if the source isn't known yet.
     fn element_type(&mut self, src: &Ty, span: Span) -> Ty {
         let elem = self.fresh(span);
@@ -1194,12 +1175,12 @@ impl Checker {
             }
             ExprKind::Postfix { op, expr } => {
                 let t = self.infer(expr);
-                match op {
-                    PostfixOp::TryBlock => self.propagate(&t, true, expr.span),
-                    PostfixOp::TryFn => self.propagate(&t, false, expr.span),
-                    PostfixOp::Unwrap => {}
-                }
-                self.unwrapped(&t, sp)
+                let sym = match op {
+                    PostfixOp::TryBlock => "?",
+                    PostfixOp::TryFn => "?!",
+                    PostfixOp::Unwrap => "!!",
+                };
+                self.try_expr(sym, t, expr.span, sp)
             }
             ExprKind::Lambda { params, ret, body, .. } => self.infer_lambda(params, ret.as_ref(), body, sp),
             ExprKind::MultiLambda(branches) => {
@@ -1229,9 +1210,16 @@ impl Checker {
                 let mut tv = TvCtx::flex(self.level);
                 let binds = self.destructure(&elem, pat, &mut tv);
                 self.bind_all(binds);
-                self.infer(body);
+                let value = self.infer(body);
                 self.pop();
-                prim(Prim::Unit, sp)
+                // The first error stops the loop and becomes its value.
+                let unit = prim(Prim::Unit, sp);
+                let r = self.fresh(sp);
+                let _ = self.s.constrain(&unit, &r);
+                match self.loose(value, body.span, Some((r.clone(), None))) {
+                    Loose::Continues => unit,
+                    _ => r,
+                }
             }
         }
     }
@@ -1369,10 +1357,13 @@ impl Checker {
             }
             BinOp::Coalesce => {
                 let l = self.infer(lhs);
-                let r = self.unwrapped(&l, sp);
+                let success = self.try_expr("??", l, lhs.span, sp);
                 let fallback = self.infer(rhs);
-                self.check(&fallback, &r, rhs.span, Ctx::Plain);
-                r
+                if is_void(&success) {
+                    return fallback;
+                }
+                self.check(&fallback, &success, rhs.span, Ctx::Plain);
+                success
             }
             BinOp::Eq | BinOp::Ne => {
                 self.infer(lhs);
@@ -1600,6 +1591,8 @@ impl Checker {
         }
         let mut result = prim(Prim::Unit, sp);
         let mut decls: HashMap<String, TypeExpr> = HashMap::new();
+        // A statement that never finishes: the rest of the block adds nothing to its value.
+        let mut unreachable = false;
         let mut i = 0;
         while i < stmts.len() {
             result = prim(Prim::Unit, sp);
@@ -1607,6 +1600,13 @@ impl Checker {
                 Stmt::Expr(e) => {
                     result = self.infer(e);
                     i += 1;
+                    if i < stmts.len() || trailing_semi {
+                        let outcome = self.loose(result.clone(), e.span, Some((exit.clone(), None)));
+                        unreachable |= outcome == Loose::Exits;
+                        if let (true, Some(ex)) = (outcome != Loose::Continues, self.exits.last_mut()) {
+                            ex.blocks.last_mut().expect("inside the block").1 = true;
+                        }
+                    }
                 }
                 Stmt::Item(item) => match &item.kind {
                     ItemKind::Decl { name, ty } => {
@@ -1636,7 +1636,9 @@ impl Checker {
                 },
             }
         }
-        if trailing_semi {
+        if unreachable {
+            result = mk(TyKind::Void, sp);
+        } else if trailing_semi {
             result = prim(Prim::Unit, sp);
         }
         self.pop();
@@ -1677,6 +1679,7 @@ impl Checker {
                 } else if let Some(v) = &self_var {
                     self.check(&t, v, id.span, Ctx::Plain);
                 }
+                self.decide_failures(outer + 1);
                 self.level = outer;
                 let scheme = match declared {
                     Some((d, _)) => Scheme::Poly { level: outer, ty: d },

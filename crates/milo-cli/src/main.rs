@@ -1,5 +1,5 @@
 use milo_driver::{
-    compile_file, has_errors, infer_types, lex_file, parse_file, render_diagnostics_with, run_program, test_file,
+    compile_file, exit_status, has_errors, infer_types, lex_file, parse_file, render_diagnostics_with, run_program, test_file,
     InMemoryDb, RunFailure,
 };
 use milo_syntax::{FileId, RenderConfig};
@@ -54,8 +54,12 @@ fn main() {
             let mut io = milo_vm::StdIo;
             match run_program(&program, &mut io, Vec::new()) {
                 Ok(out) => {
-                    if let milo_vm::Value::Bool(false) = out.value {
-                        process::exit(1);
+                    let (code, message) = exit_status(&out.value);
+                    if let Some(message) = message {
+                        eprintln!("{message}");
+                    }
+                    if code != 0 {
+                        process::exit(code);
                     }
                 }
                 Err(RunFailure::Compile(_)) => process::exit(1),

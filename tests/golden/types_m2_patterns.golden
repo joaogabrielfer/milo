@@ -37,7 +37,7 @@ coalesced : Int
 recover_block : ('A & Number) -> 'A | Int
 block_try_ok : Int
 block_try_err : Int
-abort_fn : ('A & Number) -> 'A | Err $divByZero | Int
-fn_try_err : Err $divByZero | Int
-for_loops_and_destructuring : () -> Bool
-main : () -> ()
+abort_fn : ('A & Number) -> 'A | Int | Err $divByZero
+fn_try_err : Int | Err $divByZero
+for_loops_and_destructuring : () -> Bool | Err ?
+main : () -> () | Err ?

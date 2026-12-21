@@ -1,6 +1,6 @@
 # 4. Types
 
-The compiler type-checks every program before running it (milestone M3, slice 3.3). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
+The compiler type-checks every program before running it (milestone M3, slice 3.4). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
 
 `milo dump types <file>` prints the inferred type of each top-level binding.
 
@@ -241,17 +241,18 @@ The error says that `one_left` still has an `Err $denied`.
 
 | Expression | Its type | What else happens |
 |---|---|---|
-| `x ?` | `x` without `None` and `Err _`, and without the wrapper of `Some` and `Ok` | those failures join the type of the enclosing block, or of the function when there is none |
+| `x ?` | the success part of `x` ([chapter 3](./03-constructors-and-patterns.md#what-counts-as-a-failure)) | the failures join the type of the enclosing block, or of the function when there is none |
 | `x ?!` | the same | the failures join the type of the function |
 | `x ?? d` | the same, or the type of `d` | |
 | `x !!` | the same | it panics on a failure |
+| `x;` | | every `Err` in `x` joins the type of the enclosing block |
 
 When a function declares its result, that result must have room for what `?` returns:
 
 ```milo
 safe_div a b := if b == 0 then Err $divByZero else a / b
 
-// half_of : ('A & Number, 'A & Number) -> 'A | Err $divByZero | Int
+// half_of : ('A & Number, 'A & Number) -> 'A | Int | Err $divByZero
 half_of a b := (safe_div a b ?) / 2
 
 @expect = Err $divByZero
@@ -259,6 +260,39 @@ failed := half_of 1 0
 
 @expect_error = $typeMismatch
 no_room (a: Int) -> Int = (safe_div a 2 ?) + 1
+```
+
+### The Success Part of `Fallible`
+
+`Fallible T E` is `T | Err E`, with no wrapper around `T`. If `T` could be an `Err` itself, nobody could tell the two apart, so that is an error. `Result T E` has no such limit, because `Ok` marks the success:
+
+```milo
+@expect_error = $errorInSuccess
+any_success (x: Fallible Any $timeout) := x
+
+any_result (x: Result Any $timeout) := x ?? 0
+
+@expect = Err $inner
+wrapped := any_result (Ok (Err $inner))
+```
+
+A generic function that takes or returns a `Fallible 'A 'E` gets the same rule for `'A`, checked at each call.
+
+### When the Type Comes Too Late
+
+What fails depends on the type, so `?` needs to know it. An unannotated parameter is treated as generic, and only `Err` fails. In a recursive function, the result can turn out to have another shape than the one seen so far, and that is an error:
+
+```milo
+@expect_error = $unclearFailure
+late n := if n == 0 then Some 1 else late (n - 1) ?
+
+in_time (n: Int) -> Option Int = if n == 0 then Some 1 else (
+    m := in_time (n - 1) ?;
+    Some (m + 1)
+)
+
+@expect = Some 3
+annotated := in_time 2
 ```
 
 `for` loops over a list, a range or a `String`, and each element has that source's element type. Any other source is a `$typeMismatch`.

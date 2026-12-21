@@ -1,4 +1,4 @@
-//! The M3 type checker (`milo-types`), slices 3.1 to 3.3.
+//! The M3 type checker (`milo-types`), slices 3.1 to 3.4.
 
 use milo_driver::{compile_file, infer_types, render_diagnostics, test_file, InMemoryDb};
 use std::env;
@@ -242,7 +242,7 @@ rest (o: Option Int | String) := case o of
             ("part", "(Int | Err ($notFound | $denied)) -> Int | Err $denied"),
             ("clean", "(Int | Err ($notFound | $denied)) -> Int"),
             ("label", "(Int | None) -> String | None"),
-            ("notnull", "(Int | None) -> None | Int"),
+            ("notnull", "(Int | None) -> Int | None"),
             ("gen", "'A -> ('A \\ Int) | Int"),
             ("swp", "(Shape | Int) -> Float | Int"),
             ("rest", "(Option Int | String) -> String | None"),
@@ -275,10 +275,10 @@ declared (x: Fallible Int $bad) -> Fallible Int $bad = (x ?) + 1
             ("handled", "Int"),
             ("forced", "Option Int -> Int"),
             ("default", "Option Int -> Int | String"),
-            ("returned", "(Ok Int | Err String) -> Err String | Int"),
+            ("returned", "(Ok Int | Err String) -> Int | Err String"),
             // The failure isn't a number, so `'A & Number` must not hide it.
             ("from_generic", "('A & Number, 'A & Number) -> 'A | Err $divByZero"),
-            ("in_operator", "('A & Number, 'A & Number) -> 'A | Err $divByZero | Int"),
+            ("in_operator", "('A & Number, 'A & Number) -> 'A | Int | Err $divByZero"),
             ("declared", "(Int | Err $bad) -> Int | Err $bad"),
         ],
     );
@@ -326,6 +326,12 @@ fn narrowed_programs_check_and_run() {
 #[test]
 fn covered_programs_check_and_run() {
     assert_program_passes("tests/programs/coverage.milo", 20);
+}
+
+/// What fails depends on the static type, and `Err` leaves a block at a loose statement.
+#[test]
+fn failing_programs_check_and_run() {
+    assert_program_passes("tests/programs/failures.milo", 16);
 }
 
 #[test]
@@ -459,4 +465,91 @@ fn wide_matches_stay_small() {
     assert_eq!(error_codes(&src), ["$nonExhaustiveMatch"]);
     src += &format!("    | ({}) => {n}\n", vec!["False"; n].join(", "));
     assert_eq!(error_codes(&src), Vec::<String>::new());
+}
+
+#[test]
+fn golden_failure_diagnostics() {
+    let src = r#"write (n: Int) -> Status $full = if n > 2 then Err $full else ()
+dropped () := (
+    1 + 1;
+    None;
+    write 3;
+    _ := 5;
+    ()
+)
+dropped_in_loop () := for x in [1] => x + 1
+no_failure (x: Int) := x ?
+no_default (x: Option Int) := (x ?? 0) ?? 1
+@lints.unused_value = $deny
+denied () := (
+    1;
+    2
+)
+@lints.useless_try = $allow
+allowed (x: Int) := x !!
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("lints.milo", src);
+    let warnings = compile_file(&db, id);
+    let src = r#"write (n: Int) -> Status $full = if n > 2 then Err $full else ()
+undeclared (n: Int) -> Int = (
+    write n;
+    n
+)
+late n := if n == 0 then Some 1 else late (n - 1) ?
+any_success (x: Fallible Any $e) := x
+nested (x: Fallible (Fallible Int $a) $b) := x
+Parsed T :: Fallible T $badInput
+through_alias (x: Parsed Any) := x
+wrap: 'A -> Fallible 'A 'E
+wrap x = x
+wrapped := wrap (Err 1)
+"#;
+    let id = db.add_file("failures.milo", src);
+    let errors = compile_file(&db, id);
+    let text = render_diagnostics(&db, &warnings.diagnostics) + "\n" + &render_diagnostics(&db, &errors.diagnostics);
+    assert_golden("diag_failures.golden", &text);
+}
+
+#[test]
+fn failures_have_types() {
+    let src = r#"write (n: Int) -> Status $full = if n > 2 then Err $full else ()
+save n := (write n; "saved")
+fill ns := for n in ns => write n
+find k := if k then 1 else None
+after k := (n := find k ?; n + 1)
+stop n := (Err $stop; n)
+call f := (f (); 1)
+result (x: Result Int $e) := x ?? 0
+option (x: Fallible (Option Int) $e) := x ?
+"#;
+    assert_types(
+        src,
+        &[
+            ("save", "Int -> String | Err $full"),
+            ("fill", "Any -> () | Err $full"),
+            ("after", "Bool -> Int | None"),
+            ("stop", "Any -> Err $stop"),
+            ("call", "(() -> Any) -> Int"),
+            ("result", "(Ok Int | Err $e) -> Int"),
+            ("option", "(Option Int | Err $e) -> Option Int | Err $e"),
+        ],
+    );
+}
+
+#[test]
+fn main_result_sets_the_exit_status() {
+    let status = |body: &str| {
+        let mut db = InMemoryDb::new();
+        let id = db.add_file("t.milo", format!("NotFound ::= NotFound String\nmain () := {body}\n"));
+        let mut io = milo_vm::BufferedIo::default();
+        milo_driver::exit_status(&milo_driver::run_file(&db, id, &mut io).expect("runs").value)
+    };
+    assert_eq!(status("()"), (0, None));
+    assert_eq!(status("True"), (0, None));
+    assert_eq!(status("False"), (1, None));
+    assert_eq!(status("Err ()"), (1, Some("error".into())));
+    assert_eq!(status("Err $timeout"), (1, Some("error: $timeout".into())));
+    assert_eq!(status("Err (NotFound \"a\")"), (1, Some("error: NotFound a".into())));
+    assert_eq!(status("(Err $stop; println \"never\")"), (1, Some("error: $stop".into())));
 }

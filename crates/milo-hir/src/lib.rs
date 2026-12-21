@@ -8,6 +8,7 @@ use milo_ir::{
 };
 use milo_syntax::ast::*;
 use milo_syntax::{closest_match, Diagnostic, Severity, Span};
+use milo_types::{Facts, TryRow};
 use std::collections::{HashMap, HashSet};
 
 /// A lint level, set with `@lints.<name> = $allow | $warn | $deny` on a declaration or
@@ -19,14 +20,14 @@ enum LintLevel {
     Deny,
 }
 
-/// The lints the compiler knows, with their default level. `shadowing`, `unused_value`
-/// and `implicit_drop` are named in `docs/` and accepted in `@lints`, but nothing
-/// reports them yet (they need the type checker or Phase 2).
+/// The lints the compiler knows, with their default level. `shadowing` and `implicit_drop`
+/// are named in `docs/` and accepted in `@lints`, but nothing reports them yet.
 const LINTS: &[(&str, LintLevel)] = &[
     ("as_type_test", LintLevel::Warn),
     ("shadowing", LintLevel::Warn),
     ("unused_value", LintLevel::Warn),
     ("implicit_drop", LintLevel::Warn),
+    ("useless_try", LintLevel::Warn),
 ];
 
 pub struct LowerResult {
@@ -37,8 +38,21 @@ pub struct LowerResult {
 /// Lower a parsed Milo file into Core IR (`milo-ir`), resolving constructors,
 /// lexical scopes, multi-clause functions, patterns, `is`, `for`, pipes/holes,
 /// string interpolation, and tail-call positions.
+///
+/// It runs twice. This first run reports the names that don't resolve, which the type
+/// checker relies on; its program is not meant to be run. Then `lower_checked` produces the
+/// real one, because what `?` and a loose statement do depends on their types.
 pub fn lower_file(file: &File) -> LowerResult {
-    let mut lowerer = Lowerer::new();
+    lower(file, None)
+}
+
+/// Lowers a file that type-checks. Its diagnostics include those of `lower_file`.
+pub fn lower_checked(file: &File, facts: &Facts) -> LowerResult {
+    lower(file, Some(facts))
+}
+
+fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
+    let mut lowerer = Lowerer::new(facts.cloned().unwrap_or_default());
     lowerer.lower_file(file);
     let (init_order, cycles) = init_order::init_order(&lowerer.globals, &lowerer.functions);
     for diag in cycles {
@@ -182,10 +196,12 @@ struct Lowerer {
     module_lints: HashMap<String, LintLevel>,
     /// Levels from `@lints.<name>` on the top-level declaration being lowered.
     item_lints: HashMap<String, LintLevel>,
+    /// What the type checker decided; empty on the first run.
+    facts: Facts,
 }
 
 impl Lowerer {
-    fn new() -> Self {
+    fn new(facts: Facts) -> Self {
         let constructors = prelude_ctors();
         let mut ctor_names = HashMap::new();
         for c in &constructors {
@@ -253,6 +269,7 @@ impl Lowerer {
             diagnostics: Vec::new(),
             module_lints: HashMap::new(),
             item_lints: HashMap::new(),
+            facts,
         }
     }
 
@@ -1725,15 +1742,17 @@ impl Lowerer {
                 self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
                 let ir_pat = self.lower_pat(pat, None);
                 let ir_body = self.lower_expr_excluding(body, exclude_self_global, false);
+                // The first error stops the loop and becomes its value.
+                let id = self.fresh_block();
+                let ir_body = self.lower_loose(ir_body, id, body.span);
                 self.fn_stack.last_mut().unwrap().scopes.pop();
-                IrExpr {
-                    kind: IrExprKind::For {
-                        pat: ir_pat,
-                        source: Box::new(ir_source),
-                        body: Box::new(ir_body),
-                    },
-                    span: expr.span,
+                let looped = IrExprKind::For {
+                    pat: ir_pat,
+                    source: Box::new(ir_source),
+                    body: Box::new(ir_body),
                 }
+                .at(expr.span);
+                IrExprKind::Block { id, stmts: Vec::new(), result: Box::new(looped) }.at(expr.span)
             }
             ExprKind::Case {
                 scrutinee,
@@ -2265,70 +2284,11 @@ impl Lowerer {
                     span,
                 )
             }
-            // Coalesce `x ?? default`: unwraps `Some v` / `Ok v` / plain value, falls back on `None` / `Err _`
             BinOp::Coalesce => {
+                let row = self.try_row("??", span);
                 let l = self.lower_expr_excluding(lhs, exclude, false);
-                let r1 = self.lower_expr_excluding(rhs, exclude, is_tail);
-                let v_some = self.fn_stack.last_mut().unwrap().alloc_local(None);
-                let v_ok = self.fn_stack.last_mut().unwrap().alloc_local(None);
-                let v_plain = self.fn_stack.last_mut().unwrap().alloc_local(None);
-                IrExpr {
-                    kind: IrExprKind::Case {
-                        scrutinee: Box::new(l),
-                        branches: vec![
-                            IrBranch {
-                                pat: IrPat::Or(vec![
-                                    IrPat::Ctor {
-                                        ctor_id: CTOR_NONE,
-                                        args: Vec::new(),
-                                    },
-                                    IrPat::Ctor {
-                                        ctor_id: CTOR_ERR,
-                                        args: vec![IrPat::Wild],
-                                    },
-                                ]),
-                                guard: None,
-                                body: r1,
-                                span,
-                            },
-                            IrBranch {
-                                pat: IrPat::Ctor {
-                                    ctor_id: CTOR_SOME,
-                                    args: vec![IrPat::Bind(v_some)],
-                                },
-                                guard: None,
-                                body: IrExpr {
-                                    kind: IrExprKind::Local(v_some),
-                                    span,
-                                },
-                                span,
-                            },
-                            IrBranch {
-                                pat: IrPat::Ctor {
-                                    ctor_id: CTOR_OK,
-                                    args: vec![IrPat::Bind(v_ok)],
-                                },
-                                guard: None,
-                                body: IrExpr {
-                                    kind: IrExprKind::Local(v_ok),
-                                    span,
-                                },
-                                span,
-                            },
-                            IrBranch {
-                                pat: IrPat::Bind(v_plain),
-                                guard: None,
-                                body: IrExpr {
-                                    kind: IrExprKind::Local(v_plain),
-                                    span,
-                                },
-                                span,
-                            },
-                        ],
-                        pass_through: false,
-                    },
-                    span,
-                }
+                let fallback = self.lower_expr_excluding(rhs, exclude, is_tail);
+                self.split_try(l, row, |_, _| fallback, span)
             }
             _ => {
                 let ir_op = match op {
@@ -2595,160 +2555,96 @@ impl Lowerer {
         exclude: Option<&str>,
     ) -> IrExpr {
         self.check_exit_target(op, span);
-        let scrutinee = self.lower_expr_excluding(inner, exclude, false);
-        let err_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-        let some_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-        let ok_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-        let plain_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-
-        let (err_body, none_body) = match op {
-            PostfixOp::TryBlock | PostfixOp::TryFn => {
-                let target = if matches!(op, PostfixOp::TryBlock) {
-                    self.fn_stack
-                        .last()
-                        .and_then(|ctx| ctx.block_stack.last().copied())
-                } else {
-                    None
-                };
-                let err_val = IrExpr {
-                    kind: IrExprKind::MakeCtor {
-                        ctor_id: CTOR_ERR,
-                        args: vec![IrExpr {
-                            kind: IrExprKind::Local(err_slot),
-                            span,
-                        }],
-                    },
-                    span,
-                };
-                let none_val = IrExpr {
-                    kind: IrExprKind::MakeCtor {
-                        ctor_id: CTOR_NONE,
-                        args: Vec::new(),
-                    },
-                    span,
-                };
-                (
-                    IrExpr {
-                        kind: IrExprKind::EarlyReturn {
-                            target,
-                            value: Box::new(err_val),
-                        },
-                        span,
-                    },
-                    IrExpr {
-                        kind: IrExprKind::EarlyReturn {
-                            target,
-                            value: Box::new(none_val),
-                        },
-                        span,
-                    },
-                )
-            }
-            PostfixOp::Unwrap => {
-                let err_msg = IrExpr {
-                    kind: IrExprKind::ConcatAll(vec![
-                        IrExpr {
-                            kind: IrExprKind::String("unwrap `!!` failed on Err ".into()),
-                            span,
-                        },
-                        self.wrap_show(IrExpr {
-                            kind: IrExprKind::Local(err_slot),
-                            span,
-                        }),
-                    ]),
-                    span,
-                };
-                let none_msg = IrExpr {
-                    kind: IrExprKind::String("unwrap `!!` failed on None".into()),
-                    span,
-                };
-                (
-                    IrExpr {
-                        kind: IrExprKind::Call {
-                            callee: Box::new(IrExpr {
-                                kind: IrExprKind::Builtin(BuiltinId::Panic),
-                                span,
-                            }),
-                            args: vec![err_msg],
-                            is_tail: false,
-                        },
-                        span,
-                    },
-                    IrExpr {
-                        kind: IrExprKind::Call {
-                            callee: Box::new(IrExpr {
-                                kind: IrExprKind::Builtin(BuiltinId::Panic),
-                                span,
-                            }),
-                            args: vec![none_msg],
-                            is_tail: false,
-                        },
-                        span,
-                    },
-                )
-            }
+        let sym = match op {
+            PostfixOp::TryBlock => "?",
+            PostfixOp::TryFn => "?!",
+            PostfixOp::Unwrap => "!!",
         };
+        let row = self.try_row(sym, span);
+        let scrutinee = self.lower_expr_excluding(inner, exclude, false);
+        let target = match op {
+            PostfixOp::TryBlock => self.fn_stack.last().and_then(|ctx| ctx.block_stack.last().copied()),
+            _ => None,
+        };
+        let on_failure = |this: &mut Self, failure: IrExpr| {
+            if op != PostfixOp::Unwrap {
+                return IrExprKind::EarlyReturn { target, value: Box::new(failure) }.at(span);
+            }
+            let shown = this.wrap_show(failure);
+            let msg = IrExprKind::ConcatAll(vec![IrExprKind::String("unwrap `!!` failed on ".into()).at(span), shown]).at(span);
+            IrExprKind::Call {
+                callee: Box::new(IrExprKind::Builtin(BuiltinId::Panic).at(span)),
+                args: vec![msg],
+                is_tail: false,
+            }
+            .at(span)
+        };
+        self.split_try(scrutinee, row, on_failure, span)
+    }
 
-        IrExpr {
-            kind: IrExprKind::Case {
-                scrutinee: Box::new(scrutinee),
-                branches: vec![
-                    IrBranch {
-                        pat: IrPat::Ctor {
-                            ctor_id: CTOR_ERR,
-                            args: vec![IrPat::Bind(err_slot)],
-                        },
-                        guard: None,
-                        body: err_body,
-                        span,
-                    },
-                    IrBranch {
-                        pat: IrPat::Ctor {
-                            ctor_id: CTOR_NONE,
-                            args: Vec::new(),
-                        },
-                        guard: None,
-                        body: none_body,
-                        span,
-                    },
-                    IrBranch {
-                        pat: IrPat::Ctor {
-                            ctor_id: CTOR_SOME,
-                            args: vec![IrPat::Bind(some_slot)],
-                        },
-                        guard: None,
-                        body: IrExpr {
-                            kind: IrExprKind::Local(some_slot),
-                            span,
-                        },
-                        span,
-                    },
-                    IrBranch {
-                        pat: IrPat::Ctor {
-                            ctor_id: CTOR_OK,
-                            args: vec![IrPat::Bind(ok_slot)],
-                        },
-                        guard: None,
-                        body: IrExpr {
-                            kind: IrExprKind::Local(ok_slot),
-                            span,
-                        },
-                        span,
-                    },
-                    IrBranch {
-                        pat: IrPat::Bind(plain_slot),
-                        guard: None,
-                        body: IrExpr {
-                            kind: IrExprKind::Local(plain_slot),
-                            span,
-                        },
-                        span,
-                    },
-                ],
-                pass_through: false,
-            },
-            span,
+    /// How the operand of the operator at `span` splits, reporting one that can't fail.
+    fn try_row(&mut self, sym: &str, span: Span) -> TryRow {
+        let Some(fact) = self.facts.tries.get(&span).cloned() else { return TryRow::Fallible };
+        if let Some(ty) = fact.useless {
+            let diag = Diagnostic::warning("$uselessTry", format!("`{sym}` does nothing here"), span)
+                .with_label(format!("this is `{ty}`, which can't fail"))
+                .with_help(format!("remove the `{sym}`"));
+            self.lint("useless_try", diag);
         }
+        fact.row
+    }
+
+    /// `on_failure` with the failing value, or the unwrapped success.
+    fn split_try(
+        &mut self,
+        operand: IrExpr,
+        row: TryRow,
+        on_failure: impl FnOnce(&mut Self, IrExpr) -> IrExpr,
+        span: Span,
+    ) -> IrExpr {
+        let slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let (failure, wrapper) = match row {
+            TryRow::Fallible => (IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Wild] }, None),
+            TryRow::Result => (IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Wild] }, Some(CTOR_OK)),
+            TryRow::Option => (IrPat::Ctor { ctor_id: CTOR_NONE, args: Vec::new() }, Some(CTOR_SOME)),
+            TryRow::Nullable => (IrPat::Ctor { ctor_id: CTOR_NONE, args: Vec::new() }, None),
+        };
+        let value = || IrExprKind::Local(slot).at(span);
+        let failed = on_failure(self, value());
+        let success = match wrapper {
+            Some(ctor_id) => IrPat::Ctor { ctor_id, args: vec![IrPat::Bind(slot)] },
+            None => IrPat::Bind(slot),
+        };
+        let branch = |pat: IrPat, body: IrExpr| IrBranch { pat, guard: None, body, span };
+        let branches = vec![
+            branch(IrPat::As { pat: Box::new(failure), slot }, failed),
+            branch(success, value()),
+        ];
+        IrExprKind::Case { scrutinee: Box::new(operand), branches, pass_through: false }.at(span)
+    }
+
+    /// A value that is dropped, unless it is an `Err` that leaves `target`.
+    fn lower_loose(&mut self, value: IrExpr, target: BlockId, key: Span) -> IrExpr {
+        let fact = self.facts.loose.get(&key).cloned();
+        if let Some(ty) = fact.as_ref().and_then(|f| f.unused.as_ref()) {
+            let diag = Diagnostic::warning("$unusedValue", "the value of this statement is dropped", key)
+                .with_label(format!("this is `{ty}`"))
+                .with_help("write `_ := …` to drop it on purpose");
+            self.lint("unused_value", diag);
+        }
+        if !fact.is_none_or(|f| f.propagates) {
+            return value;
+        }
+        let span = value.span;
+        let slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let err = IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Wild] };
+        let exit = IrExprKind::EarlyReturn { target: Some(target), value: Box::new(IrExprKind::Local(slot).at(span)) };
+        let branch = |pat: IrPat, body: IrExpr| IrBranch { pat, guard: None, body, span };
+        let branches = vec![
+            branch(IrPat::As { pat: Box::new(err), slot }, exit.at(span)),
+            branch(IrPat::Wild, IrExprKind::Unit.at(span)),
+        ];
+        IrExprKind::Case { scrutinee: Box::new(value), branches, pass_through: false }.at(span)
     }
 
     fn lower_block(
@@ -2935,6 +2831,8 @@ impl Lowerer {
                         result = self.lower_expr(e, is_tail);
                     } else {
                         let lowered = self.lower_expr(e, false);
+                        let block = *self.fn_stack.last().unwrap().block_stack.last().expect("inside the block");
+                        let lowered = self.lower_loose(lowered, block, e.span);
                         ir_stmts.push(IrStmt::Expr(lowered));
                     }
                     i += 1;

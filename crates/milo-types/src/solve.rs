@@ -80,6 +80,8 @@ pub struct Solver {
     /// How many trial renderings are nested.
     trials: Cell<u32>,
     next_skolem: u32,
+    /// Skolems that are never an `Err` (`'A` in `Fallible 'A 'E`).
+    pub non_errors: HashSet<u32>,
 }
 
 /// The coarse shape of a type, used to choose a union member.
@@ -109,6 +111,7 @@ impl Solver {
             display_bounds: RefCell::default(),
             trials: Cell::new(0),
             next_skolem: 0,
+            non_errors: HashSet::new(),
         }
     }
 
@@ -418,6 +421,21 @@ impl Solver {
                     lhs.prov,
                 );
                 self.constrain(&split, rhs).map_err(|_| Self::mismatch(lhs, rhs))
+            }
+            // `Any` reaches both sides of `'T | Err 'E`: the errors go to the second.
+            (TyKind::Any, TyKind::Union(ms))
+                if ms.iter().any(|m| matches!(m.kind, TyKind::Var(_))) && ms.iter().any(|m| matches!(m.kind, TyKind::Ctor(..))) =>
+            {
+                let mut rest = lhs.clone();
+                for m in ms {
+                    if let TyKind::Ctor(c, xs) = &m.kind {
+                        let any = mk(TyKind::Ctor(c.clone(), xs.iter().map(|_| lhs.clone()).collect()), lhs.prov);
+                        self.constrain(&any, m)?;
+                        rest = self.without(&rest, &any);
+                    }
+                }
+                let var = ms.iter().find(|m| matches!(m.kind, TyKind::Var(_))).expect("checked above").clone();
+                self.constrain(&rest, &var)
             }
             (_, TyKind::Union(ms)) => {
                 let h = self.head(lhs);
@@ -1327,8 +1345,31 @@ impl Solver {
                     }
                 }
                 let mut parts = simplify_parts(parts, is_union);
-                // Variable names first: `'A & Number`, `'A | Int`, `('A \\ None) | Int`.
-                parts.sort_by_key(|p| !p.trim_start_matches('(').starts_with('\''));
+                // Variable names first and failures last: `'A & Number`, `'A | Int | Err $e`.
+                parts.sort_by_key(|p| match p.trim_start_matches('(') {
+                    p if p.starts_with('\'') => 0,
+                    "None" => 2,
+                    p if p.starts_with("Err ") => 3,
+                    _ => 1,
+                });
+                // `'A & (Any \ P)` is `'A \ P`, and next to `Err 'E` it goes without saying that
+                // `'A` is no `Err`.
+                if !is_union && parts.len() == 2 && parts[0].starts_with('\'') {
+                    if let Some(p) = parts[1].strip_prefix("(Any \\ ").and_then(|p| p.strip_suffix(')')) {
+                        return wrap(format!("{} \\ {p}", parts[0]), prec >= 1);
+                    }
+                }
+                if is_union && parts.iter().any(|p| p.starts_with("Err ")) {
+                    if ["(Any \\ Err Any)", "Err Any"].iter().all(|p| parts.iter().any(|q| p == q)) {
+                        return "Any".into();
+                    }
+                    for p in &mut parts {
+                        match p.strip_prefix('(').and_then(|p| p.strip_suffix(" \\ Err Any)")) {
+                            Some(name) if name.starts_with('\'') => *p = name.to_string(),
+                            _ => {}
+                        }
+                    }
+                }
                 match parts.len() {
                     0 => if is_union { "Void".into() } else { "Any".into() },
                     1 => parts.into_iter().next().unwrap(),

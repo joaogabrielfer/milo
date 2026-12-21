@@ -296,12 +296,12 @@ callable (x: Any) := x is (Int -> Int)
 
 ## Propagation and Coalescing (`?`, `?!`, `??`, `!!`)
 
-Milo provides four composable operators for `Fallible`, `Option`, `Result`, and `Nullable` values:
+Four operators separate a value's success from its failure:
 
-- **`expr ?`** — **block-scoped** propagation: unwraps `Some v` / `Ok v` / plain values, or exits the nearest enclosing `( … )` block with `Err e` / `None`.
+- **`expr ?`** — **block-scoped** propagation: gives the success, or exits the nearest enclosing `( … )` block with the failure.
 - **`expr ?!`** — **function-scoped** propagation: exits the entire enclosing function, even from inside nested blocks.
-- **`expr ?? default`** — lazily evaluates `default` on `None` or `Err _`, otherwise unwraps the success value.
-- **`expr !!`** — unwraps the success value or panics at runtime on `None` or `Err e`.
+- **`expr ?? default`** — gives the success, or evaluates `default` on a failure.
+- **`expr !!`** — gives the success, or panics on a failure.
 
 ```milo
 safe_div a b := if b == 0 then Err $divByZero else a / b
@@ -353,6 +353,87 @@ in_block := (
 forced := load 1 !!
 ```
 
+### What Counts as a Failure
+
+The static type of the operand decides, by its shape. Nothing has to be declared: `Int | None` works as well as `Nullable Int`.
+
+| Type | Fails with | Success |
+|---|---|---|
+| Only `Ok` and `Err` (`Result T E`) | `Err e` | the `x` of `Ok x` |
+| Has an `Err` (`Fallible T E`, `Status E`) | `Err e` | everything else, unchanged |
+| Only `Some` and `None` (`Option T`) | `None` | the `x` of `Some x` |
+| Has a `None` (`Nullable T`) | `None` | everything else, unchanged |
+
+The first row that fits wins, so an optional value inside a `Fallible` stays whole. Its `None` is a result, not a failure:
+
+```milo
+User ::= User String
+
+find_user (id: Int) -> Fallible (Option User) $offline = case id of
+    | 0 => Err $offline
+    | 1 => None
+    | _ => Some (User "ana")
+
+name id := (
+    found := find_user id ?;     // found : Option User
+    case found of
+        | Some (User n) => n
+        | None => "nobody"
+)
+
+@expect = "nobody"
+missing := name 1
+
+@expect = Err $offline
+offline := name 0
+
+port text := if text == "" then None else 8080
+
+@expect = 80
+default_port := port "" ?? 80
+```
+
+On a value that can't fail, these operators do nothing, and the `useless_try` lint says so.
+
+### Loose Statements
+
+A statement whose value isn't used (`foo;`) still can't hide an error. If its type has an `Err`, the error exits the enclosing block, as with `?`. A `None` doesn't.
+
+```milo
+write (n: Int) -> Status $full = if n > 2 then Err $full else ()
+
+save n := (
+    write n;
+    "saved"
+)
+
+@expect = "saved"
+fits := save 1
+
+@expect = Err $full
+too_big := save 3
+
+keep_going n := (
+    _ := write n;
+    "tried"
+)
+
+@expect = "tried"
+ignored := keep_going 3
+
+@lints.unused_value = $deny
+@expect_error = $unusedValue
+forgotten n := (
+    n + 1;
+    "done"
+)
+```
+
+- **`_ := …` keeps the error in,** and drops any other value on purpose.
+- **Dropping a useful value is a warning,** `$unusedValue`: here, `n + 1` does nothing.
+- **A generic value never exits the block.** In `call f := (f (); 1)`, `f` may return anything, so its result is dropped.
+- **`main` ends the program with its result:** `()` and `True` exit with 0, `False` and `Err e` with 1. `milo run` prints the error (`error: $full`).
+
 ---
 
 ## Ranges and `for` Loops
@@ -362,7 +443,7 @@ Ranges come in two forms:
 - `a..=b` — inclusive (`a` through `b`)
 - `a..<b` — half-open (`a` up to, not including, `b`)
 
-`for pat in source => body` iterates over `Range`, `List`, or `String` (yielding each UTF-8 character as a 1-character `String`), binds `pat` on every element, evaluates `body` for its effects, and evaluates to `()`.
+`for pat in source => body` iterates over `Range`, `List`, or `String` (yielding each UTF-8 character as a 1-character `String`), binds `pat` on every element, and evaluates `body` for its effects. The body is a loose statement: an `Err` stops the loop and becomes its value. Otherwise the loop evaluates to `()`.
 
 ```milo
 @test
@@ -372,4 +453,16 @@ iterate_all_sources () := (
     for ch in "ab" => println ch;
     True
 )
+```
+
+```milo
+write (n: Int) -> Status $full = if n > 2 then Err $full else ()
+
+fill ns := for n in ns => write n
+
+@expect = ()
+all_written := fill [1, 2]
+
+@expect = Err $full
+stopped := fill [1, 3, 2]
 ```

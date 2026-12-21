@@ -156,8 +156,10 @@ Lints are warnings with a name, and each lint has a level: `$allow` (silent), `$
 | Lint | Default | Reports |
 |---|---|---|
 | `as_type_test` | `$warn` | `Shape as s`, a type test bound with `as`. The fix-it rewrites it as the typed binder `(s: Shape)`. `as` stays for naming a value you also take apart (`Some x as whole`). |
+| `unused_value` | `$warn` | A statement that drops a value other than `()`, such as `n + 1;`. Write `_ := …` to drop it on purpose ([chapter 3](./03-constructors-and-patterns.md#loose-statements)). |
+| `useless_try` | `$warn` | `?`, `?!`, `??` or `!!` on a value that can't fail. |
 
-`shadowing`, `unused_value`, and `implicit_drop` are accepted in `@lints` (they are named in `docs/`), but nothing reports them yet.
+`shadowing` and `implicit_drop` are accepted in `@lints` (they are named in `docs/`), but nothing reports them yet.
 
 ```milo
 Shape ::= Circle Float | Square Float
@@ -167,6 +169,10 @@ Shape ::= Circle Float | Square Float
 strict x := case x of
     | Shape as s => s
     | _ => Circle 0.0
+
+@lints.useless_try = $deny
+@expect_error = $uselessTry
+cant_fail (x: Int) := x ?? 0
 
 canonical x := case x of
     | (s: Shape) => s

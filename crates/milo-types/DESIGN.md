@@ -5,12 +5,12 @@ The M3 type checker. It infers and checks the types of a parsed file and reports
 ## Where it runs
 
 ```text
-parse → milo-hir (names, lowering to Core IR) → milo-types (AST) → milo-vm
+parse → milo-hir (names) → milo-types (AST) → milo-hir (lowering to Core IR) → milo-vm
 ```
 
 - **It checks the AST, not the Core IR.** The IR has no types: constructors keep only their arity, annotations and aliases are dropped, locals are slots, and `?`, pipes and holes are already desugared. The AST keeps all of that, and diagnostics can point at what the user wrote.
-- **It runs only after lowering succeeds.** `milo-hir` already reports unbound names and arity errors, so the checker can assume every name resolves. Its own scope tracking is just enough to find types.
-- **Later,** lowering will read the `TypeTable` (for example, to skip the parts of a type test that the static type already settles; see [Runtime type tests](#runtime-type-tests-slice-33)). Then the order becomes parse → check → lower.
+- **It runs only after names resolve.** The first run of `milo-hir` (`lower_file`) reports unbound names and arity errors, so the checker can assume every name resolves. Its own scope tracking is just enough to find types.
+- **Lowering reads what the checker found.** What `?` and a loose statement do depends on their types, so `lower_checked` runs after the checker and takes its `Facts`, keyed by span. The program from the first run is thrown away. Later it can also skip the parts of a type test that the static type already settles (see [Runtime type tests](#runtime-type-tests-slice-33)).
 
 ## The algorithm: algebraic subtyping
 
@@ -53,7 +53,7 @@ M5 replaces these variables with real `Add`, `Ord` and `Concat` implicits, and k
 
 ## Unknown, for staged delivery
 
-Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown. Slices 3.1 to 3.3 are done.
+Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown. Slices 3.1 to 3.4 are done.
 
 | Slice | Adds | Still `?` after it |
 |---|---|---|
@@ -86,12 +86,11 @@ This is less than MLstruct's negation, which allows `¬A` anywhere. Milo only su
 | `case` | scrutinee without earlier branches, kept to the pattern | must be empty (`$nonExhaustiveMatch`) |
 | `with` | the same | joins the result |
 | `if x is T` | `x & T` in `then` | `x \ T` in `else`; `not` swaps them; an `and` narrows nothing in `else` |
-| `x ?` | `x` without `None`, `Err _`, and the wrapper of `Some`/`Ok` | the failures join the enclosing block, or the function's result |
+| `x ?` | the success part of `x` (see [Failures](#failures-slice-34)) | the failures join the enclosing block, or the function's result |
 | `x ?!`, `x ?? d`, `x !!` | the same | the function's result; `d`; a panic |
 
 **Decisions to keep in mind:**
-- **`'T | Err 'E` routes by constructor.** When a union has a variable next to a constructor, a value of that constructor goes to the constructor member only, so `map_err` is `('A | Err 'B, 'B -> 'C) -> 'A | Err 'C`. Slice 3.4 makes this explicit with `NonError`.
-- **Unwrapping follows the VM.** `?` treats any `Some`/`Ok` as a wrapper and any `None`/`Err _` as a failure. `docs/04` decides that by the `Try` implicit of the operand's type; slice 3.4 brings that.
+- **`'T | Err 'E` routes by constructor.** When a union has a variable next to a constructor, a value of that constructor goes to the constructor member only, so `map_err` is `('A | Err 'B, 'B -> 'C) -> 'A | Err 'C`. A written `Fallible` makes this explicit: its success part can't be an `Err`.
 
 ## Exhaustiveness and reachability (slice 3.3)
 
@@ -129,6 +128,41 @@ A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the tes
 
 **At run time,** `milo-hir` turns the type into an `IrTypeTag` without looking at `S`. It checks payloads and tuple elements, and stops at recursive types: `Option Int` is `None | Some Int`, `Tree Int` is `Leaf | Node`, `List Int` is "a list". Stopping there is sound because step 4 has rejected every test where it would matter.
 
+## Failures (slice 3.4)
+
+`infer/failure.rs`. `?`, `?!`, `??` and `!!` split a value into its success and its failures. Which split applies is a `TryRow`, chosen from the shape of the operand's static type. The compiler derives it, as it derives `Eq`. The first row that fits wins:
+
+| Row | The members of the type | Fails | Success |
+|---|---|---|---|
+| `Result` | all `Ok` or `Err`, with some `Ok` | `Err _` | the payload of `Ok` |
+| `Fallible` | some can be an `Err`, or nothing can fail | `Err _` | the rest |
+| `Option` | all `Some` or `None` | `None` | the payload of `Some` |
+| `Nullable` | some `None` | `None` | the rest |
+
+**One row per place.** The program is compiled once, so a place has one row, whatever flows through it later. A generic operand gets `Fallible`: only `Err` fails.
+
+**The operand's type may not be known yet** (a parameter, or the result of a function still being inferred). Then the place waits:
+
+1. `decide_failures(level)` runs at the end of each local definition and each group of recursive bindings, before generalizing. It picks the row from what has reached the operand so far.
+2. `record_failures` runs when everything is solved, and works the row out again. If it changed, that is `$unclearFailure`, since the types were computed with the first one. Then it fills `Facts`.
+
+**Loose statements.** `foo;` exits the enclosing block with the `Err` members of its static type:
+- A generic type never exits, so generic code does the same at every instantiation.
+- If the statement is always an error (or `Void`), the rest of the block adds nothing to the block's type.
+- A `for` body is a loose statement too: the first error stops the loop, and joins the loop's type.
+- What is left after the errors should be `()`. Otherwise it is `$unusedValue`.
+
+**The success part of `Fallible`.** Writing `Fallible T E` requires `T` to exclude `Err`:
+- A known type that overlaps is `$errorInSuccess`, reported where the alias is used.
+- A flexible variable gets the upper bound `Any \ Err Any`, so each call checks it.
+- A rigid variable is recorded in `Solver::non_errors`.
+
+**Display.** Unions put type variables first and failures last (`'A | Int | Err $e`). Next to an `Err`, `'A \ Err Any` prints as `'A`.
+
+**Limits:**
+- A library can't define its own `Try` until implicits arrive (M5).
+- `println` has the type `… -> () | Err ?`. Its error is unknown until `std` exists, so a block with a loose `println` shows `Err ?`.
+
 ## Diagnostics
 
 | Code | When |
@@ -141,4 +175,8 @@ A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the tes
 | `$irrefutablePattern` | An `is` test is always true. |
 | `$deepTypeTest` | A type test would have to walk a recursive value. |
 | `$untestableType` | A type test names a function type or a type variable. |
+| `$errorInSuccess` | The success part of a `Fallible` can be an `Err`. |
+| `$unclearFailure` | What `?` (or `?!`, `??`, `!!`) treats as a failure was decided before the type was known, and turned out different. |
+| `$unusedValue` | Lint `unused_value`, reported by `milo-hir` from `Facts`: a statement drops a value other than `()`. |
+| `$uselessTry` | Lint `useless_try`, likewise: the operand can't fail. |
 | `$mixedOperands` | An operator variable receives both `Int` and `Float` (or `String` and a list). |

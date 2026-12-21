@@ -1,4 +1,4 @@
-use milo_hir::lower_file;
+use milo_hir::{lower_checked, lower_file, LowerResult};
 use milo_ir::IrProgram;
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
 use milo_syntax::{lex, parse, Diagnostic, FileId, LexResult, ParseResult, Severity, Span};
@@ -191,10 +191,7 @@ fn check_expect_error(
             .collect(),
         span: file.span,
     };
-    let mut diagnostics = lower_file(&isolated).diagnostics;
-    if !has_errors(&diagnostics) {
-        diagnostics.extend(milo_types::check_file(&isolated).diagnostics);
-    }
+    let diagnostics = analyze(&isolated).0.diagnostics;
     let inside = |d: &&Diagnostic| {
         d.severity == Severity::Error
             && d.span.file == group.span.file
@@ -230,6 +227,23 @@ pub fn parse_file(db: &dyn SourceDb, file: FileId) -> ParseResult {
     parse(file, db.source(file))
 }
 
+/// Resolves names, checks types, and lowers. Each step runs only if the ones before it had
+/// no errors, so it can rely on them. The program can run only if there are none.
+fn analyze(file: &File) -> (LowerResult, Vec<milo_types::BindingType>) {
+    let mut named = lower_file(file);
+    if has_errors(&named.diagnostics) {
+        return (named, Vec::new());
+    }
+    let checked = milo_types::check_file(file);
+    if has_errors(&checked.diagnostics) {
+        named.diagnostics.extend(checked.diagnostics);
+        return (named, Vec::new());
+    }
+    let mut lowered = lower_checked(file, &checked.facts);
+    lowered.diagnostics.extend(checked.diagnostics);
+    (lowered, checked.bindings)
+}
+
 /// The inferred types of `file`'s top-level bindings, or the diagnostics that stopped
 /// checking. `@expect_error` bindings are left out, as in `compile_file`.
 pub fn infer_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<milo_types::BindingType>, Vec<Diagnostic>> {
@@ -238,15 +252,11 @@ pub fn infer_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<milo_types::Bi
         return Err(parsed.diagnostics);
     }
     let (program_file, _) = split_expect_errors(&parsed.file);
-    let lowered = lower_file(&program_file);
+    let (lowered, bindings) = analyze(&program_file);
     if has_errors(&lowered.diagnostics) {
         return Err(lowered.diagnostics);
     }
-    let checked = milo_types::check_file(&program_file);
-    if has_errors(&checked.diagnostics) {
-        return Err(checked.diagnostics);
-    }
-    Ok(checked.bindings)
+    Ok(bindings)
 }
 
 /// Parses and lowers `file`. `@expect_error` bindings are excluded from the program;
@@ -262,12 +272,8 @@ pub fn compile_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
     }
 
     let (program_file, _) = split_expect_errors(&parsed.file);
-    let lowered = lower_file(&program_file);
+    let (lowered, _) = analyze(&program_file);
     diagnostics.extend(lowered.diagnostics);
-    // Types are checked once names resolve, so the checker can assume they do.
-    if !has_errors(&diagnostics) {
-        diagnostics.extend(milo_types::check_file(&program_file).diagnostics);
-    }
     let program = if has_errors(&diagnostics) {
         None
     } else {
@@ -306,6 +312,19 @@ pub fn run_program(
             warnings,
         }),
         Err(err) => Err(RunFailure::Runtime(err)),
+    }
+}
+
+/// What the process reports for the result of `main ()` (docs/04, Program Entry Point): the
+/// exit code, and the message for standard error.
+pub fn exit_status(result: &Value) -> (i32, Option<String>) {
+    match result {
+        Value::Bool(false) => (1, None),
+        Value::Ctor { id, fields, .. } if *id == milo_ir::CTOR_ERR => match &fields[..] {
+            [Value::Unit] | [] => (1, Some("error".into())),
+            [e, ..] => (1, Some(format!("error: {e}"))),
+        },
+        _ => (0, None),
     }
 }
 

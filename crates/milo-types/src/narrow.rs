@@ -268,6 +268,11 @@ impl Solver {
         match &t.kind {
             TyKind::Void | TyKind::When(..) => return t.clone(),
             TyKind::Any if keep => return p.clone(),
+            TyKind::Skolem(_, id)
+                if self.non_errors.contains(id) && matches!(&p.kind, TyKind::Ctor(c, _) if &**c == "Err") =>
+            {
+                return if keep { void() } else { t.clone() };
+            }
             TyKind::Unknown if keep && !is_wide(p) => return p.clone(),
             TyKind::Unknown => return t.clone(),
             TyKind::Inter(ms) if !ms.is_empty() => {
@@ -295,7 +300,6 @@ impl Solver {
         }
         if let TyKind::Union(ms) = &t.kind {
             // In `'T | Err 'E`, every `Err` goes to the second member, so `'T` has none.
-            // (Milestone slice 3.4 makes this `NonError 'T`.)
             let claimed = match &p.kind {
                 TyKind::Ctor(c, _) => ms.iter().any(|m| match &m.kind {
                     TyKind::Ctor(d, _) => c == d,
