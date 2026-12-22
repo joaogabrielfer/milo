@@ -87,7 +87,7 @@ module_attr   = "@module." path "=" expr ;
 module_def    = "module" ( ":=" | ":" type "=" | ":>" type "=" ) expr ;
 item          = { attribute } ( type_def | quick_enum | ctor_head
                               | declaration | definition | implicit_def | implicit_stmt ) ;
-attribute     = "@" path [ "=" expr ] | "///" text ;
+attribute     = "@" path [ "=" expr ] | "@expect_type" "=" type | "///" text ;
 
 type_def      = Name { param } "::" type ;
 quick_enum    = Name { param } "::=" [ "|" ] ctor_alt { "|" ctor_alt } ;

@@ -406,6 +406,7 @@ new x := …
 | `@hidden` | Omitted from generated documentation and from the enclosing module's `.@source` excerpts. |
 | `@test` | Run by `milo test` against a fake effect root. A test follows the same result protocol as `main` (see [§4](./04-patterns-and-errors.md#program-entry-point)). |
 | `@expect = value` | `milo test` evaluates the binding and compares it with `value` using `Eq`. |
+| `@expect_type = Type` | `milo test` compares the binding's inferred type with `Type`. The only attribute whose value is a type. |
 | `@expect_error = $code` | The binding must fail to type-check with the diagnostic `$code`. It is excluded from the program but keeps its metadata. |
 | `@builtin` | The declaration has no body because the toolchain implements it. Only allowed in `std`. |
 
