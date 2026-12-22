@@ -177,8 +177,8 @@ run_cli () := (
 //   map: (List 'A, 'A -> 'B) -> List 'B
 //
 // `Pure (A -> B)` demands zero captured capabilities:
-//   memoize: Pure ('A -> 'B) -> ('A -> 'B)
-//   run_isolated: Pure (.{L: Logs} -> () -> 'T) -> 'T
+//   memoize: .{H: Hash 'A} -> Pure ('A -> Pure 'B) -> (Pure 'A -> 'B)
+//   run_isolated: Pure (.{L: Logs} -> () -> Pure 'T) -> 'T
 fast_double := memoize (\x => x * 2)
 
 @expect_error = $impureClosure

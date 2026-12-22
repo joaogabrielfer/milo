@@ -145,4 +145,4 @@ sep           = ";" | newline ;
 - **Constructors vs. atoms:** declare constructors (`PascalCase`) for structured data and values you match on across a codebase; use atoms (`$camelCase`) for flags, open vocabularies, channel labels, and one-off simple errors.
 - **Postfix operators** are written with a space before them: `read path ?`.
 - **Errors:** prefer `Fallible T E` for value-producing operations, `Status E` (`Fallible () E`) for effect-only operations, and `Result T E` when `T` may itself contain errors. Use `filter_map` to narrow lists.
-- **Higher-order purity:** ordinary function types `A -> B` allow captured effects; use `Pure (A -> B)` when a callee requires zero captured effect capabilities ([§3](./03-implicits.md#higher-order-purity-pure)).
+- **Higher-order purity:** ordinary function types `A -> B` allow captured effects; use `Pure (A -> B)` when a callee requires a function that carries no effects, and `Pure T` for data that carries none ([§3](./03-implicits.md#higher-order-purity-pure)).

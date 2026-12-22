@@ -187,11 +187,11 @@ HasName :: { name: String }
 HasAge  :: { age: Int }
 Person  :: HasName & HasAge                // { name: String; age: Int }
 
-Functor (F: Type -> Type) :: {
+Functor (F: Type -> Type) :: Pure {        // `Pure`: its functions carry no effects (§3)
     map: (F 'A, 'A -> 'B) -> F 'B
 }
 
-Applicative (F: Type -> Type) :: Functor F & {
+Applicative (F: Type -> Type) :: Functor F & Pure {
     pure: 'A -> F 'A
     apply: (F 'A, F ('A -> 'B)) -> F 'B
 }
@@ -244,6 +244,8 @@ sum_ints .{Q: Sequence 'Src & { Item :: Int }} (src: 'Src) -> Int = (
 |---|---|---|---|
 | `M: Sig = { ... }` | Yes | Yes | **Yes** (`int_mul.R == Int`) |
 | `M :> Sig = { ... }` | Yes | Yes | **No** (`counter.Counter` is fresh & abstract) |
+
+Neither form hides whether a member is pure ([§3](./03-implicits.md#higher-order-purity-pure)).
 
 ```text
 // Transparent checking (`:`): callers see `int_mul.R == Int`

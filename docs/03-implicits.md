@@ -18,7 +18,7 @@ Three forms cover named definitions, anonymous definitions, and activating exist
 3. **`implicit expr`** — a statement that activates an existing module expression from that point to the end of the enclosing block or module (for re-exports or scoped overrides). **`implicit e` resolves `e` before activating it**, just as value bindings never see themselves, so a wrapper can wrap the active handler it replaces (`implicit at_least Warn`).
 
 ```text
-Showable T :: {
+Showable T :: Pure {                          // `Pure`: see Higher-Order Purity below
     show: T -> String
 }
 
@@ -154,19 +154,64 @@ The real world enters at the root, organized in three layers so ordinary functio
 
 Because effects travel as lexical capabilities, an ordinary function type **`A -> B` allows captured effects**—so higher-order functions like `map: (List 'A, 'A -> 'B) -> List 'B` automatically accept both pure and effectful closures without effect-row variables.
 
-When a callee *requires* a genuinely pure callback (safe to cache, parallelize, reorder, or run at compile time), it constrains the function type with **`Pure`**:
+When a callee *requires* values that carry no effects (to cache, parallelize, reorder, or run at compile time), it asks for **`Pure`**:
 
 ```text
-memoize: Pure ('A -> 'B) -> ('A -> 'B)
-parallel_map: (List 'A, Pure ('A -> 'B)) -> List 'B
+parallel_map: (List (Pure 'A), Pure ('A -> 'B)) -> List 'B
+memoize: .{H: Hash 'A} -> Pure ('A -> Pure 'B) -> (Pure 'A -> 'B)
 
-// Capability-isolated callback: captures zero outer effects, may ONLY use `Logs` passed in:
-run_isolated: Pure (.{L: Logs} -> () -> 'T) -> 'T
+// Capability-isolated callback: brings no effects along, may ONLY use the `Logs` passed in,
+// and can't return a closure that keeps it:
+run_isolated: Pure (.{L: Logs} -> () -> Pure 'T) -> 'T
 ```
 
-- **Subtyping:** `Pure (A -> B) <: A -> B`, so any pure function fits where a normal function is expected.
-- **What counts as pure:** a closure that captures **zero effect capabilities** (nothing transitively derived from `Interacts` or mutable `Cell`/`Slot`). Capturing plain values, pure typeclass implicits (`Showable Int`), or pure handlers (`std.io.discard`) remains `Pure`.
-- **No clash with `.{…}` typeclasses:** `map_show .{S: Showable 'T} (xs: List 'T) (f: String -> 'R) -> List 'R` still accepts effectful `f`, while `Pure` restricts `f` only when explicitly asked.
+**A value is pure if no effect can be reached through it.** `Pure T` works on any type and means "a `T` that is pure":
+
+| Type | Pure? |
+|---|---|
+| `Int`, `String`, atoms, and other plain data | Always |
+| Constructors, tuples, lists, module values | If everything inside is |
+| `A -> B` | **No:** it might have captured an effect |
+| `Pure (A -> B)` | Yes |
+| `Cell T`, `Slot T`, and linear handles such as `File` | Never |
+| `'A`, `Any`, and the types of a module that is only known by its signature | No, unless marked `Pure` |
+
+- **A function definition or lambda is pure if everything it captures is pure.** Names from outer scopes count, including top-level ones. Only what is used counts: calling `geo.area` captures that function, not all of `geo`.
+- **An ordinary function can't be captured by a pure one,** because its type doesn't say what it carries. This also covers effects: `Writes $out` holds an ordinary function, so base effects need no marker.
+- **Subtyping:** `Pure T <: T`. `Pure Any` holds every pure value, and `Pure T` is `T & Pure Any`. So `Pure Int` is `Int`, and `Pure { f: A -> B }` is `{ f: Pure (A -> B) }`.
+- **Captures, not parameters:** `Pure (A -> B)` says what a function brings along, not what it is given. A function that takes `.{L: Logs}` can be pure. That is why `parallel_map` asks for pure list items too: in `parallel_map jobs (\job => job ())`, the effects would come from `jobs`.
+- `Pure` doesn't promise that a function terminates or doesn't panic.
+
+```text
+@expect_error = $impureCapture
+twice_logged (log: String -> ()) (xs: List Int) := parallel_map xs (\x => (log "x"; x * 2))
+
+twice_logged_pure (log: Pure (String -> ())) (xs: List Int) := parallel_map xs (\x => (log "x"; x * 2))
+```
+
+A pure function that captures something impure is `$impureCapture`. Any other impure value where a pure one is needed is `$impureValue`.
+
+**Definitions keep what the compiler knows.** Purity is inferred, and an annotation doesn't erase it:
+
+| Where a value comes from | What is known |
+|---|---|
+| A definition, or a member of a module literal, also under `:` or `:>` | Its purity, inferred from its body |
+| A type sealed by such a module (`queue.Queue`) | It is as pure as the type behind it |
+| A parameter, or a field of a value that is only known by its signature (`w: Component`) | Only its type |
+| The result of a function with a declared result type | Only that type |
+
+```text
+double (x: Int) -> Int = x * 2
+parallel_map [1, 2, 3] double                          // fine: `double` captures nothing
+
+discard: Writes $out = { … }                           // pure, though `Writes $out` doesn't say so
+
+apply_all (f: Int -> Int) := parallel_map [1, 2, 3] f  // error: `f` is a parameter
+```
+
+- **To promise purity, write it:** `double: Pure (Int -> Int)`, or `quiet () -> Pure (Writes $out) = { … }`. The definition is then checked, so a later change can't lose it by accident.
+- **Inferred functions pass it on:** `compose f g := \x => g (f x)` is as pure as the `f` and `g` it is given.
+- **Type-class signatures promise it once:** the prelude's `Showable`, `Error`, `Eq`, `Ord`, `Hash`, `Try`, `Functor`, `Applicative`, and the operator signatures are `Pure { … }`. Generic code can use them inside a pure function, and an implementation can't perform effects. `Functor` still maps effectful functions, since those are parameters of `map`. Effect signatures and `Sequence` are not `Pure`.
 
 ## Generic Forwarding Wrappers
 
@@ -200,7 +245,7 @@ When bound without a concrete expected type (`f := show`), the binding remains p
 Operators are ordinary generic forwarding functions backed by standard signatures—no separate trait registry. An operator in parentheses names its forwarding function (`(*)`, `(+)`, `(==)`). The prelude defines them, and a definition in a file shadows the prelude's within that scope:
 
 ```text
-Mul A B :: {
+Mul A B :: Pure {
     R: Type
     mul: (A, B) -> R
 }
@@ -248,9 +293,9 @@ The binary arithmetic signatures all carry an associated result type `R`, like `
 ```text
 Ordering ::= Less | Equal | Greater
 
-Eq T   :: { eq: (T, T) -> Bool }
-Ord T  :: Eq T & { compare: (T, T) -> Ordering }
-Hash T :: Eq T & { hash: T -> Int }
+Eq T   :: Pure { eq: (T, T) -> Bool }
+Ord T  :: Eq T & Pure { compare: (T, T) -> Ordering }
+Hash T :: Eq T & Pure { hash: T -> Int }
 ```
 
 - `==` is structural. The compiler derives `Eq`, `Ord`, and `Hash` for primitives, atoms, tuples, constructors, lists, and modules whose fields all have them, comparing component by component. Ints and floats order numerically; strings, atoms (by name), tuples, and lists order lexicographically.

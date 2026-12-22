@@ -1,8 +1,8 @@
 # Experiment: a `Pure` that can be checked
 
-**Status:** proposal, nothing merged. `docs/03` already has `Pure (A -> B)`; this experiment fixes the hole in its definition. It has not been prototyped in the compiler. M5 needs a decision, because it decides what the checker records about each function.
+**Status:** accepted and merged into `docs/03` (December 2026). **`docs/` is authoritative where they overlap.** This file stays until M5 implements it, for the plan in [In the compiler](#in-the-compiler), the reasons, and the open questions. Nothing is implemented yet.
 
-Syntax is Core v0's. The new part is that `Pure` applies to any type, not only to functions.
+Syntax is Core v0's. The new part was that `Pure` applies to any type, not only to functions.
 
 ## Summary
 
@@ -14,10 +14,10 @@ Syntax is Core v0's. The new part is that `Pure` applies to any type, not only t
 
 ## The hole
 
-The docs define a pure closure as one that captures "nothing transitively derived from `Interacts` or mutable `Cell`/`Slot`". The compiler can't check that, because types don't record where a function came from:
+Before this change, the docs defined a pure closure as one that captures "nothing transitively derived from `Interacts` or mutable `Cell`/`Slot`". The compiler couldn't check that, because types don't record where a function came from:
 
 ```text
-parallel_map: (List 'A, Pure ('A -> 'B)) -> List 'B      // as in docs/03 today
+parallel_map: (List 'A, Pure ('A -> 'B)) -> List 'B      // as docs/03 had it
 
 // 1. Through a captured function
 twice_logged (log: String -> ()) (xs: List Int) := parallel_map xs (\x => (log "x"; x * 2))
@@ -49,6 +49,7 @@ run_jobs (jobs: List (() -> ())) := parallel_map jobs (\job => job ())
 | `A -> B` | **No:** it might have captured an effect |
 | `Pure (A -> B)` | Yes |
 | `Cell T`, `Slot T`, and linear handles such as `File` | Never |
+| An abstract type sealed by a module the compiler knows, such as `queue.Queue` | As pure as the type behind it |
 | `'A`, `Any`, an abstract type from a parameter | No, unless it is written `Pure 'A` |
 
 **A function definition or lambda is pure if everything it captures is pure.**
@@ -174,10 +175,10 @@ When the captured value is itself a definition, the error follows the chain to t
 - **Printed types show `Pure` only where it was written or required.** Otherwise nearly every function would say it. Hovering can show "captures no effects" separately.
 - **`x is Pure (…)` is `$deepTypeTest`,** as for other function types: nothing at run time records it.
 
-## What changes in `docs/` if accepted
+## What changed in `docs/`
 
 - **§3, Higher-Order Purity:** replace "What counts as pure" with the two tables; `Pure` applies to any type; new signatures for `memoize`, `parallel_map` and `run_isolated`; the error codes.
-- **§3, signatures:** `Pure { … }` for `Showable`, `Eq`, `Ord`, `Hash` and the operators.
+- **§2, §3, §4, signatures:** `Pure { … }` for `Showable`, `Error`, `Eq`, `Ord`, `Hash`, `Try`, `Functor`, `Applicative` and the operators.
 - **§2, `:` and `:>`:** neither one hides a definition's purity.
 - **§6:** `Pure T` in the conventions.
 - **`experiments/comptime` §4** points here instead of repeating the old rule.
@@ -197,7 +198,8 @@ memoize: .{H: Hash 'A} -> Pure ('A -> Pure 'B) -> (Pure 'A -> 'B)
 
 ## Open questions
 
-1. **Should `:>` hide purity?** I propose that it doesn't, so sealed modules such as `std.queue` work in `parallel_map` right away. The price is that sealing shows one fact about the inside. The stricter choice is that a sealed module is pure only if it is sealed with `:> Pure QueueSig`.
-2. **Generic functions with declared types can't pass purity on.** `compose` works when it is inferred. Once its type is written, it returns either an ordinary function or, if it demands pure arguments, a pure one. Is that good enough until there is a real need?
-3. **Abstract types from a parameter.** With `w: Pure Component`, `w.update w.state ev` gives a `w.State` that isn't known to be pure. Do we need a way to say "every value of this type is pure" in a signature?
-4. **`@effects.allowed = []` is described as "pure" too,** but it only looks at requirements: a function that calls an effectful callback passes. Should it be described as "requires no effects", to keep one meaning for the word?
+Decided: `:>` doesn't hide purity, so sealed modules such as `std.queue` work in `parallel_map` right away. The price is that sealing shows one fact about the inside.
+
+1. **Generic functions with declared types can't pass purity on.** `compose` works when it is inferred. Once its type is written, it returns either an ordinary function or, if it demands pure arguments, a pure one. Is that good enough until there is a real need?
+2. **Abstract types from a parameter.** With `w: Pure Component`, `w.update w.state ev` gives a `w.State` that isn't known to be pure. Do we need a way to say "every value of this type is pure" in a signature?
+3. **`@effects.allowed = []` is described as "pure" too,** but it only looks at requirements: a function that calls an effectful callback passes. Should it be described as "requires no effects", to keep one meaning for the word?

@@ -244,7 +244,7 @@ Discarding a value with a loose statement is flagged by the `unused_value` lint 
 Continue (value: 'V)
 Break (failure: 'F)
 
-Try T :: {
+Try T :: Pure {
     Value: Type                            // what a successful value unwraps to
     Failure: Type                          // what propagates on failure
     split: T -> Continue Value | Break Failure
@@ -355,7 +355,7 @@ user := case S.get from ? of
 Error messages are formatted via an ordinary implicit signature:
 
 ```text
-Error E :: {
+Error E :: Pure {
     error: E -> String
 }
 

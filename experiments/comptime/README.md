@@ -168,19 +168,7 @@ Arbitrary runtime IO in macros breaks reproducible builds, breaks incremental qu
 
 In Milo's capability-passing effect model, a normal function type **`A -> B` allows captured effects** (effect-polymorphic by default): `map: (List 'A, 'A -> 'B) -> List 'B` accepts both pure and effectful lambdas without effect-row variables, because the lambda captures capabilities from its caller's scope.
 
-For the ~5% of functions whose correctness *requires* a genuinely pure callback (`memoize`, `parallel_map`, `@view`, comptime callbacks), a first-class type constraint **`Pure (A -> B)`** (`Pure (A -> B) <: A -> B`) requires that the closure capture **zero** effect capabilities (nothing transitively derived from `Interacts` or `Cell`/`Slot`; pure typeclass implicits like `Showable Int` and pure handlers like `std.io.discard` are still `Pure`):
-
-```text
-// Normal HOF: accepts pure or effectful closures alongside typeclass implicits:
-map_show .{S: Showable 'T} (xs: List 'T) (f: String -> 'R) -> List 'R
-
-// Requires a genuinely pure callback (no clash with `.{…}` typeclasses!):
-memoize: Pure ('A -> 'B) -> ('A -> 'B)
-parallel_map: (List 'A, Pure ('A -> 'B)) -> List 'B
-
-// Capability-isolated callback (captures zero outer effects; may ONLY use `Logs`):
-run_isolated (f: Pure (.{L: Logs} -> () -> 'T)) -> 'T
-```
+For the ~5% of functions whose correctness *requires* values without effects (`memoize`, `parallel_map`, `@view`, comptime callbacks), there is **`Pure T`**. Its rules are in [`docs/03`](../../docs/03-implicits.md#higher-order-purity-pure).
 
 ---
 
@@ -217,10 +205,10 @@ TypeInfo T ::=
 ## What changes in `docs/` if accepted
 
 - **§1:** code quotes `` `(…) ``, `` `{…} ``, `` `[…] ``, unquote `$(…)`, unquote-splice `..$(…)`, quoted patterns, `@comptime`, `$stagingConflict`.
-- **§2:** built-in `Code T` and `Syntax` types; implicit staging rules (stage 0 vs. stage 1, guaranteed comptime vs. opportunistic folding); `Pure (A -> B)` subtyping.
+- **§2:** built-in `Code T` and `Syntax` types; implicit staging rules (stage 0 vs. stage 1, guaranteed comptime vs. opportunistic folding).
 - **§3:** `Quotable T` signature (derived structurally); `ComptimeRoot` alongside `Interacts` and the test root; `Diagnostics` and `Reflect`; stage-1 implicits inside `Code`.
 - **§5:** promote typed `Code 'T` / `Syntax` macros and reflection from Exploratory; refine the "General syntax macros / `eval`" cut to distinguish hygienic typed macros from raw token-stream macros and runtime `eval`.
-- **§6:** add `` ` `` quotes, `Code`, `Syntax`, and `Pure` to the token and grammar tables.
+- **§6:** add `` ` `` quotes, `Code`, and `Syntax` to the token and grammar tables.
 
 ## Files
 
