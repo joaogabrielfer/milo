@@ -100,6 +100,8 @@ pub enum CaptureSource {
     Local(u16),
     /// Re-captured from the immediately enclosing function's capture slot.
     Capture(u16),
+    /// The immediately enclosing function, or one that it is mutually recursive with.
+    Sibling(FnId),
 }
 
 /// Runtime type tag for type-testing patterns (`(x: Int)`, `x is Shape`, `x is Int | String`).
@@ -243,7 +245,9 @@ pub enum IrExprKind {
     Unit,
     Local(u16),
     Capture(u16),
-    SelfClosure,
+    /// The function being run, or one that it is mutually recursive with. Such functions
+    /// have the same captures, so it is made from the ones at hand.
+    Sibling(FnId),
     Global(u16),
     Builtin(BuiltinId),
     MakeClosure {
@@ -328,7 +332,7 @@ impl IrExpr {
             | IrExprKind::Unit
             | IrExprKind::Local(_)
             | IrExprKind::Capture(_)
-            | IrExprKind::SelfClosure
+            | IrExprKind::Sibling(_)
             | IrExprKind::Global(_)
             | IrExprKind::Builtin(_)
             | IrExprKind::MakeClosure { .. }
@@ -500,7 +504,7 @@ fn fmt_expr(e: &IrExpr, ctors: &[IrCtor]) -> String {
         IrExprKind::Unit => "()".into(),
         IrExprKind::Local(s) => format!("local#{s}"),
         IrExprKind::Capture(c) => format!("cap#{c}"),
-        IrExprKind::SelfClosure => "self_closure".into(),
+        IrExprKind::Sibling(id) => format!("sibling(fn#{})", id.0),
         IrExprKind::Global(g) => format!("global#{g}"),
         IrExprKind::Builtin(b) => format!("builtin:{}", b.name()),
         IrExprKind::MakeClosure { fn_id, captures } => {

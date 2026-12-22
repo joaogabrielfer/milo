@@ -78,7 +78,7 @@ impl Graph<'_> {
                 };
                 out.push(Reference { to, needed, span: expr.span });
             }
-            IrExprKind::MakeClosure { fn_id, .. } => {
+            IrExprKind::MakeClosure { fn_id, .. } | IrExprKind::Sibling(fn_id) => {
                 out.push(Reference { to: Node::Fn(*fn_id), needed: called, span: expr.span });
             }
             IrExprKind::Call { callee, args, .. } => {

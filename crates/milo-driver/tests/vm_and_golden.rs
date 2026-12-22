@@ -704,3 +704,25 @@ main () := println "$(helper)"
     let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert_eq!(codes, ["$unboundName"], "`helper` is excluded, so `main` can't see it");
 }
+
+/// A local function can call itself from a lambda inside it.
+#[test]
+fn local_recursion_through_a_lambda() {
+    let src = r#"apply f x := f x
+
+nested () := (
+    step := 1;
+    count n := if n == 0 then 0 else apply (\k => count k) (n - 1) + step;
+    deep n := if n == 0 then 0 else apply (\a => apply (\b => deep b) a) (n - 1) + step;
+    (count 3, deep 4)
+)
+
+@expect = (3, 4)
+both := nested ()
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("t.milo", src);
+    let report = test_file(&db, id);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert!(report.results.iter().all(|r| r.passed), "{:?}", report.results.iter().map(|r| &r.detail).collect::<Vec<_>>());
+}

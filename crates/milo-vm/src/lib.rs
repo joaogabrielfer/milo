@@ -50,7 +50,7 @@ pub enum Value {
 #[derive(Debug)]
 pub struct ClosureObj {
     pub fn_id: FnId,
-    pub captures: Vec<Value>,
+    pub captures: Rc<[Value]>,
 }
 
 impl PartialEq for Value {
@@ -291,7 +291,8 @@ enum Op {
     LoadLocal(u16),
     StoreLocal(u16),
     LoadCapture(u16),
-    LoadSelf,
+    /// The closure of a function that shares this frame's captures.
+    LoadSibling(u32),
     LoadGlobal(u16),
     LoadBuiltin(BuiltinId),
     Pop,
@@ -700,8 +701,8 @@ fn compile_expr(
         IrExprKind::Capture(c) => {
             chunk.emit(Op::LoadCapture(*c));
         }
-        IrExprKind::SelfClosure => {
-            chunk.emit(Op::LoadSelf);
+        IrExprKind::Sibling(id) => {
+            chunk.emit(Op::LoadSibling(id.0));
         }
         IrExprKind::Global(g) => {
             chunk.emit(Op::LoadGlobal(*g));
@@ -717,6 +718,9 @@ fn compile_expr(
                     }
                     CaptureSource::Capture(c) => {
                         chunk.emit(Op::LoadCapture(*c));
+                    }
+                    CaptureSource::Sibling(id) => {
+                        chunk.emit(Op::LoadSibling(id.0));
                     }
                 }
             }
@@ -931,7 +935,7 @@ struct Frame {
     fn_id: usize,
     ip: usize,
     base: usize,
-    captures: Vec<Value>,
+    captures: Rc<[Value]>,
     block_sps: Vec<(u32, usize)>,
 }
 
@@ -988,7 +992,7 @@ impl Vm {
         for g in &program.globals {
             if let Some(fn_id) = g.fn_id {
                 globals[g.slot as usize] =
-                    Value::Closure(Rc::new(ClosureObj { fn_id, captures: Vec::new() }));
+                    Value::Closure(Rc::new(ClosureObj { fn_id, captures: Rc::from([]) }));
                 global_ready[g.slot as usize] = true;
             }
         }
@@ -1012,7 +1016,7 @@ impl Vm {
 
     pub fn initialize(&mut self, io: &mut dyn RuntimeIo) -> Result<(), RuntimeError> {
         for (slot, chunk) in self.value_inits.clone() {
-            self.globals[slot as usize] = self.call_chunk(chunk, Vec::new(), Vec::new(), io)?;
+            self.globals[slot as usize] = self.call_chunk(chunk, Vec::new(), Rc::from([]), io)?;
             self.global_ready[slot as usize] = true;
         }
         self.initialized = true;
@@ -1030,7 +1034,7 @@ impl Vm {
         } else {
             Vec::new()
         };
-        self.call_chunk(main_id.0 as usize, args, Vec::new(), io)
+        self.call_chunk(main_id.0 as usize, args, Rc::from([]), io)
     }
 
     pub fn eval_expr(
@@ -1045,7 +1049,7 @@ impl Vm {
         chunk.emit(Op::Return);
         let idx = self.chunks.len();
         self.chunks.push(chunk);
-        self.call_chunk(idx, Vec::new(), Vec::new(), io)
+        self.call_chunk(idx, Vec::new(), Rc::from([]), io)
     }
 
     pub fn call_fn(
@@ -1054,7 +1058,7 @@ impl Vm {
         args: Vec<Value>,
         io: &mut dyn RuntimeIo,
     ) -> Result<Value, RuntimeError> {
-        self.call_chunk(fn_id.0 as usize, args, Vec::new(), io)
+        self.call_chunk(fn_id.0 as usize, args, Rc::from([]), io)
     }
 
     pub fn get_global(&self, slot: u16) -> &Value {
@@ -1065,7 +1069,7 @@ impl Vm {
         &mut self,
         entry_fn: usize,
         args: Vec<Value>,
-        captures: Vec<Value>,
+        captures: Rc<[Value]>,
         io: &mut dyn RuntimeIo,
     ) -> Result<Value, RuntimeError> {
         let mut stack: Vec<Value> = Vec::with_capacity(64);
@@ -1130,10 +1134,10 @@ impl Vm {
                 Op::LoadCapture(idx) => {
                     stack.push(frames[frame_idx].captures[idx as usize].clone());
                 }
-                Op::LoadSelf => {
+                Op::LoadSibling(id) => {
                     stack.push(Value::Closure(Rc::new(ClosureObj {
-                        fn_id: FnId(fn_id as u32),
-                        captures: frames[frame_idx].captures.clone(),
+                        fn_id: FnId(id),
+                        captures: Rc::clone(&frames[frame_idx].captures),
                     })));
                 }
                 Op::LoadGlobal(slot) => {

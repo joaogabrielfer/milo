@@ -73,7 +73,10 @@ fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
 }
 
 struct FnCtx {
-    self_name: Option<String>,
+    /// The local functions that this one can call by name: itself, and the ones it is
+    /// mutually recursive with. They all have the same captures, so any of them can be made
+    /// from inside another (`IrExprKind::Sibling`).
+    siblings: Vec<(String, FnId)>,
     /// A top-level value's expression, which isn't inside any function.
     is_value: bool,
     scopes: Vec<HashMap<String, u16>>,
@@ -83,19 +86,19 @@ struct FnCtx {
 }
 
 impl FnCtx {
-    fn new(self_name: Option<String>) -> Self {
+    fn new(siblings: Vec<(String, FnId)>, captures: Vec<(String, CaptureSource)>) -> Self {
         Self {
-            self_name,
+            siblings,
             is_value: false,
             scopes: vec![HashMap::new()],
             block_stack: Vec::new(),
             next_local: 0,
-            captures: Vec::new(),
+            captures,
         }
     }
 
     fn for_value() -> Self {
-        Self { is_value: true, ..Self::new(None) }
+        Self { is_value: true, ..Self::new(Vec::new(), Vec::new()) }
     }
 
     fn alloc_local(&mut self, name: Option<String>) -> u16 {
@@ -118,6 +121,10 @@ impl FnCtx {
             }
         }
         None
+    }
+
+    fn lookup_sibling(&self, name: &str) -> Option<FnId> {
+        self.siblings.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
     }
 
     fn lookup_capture(&self, name: &str) -> Option<u16> {
@@ -171,6 +178,10 @@ fn ctor_tag(id: CtorId, payload: Vec<IrTypeTag>) -> IrTypeTag {
     } else {
         IrTypeTag::CtorOf(id, payload)
     }
+}
+
+fn sources(captures: Vec<(String, CaptureSource)>) -> Vec<CaptureSource> {
+    captures.into_iter().map(|(_, src)| src).collect()
 }
 
 struct Lowerer {
@@ -541,9 +552,7 @@ impl Lowerer {
             for scope in &ctx.scopes {
                 candidates.extend(scope.keys().cloned());
             }
-            if let Some(s) = &ctx.self_name {
-                candidates.push(s.clone());
-            }
+            candidates.extend(ctx.siblings.iter().map(|(n, _)| n.clone()));
             for (cap, _) in &ctx.captures {
                 candidates.push(cap.clone());
             }
@@ -845,7 +854,7 @@ impl Lowerer {
                     .iter()
                     .map(|(it, d)| (d.params.as_slice(), &d.body, it.span))
                     .collect();
-                let (num_locals, body) = self.lower_fn_clauses(None, &clause_pairs);
+                let (num_locals, body, _) = self.lower_fn_clauses(Vec::new(), Vec::new(), &clause_pairs);
                 self.functions[fn_id.0 as usize].num_locals = num_locals;
                 self.functions[fn_id.0 as usize].body = body;
 
@@ -888,149 +897,6 @@ impl Lowerer {
             PatKind::Tuple(elems) => elems.iter().all(Self::is_simple_irrefutable_param),
             _ => false,
         }
-    }
-
-    fn lower_fn_clauses(
-        &mut self,
-        self_name: Option<String>,
-        clauses: &[(&[Pat], &Expr, Span)],
-    ) -> (u16, IrExpr) {
-        if clauses.len() == 1
-            && clauses[0]
-                .0
-                .iter()
-                .all(Self::is_simple_irrefutable_param)
-        {
-            return self.lower_single_irrefutable_fn(self_name, clauses[0].0, clauses[0].1);
-        }
-
-        self.fn_stack.push(FnCtx::new(self_name));
-        let arity = clauses[0].0.len();
-        let mut param_slots = Vec::with_capacity(arity);
-        for _ in 0..arity {
-            param_slots.push(self.fn_stack.last_mut().unwrap().alloc_local(None));
-        }
-
-        let span = clauses[0].2;
-        let scrutinee = if arity == 1 {
-            IrExpr {
-                kind: IrExprKind::Local(param_slots[0]),
-                span,
-            }
-        } else {
-            IrExpr {
-                kind: IrExprKind::Tuple(
-                    param_slots
-                        .iter()
-                        .map(|&s| IrExpr {
-                            kind: IrExprKind::Local(s),
-                            span,
-                        })
-                        .collect(),
-                ),
-                span,
-            }
-        };
-
-        let mut branches = Vec::with_capacity(clauses.len());
-        for &(params, body, cspan) in clauses {
-            self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
-            let pat = if arity == 1 {
-                self.lower_pat(&params[0], None)
-            } else {
-                IrPat::Tuple(params.iter().map(|p| self.lower_pat(p, None)).collect())
-            };
-            let ir_body = self.lower_expr(body, true);
-            self.fn_stack.last_mut().unwrap().scopes.pop();
-            branches.push(IrBranch {
-                pat,
-                guard: None,
-                body: ir_body,
-                span: cspan,
-            });
-        }
-
-        let ctx = self.fn_stack.pop().unwrap();
-        let case_expr = IrExpr {
-            kind: IrExprKind::Case {
-                scrutinee: Box::new(scrutinee),
-                branches,
-                pass_through: false,
-            },
-            span,
-        };
-        (ctx.next_local, case_expr)
-    }
-
-    fn lower_single_irrefutable_fn(
-        &mut self,
-        self_name: Option<String>,
-        params: &[Pat],
-        body: &Expr,
-    ) -> (u16, IrExpr) {
-        self.fn_stack.push(FnCtx::new(self_name));
-        let mut prelude_stmts = Vec::new();
-        for pat in params {
-            match &pat.kind {
-                PatKind::Bind(name) => {
-                    self.fn_stack
-                        .last_mut()
-                        .unwrap()
-                        .alloc_local(Some(name.clone()));
-                }
-                PatKind::Wild | PatKind::Unit => {
-                    self.fn_stack.last_mut().unwrap().alloc_local(None);
-                }
-                PatKind::Typed { pat: inner, .. } => {
-                    // For M2 checked params like `(n: Int)` on single-clause functions,
-                    // keep direct slot allocation (static typecheck arrives in M3).
-                    match &inner.kind {
-                        PatKind::Bind(n) => {
-                            self.fn_stack
-                                .last_mut()
-                                .unwrap()
-                                .alloc_local(Some(n.clone()));
-                        }
-                        PatKind::Tuple(elems) => {
-                            let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-                            self.emit_tuple_destructure(
-                                tup_slot,
-                                elems,
-                                pat.span,
-                                &mut prelude_stmts,
-                            );
-                        }
-                        _ => {
-                            self.fn_stack.last_mut().unwrap().alloc_local(None);
-                        }
-                    }
-                }
-                PatKind::Tuple(elems) => {
-                    let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-                    self.emit_tuple_destructure(tup_slot, elems, pat.span, &mut prelude_stmts);
-                }
-                _ => {
-                    self.fn_stack.last_mut().unwrap().alloc_local(None);
-                }
-            }
-        }
-
-        let lowered_body = self.lower_expr(body, true);
-        let ctx = self.fn_stack.pop().unwrap();
-        let final_body = if prelude_stmts.is_empty() {
-            lowered_body
-        } else {
-            let span = lowered_body.span;
-            IrExpr {
-                kind: IrExprKind::Block {
-                    id: self.fresh_block(),
-                    stmts: prelude_stmts,
-                    result: Box::new(lowered_body),
-                },
-                span,
-            }
-        };
-        (ctx.next_local, final_body)
     }
 
     fn emit_tuple_destructure(
@@ -2873,7 +2739,7 @@ impl Lowerer {
             span,
         });
 
-        self.fn_stack.push(FnCtx::new(None));
+        self.fn_stack.push(FnCtx::new(Vec::new(), Vec::new()));
         let param_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
         let ir_branches = branches
             .iter()
@@ -2895,9 +2761,8 @@ impl Lowerer {
 
         self.functions[fn_id.0 as usize].num_locals = ctx.next_local;
         self.functions[fn_id.0 as usize].body = body;
-        let captures = ctx.captures.into_iter().map(|(_, src)| src).collect();
         IrExpr {
-            kind: IrExprKind::MakeClosure { fn_id, captures },
+            kind: IrExprKind::MakeClosure { fn_id, captures: sources(ctx.captures) },
             span,
         }
     }
@@ -2923,31 +2788,33 @@ impl Lowerer {
             span,
         });
 
-        // Push a fresh FnCtx via lower_fn_clauses — wait: we also need `ctx.captures`!
-        // Let's push & pop directly here so captures are preserved cleanly.
-        let (num_locals, final_body, captures) = self.lower_fn_clauses_with_captures(self_name, clauses);
+        let siblings = self_name.map(|n| (n, fn_id)).into_iter().collect();
+        let (num_locals, final_body, captures) = self.lower_fn_clauses(siblings, Vec::new(), clauses);
 
         self.functions[fn_id.0 as usize].num_locals = num_locals;
         self.functions[fn_id.0 as usize].body = final_body;
 
         IrExpr {
-            kind: IrExprKind::MakeClosure { fn_id, captures },
+            kind: IrExprKind::MakeClosure { fn_id, captures: sources(captures) },
             span,
         }
     }
 
-    fn lower_fn_clauses_with_captures(
+    /// Lowers the clauses of a function. `captures` are those that its siblings already
+    /// have; returns them with its own added.
+    fn lower_fn_clauses(
         &mut self,
-        self_name: Option<String>,
+        siblings: Vec<(String, FnId)>,
+        captures: Vec<(String, CaptureSource)>,
         clauses: &[(&[Pat], &Expr, Span)],
-    ) -> (u16, IrExpr, Vec<CaptureSource>) {
+    ) -> (u16, IrExpr, Vec<(String, CaptureSource)>) {
         if clauses.len() == 1
             && clauses[0]
                 .0
                 .iter()
                 .all(Self::is_simple_irrefutable_param)
         {
-            self.fn_stack.push(FnCtx::new(self_name));
+            self.fn_stack.push(FnCtx::new(siblings, captures));
             let mut prelude_stmts = Vec::new();
             for pat in clauses[0].0 {
                 match &pat.kind {
@@ -3003,11 +2870,10 @@ impl Lowerer {
                     span: s,
                 }
             };
-            let captures = ctx.captures.into_iter().map(|(_, src)| src).collect();
-            return (ctx.next_local, final_body, captures);
+            return (ctx.next_local, final_body, ctx.captures);
         }
 
-        self.fn_stack.push(FnCtx::new(self_name));
+        self.fn_stack.push(FnCtx::new(siblings, captures));
         let arity = clauses[0].0.len();
         let mut param_slots = Vec::with_capacity(arity);
         for _ in 0..arity {
@@ -3062,8 +2928,7 @@ impl Lowerer {
             },
             span,
         };
-        let captures = ctx.captures.into_iter().map(|(_, src)| src).collect();
-        (ctx.next_local, case_expr, captures)
+        (ctx.next_local, case_expr, ctx.captures)
     }
 
     fn resolve_ident(&mut self, name: &str, span: Span) -> IrExpr {
@@ -3075,11 +2940,8 @@ impl Lowerer {
                     span,
                 };
             }
-            if ctx.self_name.as_deref() == Some(name) {
-                return IrExpr {
-                    kind: IrExprKind::SelfClosure,
-                    span,
-                };
+            if let Some(id) = ctx.lookup_sibling(name) {
+                return IrExprKind::Sibling(id).at(span);
             }
             if let Some(cap) = ctx.lookup_capture(name) {
                 return IrExpr {
@@ -3136,6 +2998,8 @@ impl Lowerer {
         let parent = depth - 1;
         let src = if let Some(slot) = self.fn_stack[parent].lookup_local(name) {
             CaptureSource::Local(slot)
+        } else if let Some(id) = self.fn_stack[parent].lookup_sibling(name) {
+            CaptureSource::Sibling(id)
         } else if let Some(cap) = self.fn_stack[parent].lookup_capture(name) {
             CaptureSource::Capture(cap)
         } else {
