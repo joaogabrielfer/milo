@@ -307,6 +307,26 @@ Widget :: { State: Type; state: State; render: State -> String }
 swap (a: Widget) (b: Widget) := a.render b.state
 ```
 
+### A Packed Module Can Be Generic Too
+
+`T` below is the same for every part, and each part has a `Value` of its own. So a list can describe the parts of any type, and a function that knows neither can use them:
+
+```milo
+Part T :: { Value: Type; get: T -> Value; look: Value -> String }
+
+look_all (parts: List (Part 'T)) (x: 'T) -> List String = case parts of
+    | [] => []
+    | [p, ..rest] => [p.look (p.get x), ..look_all rest x]
+
+parts: List (Part (Int * String)) = [
+    { Value :: Int; get (n, _) := n; look n := "$(n + 1)" },
+    { Value :: String; get (_, s) := s; look s := s <> "!" },
+]
+
+@expect = ["2", "a!"]
+both := look_all parts (1, "a")
+```
+
 ### A Hidden Type Stays with Its Module
 
 `w.State` means something only where `w` does. So a function can't ask its callers for one, because they have no way to name or make it:

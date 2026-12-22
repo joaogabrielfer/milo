@@ -164,6 +164,28 @@ impl Solver {
         }
     }
 
+    /// Widens the parts of `has` that flow into a variable of `want`, which can outlive the
+    /// module. In `get: 'T -> Value` that is only the `'T`, and `Value` can stay.
+    fn widen_into(&self, has: &Ty, want: &Ty, positive: bool, gone: &dyn Fn(u32) -> bool) -> Ty {
+        if !has_vars(want) || !mentions(has, gone) {
+            return has.clone();
+        }
+        let go = |x: &Ty, y: &Ty, p: bool| self.widen_into(x, y, p, gone);
+        let all = |xs: &[Ty], ys: &[Ty], p: bool| xs.iter().zip(ys).map(|(x, y)| go(x, y, p)).collect::<Vec<_>>();
+        let kind = match (&has.kind, &want.kind) {
+            (TyKind::Fn(ps, r), TyKind::Fn(qs, s)) if ps.len() == qs.len() => TyKind::Fn(all(ps, qs, !positive), go(r, s, positive)),
+            (TyKind::Tuple(xs), TyKind::Tuple(ys)) if xs.len() == ys.len() => TyKind::Tuple(all(xs, ys, positive)),
+            (TyKind::Ctor(c, xs), TyKind::Ctor(d, ys)) if c == d && xs.len() == ys.len() => TyKind::Ctor(c.clone(), all(xs, ys, positive)),
+            (TyKind::Sum(n, xs), TyKind::Sum(m, ys))
+                if n == m && xs.len() == ys.len() && (0..xs.len()).all(|i| self.sum_variance(n, i) == Variance::Covariant) =>
+            {
+                TyKind::Sum(n.clone(), all(xs, ys, positive))
+            }
+            _ => return self.widen(has, positive, gone),
+        };
+        mk(kind, has.prov)
+    }
+
     /// `lhs <: rhs` for two modules.
     pub fn constrain_modules(&mut self, lhs: &Ty, rhs: &Ty) -> Result<(), Mismatch> {
         let a = record(lhs).expect("both are modules").clone();
@@ -176,11 +198,7 @@ impl Solver {
         for want in &b.fields {
             let Some(has) = a.get(&want.name) else { continue };
             // A variable can outlive this module, so it can't have its types.
-            let ty = if !hidden.is_empty() && has_vars(&want.ty) {
-                self.widen(&has.ty, true, &|id| hidden.contains(&id))
-            } else {
-                has.ty.clone()
-            };
+            let ty = self.widen_into(&has.ty, &want.ty, true, &|id| hidden.contains(&id));
             self.constrain(&ty, &want.ty).map_err(|mut e| {
                 e.path.insert(0, want.name.clone());
                 e

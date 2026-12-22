@@ -192,3 +192,29 @@ local_type (n: Int) := (
     c.value (c.increment x))
 @expect = 4
 w8 := local_type 3
+
+// ---- Packed modules that are generic too ----------------------------------------------------
+
+// `'T` is chosen by the caller and `Value` by each part, so a list can go through both.
+Part T :: { Value: Type; get: T -> Value; look: Value -> String }
+
+look_all (parts: List (Part 'T)) (x: 'T) -> List String = case parts of
+    | [] => []
+    | [p, ..rest] => [p.look (p.get x), ..look_all rest x]
+
+pair_parts: List (Part (Int * String)) = [
+    { Value :: Int; get (n, _) := n; look n := "$(n + 1)" },
+    { Value :: String; get (_, s) := s; look s := s <> "!" },
+]
+@expect = ["2", "a!"]
+looked := look_all pair_parts (1, "a")
+
+// What flows into a variable of the function still loses its hidden type.
+get_all (parts: List { get: 'A -> 'B }) (x: 'A) -> List 'B = case parts of
+    | [] => []
+    | [p, ..rest] => [p.get x, ..get_all rest x]
+got (x: Int * String) := get_all pair_parts x
+@expect_type = Int * String -> List Any
+type_of_got := got
+@expect = [1, "a"]
+values := got (1, "a")

@@ -296,6 +296,8 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **An output** becomes `Any`.
 - **An input** has nothing that could be given to it. It is recorded in `Packages::escaped`, and always reported (`$escapingType`).
 
+**What flows into a variable is widened, and only that** (`widen_into`). A variable can outlive the module, so it can't have the module's types. In `get: T -> Value` against `get: 'T -> Value`, only `T` meets a variable, so `Value` stays and still matches the `Value` of the other fields.
+
 **Several modules with one signature** are one kind of module: `[make 1, make 2]` and `if b then make 1 else make 2` are packed into one `Exists` (`one_package`).
 
 **Lambdas are checked last.** In `map widgets (\w => w.render w.state)`, `w` has to be a `Widget` before the body is checked, or `w` is opened too late. So the other arguments go first, and `given_to` finds what the callee will pass (`infer_hinted_args`). The same is done for the members of a literal that has a signature (`infer_literal_as`): its types tell each member what its parameters are. A hint only adds a bound that the call would add anyway, so it changes the order and never the answer.

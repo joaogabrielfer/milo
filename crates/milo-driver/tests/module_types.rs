@@ -59,7 +59,7 @@ fn module_type_programs_check_and_run() {
 
 #[test]
 fn sealing_programs_check_and_run() {
-    assert_program_passes("tests/programs/sealing.milo", 21);
+    assert_program_passes("tests/programs/sealing.milo", 24);
 }
 
 /// Types leave nothing behind, and constructors print without their module.
