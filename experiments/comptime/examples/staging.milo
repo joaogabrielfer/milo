@@ -181,5 +181,5 @@ run_cli () := (
 //   run_isolated: Pure (.{L: Logs} -> () -> Pure 'T) -> 'T
 fast_double := memoize (\x => x * 2)
 
-@expect_error = $impureClosure
+@expect_error = $impureCapture
 bad_memo := memoize (\x => (_ := println x; x * 2))
