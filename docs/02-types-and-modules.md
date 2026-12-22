@@ -130,6 +130,21 @@ show_point: Showable Point = {
 }
 ```
 
+### Fields of a Union of Modules
+
+`u.x` works on a union when every member is a module that has `x`. Its type is the union of the field's types:
+
+```text
+Shape :: { kind: $circle; name: String; radius: Float } | { kind: $square; name: String; side: Float }
+
+title (s: Shape) := s.name                 // String
+wrong (s: Shape) := s.radius               // error: only some of these modules have `radius`
+```
+
+- A field that only some members have needs a match first ([§4](./04-patterns-and-errors.md)).
+- A field that is optional in one member is optional in the union.
+- Constructors have no fields. Match on them, or give the constructor a module: `Rect { width: Float; height: Float }`.
+
 ### Optional Signature Fields (`name?: T`) and Soundness
 
 A signature field written **`name?: T`** may be omitted by callers:

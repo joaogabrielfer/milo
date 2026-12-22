@@ -88,7 +88,6 @@ Keeping `Interacts` capability-clean (no ambient global IO) and standardizing op
 - **Internal files and `"std:…"` import paths:** `@module.visibility = $internal` and a static `"std:…"` path prefix, waiting on the privacy design.
 - **Defaults in multi-clause definitions & signatures:** allowing option defaults across multi-clause definitions, or default member implementations in signatures (`Ord T :: { …; lt: … = … }`).
 - **`main` options as CLI flags:** turning `main () { limit := 20; verbose: Bool = False }` into `--limit`/`--verbose` through `std.cli`, waiting on compile-time reflection.
-- **Field access on union values:** `shape.width` when every member of a union carries `width`.
 - **`Finite` marker for sequences:** distinguishing finite sequences (`length`) from infinite streams once std has infinite sequences.
 - **Stack-safe list construction (`tail_mod_cons` / destination passing):** compiling `[f x, ..map rest f]` into a constant-stack loop, potentially promoted to a guarantee like tail calls.
 - **Async through runtime fibers:** suspending a fiber inside base-effect operations on the VM (requires no new effect syntax).
