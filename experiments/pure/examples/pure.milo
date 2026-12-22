@@ -1,0 +1,90 @@
+// Examples for experiments/pure. The compiler doesn't check `Pure` yet: this file parses,
+// but the `@expect_error` tests can't pass.
+
+use std.log { info }
+
+// ---- Callees that need purity ---------------------------------------------------------------
+
+/// The data must be pure too: a list of closures could carry effects into a pure callback.
+parallel_map: (List (Pure 'A), Pure ('A -> 'B)) -> List 'B
+parallel_map xs f = todo
+
+/// The callback gets `Logs` and nothing else, and can't return a closure that keeps it.
+run_isolated: Pure (.{L: Logs} -> () -> Pure 'T) -> 'T
+run_isolated f = todo
+
+// ---- The four holes ------------------------------------------------------------------------
+
+@expect_error = $impureCapture
+twice_logged (log: String -> ()) (xs: List Int) := parallel_map xs (\x => (log "x"; x * 2))
+
+twice_logged_pure (log: Pure (String -> ())) (xs: List Int) :=
+    parallel_map xs (\x => (log "x"; x * 2))
+
+@expect_error = $impureCapture
+run_all (job: { run: () -> () }) (xs: List Int) := parallel_map xs (\x => (job.run (); x))
+
+run_all_pure (job: Pure { run: () -> () }) (xs: List Int) :=
+    parallel_map xs (\x => (job.run (); x))
+
+Widget :: {
+    State: Type
+    state: State
+    render: State -> String
+}
+
+@expect_error = $impureCapture
+draw_all (w: Widget) (xs: List Int) := parallel_map xs (\_ => w.render w.state)
+
+draw_all_pure (w: Pure Widget) (xs: List Int) := parallel_map xs (\_ => w.render w.state)
+
+@expect_error = $impureValue
+run_jobs (jobs: List (() -> ())) := parallel_map jobs (\job => job ())
+
+run_pure_jobs (jobs: List (Pure (() -> Int))) := parallel_map jobs (\job => job ())
+
+// ---- Definitions keep what the compiler knows -------------------------------------------------
+
+double (x: Int) -> Int = x * 2
+
+@expect = [2, 4, 6]
+doubled := parallel_map [1, 2, 3] double
+
+@expect_error = $impureValue
+apply_all (f: Int -> Int) := parallel_map [1, 2, 3] f
+
+/// A promise: the compiler checks it, and later changes can't lose it by accident.
+triple: Pure (Int -> Int)
+triple x = x * 3
+
+/// Inferred, so the result is as pure as `f` and `g`.
+compose f g := \x => g (f x)
+
+@expect = [6, 12, 18]
+composed := parallel_map [1, 2, 3] (compose double triple)
+
+// ---- Type classes and effects -----------------------------------------------------------------
+
+Display T :: Pure { display: T -> String }
+
+/// `D` is a parameter, but its signature promises that it is pure.
+display_all .{D: Display 'T} (xs: List (Pure 'T)) -> List String =
+    parallel_map xs (\x => D.display x)
+
+/// `println` needs `Writes $out`. The lambda would capture it.
+@expect_error = $impureCapture
+print_all (xs: List Int) := parallel_map xs (\x => println x)
+
+/// `discard` is a definition with no effects inside, so capturing it is fine.
+quiet_all (xs: List Int) := parallel_map xs (\x => (
+    implicit std.io.discard;
+    _ := println x;
+    x
+))
+
+/// Allowed: `Logs` comes in as a parameter.
+isolated () := run_isolated (\() => (info "working"; 42))
+
+/// Not allowed: the returned closure would keep `L` alive.
+@expect_error = $impureCapture
+escaping () := run_isolated (\() => (\() => info "later"))
