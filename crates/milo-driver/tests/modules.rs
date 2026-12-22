@@ -480,3 +480,9 @@ inferred := area { kind = $square; radius = 1 }
 "#;
     assert_golden("diag_union_modules.golden", &diagnostics("shapes.milo", src));
 }
+
+/// The derivation proposal runs with its evidence passed by hand, so it has to keep checking.
+#[test]
+fn derivation_experiment_runs_by_hand() {
+    assert_program_passes("experiments/derivation/examples/by_hand.milo", 7);
+}

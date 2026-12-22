@@ -1,0 +1,261 @@
+/// The whole design on today's compiler, which has no implicits yet: what the compiler would
+/// look up or build is passed by hand. Run it with `milo test`.
+///
+/// 1. Descriptions of types, which are ordinary packed modules.
+/// 2. Signatures and how they are derived: written once, by the author of the signature.
+/// 3. What the compiler would build for the types of a program.
+/// 4. Results.
+
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..map rest f]
+
+join (xs: List String) (sep: String) -> String = case xs of
+    | [] => ""
+    | [x] => x
+    | [x, ..rest] => x <> sep <> join rest sep
+
+// ---- 1. Descriptions ------------------------------------------------------------------------
+
+/// One part of a `T`. Its type is hidden, but `get` and `has` agree on it.
+Part (S: Type -> Type) T :: {
+    Value: Type
+    name: String
+    get: T -> Value
+    has: () -> S Value                      // a function, so that a type can contain itself
+}
+
+/// One of the things that a `T` can be.
+Case (S: Type -> Type) T :: {
+    Value: Type
+    take: T -> Option Value
+    has: () -> S Value
+}
+
+/// A constructor, a tuple or an atom: its parts have an order. Tuples have no name.
+Product (S: Type -> Type) T :: { name: String | None; parts: List (Part S T) }
+/// A module: its parts have names.
+Fields (S: Type -> Type) T :: { parts: List (Part S T) }
+/// A union. For the constructors of one `::=`, the cases are in the order they were written.
+Cases (S: Type -> Type) T :: { cases: List (Case S T) }
+
+/// A shape that is left out can't be derived.
+Derivable (S: Type -> Type) :: {
+    product?: Product S 'T -> S 'T
+    fields?: Fields S 'T -> S 'T
+    variants?: Cases S 'T -> S 'T           // constructors of one `::=`; without it, `union`
+    union?: Cases S 'T -> S 'T
+}
+
+// Which shapes the ones below have. The compiler would look; section 3 needs it in the type.
+All (S: Type -> Type) :: {
+    product: Product S 'T -> S 'T
+    fields: Fields S 'T -> S 'T
+    union: Cases S 'T -> S 'T
+}
+Ordered (S: Type -> Type) :: { product: Product S 'T -> S 'T; variants: Cases S 'T -> S 'T }
+
+// ---- 2. Signatures, and how they are derived ----------------------------------------------------
+
+Eq T :: { eq: (T, T) -> Bool }
+eq_int: Eq Int = { eq a b = a == b }
+eq_string: Eq String = { eq a b = a == b }
+
+same_parts (parts: List (Part Eq 'T)) (a: 'T) (b: 'T) -> Bool = case parts of
+    | [] => True
+    | [p, ..rest] => (p.has ()).eq (p.get a) (p.get b) and same_parts rest a b
+
+same_case (cases: List (Case Eq 'T)) (a: 'T) (b: 'T) -> Bool = case cases of
+    | [] => False
+    | [c, ..rest] => case (c.take a, c.take b) of
+        | (Some x, Some y) => (c.has ()).eq x y
+        | (None, None) => same_case rest a b
+        | _ => False
+
+derive_eq: All Eq = {
+    product s = { eq a b := same_parts s.parts a b }
+    fields s = { eq a b := same_parts s.parts a b }
+    union s = { eq a b := same_case s.cases a b }
+}
+
+/// `fields` and `union` are left out: nobody wrote an order for them.
+Ordering ::= Less | Equal | Greater
+Ord T :: Eq T & { compare: (T, T) -> Ordering }
+ord_int: Ord Int = { ..eq_int; compare a b = if a < b then Less else if a > b then Greater else Equal }
+
+compare_parts (parts: List (Part Ord 'T)) (a: 'T) (b: 'T) -> Ordering = case parts of
+    | [] => Equal
+    | [p, ..rest] => case (p.has ()).compare (p.get a) (p.get b) of
+        | Equal => compare_parts rest a b
+        | other => other
+
+compare_cases (cases: List (Case Ord 'T)) (a: 'T) (b: 'T) -> Ordering = case cases of
+    | [] => Equal
+    | [c, ..rest] => case (c.take a, c.take b) of
+        | (Some x, Some y) => (c.has ()).compare x y
+        | (Some _, None) => Less
+        | (None, Some _) => Greater
+        | (None, None) => compare_cases rest a b
+
+derive_ord: Ordered Ord = {
+    product s = { compare a b := compare_parts s.parts a b; eq a b := compare_parts s.parts a b == Equal }
+    variants s = { compare a b := compare_cases s.cases a b; eq a b := compare_cases s.cases a b == Equal }
+}
+
+/// `inside` is how a value looks as a part of another one, where a string has quotes. An
+/// `$argument` of a constructor may need parentheses too. Most types don't need it.
+Place :: $item | $argument
+Showable T :: { show: T -> String; inside?: (T, Place) -> String }
+
+show_int: Showable Int = {
+    show x = "$(x)"
+    inside x place = if x < 0 and place == $argument then "($(x))" else "$(x)"
+}
+show_string: Showable String = { show s = s; inside s _ = "\"$(s)\"" }
+
+show_inside (s: Showable 'T) (x: 'T) (place: Place) -> String = (
+    { inside: ('T, Place) -> String = \x _ => s.show x } := s;
+    inside x place)
+show_part (a: 'T) (p: Part Showable 'T) (place: Place) -> String = show_inside (p.has ()) (p.get a) place
+show_cases (cases: List (Case Showable 'T)) (a: 'T) -> String = case cases of
+    | [] => ""
+    | [c, ..rest] => case c.take a of
+        | Some x => (c.has ()).show x
+        | None => show_cases rest a
+inside_cases (cases: List (Case Showable 'T)) (a: 'T) (place: Place) -> String = case cases of
+    | [] => ""
+    | [c, ..rest] => case c.take a of
+        | Some x => show_inside (c.has ()) x place
+        | None => inside_cases rest a place
+
+show_tuple (parts: List (Part Showable 'T)) (a: 'T) -> String =
+    "($(join (map parts (\p => show_part a p $item)) ", "))"
+show_constructor (name: String) (parts: List (Part Showable 'T)) (a: 'T) -> String =
+    join [name, ..map parts (\p => show_part a p $argument)] " "
+
+derive_showable: All Showable = {
+    product s = {
+        show a := case s.name of
+            | None => show_tuple s.parts a
+            | (name: String) => show_constructor name s.parts a
+        inside a place := case (s.name, s.parts, place) of
+            | (None, _, _) => show_tuple s.parts a
+            | ((name: String), [_, .._], $argument) => "($(show_constructor name s.parts a))"
+            | ((name: String), _, _) => show_constructor name s.parts a
+    }
+    fields s = { show a := "{ $(join (map s.parts (\p => "$(p.name) = $(show_part a p $item)")) "; ") }" }
+    union s = { show a := show_cases s.cases a; inside a place := inside_cases s.cases a place }
+}
+
+/// Only `union`: a message for one error has to be written.
+Error E :: { error: E -> String }
+error_cases (cases: List (Case Error 'T)) (e: 'T) -> String = case cases of
+    | [] => ""
+    | [c, ..rest] => case c.take e of
+        | Some x => (c.has ()).error x
+        | None => error_cases rest e
+
+derive_error: { union: Cases Error 'T -> Error 'T } = { union s = { error e := error_cases s.cases e } }
+
+/// A signature from a library is derived in the same way.
+Json T :: { json: T -> String }
+json_int: Json Int = { json x = "$(x)" }
+json_string: Json String = { json s = "\"$(s)\"" }
+derive_json: { fields: Fields Json 'T -> Json 'T } = {
+    fields s = { json a := "{$(join (map s.parts (\p => "\"$(p.name)\": $((p.has ()).json (p.get a))")) ", ")}" }
+}
+
+// ---- 3. What the compiler would build -----------------------------------------------------------
+
+Server :: { host: String; port: Int }
+
+eq_server: Eq Server = derive_eq.fields { parts = [
+    { Value :: String; name := "host"; get (s: Server) := s.host; has () := eq_string },
+    { Value :: Int; name := "port"; get (s: Server) := s.port; has () := eq_int },
+] }
+show_server: Showable Server = derive_showable.fields { parts = [
+    { Value :: String; name := "host"; get (s: Server) := s.host; has () := show_string },
+    { Value :: Int; name := "port"; get (s: Server) := s.port; has () := show_int },
+] }
+json_server: Json Server = derive_json.fields { parts = [
+    { Value :: String; name := "host"; get (s: Server) := s.host; has () := json_string },
+    { Value :: Int; name := "port"; get (s: Server) := s.port; has () := json_int },
+] }
+
+show_pair: Showable (Int * String) = derive_showable.product { name = None; parts = [
+    { Value :: Int; name := "1"; get (n, _) := n; has () := show_int },
+    { Value :: String; name := "2"; get (_, s) := s; has () := show_string },
+] }
+
+// A type that contains itself: `has` is only called when a value has that part.
+Tree ::= Leaf | Node Tree Int Tree
+
+show_leaf: Showable Leaf = derive_showable.product { name = "Leaf"; parts = [] }
+show_node () -> Showable (Node Tree Int Tree) = derive_showable.product { name = "Node"; parts = [
+    { Value :: Tree; name := "1"; get (t: Node Tree Int Tree) := case t of | Node l _ _ => l; has () := show_tree () },
+    { Value :: Int; name := "2"; get (t: Node Tree Int Tree) := case t of | Node _ n _ => n; has () := show_int },
+    { Value :: Tree; name := "3"; get (t: Node Tree Int Tree) := case t of | Node _ _ r => r; has () := show_tree () },
+] }
+show_tree () -> Showable Tree = derive_showable.union { cases = [
+    { Value :: Leaf; take (t: Tree) := case t of | Leaf => Some Leaf | _ => None; has () := show_leaf },
+    { Value :: Node Tree Int Tree; take (t: Tree) := case t of | Leaf => None | n => Some n; has () := show_node () },
+] }
+
+// The constructors of one `::=` are ordered as they were written.
+Priority ::= Low | Mid Int | Urgent
+
+ord_low: Ord Low = derive_ord.product { name = "Low"; parts = [] }
+ord_mid: Ord (Mid Int) = derive_ord.product { name = "Mid"; parts = [
+    { Value :: Int; name := "1"; get (m: Mid Int) := case m of | Mid n => n; has () := ord_int },
+] }
+ord_urgent: Ord Urgent = derive_ord.product { name = "Urgent"; parts = [] }
+ord_priority: Ord Priority = derive_ord.variants { cases = [
+    { Value :: Low; take (p: Priority) := case p of | Low => Some Low | _ => None; has () := ord_low },
+    { Value :: Mid Int; take (p: Priority) := case p of | Mid n => Some (Mid n) | _ => None; has () := ord_mid },
+    { Value :: Urgent; take (p: Priority) := case p of | Urgent => Some Urgent | _ => None; has () := ord_urgent },
+] }
+
+// Errors of two libraries, each with a message of its own.
+ReadError ::= NotFound String | Denied
+error_read: Error ReadError = { error e = case e of | NotFound path => "no file $(path)" | Denied => "not allowed" }
+error_timeout: Error $timeout = { error _ = "too slow" }
+
+error_either: Error (ReadError | $timeout) = derive_error.union { cases = [
+    { Value :: ReadError; take (e: ReadError | $timeout) := case e of | $timeout => None | r => Some r; has () := error_read },
+    { Value :: $timeout; take (e: ReadError | $timeout) := case e of | $timeout => Some $timeout | _ => None; has () := error_timeout },
+] }
+
+// Each one is `Derivable`, so a library can add its own.
+eq_is_derivable: Derivable Eq = { ..derive_eq }
+ord_is_derivable: Derivable Ord = { ..derive_ord }
+error_is_derivable: Derivable Error = { ..derive_error }
+
+// ---- 4. Results ---------------------------------------------------------------------------------
+
+db: Server = { host = "db"; port = 80 }
+
+@expect = [True, False]
+servers := [eq_server.eq db { ..db }, eq_server.eq db { ..db; port = 81 }]
+
+@expect = "{ host = \"db\"; port = 80 }"
+shown := show_server.show db
+
+@expect = "{\"host\": \"db\", \"port\": 80}"
+as_json := json_server.json db
+
+@expect = "Node (Node Leaf (-1) Leaf) 2 Leaf"
+tree := (show_tree ()).show (Node (Node Leaf (-1) Leaf) 2 Leaf)
+
+@expect = "(-1, \"a\")"
+pair := show_pair.show (-1, "a")
+
+@expect = [Less, Less, Greater, Equal]
+priorities := [
+    ord_priority.compare Low (Mid 1),
+    ord_priority.compare (Mid 1) (Mid 2),
+    ord_priority.compare Urgent (Mid 9),
+    ord_priority.compare Urgent Urgent,
+]
+
+@expect = ["no file a.txt", "too slow"]
+messages := [error_either.error (NotFound "a.txt"), error_either.error $timeout]

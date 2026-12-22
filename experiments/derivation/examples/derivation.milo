@@ -1,0 +1,108 @@
+/// How derivation looks in a program, once implicits exist (M5). It parses today, and
+/// `by_hand.milo` runs the same design with everything passed by hand.
+
+use std.json { Json }
+
+// ---- Nothing to write ---------------------------------------------------------------------------
+
+Server :: { host: String; port: Int }
+Priority ::= Low | Mid Int | Urgent
+
+db: Server = { host = "db"; port = 80 }
+
+@expect = True
+same := db == { ..db }
+
+@expect = "{ host = \"db\"; port = 80 }"
+shown := show db
+
+@expect = "Some (Mid (-1))"
+nested := show (Some (Mid (-1)))
+
+// In the order they were written.
+@expect = True
+ordered := Low < Mid 1 and Mid 1 < Mid 2 and Mid 9 < Urgent
+
+// A generic function asks for the evidence, and the call derives it for `Server`.
+contains .{E: Eq 'T} (xs: List 'T) (x: 'T) -> Bool = case xs of
+    | [] => False
+    | [y, ..rest] => E.eq x y or contains rest x
+
+@expect = True
+found := contains [db] db
+
+// ---- One hand-written part ----------------------------------------------------------------------
+
+// `Name` ignores case, and so does everything that contains a `Name`.
+Name (text: String)
+
+implicit Eq Name = {
+    eq (Name a) (Name b) = std.string.lower a == std.string.lower b
+}
+
+@expect = True
+friends := (Name "Ana", 1) == (Name "ANA", 1)
+
+// A derived `Hash Name` would look at the case, so it can't agree with `Eq Name`.
+@expect_error = $cannotDerive
+hashed := std.hash.hash (Name "Ana")
+
+// ---- Not derived --------------------------------------------------------------------------------
+
+Handler :: { name: String; run: () -> () }
+
+// the field `run` is a function
+@expect_error = $cannotDerive
+same_handler (a: Handler) (b: Handler) := a == b
+
+// Nobody wrote whether `day` or `year` comes first.
+Date :: { year: Int; month: Int; day: Int }
+
+@expect_error = $cannotDerive
+sooner (a: Date) (b: Date) := a < b
+
+implicit Ord Date = std.ord.by (\(d: Date) => (d.year, d.month, d.day))
+
+// ---- Sealed types say what they share -----------------------------------------------------------
+
+Clock :: {
+    Time: Type
+    @implicit eq_time: Eq Time
+    @implicit ord_time: Ord Time
+    at: (Int, Int) -> Time
+}
+
+clock :> Clock = {
+    Time :: Int
+    eq_time = summon                        // whatever the search finds here, for `Int`
+    ord_time = summon
+    at hours minutes = hours * 60 + minutes
+}
+
+@expect = True
+earlier := clock.at 9 30 < clock.at 10 0
+
+// `Showable` isn't in the signature.
+@expect_error = $cannotDerive
+leaked := show (clock.at 9 30)
+
+// ---- Errors: only unions ------------------------------------------------------------------------
+
+ReadError ::= NotFound String | Denied
+
+implicit Error ReadError = {
+    error (NotFound path) = "no file $(path)"
+    error Denied = "not allowed"
+}
+implicit Error $timeout = { error _ = "too slow" }
+
+message (e: ReadError | $timeout) := std.error.error e
+
+@expect = "no file a.txt"
+missing := message (NotFound "a.txt")
+
+// ---- A signature from a library -----------------------------------------------------------------
+
+// `std.json` exports a `Derivable Json`, and `use` activates it.
+@expect = "{\"host\": \"db\", \"port\": 80}"
+sent := std.json.encode db
