@@ -1,0 +1,84 @@
+error[$missingDefinition]: `undefined` has a type but no value
+  --> members.milo:8:1
+  |
+8 | undefined: Int
+  | ^^^^^^^^^^^^^^ only declared
+  |
+  = help: define it below, as in `undefined = …`, or `= todo` to leave it for later
+
+error[$missingDefinition]: `late` has a type but no value
+   --> members.milo:12:1
+   |
+11 | late := 1
+   | --------- defined here, before its declaration
+12 | late: Int
+   | ^^^^^^^^^ only declared
+   |
+   = help: put the declaration first
+
+error[$cyclicValue]: the value of `a` depends on itself
+  --> members.milo:1:17
+  |
+1 | cycle := { a := b + 1; b := a }
+  |                 ^ `a` needs `b`
+  |                             - `b` needs `a`
+  |
+  = help: make one of the values a function (`name () := …`), or compute both from a third value
+  = note: a module's members are made one by one, each after the ones it mentions
+
+error[$cyclicValue]: the value of `start` depends on itself
+  --> members.milo:2:33
+  |
+2 | through_functions := { start := next 1; next n := add n; add n := n + start }
+  |                                 ^^^^ `start` needs `next`
+  |                                                   --- `next` needs `add`
+  |                                                                       ----- `add` needs `start`
+  |
+  = help: make one of the values a function (`name () := …`), or compute both from a third value
+  = note: a module's members are made one by one, each after the ones it mentions
+
+error[$duplicateDefinition]: this module defines `a` twice
+  --> members.milo:3:20
+  |
+3 | twice := { a := 1; a := 2 }
+  |            - first defined here
+  |                    ^ defined again here
+
+error[$duplicateDefinition]: this module defines `f` twice
+  --> members.milo:4:30
+  |
+4 | split := { f 0 := 1; g := 2; f n := n }
+  |            - first defined here
+  |                              ^ defined again here
+  |
+  = help: the clauses of a function go right after each other
+
+error[$arityMismatch]: clause for `f` has 2 parameter(s), expected 1
+  --> members.milo:5:22
+  |
+5 | arity := { f 0 := 1; f a b := 2 }
+  |            -------- first clause of `f` has 1 parameter(s)
+  |                      ^^^^^^^^^^ expected 1 parameter(s), found 2
+
+error[$duplicateDefinition]: this module defines `cycle` twice
+  --> members.milo:6:29
+  |
+6 | pun_twice := { cycle := 1; =cycle }
+  |                ----- first defined here
+  |                             ^^^^^ defined again here
+
+error[$missingDefinition]: `local` has a type but no value
+  --> members.milo:9:14
+  |
+9 | in_block := (local: Int; 1)
+  |              ^^^^^^^^^^ only declared
+  |
+  = help: define it below, as in `local = …`, or `= todo` to leave it for later
+
+error[$missingDefinition]: `width` has a type but no value
+   --> members.milo:10:16
+   |
+10 | in_module := { width: Int; height := 1 }
+   |                ^^^^^^^^^^ only declared
+   |
+   = help: define it below, as in `width = …`, or `= todo` to leave it for later

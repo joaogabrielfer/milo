@@ -1,0 +1,183 @@
+// Module literals, fields, spreads and optional fields (M4, slice 4.1).
+
+Point :: {
+    x: Int
+    y: Int
+}
+
+p: Point = {
+    x = 10
+    y = 20
+}
+
+inferred_point := {
+    x := 10
+    y := 20
+}
+
+get_x m := m.x
+
+moved := { ..p; x := 30 }
+moved2 := { x := 30; ..p }
+changed := { ..p; x := "hi" }
+
+@expect_type = Point
+again := { ..moved }
+
+@expect = 10
+t1 := get_x p
+@expect = 30
+t2 := moved.x
+@expect = True
+t3 := moved == moved2
+@expect = "hi"
+t4 := changed.x
+@expect = True
+t5 := p == inferred_point
+
+parity := {
+    is_even n := if n == 0 then True else is_odd (n - 1)
+    is_odd n := if n == 0 then False else is_even (n - 1)
+}
+@expect = True
+t6 := parity.is_even 100000
+
+ops := {
+    limit := base * 2
+    base := 21
+    scale n := n * base
+    twice n := scale (scale n)
+}
+@expect = 42
+t7 := ops.limit
+@expect = 441
+t8 := ops.twice 1
+
+port := 80
+@expect = 80
+t9 := { =port }.port
+@expect = 10
+t10 := { =p.x }.x
+
+Opts :: { port?: Int; timeout?: Int }
+conn (host: String) (o: Opts) -> String = host
+@expect = "h"
+t11 := conn "h" { port = 8080 }
+@expect = "h"
+t12 := conn "h" {}
+@expect = "h"
+t13 := conn "h" { timeout = 5 }
+opts := { timeout := 5 }
+@expect = "h"
+t14 := conn "h" opts
+
+counter n := (
+    step := n;
+    { next x := x + step; =step }
+)
+@expect = 13
+t15 := (counter 3).next 10
+
+x := 1
+@expect = 2
+t16 := { x := x + 1 }.x
+
+nested := { inner := { deep := 5 } }
+@expect = 5
+t17 := nested.inner.deep
+
+r := 0..<3
+@expect = 2
+t18 := r.last
+@expect = True
+t19 := 0..<3 == 0..=2
+
+swap_x (m: Point) v := { ..m; x := v }
+@expect = { x := 5; y := 20 }
+t20 := swap_x p 5
+
+// Members that capture, call each other and are copied.
+
+make (k: Int) := (
+    base := k * 10;
+    {
+        even n := if n == 0 then base else odd (n - 1)
+        odd n := if n == 0 then base + 1 else even (n - 1)
+        later := \n => even n + shift
+        shift := k
+        fact 0 := 1
+        fact n := n * fact (n - 1)
+    }
+)
+made := make 2
+@expect = 20
+h1 := made.even 100001 - 1
+@expect = 24
+h2 := made.later 5 + 1
+@expect = 120
+h3 := made.fact 5
+
+FillOpts :: { port?: Int; host?: String }
+fill (o: FillOpts) := { ..o; host := "local" }
+@expect = { port := 1; host := "local" }
+h4 := fill { port = 1 }
+@expect = { host := "local" }
+h5 := fill {}
+@expect_type = { port?: Int; host: String }
+h6 := fill {}
+@expect_type = FillOpts -> { port?: Int; host: String }
+h7 := fill
+copy (o: FillOpts) := { ..o }
+@expect = "{}"
+h8 := "$(copy {})"
+
+kind (v: Int | { w: Int } | { r: Int }) -> String = if v is Int then "int" else if v is { w: Int } then "w $(v.w)" else "r"
+@expect = "w 3"
+h9 := kind { w = 3 }
+@expect = "r"
+h10 := kind { r = 3 }
+any (v: Any) := v is { x: Int }
+@expect = [True, False, False, True]
+h11 := [any { x := 1 }, any { x := "a" }, any 3, any { y := 2; x := 1 }]
+h12 (v: Any) := v is { first: Int }
+
+dup := {
+    show := "outer"
+    get () := show
+}
+@expect = "outer"
+h13 := dup.get ()
+compose f g := { run x := g (f x) }
+@expect = "3!"
+h14 := (compose (\x => x + 1) (\n => "$(n)!")).run 2
+@expect_type = ('A -> 'B, 'B -> 'C) -> { run: 'A -> 'C }
+h15 := compose
+fs := [{ f x := x + 1 }, { f x := x * 2 }]
+@expect = [6, 10]
+h16 := (go xs := case xs of
+    | [] => []
+    | [y, ..ys] => [y.f 5, ..go ys]; go fs)
+upd (c: { count: Int }) := { ..c; count := c.count + 1 }
+@expect = 2
+h17 := ({ count = 0 } |> upd |> upd).count
+first_of p := p.a.b.c
+@expect = 1
+h18 := first_of { a := { b := { c := 1 } } }
+@expect_type = { a: { b: { c: 'A } } } -> 'A
+h19 := first_of
+sel (b: Bool) := if b then { x := 1; y := 2 } else { x := "s" }
+@expect_type = Bool -> { x: Int | String }
+h20 := \b => { ..(sel b) }
+lp (n: Int) (acc: { sum: Int }) -> Int = if n == 0 then acc.sum else lp (n - 1) { sum = acc.sum + n }
+@expect = 5000050000
+h21 := lp 100000 { sum = 0 }
+empty: {} = { a := 1 }
+@expect = True
+h23 := h12 (1..=2)
+r24: Range = { first = 1; last = 3 }
+@expect = 3
+h24 := r24.last
+@expect = True
+h25 := r24 == 1..=3 and 1..<4 == r24 and { ..(1..=3) } == r24
+@expect_type = Int -> Range
+h26 := \n => 0..<n

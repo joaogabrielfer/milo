@@ -1,0 +1,19 @@
+global #0 point = <value>
+global #1 shift = fn#0
+global #2 options = fn#1
+global #3 parity = fn#2
+
+fn#0 shift (arity=1, locals=3):
+  (block#1 [2 stmts] => (module [x = local#1; y = local#2.y]))
+
+fn#1 options (arity=1, locals=3):
+  (block#2 [2 stmts] => (module [port ?= local#2; host = local#1]))
+
+fn#2 parity (arity=1, locals=3):
+  (block#3 [2 stmts] => (module [even = local#1; odd = local#2]))
+
+fn#3 even (arity=1, locals=1):
+  (if (local#0 Eq 0) then cap#0 else (tail_call sibling(fn#4) [(local#0 Sub 1)]))
+
+fn#4 odd (arity=1, locals=1):
+  (if (local#0 Eq 0) then (cap#0 Add 1) else (tail_call sibling(fn#3) [(local#0 Sub 1)]))

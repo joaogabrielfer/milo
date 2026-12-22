@@ -43,6 +43,12 @@ pub struct OpVar {
 pub enum MismatchKind {
     Types,
     Arity { expected: usize, found: usize },
+    /// A module without a field that is needed.
+    MissingField(Rc<str>),
+    /// A field that may be absent (`port?: Int`) where it is needed.
+    OptionalField(Rc<str>),
+    /// A module whose type doesn't say whether it has an optional field.
+    HiddenField(Rc<str>),
 }
 
 /// A failed `found <: expected`, at the innermost point where it failed.
@@ -51,7 +57,12 @@ pub struct Mismatch {
     pub found: Ty,
     pub expected: Ty,
     pub kind: MismatchKind,
+    /// The fields that lead to the failure, the outermost first.
+    pub path: Vec<Rc<str>>,
 }
+
+/// Everything that a failed constraint may have changed.
+type Saved = (Vec<VarState>, HashMap<(usize, usize), (Ty, Ty)>, Vec<OpVar>);
 
 /// See `Solver::shared_bounds`.
 #[derive(Default)]
@@ -102,6 +113,8 @@ pub struct Solver {
     /// How many trial renderings are nested.
     trials: Cell<u32>,
     next_skolem: u32,
+    /// The level of the code being checked. Each generic definition is one level deeper.
+    pub level: u32,
     /// Skolems that are never an `Err` (`'A` in `Fallible 'A 'E`).
     pub non_errors: HashSet<u32>,
 }
@@ -116,6 +129,7 @@ enum Head {
     Tuple(usize),
     Fn(usize),
     Skolem(u32),
+    Module,
     Other,
 }
 
@@ -134,6 +148,7 @@ impl Solver {
             same_name: RefCell::default(),
             trials: Cell::new(0),
             next_skolem: 0,
+            level: 0,
             non_errors: HashSet::new(),
         }
     }
@@ -172,14 +187,65 @@ impl Solver {
     pub fn level_of(&self, t: &Ty) -> u32 {
         match &t.kind {
             TyKind::Var(v) => self.vars[v.0 as usize].level,
-            TyKind::Fn(ps, r) => ps.iter().map(|p| self.level_of(p)).max().unwrap_or(0).max(self.level_of(r)),
-            TyKind::Tuple(xs)
-            | TyKind::Ctor(_, xs)
-            | TyKind::Sum(_, xs)
-            | TyKind::Union(xs)
-            | TyKind::Inter(xs) => xs.iter().map(|x| self.level_of(x)).max().unwrap_or(0),
-            TyKind::Filter(b, _) | TyKind::When(b, _) => self.level_of(b),
-            _ => 0,
+            _ => parts(t).into_iter().map(|(x, _)| self.level_of(x)).max().unwrap_or(0),
+        }
+    }
+
+    /// A recursive `::` type (or `Range`) as what it stands for, or `None` for any other type.
+    pub fn unfold(&self, t: &Ty) -> Option<Ty> {
+        match &t.kind {
+            TyKind::Sum(n, args) if self.is_alias(n) => self.expand_sum(n, args, t.prov),
+            _ => None,
+        }
+    }
+
+    pub fn is_module(&self, t: &Ty) -> bool {
+        matches!(self.unfold(t).as_ref().unwrap_or(t).kind, TyKind::Module(_))
+    }
+
+    pub fn is_alias(&self, name: &str) -> bool {
+        self.sums.get(name).is_some_and(|s| s.body.is_some())
+    }
+
+    /// The alternatives of a union, with the ones of recursive types inside it.
+    pub fn alternatives(&self, t: &Ty, out: &mut Vec<Ty>) {
+        match &t.kind {
+            TyKind::Union(xs) => xs.iter().for_each(|x| self.alternatives(x, out)),
+            _ => match self.unfold(t) {
+                Some(u) => self.alternatives(&u, out),
+                None => out.push(t.clone()),
+            },
+        }
+    }
+
+    /// Finds how each type parameter is used: as an output (covariant), as an input, or both.
+    /// Sums can mention each other, so this repeats until nothing changes.
+    pub fn set_variances(&mut self) {
+        let mut uses: HashMap<Rc<str>, Vec<(bool, bool)>> =
+            self.sums.values().map(|s| (s.name.clone(), vec![(false, false); s.n_params as usize])).collect();
+        loop {
+            let mut next = uses.clone();
+            for s in self.sums.values() {
+                let own = next.get_mut(&s.name).expect("every sum is there");
+                for v in &s.variants {
+                    self.ctors[v].payload.iter().for_each(|p| param_uses(p, true, &uses, own));
+                }
+                if let Some(b) = &s.body {
+                    param_uses(b, true, &uses, own);
+                }
+            }
+            if next == uses {
+                break;
+            }
+            uses = next;
+        }
+        for s in self.sums.values_mut() {
+            let of = |u: &(bool, bool)| match u {
+                (_, false) => Variance::Covariant,
+                (false, true) => Variance::Contravariant,
+                (true, true) => Variance::Invariant,
+            };
+            s.variance = uses[&s.name].iter().map(of).collect();
         }
     }
 
@@ -197,6 +263,11 @@ impl Solver {
             return Some(t.clone());
         }
         let sum = self.sums.get(name)?;
+        if let Some(body) = &sum.body {
+            let t = subst(body, args);
+            self.expansions.borrow_mut().insert(key, (args.to_vec(), t.clone()));
+            return Some(t);
+        }
         let members = sum
             .variants
             .iter()
@@ -212,6 +283,9 @@ impl Solver {
     }
 
     fn head(&self, t: &Ty) -> Head {
+        if let Some(u) = self.unfold(t) {
+            return self.head(&u);
+        }
         match &t.kind {
             TyKind::Prim(p) => Head::Prim(*p),
             TyKind::AtomLit(a) => Head::Atom(a.clone()),
@@ -220,6 +294,8 @@ impl Solver {
             TyKind::Tuple(xs) => Head::Tuple(xs.len()),
             TyKind::Fn(ps, _) => Head::Fn(ps.len()),
             TyKind::Skolem(_, id) => Head::Skolem(*id),
+            TyKind::Module(_) => Head::Module,
+            TyKind::Forall(_, b) => self.head(b),
             TyKind::Filter(b, _) => self.head(b),
             _ => Head::Other,
         }
@@ -242,6 +318,7 @@ impl Solver {
             (Head::Tuple(a), TyKind::Tuple(b)) => *a == b.len(),
             (Head::Fn(a), TyKind::Fn(b, _)) => *a == b.len(),
             (Head::Skolem(a), TyKind::Skolem(_, b)) => a == b,
+            (Head::Module, TyKind::Module(_)) => true,
             _ => false,
         }
     }
@@ -276,11 +353,115 @@ impl Solver {
     }
 
     fn mismatch(found: &Ty, expected: &Ty) -> Mismatch {
-        Mismatch {
-            found: found.clone(),
-            expected: expected.clone(),
-            kind: MismatchKind::Types,
+        Self::failed(found, expected, MismatchKind::Types)
+    }
+
+    pub fn failed(found: &Ty, expected: &Ty, kind: MismatchKind) -> Mismatch {
+        Mismatch { found: found.clone(), expected: expected.clone(), kind, path: Vec::new() }
+    }
+
+    fn save(&self) -> Saved {
+        (self.vars.clone(), self.cache.clone(), self.op_vars.clone())
+    }
+
+    fn restore(&mut self, saved: Saved) {
+        (self.vars, self.cache, self.op_vars) = saved;
+    }
+
+    /// Records `lhs <: rhs` for the first of the `pairs` where it can hold.
+    fn constrain_any(&mut self, pairs: impl Iterator<Item = (Ty, Ty)>) -> Result<(), Mismatch> {
+        let mut failed = None;
+        for (l, r) in pairs {
+            let saved = self.save();
+            match self.constrain(&l, &r) {
+                Ok(()) => return Ok(()),
+                Err(e) => failed = failed.or(Some(e)),
+            }
+            self.restore(saved);
         }
+        Err(failed.expect("there is a pair"))
+    }
+
+    /// A type to use a value at: a generic member's type gets fresh variables.
+    pub fn open(&mut self, t: &Ty) -> Ty {
+        let TyKind::Forall(ids, b) = &t.kind else { return t.clone() };
+        let with: Vec<Ty> = ids.iter().map(|_| self.fresh(self.level, t.prov)).collect();
+        replace_skolems(b, ids, &with)
+    }
+
+    /// Why a module of type `a` can't be used as a `b`, going by the names of the fields.
+    fn field_problem(a: &Record, b: &Record) -> Option<MismatchKind> {
+        b.fields.iter().find_map(|want| match a.get(&want.name) {
+            Some(has) if has.optional && !want.optional => Some(MismatchKind::OptionalField(want.name.clone())),
+            Some(_) => None,
+            None if !want.optional => Some(MismatchKind::MissingField(want.name.clone())),
+            None if !a.exact => Some(MismatchKind::HiddenField(want.name.clone())),
+            None => None,
+        })
+    }
+
+    fn constrain_fields(&mut self, lhs: &Ty, a: &Record, rhs: &Ty, b: &Record) -> Result<(), Mismatch> {
+        if let Some(kind) = Self::field_problem(a, b) {
+            return Err(Self::failed(lhs, rhs, kind));
+        }
+        for want in &b.fields {
+            let Some(has) = a.get(&want.name) else { continue };
+            self.constrain(&has.ty, &want.ty).map_err(|mut e| {
+                e.path.insert(0, want.name.clone());
+                e
+            })?;
+        }
+        Ok(())
+    }
+
+    /// `lhs <: rhs` where one of them is a recursive `::` type. `None` if neither is, or if
+    /// something else has to be taken apart first.
+    fn constrain_unfolded(&mut self, lhs: &Ty, rhs: &Ty) -> Option<Result<(), Mismatch>> {
+        if let (TyKind::Sum(n, _), TyKind::Sum(m, _)) = (&lhs.kind, &rhs.kind) {
+            if n == m {
+                return None;
+            }
+        }
+        if matches!(lhs.kind, TyKind::Union(_) | TyKind::When(..) | TyKind::Forall(..))
+            || matches!(&lhs.kind, TyKind::Filter(b, _) if matches!(b.kind, TyKind::Var(_)))
+            || matches!(rhs.kind, TyKind::When(..) | TyKind::Forall(..) | TyKind::Filter(..) | TyKind::Inter(_))
+        {
+            return None;
+        }
+        let mut other = rhs.clone();
+        if let TyKind::Union(ms) = &rhs.kind {
+            if let TyKind::Sum(n, _) = &lhs.kind {
+                if let Some(same) = ms.iter().find(|m| matches!(&m.kind, TyKind::Sum(k, _) if k == n)).cloned() {
+                    return Some(self.constrain(lhs, &same));
+                }
+            }
+            if ms.iter().any(|m| self.unfold(m).is_some()) {
+                let mut all = Vec::new();
+                self.alternatives(rhs, &mut all);
+                other = mk(TyKind::Union(all), rhs.prov);
+            }
+        }
+        let (l, r) = (self.unfold(lhs), self.unfold(rhs));
+        if l.is_none() && r.is_none() && Rc::ptr_eq(&other, rhs) {
+            return None;
+        }
+        // Assume that it holds while looking inside: that is what it means for recursive types.
+        let key = (Rc::as_ptr(lhs) as usize, Rc::as_ptr(rhs) as usize);
+        if self.cache.contains_key(&key) {
+            return Some(Ok(()));
+        }
+        self.cache.insert(key, (lhs.clone(), rhs.clone()));
+        let (l, r) = (l.unwrap_or_else(|| lhs.clone()), r.unwrap_or(other));
+        Some(self.constrain(&l, &r).map_err(|mut e| {
+            // Report the types as written.
+            if Rc::ptr_eq(&e.found, &l) {
+                e.found = lhs.clone();
+            }
+            if Rc::ptr_eq(&e.expected, &r) {
+                e.expected = rhs.clone();
+            }
+            e
+        }))
     }
 
     /// Records `lhs <: rhs`.
@@ -328,6 +509,8 @@ impl Solver {
                 return Ok(());
             }
             self.cache.insert(key, (lhs.clone(), rhs.clone()));
+        } else if let Some(r) = self.constrain_unfolded(lhs, rhs) {
+            return r;
         }
 
         match (&lhs.kind, &rhs.kind) {
@@ -371,6 +554,12 @@ impl Solver {
                 self.constrain(&left, r)
             }
             (TyKind::When(r, _), _) => self.constrain(r, rhs),
+            // The type variables of a generic member stand for any type, so its own skolems do.
+            (_, TyKind::Forall(_, b)) => self.constrain(lhs, b),
+            (TyKind::Forall(..), _) => {
+                let opened = self.open(lhs);
+                self.constrain(&opened, rhs)
+            }
             (TyKind::Union(ms), _) => {
                 for m in ms {
                     self.constrain(m, rhs)?;
@@ -469,6 +658,20 @@ impl Solver {
             (_, TyKind::Union(ms)) => {
                 let h = self.head(lhs);
                 let fitting: Vec<Ty> = ms.iter().filter(|m| self.head_fits(&h, m)).cloned().collect();
+                if let (TyKind::Module(a), true) = (&lhs.kind, fitting.len() > 1) {
+                    let named: Vec<Ty> = fitting
+                        .iter()
+                        .filter(|m| matches!(&m.kind, TyKind::Module(b) if Self::field_problem(a, b).is_none()))
+                        .cloned()
+                        .collect();
+                    return match &named[..] {
+                        [] => Err(Self::mismatch(lhs, rhs)),
+                        [m] => self.constrain(lhs, m),
+                        _ => self
+                            .constrain_any(named.into_iter().map(|m| (lhs.clone(), m)))
+                            .map_err(|_| Self::mismatch(lhs, rhs)),
+                    };
+                }
                 if fitting.len() > 1 {
                     if let Some(merged) = self.merge_same_head(&fitting) {
                         // Flow the matching part of the value into each alternative, so its
@@ -523,16 +726,7 @@ impl Solver {
                 let fitting: Vec<Ty> = ms.iter().filter(|m| self.head(m) == h).cloned().collect();
                 // A function with several types is used at the first one that works.
                 if fitting.len() > 1 {
-                    let mut failed = None;
-                    for m in &fitting {
-                        let saved = (self.vars.clone(), self.cache.clone(), self.op_vars.clone());
-                        match self.constrain(m, rhs) {
-                            Ok(()) => return Ok(()),
-                            Err(e) => failed = failed.or(Some(e)),
-                        }
-                        (self.vars, self.cache, self.op_vars) = saved;
-                    }
-                    return Err(failed.expect("there is a member"));
+                    return self.constrain_any(fitting.into_iter().map(|m| (m, rhs.clone())));
                 }
                 let chosen = fitting.first().or(ms.first()).cloned();
                 match chosen {
@@ -551,14 +745,7 @@ impl Solver {
             }
             (TyKind::Fn(p1, r1), TyKind::Fn(p2, r2)) => {
                 if p1.len() != p2.len() {
-                    return Err(Mismatch {
-                        found: lhs.clone(),
-                        expected: rhs.clone(),
-                        kind: MismatchKind::Arity {
-                            expected: p1.len(),
-                            found: p2.len(),
-                        },
-                    });
+                    return Err(Self::failed(lhs, rhs, MismatchKind::Arity { expected: p1.len(), found: p2.len() }));
                 }
                 for (a, b) in p1.iter().zip(p2) {
                     self.constrain(b, a)?;
@@ -571,6 +758,7 @@ impl Solver {
                 }
                 Ok(())
             }
+            (TyKind::Module(a), TyKind::Module(b)) => self.constrain_fields(lhs, a, rhs, b),
             (TyKind::Prim(p), TyKind::Prim(q))
                 if p == q || (matches!(p, Prim::Int | Prim::Float) && *q == Prim::Number) =>
             {
@@ -604,13 +792,8 @@ impl Solver {
             TyKind::Var(_) => {
                 let _ = self.constrain(u, t);
             }
-            TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
-                for x in xs {
-                    self.flood_unknown(u, x);
-                }
-            }
-            TyKind::When(b, _) | TyKind::Filter(b, _) => self.flood_unknown(u, b),
-            _ => {}
+            TyKind::Fn(..) => {}
+            _ => parts(t).into_iter().for_each(|(x, _)| self.flood_unknown(u, x)),
         }
     }
 
@@ -644,31 +827,6 @@ impl Solver {
                 }
                 nv
             }
-            TyKind::Fn(ps, r) => {
-                let ps = ps.iter().map(|p| self.extrude(p, !positive, level, seen)).collect();
-                let r = self.extrude(r, positive, level, seen);
-                mk(TyKind::Fn(ps, r), t.prov)
-            }
-            TyKind::Tuple(xs) => {
-                let xs = xs.iter().map(|x| self.extrude(x, positive, level, seen)).collect();
-                mk(TyKind::Tuple(xs), t.prov)
-            }
-            TyKind::Ctor(c, xs) => {
-                let xs = xs.iter().map(|x| self.extrude(x, positive, level, seen)).collect();
-                mk(TyKind::Ctor(c.clone(), xs), t.prov)
-            }
-            TyKind::Sum(n, xs) => {
-                let xs = xs.iter().map(|x| self.extrude(x, positive, level, seen)).collect();
-                mk(TyKind::Sum(n.clone(), xs), t.prov)
-            }
-            TyKind::Union(xs) => {
-                let xs = xs.iter().map(|x| self.extrude(x, positive, level, seen)).collect();
-                mk(TyKind::Union(xs), t.prov)
-            }
-            TyKind::Inter(xs) => {
-                let xs = xs.iter().map(|x| self.extrude(x, positive, level, seen)).collect();
-                mk(TyKind::Inter(xs), t.prov)
-            }
             TyKind::Filter(b, ops) => {
                 let b = self.extrude(b, positive, level, seen);
                 self.filter_all(&b, ops)
@@ -677,7 +835,7 @@ impl Solver {
                 let b = self.extrude(b, positive, level, seen);
                 self.when(&b, ops)
             }
-            _ => t.clone(),
+            _ => map_parts(t, &mut |x, input| self.extrude(x, positive != input, level, seen)),
         }
     }
 
@@ -722,31 +880,6 @@ impl Solver {
                 self.vars[nid.0 as usize].upper = uppers;
                 nv
             }
-            TyKind::Fn(ps, r) => {
-                let ps = ps.iter().map(|p| self.freshen(p, gen_level, at_level, inst_span, map)).collect();
-                let r = self.freshen(r, gen_level, at_level, inst_span, map);
-                mk(TyKind::Fn(ps, r), t.prov)
-            }
-            TyKind::Tuple(xs) => {
-                let xs = xs.iter().map(|x| self.freshen(x, gen_level, at_level, inst_span, map)).collect();
-                mk(TyKind::Tuple(xs), t.prov)
-            }
-            TyKind::Ctor(c, xs) => {
-                let xs = xs.iter().map(|x| self.freshen(x, gen_level, at_level, inst_span, map)).collect();
-                mk(TyKind::Ctor(c.clone(), xs), t.prov)
-            }
-            TyKind::Sum(n, xs) => {
-                let xs = xs.iter().map(|x| self.freshen(x, gen_level, at_level, inst_span, map)).collect();
-                mk(TyKind::Sum(n.clone(), xs), t.prov)
-            }
-            TyKind::Union(xs) => {
-                let xs = xs.iter().map(|x| self.freshen(x, gen_level, at_level, inst_span, map)).collect();
-                mk(TyKind::Union(xs), t.prov)
-            }
-            TyKind::Inter(xs) => {
-                let xs = xs.iter().map(|x| self.freshen(x, gen_level, at_level, inst_span, map)).collect();
-                mk(TyKind::Inter(xs), t.prov)
-            }
             TyKind::Filter(b, ops) => {
                 let b = self.freshen(b, gen_level, at_level, inst_span, map);
                 self.filter_all(&b, ops)
@@ -755,7 +888,7 @@ impl Solver {
                 let b = self.freshen(b, gen_level, at_level, inst_span, map);
                 self.when(&b, ops)
             }
-            _ => t.clone(),
+            _ => map_parts(t, &mut |x, _| self.freshen(x, gen_level, at_level, inst_span, map)),
         }
     }
 
@@ -918,19 +1051,7 @@ impl Solver {
                     }
                 }
             }
-            TyKind::Fn(ps, r) => {
-                for p in ps {
-                    self.shared_bounds(p, !positive, out, seen);
-                }
-                self.shared_bounds(r, positive, out, seen);
-            }
-            TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
-                for x in xs {
-                    self.shared_bounds(x, positive, out, seen);
-                }
-            }
-            TyKind::Filter(b, _) | TyKind::When(b, _) => self.shared_bounds(b, positive, out, seen),
-            _ => {}
+            _ => parts(t).into_iter().for_each(|(x, input)| self.shared_bounds(x, positive != input, out, seen)),
         }
     }
 
@@ -959,17 +1080,6 @@ impl Solver {
                     self.occurrences(b, positive, occ, seen, seen_filters);
                 }
             }
-            TyKind::Fn(ps, r) => {
-                for p in ps {
-                    self.occurrences(p, !positive, occ, seen, seen_filters);
-                }
-                self.occurrences(r, positive, occ, seen, seen_filters);
-            }
-            TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
-                for x in xs {
-                    self.occurrences(x, positive, occ, seen, seen_filters);
-                }
-            }
             TyKind::Filter(b, ops) => match (&b.kind, positive) {
                 (TyKind::Var(v), true) if self.known_filter(*v, ops) == Some(false) => {}
                 (TyKind::Var(v), true) if self.known_filter(*v, ops) == Some(true) => {
@@ -989,8 +1099,11 @@ impl Solver {
                 }
                 _ => self.occurrences(b, positive, occ, seen, seen_filters),
             },
-            TyKind::When(b, _) => self.occurrences(b, positive, occ, seen, seen_filters),
-            _ => {}
+            _ => {
+                for (x, input) in parts(t) {
+                    self.occurrences(x, positive != input, occ, seen, seen_filters);
+                }
+            }
         }
     }
 
@@ -1179,6 +1292,23 @@ impl Solver {
                 }
             }
             out.push(m);
+        }
+        out
+    }
+
+    /// `{ x: A } & { y: B }` as `{ x: A; y: B }`: a parameter gets a bound for each field it
+    /// is read for.
+    pub fn merge_modules(members: Vec<Ty>) -> Vec<Ty> {
+        let mut out: Vec<Ty> = Vec::new();
+        for m in members {
+            let first = out.iter_mut().find(|o| matches!(o.kind, TyKind::Module(_)));
+            match (&m.kind, first) {
+                (TyKind::Module(b), Some(o)) => {
+                    let TyKind::Module(a) = &o.kind else { unreachable!() };
+                    *o = mk(TyKind::Module(merge_records(a, b)), o.prov);
+                }
+                _ => out.push(m),
+            }
         }
         out
     }
@@ -1416,6 +1546,7 @@ impl Solver {
                         .collect();
                     let mut implied = implied.into_iter();
                     members.retain(|_| implied.next() != Some(true));
+                    members = Self::merge_modules(members);
                 } else {
                     members = self.drop_covered(members);
                 }
@@ -1517,6 +1648,16 @@ impl Solver {
                 let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, visiting, 2)).collect();
                 wrap(parts.join(" * "), prec >= 1)
             }
+            TyKind::Module(r) if r.fields.is_empty() => "{}".into(),
+            TyKind::Module(r) => {
+                let field = |f: &Field| {
+                    let ty = self.show(&f.ty, positive, both, names, visiting, 0);
+                    format!("{}{}: {ty}", f.name, if f.optional { "?" } else { "" })
+                };
+                let fields: Vec<String> = r.fields.iter().map(field).collect();
+                format!("{{ {} }}", fields.join("; "))
+            }
+            TyKind::Forall(_, b) => self.show(b, positive, both, names, visiting, prec),
             TyKind::Ctor(c, xs) | TyKind::Sum(c, xs) => {
                 if xs.is_empty() {
                     return c.to_string();
@@ -1557,4 +1698,44 @@ fn simplify_parts(parts: Vec<String>, positive: bool) -> Vec<String> {
         return parts.into_iter().filter(|p| p != "Number").collect();
     }
     parts
+}
+
+/// The fields of both: a module that is an `a` and a `b`.
+pub fn merge_records(a: &Record, b: &Record) -> Record {
+    let mut fields = a.fields.clone();
+    for f in &b.fields {
+        match fields.iter_mut().find(|g| g.name == f.name) {
+            Some(g) => {
+                g.optional &= f.optional;
+                if !Rc::ptr_eq(&g.ty, &f.ty) {
+                    g.ty = mk(TyKind::Inter(vec![g.ty.clone(), f.ty.clone()]), g.ty.prov);
+                }
+            }
+            None => fields.push(f.clone()),
+        }
+    }
+    Record { fields, exact: a.exact || b.exact, declared: a.declared || b.declared }
+}
+
+/// Adds to `own` how `t` uses each parameter: `(as an output, as an input)`.
+fn param_uses(t: &Ty, positive: bool, sums: &HashMap<Rc<str>, Vec<(bool, bool)>>, own: &mut [(bool, bool)]) {
+    match &t.kind {
+        TyKind::Param(i) => {
+            if let Some(u) = own.get_mut(*i as usize) {
+                *(if positive { &mut u.0 } else { &mut u.1 }) = true;
+            }
+        }
+        TyKind::Sum(n, args) => {
+            for (i, a) in args.iter().enumerate() {
+                let (output, input) = sums.get(n).and_then(|s| s.get(i).copied()).unwrap_or((true, false));
+                if output {
+                    param_uses(a, positive, sums, own);
+                }
+                if input {
+                    param_uses(a, !positive, sums, own);
+                }
+            }
+        }
+        _ => parts(t).into_iter().for_each(|(x, input)| param_uses(x, positive != input, sums, own)),
+    }
 }

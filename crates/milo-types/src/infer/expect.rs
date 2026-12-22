@@ -37,17 +37,17 @@ impl Checker {
     /// other. So the order of a union, the names of type variables, and aliases don't matter.
     fn compare_types(&mut self, te: &TypeExpr, scheme: &Scheme, printed: &str) -> TypeMatch {
         let (level, ty) = match scheme {
-            Scheme::Mono(t) => (self.level, t.clone()),
+            Scheme::Mono(t) => (self.s.level, t.clone()),
             Scheme::Poly { level, ty } => (*level, ty.clone()),
         };
-        self.level += 1;
-        let at = self.level;
+        self.s.level += 1;
+        let at = self.s.level;
         // As written, whatever is wrong with the type itself is reported.
         let rigid = self.ty_of(te, &mut TvCtx::rigid().printed());
         let before = self.diags.len();
         let instance = self.s.instantiate(&ty, level, at, te.span);
         let fits = self.s.constrain(&instance, &rigid).is_ok();
-        let found = if printed.contains('?') || printed.contains('…') { None } else { parse_type(printed) };
+        let found = if shows_unknown(printed) || printed.contains('…') { None } else { parse_type(printed) };
         let outcome = match (fits, found) {
             _ if matches!(rigid.kind, TyKind::Unknown) => TypeMatch::Unknown,
             (_, None) => TypeMatch::Unknown,
@@ -60,9 +60,14 @@ impl Checker {
             }
         };
         self.diags.truncate(before);
-        self.level -= 1;
+        self.s.level -= 1;
         outcome
     }
+}
+
+/// Whether a printed type has a `?` that stands for an unknown type (`port?: Int` has none).
+pub fn shows_unknown(printed: &str) -> bool {
+    printed.split('?').skip(1).any(|after| !after.starts_with(':'))
 }
 
 fn expected_type(item: &Item, a: &Attr, outcome: Option<(TypeMatch, String)>) -> ExpectedType {
@@ -112,6 +117,18 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
         | (TypeKind::Union(xs), TypeKind::Union(ys))
         | (TypeKind::Inter(xs), TypeKind::Inter(ys)) => all(xs, ys),
         (TypeKind::Diff(x, p), TypeKind::Diff(y, q)) => same_text(x, y, names) && same_text(p, q, names),
+        (TypeKind::Sig(xs), TypeKind::Sig(ys)) => {
+            xs.len() == ys.len()
+                && xs.iter().all(|x| {
+                    let SigMemberKind::Value { name, optional, ty } = &x.kind else { return false };
+                    ys.iter().any(|y| match &y.kind {
+                        SigMemberKind::Value { name: n, optional: o, ty: t } => {
+                            n.name == name.name && o == optional && same_text(ty, t, names)
+                        }
+                        SigMemberKind::TypeMember { .. } => false,
+                    })
+                })
+        }
         (TypeKind::Atom(x), TypeKind::Atom(y)) => x == y,
         (TypeKind::IntLit(x), TypeKind::IntLit(y)) => x == y,
         (TypeKind::FloatLit(x), TypeKind::FloatLit(y)) => x == y,

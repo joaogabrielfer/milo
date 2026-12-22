@@ -422,7 +422,9 @@ where
         return None;
     }
     let max_dist = match needle.len() {
-        0..=3 => 1,
+        // Any one letter is one edit away from any other.
+        0..=1 => 0,
+        2..=3 => 1,
         4..=5 => 2,
         _ => 3,
     };
@@ -440,7 +442,7 @@ where
         } else {
             damerau_levenshtein(needle, cand)
         };
-        if dist <= max_dist {
+        if dist <= max_dist || case_only {
             let is_better = match best {
                 None => true,
                 Some((prev, prev_dist, prev_case)) => {
@@ -467,6 +469,12 @@ mod tests {
         assert_eq!(damerau_levenshtein("Circel", "Circle"), 1);
         assert_eq!(damerau_levenshtein("printl", "println"), 1);
         assert_eq!(damerau_levenshtein("Strng", "String"), 1);
+    }
+
+    #[test]
+    fn closest_match_of_one_letter_is_only_the_other_case() {
+        assert_eq!(closest_match("z", ["x", "y"]), None);
+        assert_eq!(closest_match("x", ["a", "X"]), Some("X"));
     }
 
     #[test]

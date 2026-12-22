@@ -18,7 +18,6 @@ pub enum Prim {
     /// Every atom.
     Atom,
     Unit,
-    Range,
 }
 
 impl Prim {
@@ -30,7 +29,6 @@ impl Prim {
             Prim::String => "String",
             Prim::Atom => "Atom",
             Prim::Unit => "()",
-            Prim::Range => "Range",
         }
     }
 }
@@ -74,7 +72,8 @@ pub enum TyKind {
     /// A constructor type: the constructor's name and its payload types (`Some Int`).
     Ctor(Rc<str>, Vec<Ty>),
     /// A `::=` sum by name, with its type arguments (`Option Int`). It is the union of
-    /// its constructors; the solver expands it when needed.
+    /// its constructors; the solver expands it when needed. So is a `::` type that contains
+    /// itself (`Tree :: { kids: List Tree }`), which stands for its right side.
     Sum(Rc<str>, Vec<Ty>),
     Union(Vec<Ty>),
     Inter(Vec<Ty>),
@@ -83,10 +82,46 @@ pub enum TyKind {
     Filter(Ty, Rc<[FilterOp]>),
     /// An upper bound only: what passes the filters must be a `T`. See `narrow.rs`.
     When(Ty, Rc<[FilterOp]>),
+    /// The type of a module, or a signature: `{ x: Int; port?: Int }`.
+    Module(Record),
+    /// The type of a generic member of a named signature, such as `map` in `Functor`: its
+    /// skolems (by id) stand for any type, chosen at each use.
+    Forall(Rc<[u32]>, Ty),
     /// A rigid type variable from a checked declaration (`id: 'A -> 'A`).
     Skolem(Rc<str>, u32),
     /// A placeholder in a constructor payload or sum template, replaced on use.
     Param(u32),
+}
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: Rc<str>,
+    /// `name?: T`.
+    pub optional: bool,
+    pub ty: Ty,
+}
+
+#[derive(Debug, Clone)]
+pub struct Record {
+    /// In the order they were written.
+    pub fields: Vec<Field>,
+    /// Whether a module of this type has no other fields. Module literals are exact. A type
+    /// that someone wrote never is, since a module can have more than it says.
+    pub exact: bool,
+    /// Whether this comes from a written type, rather than from a module or a `.field`.
+    pub declared: bool,
+}
+
+impl Record {
+    pub fn get(&self, name: &str) -> Option<&Field> {
+        self.fields.iter().find(|f| &*f.name == name)
+    }
+
+    /// The same fields with other types.
+    pub fn with_types(&self, mut f: impl FnMut(&Ty) -> Ty) -> Record {
+        let fields = self.fields.iter().map(|x| Field { ty: f(&x.ty), ..x.clone() }).collect();
+        Record { fields, ..*self }
+    }
 }
 
 #[derive(Debug)]
@@ -137,57 +172,71 @@ pub struct SumInfo {
     pub name: Rc<str>,
     pub n_params: u32,
     pub variants: Vec<Rc<str>>,
+    /// The template of a `::` type that contains itself. It has no variants of its own.
+    pub body: Option<Ty>,
     pub variance: Vec<Variance>,
 }
 
-/// Replaces `Param(i)` in a template with `args[i]`.
-pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
+/// The types directly inside `t`, and whether each is an input of it (a parameter).
+pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
     match &t.kind {
-        TyKind::Param(i) => args.get(*i as usize).cloned().unwrap_or_else(unknown),
-        TyKind::Fn(ps, r) => mk(
-            TyKind::Fn(ps.iter().map(|p| subst(p, args)).collect(), subst(r, args)),
-            t.prov,
-        ),
-        TyKind::Tuple(xs) => mk(TyKind::Tuple(xs.iter().map(|x| subst(x, args)).collect()), t.prov),
-        TyKind::Ctor(c, xs) => mk(
-            TyKind::Ctor(c.clone(), xs.iter().map(|x| subst(x, args)).collect()),
-            t.prov,
-        ),
-        TyKind::Sum(n, xs) => mk(
-            TyKind::Sum(n.clone(), xs.iter().map(|x| subst(x, args)).collect()),
-            t.prov,
-        ),
-        TyKind::Union(xs) => mk(TyKind::Union(xs.iter().map(|x| subst(x, args)).collect()), t.prov),
-        TyKind::Inter(xs) => mk(TyKind::Inter(xs.iter().map(|x| subst(x, args)).collect()), t.prov),
-        _ => t.clone(),
+        TyKind::Fn(ps, r) => ps.iter().map(|p| (p, true)).chain([(r, false)]).collect(),
+        TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
+            xs.iter().map(|x| (x, false)).collect()
+        }
+        TyKind::Module(r) => r.fields.iter().map(|f| (&f.ty, false)).collect(),
+        TyKind::Forall(_, b) | TyKind::Filter(b, _) | TyKind::When(b, _) => vec![(b, false)],
+        TyKind::Var(_)
+        | TyKind::Prim(_)
+        | TyKind::AtomLit(_)
+        | TyKind::Lit(_)
+        | TyKind::Any
+        | TyKind::Void
+        | TyKind::Unknown
+        | TyKind::Skolem(..)
+        | TyKind::Param(_) => Vec::new(),
     }
 }
 
-/// Whether `Param(i)` occurs in `t`, and in which positions.
-pub fn param_polarity(t: &Ty, i: u32, positive: bool, pos: &mut bool, neg: &mut bool) {
+/// `t` with each type directly inside it replaced. `f` is told whether it is an input.
+/// A type with nothing inside comes back as it is. So does a filter: rebuilding one takes the
+/// solver.
+pub fn map_parts(t: &Ty, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Ty {
+    let kind = match &t.kind {
+        TyKind::Fn(ps, r) => TyKind::Fn(ps.iter().map(|p| f(p, true)).collect(), f(r, false)),
+        TyKind::Tuple(xs) => TyKind::Tuple(xs.iter().map(|x| f(x, false)).collect()),
+        TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), xs.iter().map(|x| f(x, false)).collect()),
+        TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), xs.iter().map(|x| f(x, false)).collect()),
+        TyKind::Union(xs) => TyKind::Union(xs.iter().map(|x| f(x, false)).collect()),
+        TyKind::Inter(xs) => TyKind::Inter(xs.iter().map(|x| f(x, false)).collect()),
+        TyKind::Module(r) => TyKind::Module(r.with_types(|x| f(x, false))),
+        TyKind::Forall(ids, b) => TyKind::Forall(ids.clone(), f(b, false)),
+        _ => return t.clone(),
+    };
+    mk(kind, t.prov)
+}
+
+/// Replaces `Param(i)` in a template with `args[i]`. A part with no parameter stays the same
+/// node, so a recursive type expands to the same nodes each time.
+pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
     match &t.kind {
-        TyKind::Param(j) if *j == i => {
-            if positive {
-                *pos = true
-            } else {
-                *neg = true
-            }
-        }
-        TyKind::Fn(ps, r) => {
-            for p in ps {
-                param_polarity(p, i, !positive, pos, neg);
-            }
-            param_polarity(r, i, positive, pos, neg);
-        }
-        TyKind::Tuple(xs)
-        | TyKind::Ctor(_, xs)
-        | TyKind::Sum(_, xs)
-        | TyKind::Union(xs)
-        | TyKind::Inter(xs) => {
-            for x in xs {
-                param_polarity(x, i, positive, pos, neg);
-            }
-        }
-        _ => {}
+        TyKind::Param(i) => args.get(*i as usize).cloned().unwrap_or_else(unknown),
+        _ if !has_param(t) => t.clone(),
+        _ => map_parts(t, &mut |x, _| subst(x, args)),
     }
+}
+
+/// Replaces the skolems `ids` of a generic member's type by `with`, in the same order.
+pub fn replace_skolems(t: &Ty, ids: &[u32], with: &[Ty]) -> Ty {
+    match &t.kind {
+        TyKind::Skolem(_, id) => match ids.iter().position(|i| i == id) {
+            Some(i) => with[i].clone(),
+            None => t.clone(),
+        },
+        _ => map_parts(t, &mut |x, _| replace_skolems(x, ids, with)),
+    }
+}
+
+fn has_param(t: &Ty) -> bool {
+    matches!(t.kind, TyKind::Param(_)) || parts(t).into_iter().any(|(x, _)| has_param(x))
 }

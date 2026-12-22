@@ -109,6 +109,8 @@ pub struct Def {
     pub params: Vec<Pat>,
     pub ret: Option<(AscribeKind, TypeExpr)>,
     pub op: DefOp,
+    /// The `:=` or `=`.
+    pub op_span: Span,
     pub body: Expr,
 }
 

@@ -579,7 +579,7 @@ fn with_expected_types(src: &str) -> (String, usize) {
         }
         seen.push(name.clone());
         let Some(b) = types.iter().find(|b| b.name == *name) else { continue };
-        if !b.ty.contains(['?', '…']) {
+        if !b.ty.replace("?:", ":").contains(['?', '…']) {
             lines.push((item.span.start as usize, format!("@expect_type = {}\n", b.ty)));
             added += 1;
         }
@@ -595,7 +595,7 @@ fn with_expected_types(src: &str) -> (String, usize) {
 fn printed_types_are_the_types() {
     let mut sources: Vec<(String, String)> = Vec::new();
     for dir in ["examples", "tests/programs"] {
-        for name in ["m1_showcase", "m2_patterns", "fizzbuzz", "vm_test", "coverage", "failures", "narrowing", "generics"] {
+        for name in ["m1_showcase", "m2_patterns", "fizzbuzz", "vm_test", "coverage", "failures", "narrowing", "generics", "modules", "signatures", "recursive_types"] {
             let path = repo_root().join(dir).join(format!("{name}.milo"));
             if let Ok(src) = fs::read_to_string(&path) {
                 sources.push((path.display().to_string(), src));
@@ -616,7 +616,7 @@ fn printed_types_are_the_types() {
         failures.extend(results.iter().filter(|r| !r.passed).map(|r| format!("{path} {}: {}", r.name, r.detail.clone().unwrap_or_default())));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(checked >= 150, "only {checked} types compared");
+    assert!(checked >= 220, "only {checked} types compared");
 }
 
 /// The type at the first `needle` of `src`, as an editor would ask for it.

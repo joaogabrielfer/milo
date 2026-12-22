@@ -1,0 +1,88 @@
+// Signatures: generic members, `&`, private members (M4, slice 4.1).
+
+Showable T :: { show: T -> String }
+Functor F :: { map: (F 'A, 'A -> 'B) -> F 'B }
+Named :: { name: String }
+Aged :: { age: Int }
+Person :: Named & Aged
+
+show_point: Showable (Int * Int) = { show (a, b) = "($(a), $(b))" }
+@expect = "(1, 2)"
+s1 := show_point.show (1, 2)
+
+ident: { id: 'A -> 'A } = { id x = x }
+Ident :: { id: 'A -> 'A }
+gen: Ident = { id x = x }
+@expect = (1, "a")
+s2 := (gen.id 1, gen.id "a")
+
+greet (p: Person) -> String = "$(p.name) $(p.age)"
+@expect = "ana 3"
+s3 := greet { name = "ana"; age = 3 }
+
+both m := m.x + m.y
+@expect = 3
+s4 := both { x := 1; y := 2 }
+@expect = 3
+s5 := both { x = 1; y = 2 }
+
+ps := [{ x := 1 }, { x := 2 }]
+@expect = [1, 2]
+s6 := map ps (\p => p.x)
+map xs f := case xs of
+    | [] => []
+    | [y, ..ys] => [f y, ..map ys f]
+
+tag (v: Int | { x: Int }) := case v of
+    | Int => "int"
+    | (m: { x: Int }) => "mod $(m.x)"
+@expect = "mod 4"
+s7 := tag { x = 4 }
+@expect = "int"
+s8 := tag 4
+
+Tree :: { value: Int; kids: List Tree }
+tree: Tree = { value = 1; kids = [{ value := 2; kids := [] }] }
+sum (t: Tree) -> Int = t.value + total t.kids
+total (ts: List Tree) -> Int = case ts of
+    | [] => 0
+    | [t, ..rest] => sum t + total rest
+@expect = 3
+s9 := sum tree
+
+Named2 T :: { name: String; get: T }
+@expect_type = Named2 Int
+s10: Named2 Int = { name = "a"; get = 5 }
+hidden: Named = { name = "a"; port := 1 }
+@expect = False
+s11 := hidden == { name := "a" }
+@expect = 7
+s12 := ((\m => m.f 7) { f x := x })
+later: Point2
+later = { a = 1 }
+Point2 :: { a: Int }
+Choice :: Some { v: Int } | None
+c: Choice = Some { v := 1 }
+@expect = 1
+s13 := case c of
+    | Some m => m.v
+    | None => 0
+opt (c: Bool) := { ..(if c then { a := 1; b := 2 } else { a := 3 }) }
+@expect = { a := 1 }
+s14 := opt True
+
+counter := {
+    @private
+    clamp n := if n < 0 then 0 else n
+    new n := { count := clamp n }
+}
+@expect = { count := 0 }
+c1 := counter.new (-3)
+@expect_type = { new: ('A & (Int | Float | String)) -> { count: 'A | Int } }
+c2 := counter
+@expect = { new := 1 }
+c3 := {
+    @private
+    k := 1
+    new := k
+}

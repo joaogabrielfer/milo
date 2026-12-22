@@ -121,7 +121,7 @@ impl Checker {
             _ => {
                 let left = self.s.filter_all(t, ops);
                 let mut parts = Vec::new();
-                flatten_union(&[left], &mut parts);
+                self.s.alternatives(&left, &mut parts);
                 m.known.extend(parts.into_iter().filter(|p| !is_void(p)));
             }
         }
@@ -168,7 +168,7 @@ impl Checker {
     pub(super) fn try_expr(&mut self, sym: &'static str, t: Ty, span: Span, key: Span) -> Ty {
         let inputs = self.inputs();
         let m = self.members(&t, &inputs);
-        let level = m.open.unwrap_or(self.level);
+        let level = m.open.unwrap_or(self.s.level);
         let result = self.s.fresh(level, key);
         let target = match sym {
             "?" | "?!" => self.exit_target(sym == "?"),

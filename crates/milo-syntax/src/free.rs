@@ -1,0 +1,415 @@
+//! The names an expression reads from the scope around it.
+//!
+//! The members of a module see each other in any order, so the compiler has to know which
+//! ones each member uses: to infer their types and to evaluate them in the right order.
+
+use crate::ast::*;
+use crate::span::Span;
+use std::collections::HashSet;
+
+/// A lowercase name and where it is read.
+pub type FreeName = (String, Span);
+
+/// The names `e` reads from around it, in source order.
+pub fn free_names(e: &Expr) -> Vec<FreeName> {
+    let mut w = Walk::default();
+    w.expr(e);
+    w.out
+}
+
+/// The names a definition reads from around it. A function doesn't count its own name.
+pub fn free_names_of_def(def: &Def) -> Vec<FreeName> {
+    let mut w = Walk::default();
+    w.def_body(def);
+    w.out
+}
+
+#[derive(Default)]
+struct Walk {
+    bound: Vec<HashSet<String>>,
+    out: Vec<FreeName>,
+}
+
+/// The names a condition binds where it holds, and where it doesn't.
+type CondNames = (Vec<String>, Vec<String>);
+
+impl Walk {
+    fn read(&mut self, name: &str, span: Span) {
+        if !self.bound.iter().any(|s| s.contains(name)) {
+            self.out.push((name.to_string(), span));
+        }
+    }
+
+    fn scoped(&mut self, names: impl IntoIterator<Item = String>, f: impl FnOnce(&mut Self)) {
+        self.bound.push(names.into_iter().collect());
+        f(self);
+        self.bound.pop();
+    }
+
+    fn bind(&mut self, names: Vec<String>) {
+        self.bound.last_mut().expect("inside a scope").extend(names);
+    }
+
+    /// Reads the expressions in a pattern. The names it binds are up to the caller.
+    fn pat(&mut self, p: &Pat) {
+        match &p.kind {
+            PatKind::Range { start, end, .. } => {
+                self.expr(start);
+                self.expr(end);
+            }
+            PatKind::Ctor { args: ps, .. } | PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|p| self.pat(p)),
+            PatKind::Typed { pat, .. } | PatKind::As { pat, .. } => self.pat(pat),
+            PatKind::List { items, rest } => {
+                items.iter().for_each(|p| self.pat(p));
+                rest.iter().for_each(|p| self.pat(p));
+            }
+            PatKind::Module(fields) => fields.iter().filter_map(|f| f.default.as_ref()).for_each(|(_, e)| self.expr(e)),
+            PatKind::Wild
+            | PatKind::Bind(_)
+            | PatKind::Int(_)
+            | PatKind::Float(_)
+            | PatKind::String(_)
+            | PatKind::Atom(_)
+            | PatKind::Unit
+            | PatKind::Error => {}
+        }
+    }
+
+    /// Parameters, left to right: a default sees the ones before it.
+    fn params(&mut self, params: &[Pat]) {
+        for p in params {
+            self.pat(p);
+            self.bind(bound_names(p));
+        }
+    }
+
+    fn def_body(&mut self, def: &Def) {
+        let own = match &def.lhs {
+            DefLhs::Name(id) if !def.params.is_empty() => vec![id.name.clone()],
+            _ => Vec::new(),
+        };
+        self.scoped(own, |w| {
+            w.params(&def.params);
+            w.expr(&def.body);
+        });
+    }
+
+    fn item(&mut self, item: &Item) {
+        match &item.kind {
+            ItemKind::Def(def) => {
+                self.def_body(def);
+                match &def.lhs {
+                    DefLhs::Name(id) => self.bind(vec![id.name.clone()]),
+                    DefLhs::Pat(p) => self.bind(bound_names(p)),
+                    DefLhs::Op(..) => {}
+                }
+            }
+            ItemKind::ModuleDef { value: e, .. } | ItemKind::ImplicitDef { body: e, .. } | ItemKind::ImplicitStmt(e) => {
+                self.expr(e);
+            }
+            _ => {}
+        }
+    }
+
+    fn cond(&mut self, e: &Expr) -> CondNames {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.cond(inner),
+            ExprKind::Unary { op: UnaryOp::Not, expr } => {
+                let (then, otherwise) = self.cond(expr);
+                (otherwise, then)
+            }
+            ExprKind::Binary { op: BinOp::And, lhs, rhs } => {
+                let (mut then, _) = self.cond(lhs);
+                let mut more = Vec::new();
+                self.scoped(then.clone(), |w| more = w.cond(rhs).0);
+                then.extend(more);
+                (then, Vec::new())
+            }
+            ExprKind::Is { expr, target } => {
+                self.expr(expr);
+                match target {
+                    IsTarget::Pat(p) => {
+                        self.pat(p);
+                        (bound_names(p), Vec::new())
+                    }
+                    IsTarget::Type(_) => Default::default(),
+                }
+            }
+            _ => {
+                self.expr(e);
+                Default::default()
+            }
+        }
+    }
+
+    fn branch(&mut self, b: &Branch) {
+        b.patterns.iter().for_each(|p| self.pat(p));
+        let names = b.patterns.iter().flat_map(bound_names).chain(b.as_name.iter().map(|n| n.name.clone()));
+        self.scoped(names, |w| {
+            b.guard.iter().for_each(|g| w.expr(g));
+            w.expr(&b.body);
+        });
+    }
+
+    fn pun(&mut self, path: &[Ident]) {
+        if let Some(first) = path.first() {
+            self.read(&first.name, first.span);
+        }
+    }
+
+    fn module(&mut self, members: &[ModuleMember]) {
+        self.scoped(member_names(members), |w| {
+            for m in members {
+                match m {
+                    ModuleMember::Spread(e, _) => w.expr(e),
+                    ModuleMember::Pun(path, _) => {
+                        w.outside(path.last(), |w| w.pun(path));
+                    }
+                    ModuleMember::Item(item) => match &item.kind {
+                        ItemKind::Def(def) => match &def.lhs {
+                            DefLhs::Name(id) if def.params.is_empty() => w.outside(Some(id), |w| w.expr(&def.body)),
+                            _ => w.def_body(def),
+                        },
+                        _ => w.item(item),
+                    },
+                }
+            }
+        });
+    }
+
+    /// A member with no parameters doesn't see itself: its name means the outer one.
+    fn outside(&mut self, id: Option<&Ident>, f: impl FnOnce(&mut Self)) {
+        let hidden = id.is_some_and(|id| self.bound.last_mut().expect("inside the module").remove(&id.name));
+        f(self);
+        if let (true, Some(id)) = (hidden, id) {
+            self.bind(vec![id.name.clone()]);
+        }
+    }
+
+    fn all<'a>(&mut self, es: impl IntoIterator<Item = &'a Expr>) {
+        es.into_iter().for_each(|e| self.expr(e));
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Ident(n) => self.read(n, e.span),
+            ExprKind::String(parts) => {
+                for p in parts {
+                    if let StrPart::Interp(x) = p {
+                        self.expr(x);
+                    }
+                }
+            }
+            ExprKind::Todo(x) => self.all(x.as_deref()),
+            ExprKind::Paren(x)
+            | ExprKind::Ascribe { expr: x, .. }
+            | ExprKind::Field { target: x, .. }
+            | ExprKind::MetaRead { target: x, .. }
+            | ExprKind::Unary { expr: x, .. }
+            | ExprKind::Postfix { expr: x, .. } => self.expr(x),
+            ExprKind::Tuple(xs) => self.all(xs),
+            ExprKind::List { items, rest } => self.all(items.iter().chain(rest.as_deref())),
+            ExprKind::Block { stmts, .. } => self.scoped([], |w| {
+                for s in stmts {
+                    match s {
+                        Stmt::Expr(x) => w.expr(x),
+                        Stmt::Item(item) => w.item(item),
+                    }
+                }
+            }),
+            ExprKind::Module { members } => self.module(members),
+            ExprKind::ImplicitApp { target, args } => {
+                self.expr(target);
+                for a in args {
+                    match a {
+                        ImplicitArg::Positional(x) | ImplicitArg::Named { value: x, .. } => self.expr(x),
+                        ImplicitArg::Pun(path, _) => self.pun(path),
+                    }
+                }
+            }
+            ExprKind::App { callee, args } => {
+                self.expr(callee);
+                self.all(args);
+            }
+            ExprKind::Binary { lhs: a, rhs: b, .. } | ExprKind::Range { start: a, end: b, .. } => {
+                self.expr(a);
+                self.expr(b);
+            }
+            ExprKind::Is { .. } => {
+                self.cond(e);
+            }
+            ExprKind::Lambda { params, body, .. } => self.scoped([], |w| {
+                w.params(params);
+                w.expr(body);
+            }),
+            ExprKind::MultiLambda(branches) => branches.iter().for_each(|b| self.branch(b)),
+            ExprKind::Case { scrutinee, branches } | ExprKind::With { scrutinee, branches } => {
+                self.expr(scrutinee);
+                branches.iter().for_each(|b| self.branch(b));
+            }
+            ExprKind::If { cond, then_branch, else_branch } => {
+                let (then, otherwise) = self.cond(cond);
+                self.scoped(then, |w| w.expr(then_branch));
+                self.scoped(otherwise, |w| w.all(else_branch.as_deref()));
+            }
+            ExprKind::For { pat, source, body } => {
+                self.expr(source);
+                self.pat(pat);
+                self.scoped(bound_names(pat), |w| w.expr(body));
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Atom(_)
+            | ExprKind::Unit
+            | ExprKind::UpperIdent(_)
+            | ExprKind::OpRef(_)
+            | ExprKind::Hole
+            | ExprKind::Import(_)
+            | ExprKind::Error => {}
+        }
+    }
+}
+
+/// The names that a module literal defines, apart from what it spreads.
+pub fn member_names(members: &[ModuleMember]) -> Vec<String> {
+    let mut out = Vec::new();
+    for m in members {
+        match m {
+            ModuleMember::Spread(..) => {}
+            ModuleMember::Pun(path, _) => out.extend(path.last().map(|id| id.name.clone())),
+            ModuleMember::Item(item) => {
+                if let ItemKind::Def(def) = &item.kind {
+                    match &def.lhs {
+                        DefLhs::Name(id) => out.push(id.name.clone()),
+                        DefLhs::Pat(p) => out.extend(bound_names(p)),
+                        DefLhs::Op(..) => {}
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The expression that a pun stands for: `cfg.port` in `{ =cfg.port }`.
+pub fn pun_expr(path: &[Ident]) -> Expr {
+    let mut e = Expr { kind: ExprKind::Ident(path[0].name.clone()), span: path[0].span };
+    for field in &path[1..] {
+        let span = e.span.merge(field.span);
+        e = Expr { kind: ExprKind::Field { target: Box::new(e), field: field.clone() }, span };
+    }
+    e
+}
+
+/// The names a pattern binds.
+pub fn bound_names(p: &Pat) -> Vec<String> {
+    fn go(p: &Pat, out: &mut Vec<String>) {
+        match &p.kind {
+            PatKind::Bind(n) => out.push(n.clone()),
+            PatKind::Ctor { args: ps, .. } | PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|p| go(p, out)),
+            PatKind::Typed { pat, .. } => go(pat, out),
+            PatKind::As { pat, name } => {
+                go(pat, out);
+                out.push(name.name.clone());
+            }
+            PatKind::List { items, rest } => {
+                items.iter().for_each(|p| go(p, out));
+                rest.iter().for_each(|p| go(p, out));
+            }
+            PatKind::Module(fields) => out.extend(fields.iter().map(|f| f.name.name.clone())),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    go(p, &mut out);
+    out
+}
+
+/// Groups of definitions that depend on each other, each after the ones it depends on.
+/// `deps[i]` are the ones that `i` depends on (Tarjan's algorithm).
+pub fn strongly_connected(deps: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct St<'a> {
+        deps: &'a [Vec<usize>],
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        out: Vec<Vec<usize>>,
+    }
+    fn visit(st: &mut St<'_>, v: usize) {
+        st.index[v] = Some(st.next);
+        st.low[v] = st.next;
+        st.next += 1;
+        st.stack.push(v);
+        st.on_stack[v] = true;
+        for &w in &st.deps[v] {
+            match st.index[w] {
+                None => {
+                    visit(st, w);
+                    st.low[v] = st.low[v].min(st.low[w]);
+                }
+                Some(iw) if st.on_stack[w] => st.low[v] = st.low[v].min(iw),
+                _ => {}
+            }
+        }
+        if Some(st.low[v]) == st.index[v] {
+            let mut comp = Vec::new();
+            loop {
+                let w = st.stack.pop().unwrap();
+                st.on_stack[w] = false;
+                comp.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            comp.sort_unstable();
+            st.out.push(comp);
+        }
+    }
+    let n = deps.len();
+    let mut st = St { deps, index: vec![None; n], low: vec![0; n], on_stack: vec![false; n], stack: Vec::new(), next: 0, out: Vec::new() };
+    for v in 0..n {
+        if st.index[v].is_none() {
+            visit(&mut st, v);
+        }
+    }
+    st.out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parse, FileId};
+
+    /// The free names of the definition `x := <src>`.
+    fn free(src: &str) -> String {
+        let parsed = parse(FileId(0), &format!("x := {src}\n"));
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let ItemKind::Def(def) = &parsed.file.items[0].kind else { panic!("not a definition") };
+        let names: Vec<String> = free_names(&def.body).into_iter().map(|(n, _)| n).collect();
+        names.join(" ")
+    }
+
+    #[test]
+    fn scopes_hide_names() {
+        assert_eq!(free("\\a (b, _) => a + b + c"), "c");
+        assert_eq!(free("(a := a; b := a; b + d)"), "a d");
+        assert_eq!(free("(f n := f (n - k); f 1)"), "k");
+        assert_eq!(free("case v of | Some y if y > lo => y | None => z"), "v lo z");
+        assert_eq!(free("if v is Some y and y > lo then y else y"), "v lo y");
+        assert_eq!(free("if not (v is None) then a else b"), "v a b");
+        assert_eq!(free("\"$(a) and $(b)\""), "a b");
+        assert_eq!(free("for i in 0..<n => println i"), "n println");
+    }
+
+    #[test]
+    fn module_members_see_each_other_but_a_value_not_itself() {
+        assert_eq!(free("{ a := b; b := c }"), "c");
+        assert_eq!(free("{ a := a; b := a }"), "a");
+        assert_eq!(free("{ f n := f (n - 1) }"), "");
+        assert_eq!(free("{ =port; =cfg.host; b := port }"), "port cfg");
+        assert_eq!(free("{ ..base; b := 1 }"), "base");
+        assert_eq!(free("\\{ from := 0; to := length xs } => from + to"), "length xs");
+    }
+}

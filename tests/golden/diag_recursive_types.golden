@@ -1,0 +1,110 @@
+error[$cyclicType]: the type `Itself` is defined as itself
+  --> recursive.milo:1:11
+  |
+1 | Itself :: Itself
+  |           ^^^^^^ `Itself` again
+  |
+  = help: put it inside something, as in `List Itself` or `{ next: Itself | None }`
+  = note: a type can contain itself inside a module, a constructor, a tuple or a function type
+
+error[$cyclicType]: the type `Either` is defined as itself
+  --> recursive.milo:2:17
+  |
+2 | Either :: Int | Other
+  |                 ^^^^^ `Either` is made of `Other`
+3 | Other :: Either & Number
+  |          ------ `Other` is made of `Either`
+  |
+  = help: put it inside something, as in `List Either` or `{ next: Either | None }`
+  = note: a type can contain itself inside a module, a constructor, a tuple or a function type
+
+error[$cyclicType]: the type `Through` is defined as itself
+  --> recursive.milo:5:15
+  |
+5 | Through :: Id Through
+  |               ^^^^^^^ `Through` again
+  |
+  = help: put it inside something, as in `List Through` or `{ next: Through | None }`
+  = note: a type can contain itself inside a module, a constructor, a tuple or a function type
+
+error[$growingType]: `Growing` contains `Growing` with an argument that keeps growing
+  --> recursive.milo:6:40
+  |
+6 | Growing T :: { value: T; next: Growing (List T) | None }
+  |                                        ^^^^^^^^ bigger at each step inside
+  |
+  = help: pass the parameters on as they are, or declare `Growing` with `::=`, which is compared by name
+  = note: the types inside a recursive type have to repeat, or comparing it would never end
+
+error[$typeMismatch]: mismatched types
+   --> recursive.milo:12:31
+   |
+12 | narrower (t: Loose) -> Tree = t
+   |                        ---- expected because of this annotation
+   |                               ^ expected `Tree`, found `Loose`
+   |
+   = note: in the field `value`, `Number` is not an `Int`
+
+error[$typeMismatch]: mismatched types in the field `kids`
+   --> recursive.milo:13:42
+   |
+ 8 | Tree :: { value: Int; kids: List Tree }
+   |                  --- `Int` is expected because of this
+...
+13 | wrong_inside: Tree = { value = 1; kids = [{ value := "s"; kids := [] }] }
+   |                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `List Tree`, found `List { value: String; kids: List Void }`
+   |
+   = note: in the field `value`, `String` is not an `Int`
+
+error[$missingField]: `{ value: Int }` has no field `kids`
+   --> recursive.milo:14:44
+   |
+ 8 | Tree :: { value: Int; kids: List Tree }
+   |                             --------- it is needed here
+...
+14 | missing_inside: Tree = { value = 1; kids = [{ value := 1 }] }
+   |                                            ^^^^^^^^^^^^^^^^ `kids` is missing here
+   |
+   = note: the whole type is `List { value: Int }`
+
+error[$missingField]: `Tree` has no field `kid`
+   --> recursive.milo:15:21
+   |
+15 | typo (t: Tree) := t.kid
+   |                     ^^^ not one of its fields
+   |
+   = help: did you mean `kids`?
+   |
+15 | typo (t: Tree) := t.kids
+   |                     ~~~~
+
+error[$deepTypeTest]: testing for `Tree` would have to visit every element
+   --> recursive.milo:16:23
+   |
+16 | deep (x: Any) := x is Tree
+   |                       ^^^^ the value here is `Any`
+   |
+   = help: check the parts of the `Tree` where they are used
+   = note: a type test has a fixed cost, so it can't walk a value of any size
+
+error[$untestableType]: a function type can't be tested at run time
+   --> recursive.milo:17:29
+   |
+17 | untestable (x: Any) := x is Stream
+   |                             ^^^^^^ not known at run time
+   |
+   = note: only types that values can be told apart by can be tested: primitives, atoms, constructors, tuples and lists
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `[_, .._]`
+   --> recursive.milo:18:29
+   |
+18 | uncovered (t: Tree) := case t.kids of
+   |                             ^^^^^^ no branch for `[_, .._]`
+   |
+   = help: add a branch for it, or a final `_ => …`
+
+error[$notAFunction]: `Tree` is not a function
+   --> recursive.milo:20:21
+   |
+20 | called (t: Tree) := t 1
+   |                     ^ this is `Tree`, so it can't be called

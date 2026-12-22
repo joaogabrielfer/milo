@@ -1,0 +1,29 @@
+error[$emptyIntersection]: the field `x` can't be both `Int` and `String`
+  --> signatures.milo:1:36
+  |
+1 | Clash :: { x: Int; y: Int } & { x: String }
+  |               --- and with this type here
+  |                                    ^^^^^^ `x` is `String` here
+
+error[$duplicateDefinition]: the field `x` is declared twice
+  --> signatures.milo:3:20
+  |
+3 | Twice :: { x: Int; x: String }
+  |            - first declared here
+  |                    ^ declared again here
+
+error[$emptyIntersection]: nothing is both `Int` and `{ x: Int }`
+  --> signatures.milo:5:11
+  |
+5 | not_both: Int & { x: Int } = todo
+  |           ^^^^^^^^^^^^^^^^ this type has no values
+
+error[$missingField]: this module lacks the field `size`
+   --> signatures.milo:7:33
+   |
+ 7 | private_member: { size: Int } = {
+   |                         --- `size` is declared here
+   |                                 ^ missing `size`
+ 8 |     @private
+ 9 |     size = 1
+   |     ---- this is `@private`, so it isn't a field

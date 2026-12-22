@@ -1,4 +1,5 @@
 mod init_order;
+mod modules;
 
 use milo_ir::{
     prelude_ctors, BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrBranch, IrCtor,
@@ -168,6 +169,9 @@ fn mentioned_types<'a>(ty: &'a TypeExpr, out: &mut Vec<&'a str>) {
             params.iter().for_each(|t| mentioned_types(t, out));
             mentioned_types(ret, out);
         }
+        TypeKind::Sig(members) => members.iter().for_each(|m| match &m.kind {
+            SigMemberKind::Value { ty, .. } | SigMemberKind::TypeMember { ty, .. } => mentioned_types(ty, out),
+        }),
         _ => {}
     }
 }
@@ -231,7 +235,8 @@ impl Lowerer {
         type_tags.insert("String".into(), IrTypeTag::String);
         type_tags.insert("Atom".into(), IrTypeTag::Atom);
         type_tags.insert("List".into(), IrTypeTag::List);
-        type_tags.insert("Range".into(), IrTypeTag::Range);
+        let int = |name: &str| (name.to_string(), false, IrTypeTag::Int);
+        type_tags.insert("Range".into(), IrTypeTag::Module(vec![int("first"), int("last")]));
         type_tags.insert("Any".into(), IrTypeTag::Any);
         type_tags.insert(
             "Option".into(),
@@ -711,6 +716,8 @@ impl Lowerer {
             self.register_type_item(item);
         }
 
+        self.require_definitions(&file.items.iter().collect::<Vec<_>>());
+
         // Pass 1: group top-level function clauses & register all globals
         struct TopGroup<'a> {
             slot: u16,
@@ -999,7 +1006,16 @@ impl Lowerer {
                 let args = self.type_tags_of(args, env, visiting);
                 self.named_type_tag(name, args, ty.span, visiting)
             }
-            TypeKind::Var { .. } | TypeKind::Sig(_) | TypeKind::Error => IrTypeTag::Any,
+            TypeKind::Sig(members) => {
+                let mut fields = Vec::new();
+                for m in members {
+                    if let SigMemberKind::Value { name, optional, ty } = &m.kind {
+                        fields.push((name.name.clone(), *optional, self.type_tag(ty, env, visiting)));
+                    }
+                }
+                IrTypeTag::Module(fields)
+            }
+            TypeKind::Var { .. } | TypeKind::Error => IrTypeTag::Any,
         }
     }
 
@@ -1758,6 +1774,11 @@ impl Lowerer {
                     },
                     span: expr.span,
                 }
+            }
+            ExprKind::Module { members } => self.lower_module(members, expr.span),
+            ExprKind::Field { target, field } => {
+                let module = Box::new(self.lower_expr_excluding(target, exclude_self_global, false));
+                IrExprKind::GetField { module, name: field.name.clone() }.at(expr.span)
             }
             ExprKind::Lambda { params, body, .. } => self.lower_lambda(params, body, expr.span),
             ExprKind::MultiLambda(branches) => self.lower_multi_lambda(branches, expr.span),
@@ -2520,6 +2541,8 @@ impl Lowerer {
         span: Span,
         is_tail: bool,
     ) -> IrExpr {
+        let items: Vec<&Item> = stmts.iter().filter_map(|s| if let Stmt::Item(item) = s { Some(item) } else { None }).collect();
+        self.require_definitions(&items);
         let block_id = self.fresh_block();
         {
             let ctx = self.fn_stack.last_mut().unwrap();

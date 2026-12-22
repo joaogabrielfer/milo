@@ -103,20 +103,13 @@ impl Walk<'_> {
 
     fn inside(&mut self, t: &Ty, positive: bool) {
         match &t.kind {
-            TyKind::Fn(ps, r) => {
-                ps.iter().for_each(|p| self.visit(p, !positive));
-                self.visit(r, positive);
-            }
-            TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) => xs.iter().for_each(|x| self.visit(x, positive)),
-            // One of the members, so its variables don't come with the others.
-            TyKind::Union(xs) | TyKind::Inter(xs) => xs.iter().for_each(|x| self.visit(x, positive)),
             // Part of a variable is not the variable.
             TyKind::Filter(b, _) => match b.kind {
                 TyKind::Var(v) => self.occur(&[v], positive),
                 _ => self.visit(b, positive),
             },
-            TyKind::When(r, _) => self.visit(r, positive),
-            _ => {}
+            // Of a union, only one member at a time, so its variables don't come with the others.
+            _ => parts(t).into_iter().for_each(|(x, input)| self.visit(x, positive != input)),
         }
     }
 

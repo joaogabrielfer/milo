@@ -121,7 +121,6 @@ pub enum IrTypeTag {
     Unit,
     /// Any list, whatever its elements: a test has a fixed cost.
     List,
-    Range,
     Fn,
     Any,
     Ctor(CtorId),
@@ -129,6 +128,8 @@ pub enum IrTypeTag {
     CtorOf(CtorId, Vec<IrTypeTag>),
     Tuple(Vec<IrTypeTag>),
     Union(Vec<IrTypeTag>),
+    /// A module with these fields: the name, whether it may be absent, and the field's test.
+    Module(Vec<(String, bool, IrTypeTag)>),
     /// Every one of these (`A & B`).
     All(Vec<IrTypeTag>),
     /// None of this (`A \ B` is `All [A, Not B]`).
@@ -281,6 +282,11 @@ pub enum IrExprKind {
         tuple: Box<IrExpr>,
         index: u16,
     },
+    MakeModule(Vec<IrField>),
+    GetField {
+        module: Box<IrExpr>,
+        name: String,
+    },
     Unary {
         op: IrUnaryOp,
         expr: Box<IrExpr>,
@@ -311,6 +317,15 @@ pub enum IrExprKind {
         target: Option<BlockId>,
         value: Box<IrExpr>,
     },
+}
+
+/// A field of a new module.
+#[derive(Debug, Clone)]
+pub struct IrField {
+    pub name: String,
+    pub value: IrExpr,
+    /// `value` is a module that may have the field: copy it from there if it does.
+    pub if_present: bool,
 }
 
 impl IrExprKind {
@@ -359,7 +374,9 @@ impl IrExpr {
                     f(&b.body);
                 }
             }
+            IrExprKind::MakeModule(fields) => fields.iter().for_each(|x| f(&x.value)),
             IrExprKind::TupleGet { tuple: e, .. }
+            | IrExprKind::GetField { module: e, .. }
             | IrExprKind::Unary { expr: e, .. }
             | IrExprKind::EarlyReturn { value: e, .. } => f(e),
             IrExprKind::If { cond, then_branch, else_branch } => {
@@ -576,6 +593,15 @@ fn fmt_expr(e: &IrExpr, ctors: &[IrCtor]) -> String {
             format!("({})", parts.join(", "))
         }
         IrExprKind::TupleGet { tuple, index } => format!("{}.{}", fmt_expr(tuple, ctors), index),
+        IrExprKind::MakeModule(fields) => {
+            let field = |f: &IrField| {
+                let op = if f.if_present { "?=" } else { "=" };
+                format!("{} {op} {}", f.name, fmt_expr(&f.value, ctors))
+            };
+            let parts: Vec<_> = fields.iter().map(field).collect();
+            format!("(module [{}])", parts.join("; "))
+        }
+        IrExprKind::GetField { module, name } => format!("{}.{name}", fmt_expr(module, ctors)),
         IrExprKind::Unary { op, expr } => format!("({op:?} {})", fmt_expr(expr, ctors)),
         IrExprKind::Binary { op, lhs, rhs } => {
             format!("({} {op:?} {})", fmt_expr(lhs, ctors), fmt_expr(rhs, ctors))

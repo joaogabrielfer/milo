@@ -31,6 +31,7 @@ pub enum Value {
         end: i64,
         inclusive: bool,
     },
+    Module(Rc<ModuleObj>),
     Closure(Rc<ClosureObj>),
     Builtin(BuiltinId),
     /// Internal VM iterator state (never escapes to user code).
@@ -45,6 +46,50 @@ pub enum Value {
         text: Rc<str>,
         byte_idx: usize,
     },
+}
+
+/// The fields of a module, without their values. Modules made at one place share it.
+#[derive(Debug)]
+pub struct Shape {
+    /// In the order they are printed.
+    names: Vec<Rc<str>>,
+    /// Indices into `names`, sorted by name.
+    sorted: Vec<u16>,
+}
+
+impl Shape {
+    fn new(names: Vec<Rc<str>>) -> Self {
+        let mut sorted: Vec<u16> = (0..names.len() as u16).collect();
+        sorted.sort_by(|a, b| names[*a as usize].cmp(&names[*b as usize]));
+        Self { names, sorted }
+    }
+
+    fn index(&self, name: &str) -> Option<usize> {
+        let at = self.sorted.binary_search_by(|i| (*self.names[*i as usize]).cmp(name)).ok()?;
+        Some(self.sorted[at] as usize)
+    }
+}
+
+#[derive(Debug)]
+pub struct ModuleObj {
+    shape: Rc<Shape>,
+    values: Vec<Value>,
+}
+
+impl ModuleObj {
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.shape.index(name).map(|i| &self.values[i])
+    }
+
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.shape.names.iter().map(|n| &**n).zip(&self.values)
+    }
+}
+
+impl PartialEq for ModuleObj {
+    fn eq(&self, other: &Self) -> bool {
+        self.values.len() == other.values.len() && self.fields().all(|(n, v)| other.get(n) == Some(v))
+    }
 }
 
 #[derive(Debug)]
@@ -75,6 +120,10 @@ impl PartialEq for Value {
                     ..
                 },
             ) => id1 == id2 && f1 == f2,
+            (Value::Module(a), Value::Module(b)) => a == b,
+            (Value::Module(m), r @ Value::Range { .. }) | (r @ Value::Range { .. }, Value::Module(m)) => {
+                m.values.len() == 2 && m.fields().all(|(n, v)| r.field(n).as_ref() == Some(v))
+            }
             (
                 Value::Range {
                     start: s1,
@@ -86,13 +135,27 @@ impl PartialEq for Value {
                     end: e2,
                     inclusive: i2,
                 },
-            ) => s1 == s2 && e1 == e2 && i1 == i2,
+            ) => s1 == s2 && last(*e1, *i1) == last(*e2, *i2),
             _ => false,
         }
     }
 }
 
+/// The last number of a range, as in `Range :: { first: Int; last: Int }`.
+fn last(end: i64, inclusive: bool) -> i64 {
+    if inclusive { end } else { end.saturating_sub(1) }
+}
+
 impl Value {
+    fn field(&self, name: &str) -> Option<Value> {
+        match self {
+            Value::Module(m) => m.get(name).cloned(),
+            Value::Range { start, .. } if name == "first" => Some(Value::Int(*start)),
+            Value::Range { end, inclusive, .. } if name == "last" => Some(Value::Int(last(*end, *inclusive))),
+            _ => None,
+        }
+    }
+
     /// Collects elements if `self` is a proper `List` (`Nil` / `Cons` chain ending in `Nil`).
     pub fn as_proper_list(&self) -> Option<Vec<&Value>> {
         let mut items = Vec::new();
@@ -162,6 +225,11 @@ impl Value {
                 let op = if *inclusive { "..=" } else { "..<" };
                 format!("{start}{op}{end}")
             }
+            Value::Module(m) if m.values.is_empty() => "{}".into(),
+            Value::Module(m) => {
+                let parts: Vec<_> = m.fields().map(|(n, v)| format!("{n} = {}", v.show_text())).collect();
+                format!("{{ {} }}", parts.join("; "))
+            }
             Value::Closure(c) => format!("<fn#{}>", c.fn_id.0),
             Value::Builtin(b) => format!("<builtin:{}>", b.name()),
             Value::IterRange { .. } | Value::IterList(_) | Value::IterString { .. } => {
@@ -188,7 +256,6 @@ impl Value {
             }
             IrTypeTag::Unit => matches!(self, Value::Unit),
             IrTypeTag::List => matches!(self, Value::Ctor { id, .. } if *id == CTOR_NIL || *id == CTOR_CONS),
-            IrTypeTag::Range => matches!(self, Value::Range { .. }),
             IrTypeTag::Fn => matches!(
                 self,
                 Value::Closure(_) | Value::Builtin(_) | Value::CtorFn { .. }
@@ -208,6 +275,13 @@ impl Value {
                     .all(|(v, t)| v.matches_type_tag(t)),
                 _ => false,
             },
+            IrTypeTag::Module(fields) => {
+                matches!(self, Value::Module(_) | Value::Range { .. })
+                    && fields.iter().all(|(name, optional, tag)| match self.field(name) {
+                        Some(v) => v.matches_type_tag(tag),
+                        None => *optional,
+                    })
+            }
             IrTypeTag::Union(tags) => tags.iter().any(|t| self.matches_type_tag(t)),
             IrTypeTag::All(tags) => tags.iter().all(|t| self.matches_type_tag(t)),
             IrTypeTag::Not(tag) => !self.matches_type_tag(tag),
@@ -301,6 +375,10 @@ enum Op {
     LoadCtorFn(u32),
     MakeTuple(u16),
     TupleGet(u16),
+    /// Makes a module from the values of its fields, using `Chunk::modules`.
+    MakeModule(u32),
+    /// Reads the field named by a constant.
+    GetField(u32),
     CtorGet(u16),
     TestTuple(u16),
     TestCtor(u32),
@@ -344,6 +422,14 @@ struct Chunk {
     code: Vec<Op>,
     constants: Vec<Const>,
     type_tags: Vec<IrTypeTag>,
+    modules: Vec<ModuleSpec>,
+}
+
+#[derive(Debug, Clone)]
+struct ModuleSpec {
+    shape: Rc<Shape>,
+    /// The fields to copy from a module that may not have them; empty if there are none.
+    if_present: Vec<bool>,
 }
 
 impl Chunk {
@@ -355,6 +441,7 @@ impl Chunk {
             code: Vec::new(),
             constants: Vec::new(),
             type_tags: Vec::new(),
+            modules: Vec::new(),
         }
     }
 
@@ -401,124 +488,24 @@ impl Chunk {
 /// Computes the exclusive upper bound (`max_slot + 1`) of all HIR local slots
 /// referenced in `expr`, so temporary VM slots never collide with HIR locals.
 fn min_locals_for_expr(expr: &IrExpr) -> u16 {
-    match &expr.kind {
+    let mut m = match &expr.kind {
         IrExprKind::Local(s) => *s + 1,
-        IrExprKind::Tuple(es) | IrExprKind::MakeCtor { args: es, .. } | IrExprKind::ConcatAll(es) => {
-            es.iter().map(min_locals_for_expr).max().unwrap_or(0)
+        IrExprKind::Block { stmts, .. } => {
+            let stored = |s: &IrStmt| if let IrStmt::StoreLocal { slot, .. } = s { *slot + 1 } else { 0 };
+            stmts.iter().map(stored).max().unwrap_or(0)
         }
-        IrExprKind::TupleGet { tuple, .. } | IrExprKind::Unary { expr: tuple, .. } => {
-            min_locals_for_expr(tuple)
-        }
-        IrExprKind::Binary { lhs, rhs, .. }
-        | IrExprKind::Range {
-            start: lhs,
-            end: rhs,
-            ..
-        } => min_locals_for_expr(lhs).max(min_locals_for_expr(rhs)),
-        IrExprKind::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => min_locals_for_expr(cond)
-            .max(min_locals_for_expr(then_branch))
-            .max(min_locals_for_expr(else_branch)),
-        IrExprKind::Block { stmts, result, .. } => {
-            let mut m = min_locals_for_expr(result);
-            for st in stmts {
-                match st {
-                    IrStmt::StoreLocal { slot, value } => {
-                        m = m.max(*slot + 1).max(min_locals_for_expr(value));
-                    }
-                    IrStmt::Expr(e) => m = m.max(min_locals_for_expr(e)),
-                }
-            }
-            m
-        }
-        IrExprKind::Call { callee, args, .. } => {
-            let mut m = min_locals_for_expr(callee);
-            for a in args {
-                m = m.max(min_locals_for_expr(a));
-            }
-            m
-        }
-        IrExprKind::For { pat, source, body } => min_locals_for_pat(pat)
-            .max(min_locals_for_expr(source))
-            .max(min_locals_for_expr(body)),
-        IrExprKind::Case {
-            scrutinee,
-            branches,
-            ..
-        } => {
-            let mut m = min_locals_for_expr(scrutinee);
-            for b in branches {
-                m = m.max(min_locals_for_pat(&b.pat)).max(min_locals_for_expr(&b.body));
-                if let Some(g) = &b.guard {
-                    m = m.max(min_locals_for_expr(g));
-                }
-            }
-            m
-        }
-        IrExprKind::Todo(Some(e)) => min_locals_for_expr(e),
-        IrExprKind::EarlyReturn { value, .. } => min_locals_for_expr(value),
+        IrExprKind::For { pat, .. } => min_locals_for_pat(pat),
+        IrExprKind::Case { branches, .. } => branches.iter().map(|b| min_locals_for_pat(&b.pat)).max().unwrap_or(0),
         _ => 0,
-    }
+    };
+    expr.for_each_child(&mut |e| m = m.max(min_locals_for_expr(e)));
+    m
 }
 
 fn expr_targets_block(expr: &IrExpr, bid: BlockId) -> bool {
-    match &expr.kind {
-        IrExprKind::EarlyReturn { target, value } => {
-            *target == Some(bid) || expr_targets_block(value, bid)
-        }
-        IrExprKind::Tuple(es) | IrExprKind::MakeCtor { args: es, .. } | IrExprKind::ConcatAll(es) => {
-            es.iter().any(|e| expr_targets_block(e, bid))
-        }
-        IrExprKind::TupleGet { tuple, .. } | IrExprKind::Unary { expr: tuple, .. } => {
-            expr_targets_block(tuple, bid)
-        }
-        IrExprKind::Binary { lhs, rhs, .. }
-        | IrExprKind::Range {
-            start: lhs,
-            end: rhs,
-            ..
-        } => expr_targets_block(lhs, bid) || expr_targets_block(rhs, bid),
-        IrExprKind::If {
-            cond,
-            then_branch,
-            else_branch,
-        } => {
-            expr_targets_block(cond, bid)
-                || expr_targets_block(then_branch, bid)
-                || expr_targets_block(else_branch, bid)
-        }
-        IrExprKind::Block { stmts, result, .. } => {
-            stmts.iter().any(|s| match s {
-                IrStmt::StoreLocal { value, .. } | IrStmt::Expr(value) => {
-                    expr_targets_block(value, bid)
-                }
-            }) || expr_targets_block(result, bid)
-        }
-        IrExprKind::Call { callee, args, .. } => {
-            expr_targets_block(callee, bid) || args.iter().any(|a| expr_targets_block(a, bid))
-        }
-        IrExprKind::For { source, body, .. } => {
-            expr_targets_block(source, bid) || expr_targets_block(body, bid)
-        }
-        IrExprKind::Case {
-            scrutinee,
-            branches,
-            ..
-        } => {
-            expr_targets_block(scrutinee, bid)
-                || branches.iter().any(|b| {
-                    b.guard
-                        .as_ref()
-                        .is_some_and(|g| expr_targets_block(g, bid))
-                        || expr_targets_block(&b.body, bid)
-                })
-        }
-        IrExprKind::Todo(Some(e)) => expr_targets_block(e, bid),
-        _ => false,
-    }
+    let mut found = matches!(&expr.kind, IrExprKind::EarlyReturn { target, .. } if *target == Some(bid));
+    expr.for_each_child(&mut |e| found = found || expr_targets_block(e, bid));
+    found
 }
 
 fn min_locals_for_pat(pat: &IrPat) -> u16 {
@@ -822,6 +809,23 @@ fn compile_expr(
         IrExprKind::TupleGet { tuple, index } => {
             compile_expr(chunk, tuple, block_exits);
             chunk.emit(Op::TupleGet(*index));
+        }
+        IrExprKind::MakeModule(fields) => {
+            for f in fields {
+                compile_expr(chunk, &f.value, block_exits);
+            }
+            let any = fields.iter().any(|f| f.if_present);
+            let spec = ModuleSpec {
+                shape: Rc::new(Shape::new(fields.iter().map(|f| Rc::from(f.name.as_str())).collect())),
+                if_present: if any { fields.iter().map(|f| f.if_present).collect() } else { Vec::new() },
+            };
+            chunk.modules.push(spec);
+            chunk.emit(Op::MakeModule(chunk.modules.len() as u32 - 1));
+        }
+        IrExprKind::GetField { module, name } => {
+            compile_expr(chunk, module, block_exits);
+            let c = chunk.add_const(Const::String(Rc::from(name.as_str())));
+            chunk.emit(Op::GetField(c));
         }
         IrExprKind::Unary { op, expr } => {
             compile_expr(chunk, expr, block_exits);
@@ -1199,6 +1203,35 @@ impl Vm {
                         }
                     }
                 }
+                Op::MakeModule(idx) => {
+                    let spec = &self.chunks[fn_id].modules[idx as usize];
+                    let start = stack.len() - spec.shape.names.len();
+                    let mut values: Vec<Value> = stack.drain(start..).collect();
+                    let mut shape = Rc::clone(&spec.shape);
+                    if !spec.if_present.is_empty() {
+                        let mut names = Vec::new();
+                        let mut found = Vec::new();
+                        for ((v, name), copy) in values.into_iter().zip(&shape.names).zip(&spec.if_present) {
+                            if let Some(v) = if *copy { v.field(name) } else { Some(v) } {
+                                names.push(Rc::clone(name));
+                                found.push(v);
+                            }
+                        }
+                        shape = Rc::new(Shape::new(names));
+                        values = found;
+                    }
+                    stack.push(Value::Module(Rc::new(ModuleObj { shape, values })));
+                }
+                Op::GetField(idx) => {
+                    let val = stack.pop().unwrap();
+                    let Const::String(name) = &self.chunks[fn_id].constants[idx as usize] else {
+                        unreachable!("a field's name is a string");
+                    };
+                    match val.field(name) {
+                        Some(v) => stack.push(v),
+                        None => return Err(RuntimeError { message: format!("`{val}` has no field `{name}`") }),
+                    }
+                }
                 Op::CtorGet(idx) => {
                     let val = stack.pop().unwrap();
                     match val {
@@ -1260,7 +1293,13 @@ impl Vm {
                     }
                 }
                 Op::IterInit => {
-                    let src = stack.pop().unwrap();
+                    let mut src = stack.pop().unwrap();
+                    // A range that was written as a module.
+                    if let (Value::Module(_), Some(Value::Int(start)), Some(Value::Int(end))) =
+                        (&src, src.field("first"), src.field("last"))
+                    {
+                        src = Value::Range { start, end, inclusive: true };
+                    }
                     let iter = match src {
                         Value::Range {
                             start,

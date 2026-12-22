@@ -157,7 +157,20 @@ not_generic: 'A -> 'A
 not_generic x = x + 1
 ```
 
-A name in a type must exist, and a type takes all of its arguments. This holds in annotations, declarations, type definitions and `@expect_type`:
+**A binding with its own type uses `=`, and any other uses `:=`.** The type can be in the definition or in a declaration before it. The wrong one is an error with a fix, and so is a declaration that nothing defines:
+
+```milo
+@expect_error = $wrongDefinitionOperator
+no_type = 1
+
+@expect_error = $wrongDefinitionOperator
+has_type: Int := 1
+
+@expect_error = $missingDefinition
+only_declared := (n: Int; 1)
+```
+
+[Modules](./05-modules.md#-or--in-a-module-literal) has the rule for the members of a module literal. A name in a type must exist, and a type takes all of its arguments. This holds in annotations, declarations, type definitions and `@expect_type`:
 
 ```milo
 @expect_error = $unknownType
@@ -557,4 +570,4 @@ wrong_body (ns: List Int) := for n in ns => println (n <> "!")
 
 ## Not Yet Checked
 
-Module literals, field access and implicits have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.
+Implicits (`.{S: Showable 'T}`), signatures with type members (`{ Item: Type }`) and names from other files have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.

@@ -321,6 +321,7 @@ impl View<'_> {
             TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs, output)),
             TyKind::Tuple(xs) => TyKind::Tuple(all(xs, output)),
             TyKind::Union(xs) => TyKind::Union(all(xs, output)),
+            TyKind::Module(r) => TyKind::Module(r.with_types(|x| all(std::slice::from_ref(x), output).remove(0))),
             TyKind::Fn(ps, r) => {
                 let ps = all(ps, !output);
                 let r = all(std::slice::from_ref(r), output).remove(0);

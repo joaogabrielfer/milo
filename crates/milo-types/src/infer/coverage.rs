@@ -309,7 +309,7 @@ impl Checker {
 
     /// Queues a match for `check_matches`. Each row is a pattern and whether it has a guard.
     pub(super) fn add_match(&mut self, s: &Ty, rows: &[(Pat, bool)], accepts: Vec<Ty>, site: Site, span: Span) {
-        let mut tv = TvCtx::flex(self.level);
+        let mut tv = TvCtx::flex(self.s.level);
         let mut out = Vec::new();
         for (pat, guarded) in rows {
             let mut alts = Vec::new();
@@ -370,7 +370,7 @@ impl Checker {
         }
         if !matches!(m.site, Site::With) && self.diags.len() == errors {
             let mut left = Vec::new();
-            flatten_union(&[rest], &mut left);
+            self.s.alternatives(&rest, &mut left);
             left.retain(|x| !is_void(x) && !has_unknown(x));
             if !left.is_empty() {
                 self.report_uncovered(m, &left);
@@ -455,7 +455,7 @@ impl Checker {
         d = d.with_label(format!("the value here is {}", self.shown_value(&at)));
         let mut names = Vec::new();
         let mut members = Vec::new();
-        flatten_union(&[at], &mut members);
+        self.s.alternatives(&at, &mut members);
         for m in &members {
             match (&m.kind, &part.kind) {
                 (TyKind::AtomLit(a), PatKind::Atom(_)) => names.push(format!("${a}")),
@@ -519,7 +519,7 @@ impl Checker {
 
     fn columns_of(&self, head: &Ty, t: &Ty) -> Option<Vec<Ty>> {
         let mut members = Vec::new();
-        flatten_union(&[self.s.within(t, head)], &mut members);
+        self.s.alternatives(&self.s.within(t, head), &mut members);
         let n = fields(head).len();
         let mut cols: Vec<Vec<Ty>> = vec![Vec::new(); n];
         for m in &members {
@@ -679,14 +679,14 @@ impl Checker {
     /// `binder`: the test is a typed binder, so a part that can't be tested is checked
     /// statically through the binder's type.
     fn check_test(&mut self, te: &TypeExpr, t: &Ty, binder: bool) {
-        let mut tv = TvCtx::flex(self.level);
+        let mut tv = TvCtx::flex(self.s.level);
         let target = self.ty_of(te, &mut tv);
-        if let (Some(part), false) = (untestable(&target), binder) {
+        if let (Some(part), false) = (self.s.untestable(&target), binder) {
             self.report_untestable(&part, te.span);
             return;
         }
         if let Some(deep) = self.scans(t, &self.s.testable(&target), 0) {
-            if untestable(&deep).is_some() {
+            if self.s.untestable(&deep).is_some() {
                 self.report_untestable(&deep, te.span);
                 return;
             }
@@ -701,6 +701,9 @@ impl Checker {
             d = match &deep.kind {
                 TyKind::Sum(n, _) if &**n == "List" => {
                     d.with_help("test for `List Any` and check the elements with `all`, or keep the ones that match with `filter_map`")
+                }
+                TyKind::Sum(n, args) if args.is_empty() => {
+                    d.with_help(format!("check the parts of the `{n}` where they are used"))
                 }
                 TyKind::Sum(n, args) => {
                     let any = vec!["Any"; args.len()].join(" ");
@@ -731,7 +734,7 @@ impl Checker {
             return None;
         }
         let (mut members, mut targets) = (Vec::new(), Vec::new());
-        flatten_union(std::slice::from_ref(t), &mut members);
+        self.s.alternatives(t, &mut members);
         flatten_union(std::slice::from_ref(target), &mut targets);
         for m in &members {
             if matches!(m.kind, TyKind::Unknown) || self.s.is_sub(m, target) {
@@ -768,6 +771,10 @@ impl Checker {
         match (&m.kind, &q.kind) {
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => pairs(xs, ys),
             (_, TyKind::Tuple(ys)) => ys.iter().find_map(|y| self.scans(&any, y, depth + 1)),
+            (_, TyKind::Module(q)) => q.fields.iter().find_map(|g| {
+                let known = if let TyKind::Module(r) = &m.kind { r.get(&g.name).map(|f| &f.ty) } else { None };
+                self.scans(known.unwrap_or(&any), &g.ty, depth + 1)
+            }),
             (TyKind::Ctor(_, xs), TyKind::Ctor(d, ys)) => payload(d, Some(xs), ys),
             (TyKind::Sum(n, args), TyKind::Ctor(d, ys)) => {
                 let xs: Vec<Ty> = self.s.ctors.get(d).filter(|_| self.s.owned_by(d, n))?.payload.iter().map(|p| subst(p, args)).collect();
@@ -775,7 +782,7 @@ impl Checker {
             }
             (_, TyKind::Ctor(d, ys)) => payload(d, None, ys),
             (_, TyKind::Sum(n, args)) => {
-                let trivial = args.iter().all(|a| matches!(a.kind, TyKind::Any));
+                let trivial = !self.s.is_alias(n) && args.iter().all(|a| matches!(a.kind, TyKind::Any));
                 if trivial {
                     return None;
                 }
@@ -839,6 +846,7 @@ impl<'a> Closing<'a> {
             TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
             TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
             TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
+            TyKind::Module(r) => TyKind::Module(r.with_types(|x| self.close(x))),
             TyKind::Union(xs) => return self.union(xs, t.prov),
             _ => return self.s.filter_all(t, ops),
         };
@@ -958,6 +966,7 @@ fn has_unknown(t: &Ty) -> bool {
     match &t.kind {
         TyKind::Unknown => true,
         TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) => xs.iter().any(has_unknown),
+        TyKind::Module(r) => r.fields.iter().any(|f| has_unknown(&f.ty)),
         TyKind::Filter(b, _) => has_unknown(b),
         _ => false,
     }
@@ -967,13 +976,8 @@ fn has_unknown(t: &Ty) -> bool {
 fn reached_vars(t: &Ty, visit: &mut dyn FnMut(VarId)) {
     match &t.kind {
         TyKind::Var(v) => visit(*v),
-        TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
-            xs.iter().for_each(|x| reached_vars(x, visit));
-        }
-        TyKind::Filter(b, _) | TyKind::When(b, _) => reached_vars(b, visit),
         // Calling a function from outside gives a value from outside.
-        TyKind::Fn(_, r) => reached_vars(r, visit),
-        _ => {}
+        _ => parts(t).into_iter().filter(|(_, input)| !input).for_each(|(x, _)| reached_vars(x, visit)),
     }
 }
 

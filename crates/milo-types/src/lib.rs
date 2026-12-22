@@ -56,6 +56,18 @@ pub struct Facts {
     pub tries: HashMap<Span, TryFact>,
     /// Loose statements and `for` bodies.
     pub loose: HashMap<Span, LooseFact>,
+    /// The fields of a module literal that spreads another module, in order.
+    pub modules: HashMap<Span, Vec<FieldFact>>,
+}
+
+/// Where a field of a module literal comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldFact {
+    pub name: String,
+    /// `None` for a member of the literal, else the spread that has it, counting from 0.
+    pub spread: Option<usize>,
+    /// Whether the spread module may not have it.
+    pub optional: bool,
 }
 
 /// How a binding's type compares with its `@expect_type`.

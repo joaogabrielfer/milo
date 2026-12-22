@@ -1,0 +1,196 @@
+error[$wrongDefinitionOperator]: `inferred_top` has no declared type, so it is defined with `:=`
+  --> operators.milo:4:14
+  |
+4 | inferred_top = 1
+  |              ^ this checks against a type that isn't there
+  |
+  = help: infer the type
+  |
+4 | inferred_top := 1
+  |              ~~
+
+error[$wrongDefinitionOperator]: `checked_top` has a declared type, so it is defined with `=`
+  --> operators.milo:5:18
+  |
+5 | checked_top: Int := 1
+  |              --- its type is declared here
+  |                  ^^ this infers a new type
+  |
+  = help: check it against the declared type
+  |
+5 | checked_top: Int = 1
+  |                  ~
+
+error[$wrongDefinitionOperator]: `declared` has a declared type, so it is defined with `=`
+  --> operators.milo:7:10
+  |
+6 | declared: Int
+  |           --- its type is declared here
+7 | declared := 1
+  |          ^^ this infers a new type
+  |
+  = help: check it against the declared type
+  |
+7 | declared = 1
+  |          ~
+
+error[$wrongDefinitionOperator]: `a` has no declared type, so it is defined with `:=`
+  --> operators.milo:8:13
+  |
+8 | local := (a = 1; a)
+  |             ^ this checks against a type that isn't there
+  |
+  = help: infer the type
+  |
+8 | local := (a := 1; a)
+  |             ~~
+
+error[$wrongDefinitionOperator]: `x` has no declared type, so it is defined with `:=`
+   --> operators.milo:10:14
+   |
+10 | plain := { x = 1 }
+   |              ^ this checks against a type that isn't there
+   |
+   = help: infer the type
+   |
+10 | plain := { x := 1 }
+   |              ~~
+
+error[$wrongDefinitionOperator]: `x` is declared by the signature, so it is defined with `=`
+   --> operators.milo:11:23
+   |
+ 1 | Point :: { x: Int; y: Int }
+   |               --- the type of `x` is declared here
+...
+11 | ascribed: Point = { x := 1; y = 2 }
+   |                       ^^ this infers a new type
+   |
+   = help: check it against the declared type
+   |
+11 | ascribed: Point = { x = 1; y = 2 }
+   |                       ~
+
+error[$wrongDefinitionOperator]: the signature doesn't declare `name`
+   --> operators.milo:12:32
+   |
+12 | extra: Point = { x = 1; y = 2; name = "p" }
+   |                                ^^^^ not one of the declared fields
+   |
+   = help: define an extra field with `:=`
+   |
+12 | extra: Point = { x = 1; y = 2; name := "p" }
+   |                                     ~~
+   = note: `=` checks a member against the signature, and `:=` adds one that it doesn't have
+
+error[$missingField]: this module lacks the field `y`
+   --> operators.milo:13:15
+   |
+ 1 | Point :: { x: Int; y: Int }
+   |                       --- `y` is declared here
+...
+13 | typo: Point = { x = 1; yy = 2 }
+   |               ^^^^^^^^^^^^^^^^^ missing `y`
+
+error[$wrongDefinitionOperator]: the signature doesn't declare `yy`
+   --> operators.milo:13:24
+   |
+13 | typo: Point = { x = 1; yy = 2 }
+   |                        ^^ not one of the declared fields
+   |
+   = help: did you mean `y`?
+   |
+13 | typo: Point = { x = 1; y = 2 }
+   |                        ~
+   = note: `=` checks a member against the signature, and `:=` adds one that it doesn't have
+
+error[$wrongDefinitionOperator]: `x` is declared by the signature, so it is defined with `=`
+   --> operators.milo:14:22
+   |
+ 1 | Point :: { x: Int; y: Int }
+   |               --- the type of `x` is declared here
+...
+14 | argument := move { x := 1; y = 2 } { dx = 1 }
+   |                      ^^ this infers a new type
+   |
+   = help: check it against the declared type
+   |
+14 | argument := move { x = 1; y = 2 } { dx = 1 }
+   |                      ~
+
+error[$wrongDefinitionOperator]: the signature doesn't declare `dz`
+   --> operators.milo:15:32
+   |
+15 | option_typo := move ascribed { dz = 1 }
+   |                                ^^ not one of the declared fields
+   |
+   = help: did you mean `dx`?
+   |
+15 | option_typo := move ascribed { dx = 1 }
+   |                                ~~
+   = note: `=` checks a member against the signature, and `:=` adds one that it doesn't have
+
+error[$wrongDefinitionOperator]: the signature doesn't declare `z`
+   --> operators.milo:19:37
+   |
+19 | extra_pun: Point = { x = 1; y = 2; =z }
+   |                                     ^ not one of the declared fields
+   |
+   = help: write `z := …` to add a field that isn't declared
+
+error[$wrongDefinitionOperator]: `x` is declared by the signature, so it is defined with `=`
+   --> operators.milo:20:32
+   |
+ 1 | Point :: { x: Int; y: Int }
+   |               --- the type of `x` is declared here
+...
+20 | result (n: Int) -> Point = { x := n; y = n }
+   |                                ^^ this infers a new type
+   |
+   = help: check it against the declared type
+   |
+20 | result (n: Int) -> Point = { x = n; y = n }
+   |                                ~
+
+error[$wrongDefinitionOperator]: `x` has no declared type, so it is defined with `:=`
+   --> operators.milo:21:36
+   |
+21 | nested: { at: Point } = { at = { x = 1; y = 2 } }
+   |                                    ^ this checks against a type that isn't there
+   |
+   = help: infer the type
+   |
+21 | nested: { at: Point } = { at = { x := 1; y = 2 } }
+   |                                    ~~
+
+error[$wrongDefinitionOperator]: `y` has no declared type, so it is defined with `:=`
+   --> operators.milo:21:43
+   |
+21 | nested: { at: Point } = { at = { x = 1; y = 2 } }
+   |                                           ^ this checks against a type that isn't there
+   |
+   = help: infer the type
+   |
+21 | nested: { at: Point } = { at = { x = 1; y := 2 } }
+   |                                           ~~
+
+error[$wrongDefinitionOperator]: `x` has no declared type, so it is defined with `:=`
+   --> operators.milo:22:28
+   |
+22 | in_list: List Point = [{ x = 1; y = 2 }]
+   |                            ^ this checks against a type that isn't there
+   |
+   = help: infer the type
+   |
+22 | in_list: List Point = [{ x := 1; y = 2 }]
+   |                            ~~
+
+error[$wrongDefinitionOperator]: `y` has no declared type, so it is defined with `:=`
+   --> operators.milo:22:35
+   |
+22 | in_list: List Point = [{ x = 1; y = 2 }]
+   |                                   ^ this checks against a type that isn't there
+   |
+   = help: infer the type
+   |
+22 | in_list: List Point = [{ x = 1; y := 2 }]
+   |                                   ~~

@@ -1,0 +1,282 @@
+//! Module literals. Each member becomes a local, after the ones it uses, and then the module
+//! is made from them.
+
+use crate::{sources, FnCtx, Lowerer};
+use milo_ir::{BlockId, CaptureSource, FnId, IrExpr, IrExprKind, IrField, IrFn, IrStmt};
+use milo_syntax::ast::*;
+use milo_syntax::{free_names_of_def, pun_expr, strongly_connected, Diagnostic, Span};
+use milo_types::FieldFact;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// A member: a value, or the clauses of a function.
+struct Member<'a> {
+    name: &'a Ident,
+    span: Span,
+    private: bool,
+    kind: Kind<'a>,
+}
+
+enum Kind<'a> {
+    Value(&'a Expr),
+    Fn(Vec<(&'a Def, Span)>),
+    /// `=cfg.port`
+    Pun(Expr),
+}
+
+impl Member<'_> {
+    fn is_fn(&self) -> bool {
+        matches!(self.kind, Kind::Fn(_))
+    }
+
+    /// The names it reads from around it, and where. A value's own name is the outer one.
+    fn reads(&self) -> Vec<(String, Span)> {
+        let mut names = match &self.kind {
+            Kind::Value(e) => milo_syntax::free_names(e),
+            Kind::Pun(e) => milo_syntax::free_names(e),
+            Kind::Fn(clauses) => clauses.iter().flat_map(|(d, _)| free_names_of_def(d)).collect(),
+        };
+        names.retain(|(n, _)| *n != self.name.name);
+        names
+    }
+}
+
+fn is_private(item: &Item) -> bool {
+    item.attrs.iter().any(|a| a.is("private"))
+}
+
+impl Lowerer {
+    fn ctx(&mut self) -> &mut FnCtx {
+        self.fn_stack.last_mut().expect("expressions are lowered inside a context")
+    }
+
+    /// Reports `x: Int` with no `x = …` after it in the same scope.
+    pub(crate) fn require_definitions(&mut self, items: &[&Item]) {
+        for (i, item) in items.iter().enumerate() {
+            let ItemKind::Decl { name, .. } = &item.kind else { continue };
+            let defines = |other: &&Item| {
+                matches!(&other.kind, ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) if id.name == name.name)
+            };
+            if items[i..].iter().any(defines) {
+                continue;
+            }
+            let mut d = Diagnostic::error("$missingDefinition", format!("`{}` has a type but no value", name.name), item.span)
+                .with_label("only declared");
+            d = match items[..i].iter().find(|x| defines(x)) {
+                Some(before) => d
+                    .with_secondary(before.span, "defined here, before its declaration")
+                    .with_help("put the declaration first"),
+                None => d.with_help(format!("define it below, as in `{} = …`, or `= todo` to leave it for later", name.name)),
+            };
+            self.emit_diag(d);
+        }
+    }
+
+    pub(crate) fn lower_module(&mut self, literal: &[ModuleMember], span: Span) -> IrExpr {
+        let items: Vec<&Item> =
+            literal.iter().filter_map(|m| if let ModuleMember::Item(item) = m { Some(item) } else { None }).collect();
+        self.require_definitions(&items);
+        let members = self.group_members(literal);
+        let index: HashMap<&str, usize> = members.iter().enumerate().map(|(i, m)| (m.name.name.as_str(), i)).collect();
+        let reads: Vec<Vec<(usize, Span)>> = members
+            .iter()
+            .map(|m| m.reads().into_iter().filter_map(|(n, sp)| Some((*index.get(n.as_str())?, sp))).collect())
+            .collect();
+        let deps: Vec<Vec<usize>> = reads.iter().map(|r| r.iter().map(|(i, _)| *i).collect()).collect();
+
+        let mut stmts: Vec<IrStmt> = Vec::new();
+        self.ctx().scopes.push(HashMap::new());
+        for group in strongly_connected(&deps) {
+            if group.iter().all(|i| members[*i].is_fn()) {
+                self.lower_member_fns(group.iter().map(|i| &members[*i]).collect(), &mut stmts);
+                continue;
+            }
+            if group.len() > 1 {
+                self.report_member_cycle(&members, &reads, &group);
+                // Their names still resolve, so nothing else is reported about them.
+                for i in &group {
+                    self.ctx().alloc_local(Some(members[*i].name.name.clone()));
+                }
+                continue;
+            }
+            let m = &members[group[0]];
+            let value = match &m.kind {
+                Kind::Value(e) => self.lower_expr(e, false),
+                Kind::Pun(e) => self.lower_expr(e, false),
+                Kind::Fn(_) => unreachable!("functions are handled above"),
+            };
+            let slot = self.ctx().alloc_local(Some(m.name.name.clone()));
+            stmts.push(IrStmt::StoreLocal { slot, value });
+        }
+        let mut spreads: Vec<u16> = Vec::new();
+        for m in literal {
+            if let ModuleMember::Spread(e, _) = m {
+                let value = self.lower_expr(e, false);
+                let slot = self.ctx().alloc_local(None);
+                stmts.push(IrStmt::StoreLocal { slot, value });
+                spreads.push(slot);
+            }
+        }
+
+        // With a spread, the type checker says which fields there are.
+        let facts = self.facts.modules.get(&span).cloned().unwrap_or_else(|| {
+            let public = members.iter().filter(|m| !m.private);
+            public.map(|m| FieldFact { name: m.name.name.clone(), spread: None, optional: false }).collect()
+        });
+        let mut fields: Vec<IrField> = Vec::new();
+        for f in facts {
+            let local = |slot: u16| IrExprKind::Local(slot).at(span);
+            let (value, if_present) = match f.spread {
+                None => {
+                    let Some(slot) = self.ctx().lookup_local(&f.name) else { continue };
+                    (local(slot), false)
+                }
+                Some(i) if f.optional => (local(spreads[i]), true),
+                Some(i) => {
+                    let module = Box::new(local(spreads[i]));
+                    (IrExprKind::GetField { module, name: f.name.clone() }.at(span), false)
+                }
+            };
+            fields.push(IrField { name: f.name, value, if_present });
+        }
+        self.ctx().scopes.pop();
+        let module = IrExprKind::MakeModule(fields).at(span);
+        if stmts.is_empty() {
+            return module;
+        }
+        let id: BlockId = self.fresh_block();
+        IrExprKind::Block { id, stmts, result: Box::new(module) }.at(span)
+    }
+
+    fn group_members<'a>(&mut self, literal: &'a [ModuleMember]) -> Vec<Member<'a>> {
+        let mut members: Vec<Member<'a>> = Vec::new();
+        for m in literal {
+            let (name, span, private, kind) = match m {
+                ModuleMember::Spread(..) => continue,
+                ModuleMember::Pun(path, span) => {
+                    let Some(name) = path.last() else { continue };
+                    (name, *span, false, Kind::Pun(pun_expr(path)))
+                }
+                ModuleMember::Item(item) => match &item.kind {
+                    ItemKind::Def(def) => {
+                        let DefLhs::Name(name) = &def.lhs else {
+                            self.error("$unsupportedM2", "patterns as module members are not yet supported", item.span);
+                            continue;
+                        };
+                        if def.params.is_empty() {
+                            (name, item.span, is_private(item), Kind::Value(&def.body))
+                        } else {
+                            if let Some(Member { name: last, kind: Kind::Fn(clauses), .. }) = members.last_mut() {
+                                if last.name == name.name {
+                                    let (first, first_span) = (clauses[0].0, clauses[0].1);
+                                    if first.params.len() == def.params.len() {
+                                        clauses.push((def, item.span));
+                                    } else {
+                                        self.clause_arity(name, def.params.len(), first.params.len(), item.span, first_span);
+                                    }
+                                    continue;
+                                }
+                            }
+                            (name, item.span, is_private(item), Kind::Fn(vec![(def, item.span)]))
+                        }
+                    }
+                    ItemKind::Decl { .. } => continue,
+                    _ => {
+                        self.error("$unsupportedM2", "types and constructors in a module are not yet supported", item.span);
+                        continue;
+                    }
+                },
+            };
+            if let Some(before) = members.iter().find(|m| m.name.name == name.name) {
+                let mut d = Diagnostic::error("$duplicateDefinition", format!("this module defines `{}` twice", name.name), name.span)
+                    .with_label("defined again here")
+                    .with_secondary(before.name.span, "first defined here");
+                if matches!(kind, Kind::Fn(_)) && before.is_fn() {
+                    d = d.with_help("the clauses of a function go right after each other");
+                }
+                self.emit_diag(d);
+                continue;
+            }
+            members.push(Member { name, span, private, kind });
+        }
+        members
+    }
+
+    fn clause_arity(&mut self, name: &Ident, found: usize, expected: usize, span: Span, first: Span) {
+        let name = &name.name;
+        self.emit_diag(
+            Diagnostic::error("$arityMismatch", format!("clause for `{name}` has {found} parameter(s), expected {expected}"), span)
+                .with_label(format!("expected {expected} parameter(s), found {found}"))
+                .with_secondary(first, format!("first clause of `{name}` has {expected} parameter(s)")),
+        );
+    }
+
+    /// Functions that call each other. They get the same captures, so each can make the others
+    /// (`IrExprKind::Sibling`) without pointing back at them.
+    fn lower_member_fns(&mut self, group: Vec<&Member<'_>>, stmts: &mut Vec<IrStmt>) {
+        let mut siblings: Vec<(String, FnId)> = Vec::new();
+        for m in &group {
+            let Kind::Fn(clauses) = &m.kind else { unreachable!("only functions") };
+            let id = FnId(self.functions.len() as u32);
+            self.functions.push(IrFn {
+                id,
+                name: m.name.name.clone(),
+                arity: clauses[0].0.params.len() as u16,
+                num_locals: 0,
+                body: IrExprKind::Unit.at(m.span),
+                span: m.span,
+            });
+            siblings.push((m.name.name.clone(), id));
+        }
+        let mut captures: Vec<(String, CaptureSource)> = Vec::new();
+        for (m, (_, id)) in group.iter().zip(&siblings) {
+            let Kind::Fn(clauses) = &m.kind else { unreachable!("only functions") };
+            let clauses: Vec<(&[Pat], &Expr, Span)> =
+                clauses.iter().map(|(d, sp)| (d.params.as_slice(), &d.body, *sp)).collect();
+            let (num_locals, body, all) = self.lower_fn_clauses(siblings.clone(), captures, &clauses);
+            captures = all;
+            let f = &mut self.functions[id.0 as usize];
+            (f.num_locals, f.body) = (num_locals, body);
+        }
+        let captures = sources(captures);
+        for (m, (name, fn_id)) in group.iter().zip(siblings) {
+            let slot = self.ctx().alloc_local(Some(name));
+            let value = IrExprKind::MakeClosure { fn_id, captures: captures.clone() }.at(m.span);
+            stmts.push(IrStmt::StoreLocal { slot, value });
+        }
+    }
+
+    /// Members that need each other, with a value among them.
+    fn report_member_cycle(&mut self, members: &[Member<'_>], reads: &[Vec<(usize, Span)>], group: &[usize]) {
+        let start = *group.iter().find(|i| !members[**i].is_fn()).expect("a value is in the cycle");
+        // The shortest way back to it.
+        let mut came_by: HashMap<usize, (usize, Span)> = HashMap::new();
+        let mut queue = VecDeque::from([start]);
+        while let Some(at) = queue.pop_front() {
+            for (to, span) in &reads[at] {
+                if !came_by.contains_key(to) {
+                    came_by.insert(*to, (at, *span));
+                    queue.push_back(*to);
+                }
+            }
+        }
+        let mut path: Vec<(usize, usize, Span)> = Vec::new();
+        let mut at = start;
+        let mut seen = HashSet::new();
+        while seen.insert(at) {
+            let (from, span) = came_by[&at];
+            path.push((from, at, span));
+            at = from;
+        }
+        path.reverse();
+        let name = |i: usize| &members[i].name.name;
+        let mut d = Diagnostic::error("$cyclicValue", format!("the value of `{}` depends on itself", name(start)), path[0].2);
+        for (i, (from, to, span)) in path.iter().enumerate() {
+            let label = format!("`{}` needs `{}`", name(*from), name(*to));
+            d = if i == 0 { d.with_label(label) } else { d.with_secondary(*span, label) };
+        }
+        self.emit_diag(
+            d.with_note("a module's members are made one by one, each after the ones it mentions")
+                .with_help("make one of the values a function (`name () := …`), or compute both from a third value"),
+        );
+    }
+}

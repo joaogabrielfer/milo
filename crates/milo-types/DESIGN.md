@@ -1,6 +1,6 @@
 # milo-types: design
 
-The M3 type checker. It infers and checks the types of a parsed file and reports type errors. A `TypeTable` gives the type of every expression and name.
+The type checker. It infers and checks the types of a parsed file and reports type errors. A `TypeTable` gives the type of every expression and name.
 
 ## Where it runs
 
@@ -33,7 +33,8 @@ Milo's type system is the one that MLstruct (Parreaux & Chau, OOPSLA 2022) infer
 | `A * B` | flat tuple |
 | `Some Int`, `Circle Float` | constructor type, covariant in its payload |
 | `Option Int`, `Shape`, `Bool`, `List T` | a `::=` sum: the union of its constructors, by name |
-| `Nullable T :: T \| None` | alias, expanded where it's used |
+| `Nullable T :: T \| None` | alias, expanded where it's used, unless it [contains itself](#recursive-types) |
+| `{ x: Int; port?: Int }` | a [module type](#modules-slice-41) |
 | `A \| B`, `A & B` | union, intersection |
 | `A \ B` | a filter: computed on known types, symbolic on variables |
 
@@ -53,7 +54,7 @@ M5 replaces these variables with real `Add`, `Ord` and `Concat` implicits, and k
 
 ## Unknown, for staged delivery
 
-Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown. All five slices are done.
+Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown.
 
 | Slice | Adds | Still `?` after it |
 |---|---|---|
@@ -62,6 +63,7 @@ Constructs that the current slice doesn't type get the unknown type `?`. It is c
 | **3.3** | exhaustiveness and reachability, `$deepTypeTest` | modules, fields, implicits |
 | **3.4** | `NonError`, `Try`, loose-statement propagation, `unused_value` | modules, fields, implicits |
 | **3.5** | the `TypeTable` for the LSP and `std.milo`, `@expect_type` | modules (M4), implicits (M5) |
+| **4.1** | module literals, fields, spreads, signatures, exactness, `=` and `:=`, recursive types | type members, module patterns, names from other files, implicits (M5) |
 
 ## Differences and narrowing (slice 3.2)
 
@@ -209,6 +211,43 @@ A name that doesn't resolve in a type is `$unknownType`, and a wrong number of t
 - **Names of the prelude signature that aren't implemented yet** (`PLANNED_TYPES`, such as `IoError`).
 - **Any unknown name in a file with a `use`,** which may come from the imported module. M4 removes this one.
 
+## Modules (slice 4.1)
+
+`infer/modules.rs`. A module type is `TyKind::Module(Record)`: the fields, and two flags.
+
+- **`exact`:** the module has no other fields. Only a literal's type is exact. `S <: { port?: T }` needs `S` to mention `port` or to be exact. Otherwise a hidden `port` of another type could be read (`$hiddenField`).
+- **`declared`:** somebody wrote this type. It decides who may define a member with `=`, and where a missing field is reported.
+
+**Reading `m.x`** adds the upper bound `{ x: 'A }` to `m`, with a fresh `'A`. So `get_x m := m.x` is `{ x: 'A } -> 'A`. An optional field doesn't fit that bound (`$optionalField`).
+
+**A literal is a small file.** Its members are inferred in strongly connected groups, with the same code as local functions. `milo-syntax`'s `free_names` finds who mentions whom, and it respects scopes, so a parameter with a member's name is no dependency. A value's own name means the outer one.
+
+**A literal's members are not generalized in its type.** `{ id x := x }` is `{ id: 'A -> 'A }` with one `'A`. Binding the literal to a name generalizes all of it, and each use of the name copies it.
+
+**A named signature quantifies each member.** In `Functor F :: { map: … }`, `'A` belongs to `map`, not to whoever mentions `Functor`. The member's type is `Forall(ids, T)`, with skolems inside:
+- Checking a module against it uses the skolems as they are, so the member must work for every type.
+- Reading it replaces them by fresh variables.
+
+In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belong to the outermost declaration, like all others there. That keeps ordinary inferred types writable.
+
+**Spreads copy what the static type shows.** `{ ..v }` finds what `v` can be (`Solver::sources`), and takes the fields of its type. For several modules, only the ones they all have. The run-time module may have more, so lowering gets the list from `Facts::modules`. An optional field is copied if it is there.
+
+**`=` and `:=` are checked after the literal's type is known,** by whoever knows what it is for: the definition, or the call. That is the only place where the expected type of a literal is looked at. It never changes what is inferred.
+
+**Limits:**
+- Signatures with type members (`Item: Type`) are `?` until 4.3.
+- A private member is dropped from the type, so reading one is reported as a missing field.
+
+## Recursive types
+
+`infer/recursive.rs`. Most `::` types are replaced by their right side. One that contains itself (`Tree :: { kids: List Tree }`) can't be, so it stays a name: a `Sum` with a `body` instead of variants. `Solver::unfold` gives the body, with the arguments filled in.
+
+- **Comparing assumes the answer.** `Tree <: Loose` unfolds both, and meets `Tree <: Loose` again inside. That one is taken as true, which is what equality of infinite trees means. `constrain` uses its cache for this, and `is_sub` a stack of open questions. Unfolding is memoized, so the inner question has the same nodes.
+- **Filters stop at the same question** and answer "all of it". That is safe: it only loses precision.
+- **Two types with the same name compare their arguments,** by variance. `set_variances` finds the variance of every named type with one fixpoint.
+- **The types inside must repeat.** `T A :: { next: T (List A) }` would unfold forever (`$growingType`). A type made only of itself has no meaning (`$cyclicType`).
+- **`Range` is such a name too,** though it isn't recursive, so that messages say `Range`.
+
 ## Diagnostics
 
 | Code | When |
@@ -226,4 +265,13 @@ A name that doesn't resolve in a type is `$unknownType`, and a wrong number of t
 | `$unclearFailure` | What `?` (or `?!`, `??`, `!!`) treats as a failure was decided before the type was known, and turned out different. |
 | `$unusedValue` | Lint `unused_value`, reported by `milo-hir` from `Facts`: a statement drops a value other than `()`. |
 | `$uselessTry` | Lint `useless_try`, likewise: the operand can't fail. |
+| `$missingField` | A module lacks a field that is read, or that its type needs. |
+| `$optionalField` | A field that may be absent is used as if it were there. |
+| `$hiddenField` | A module's type doesn't mention an optional field, so it could have one of another type. |
+| `$notAModule` | A field is read from something else. |
+| `$ambiguousField` | Two spreads copy the same field. |
+| `$unknownSpread` | Nothing says which fields a spread copies. |
+| `$emptyIntersection` | Nothing is both sides of an `&`, or a field can't be. |
+| `$wrongDefinitionOperator` | `=` without a declared type, or `:=` with one. |
+| `$cyclicType`, `$growingType` | A recursive type that means nothing, or never repeats. |
 | `$mixedOperands` | An operator variable receives both `Int` and `Float` (or `String` and a list). |

@@ -357,7 +357,7 @@ impl Parser {
                 | TokenKind::UpperIdent(_)
         ) {
             let pat = self.parse_pat();
-            let (op, ret) = if self.at(&TokenKind::Colon) {
+            let ((op, op_span), ret) = if self.at(&TokenKind::Colon) {
                 self.bump();
                 let ty = self.parse_type();
                 let op = self.parse_def_eq_or_infer();
@@ -375,6 +375,7 @@ impl Parser {
                     params: Vec::new(),
                     ret,
                     op,
+                    op_span,
                     body,
                 }),
                 span,
@@ -771,7 +772,7 @@ impl Parser {
             self.bump();
             let ty = self.parse_type();
             if self.at(&TokenKind::Eq) || self.at(&TokenKind::ColonEq) {
-                let op = self.parse_def_eq_or_infer();
+                let (op, op_span) = self.parse_def_eq_or_infer();
                 let body = self.parse_expr();
                 let span = start.merge(body.span);
                 return Item {
@@ -782,6 +783,7 @@ impl Parser {
                         params: Vec::new(),
                         ret: Some((AscribeKind::Transparent, ty)),
                         op,
+                        op_span,
                         body,
                     }),
                     span,
@@ -799,7 +801,7 @@ impl Parser {
         if self.at(&TokenKind::ColonGt) {
             self.bump();
             let ty = self.parse_type();
-            let op = self.parse_def_eq_or_infer();
+            let (op, op_span) = self.parse_def_eq_or_infer();
             let body = self.parse_expr();
             let span = start.merge(body.span);
             return Item {
@@ -810,6 +812,7 @@ impl Parser {
                     params: Vec::new(),
                     ret: Some((AscribeKind::Opaque, ty)),
                     op,
+                    op_span,
                     body,
                 }),
                 span,
@@ -854,7 +857,7 @@ impl Parser {
             None
         };
 
-        let op = self.parse_def_eq_or_infer();
+        let (op, op_span) = self.parse_def_eq_or_infer();
         let body = self.parse_expr();
         let span = start.merge(body.span);
         Item {
@@ -865,6 +868,7 @@ impl Parser {
                 params,
                 ret,
                 op,
+                op_span,
                 body,
             }),
             span,
@@ -876,22 +880,22 @@ impl Parser {
             (DefOp::Infer, None)
         } else if self.eat(&TokenKind::Colon).is_some() {
             let ty = self.parse_type();
-            let op = self.parse_def_eq_or_infer();
+            let (op, _) = self.parse_def_eq_or_infer();
             (op, Some((AscribeKind::Transparent, ty)))
         } else if self.eat(&TokenKind::ColonGt).is_some() {
             let ty = self.parse_type();
-            let op = self.parse_def_eq_or_infer();
+            let (op, _) = self.parse_def_eq_or_infer();
             (op, Some((AscribeKind::Opaque, ty)))
         } else {
-            (self.parse_def_eq_or_infer(), None)
+            (self.parse_def_eq_or_infer().0, None)
         }
     }
 
-    fn parse_def_eq_or_infer(&mut self) -> DefOp {
-        if self.eat(&TokenKind::ColonEq).is_some() {
-            DefOp::Infer
-        } else if self.eat(&TokenKind::Eq).is_some() {
-            DefOp::Check
+    fn parse_def_eq_or_infer(&mut self) -> (DefOp, Span) {
+        if let Some(t) = self.eat(&TokenKind::ColonEq) {
+            (DefOp::Infer, t.span)
+        } else if let Some(t) = self.eat(&TokenKind::Eq) {
+            (DefOp::Check, t.span)
         } else {
             let cur = self.cur().clone();
             self.error(
@@ -899,7 +903,7 @@ impl Parser {
                 format!("expected `:=` or `=`, found {}", cur.kind),
                 cur.span,
             );
-            DefOp::Infer
+            (DefOp::Infer, cur.span)
         }
     }
 
@@ -2554,7 +2558,7 @@ impl Parser {
                         let op = p.parse_def_eq_or_infer();
                         let expr = p.parse_expr();
                         end = expr.span;
-                        default = Some((op, expr));
+                        default = Some((op.0, expr));
                     }
 
                     let span = name.span.merge(end);

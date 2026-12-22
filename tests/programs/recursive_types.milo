@@ -1,0 +1,68 @@
+// `::` types that contain themselves.
+
+Json :: None | Bool | Number | String | List Json | { fields: List (String * Json) }
+Tree T :: { value: T; left: Tree T | None; right: Tree T | None }
+
+leaf (v: 'T) -> Tree 'T = { value = v; left = None; right = None }
+insert (t: Tree Int | None) (v: Int) -> Tree Int = case t of
+    | None => leaf v
+    | (n: Tree Int) => if v < n.value then { ..n; left := insert n.left v } else { ..n; right := insert n.right v }
+to_list (t: Tree 'T | None) -> List 'T = case t of
+    | None => []
+    | (n: Tree 'T) => to_list n.left <> [n.value] <> to_list n.right
+@expect = [1, 2, 3, 5]
+r1 := to_list (insert (insert (insert (leaf 3) 1) 5) 2)
+
+Tree2 T :: { value: T; right: Tree2 T | None; left: Tree2 T | None }
+conv (t: Tree Int) -> Tree2 Number = t
+json (j: Json) -> String = case j of
+    | None => "null"
+    | (b: Bool) => "$(b)"
+    | (n: Number) => "$(n)"
+    | (s: String) => s
+    | (xs: List Any) => "list"
+    | (m: { fields: List Any }) => "module"
+@expect = "list"
+r2 := json [1, "a", [None]]
+@expect = "module"
+r3 := json { fields = [("a", 1)] }
+Stream T :: { head: T; tail: () -> Stream T }
+from (n: Int) -> Stream Int = { head = n; tail () = from (n + 1) }
+take (s: Stream 'T) (n: Int) -> List 'T = if n == 0 then [] else [s.head, ..take (s.tail ()) (n - 1)]
+@expect = [5, 6, 7]
+r4 := take (from 5) 3
+Even :: () | Some Odd
+Odd :: Some Even
+@expect_type = Odd
+r5: Odd = Some (Some (Some ()))
+
+LinkedA :: { v: Int; next: LinkedA | None }
+LinkedB :: { v: Number; next: LinkedB | None }
+wider (a: LinkedA) -> LinkedB = a
+@expect = 1
+w1 := (wider { v = 1; next = None }).v
+
+// Mutual recursion, one through a sum.
+Doc :: { title: String; body: List Block }
+Block ::= Text String | Nested Doc
+count (d: Doc) -> Int = blocks d.body
+blocks (bs: List Block) -> Int = case bs of
+    | [] => 0
+    | [Text _, ..rest] => 1 + blocks rest
+    | [Nested d, ..rest] => count d + blocks rest
+@expect = 3
+w2 := count { title = "a"; body = [Text "x", Nested { title = "b"; body = [Text "y", Text "z"] }] }
+
+// Modules told apart by an atom.
+Expr :: { kind: $num; value: Int } | { kind: $add; left: Expr; right: Expr }
+eval (e: Expr) -> Int = case e of
+    | (n: { kind: $num; value: Int }) => n.value
+    | (a: { kind: $add; left: Expr; right: Expr }) => eval a.left + eval a.right
+num n := { kind := $num; value := n }
+@expect = 6
+w3 := eval { kind = $add; left = num 1; right = { kind := $add; left := num 2; right := num 3 } }
+
+Flip T :: { put: T -> Int; next: Flip T | None }
+narrower (f: Flip Number) -> Flip Int = f
+@expect = 2
+w4 := (narrower { put n = 2; next = None }).put 1
