@@ -482,6 +482,63 @@ describe (e: Event) -> String = case e of
 enter := describe { kind = $key; name = "enter" }
 ```
 
+## Fields of a Union of Modules
+
+When a value can be one of several modules, you can read the fields that **all** of them have. The type is the union of the field's types:
+
+```milo
+Circle :: { kind: $circle; name: String; radius: Float }
+Square :: { kind: $square; name: String; side: Float }
+Shape :: Circle | Square
+
+title (s: Shape) := s.name
+kind (s: Shape) := s.kind
+
+@expect_type = Shape -> $circle | $square
+the_kind := kind
+
+@expect = "box"
+box := title { kind = $square; name = "box"; side = 2.0 }
+```
+
+A field that only some of them have is `$missingField`. Match first: each branch knows which modules are left, so `s.radius` works in one branch and `s.side` in the other.
+
+```milo
+Shape :: { kind: $circle; radius: Float } | { kind: $square; side: Float }
+
+@expect_error = $missingField
+too_early (s: Shape) := s.radius
+
+size (s: Shape) := if s is { kind: $circle } then s.radius else s.side
+
+double (s: Shape) := case s of
+    | { kind: $circle; radius } => radius * 2.0
+    | { side } => side * 2.0
+
+@expect = 3.0
+side := size { kind = $square; side = 3.0 }
+
+@expect = 2.0
+diameter := double { kind = $circle; radius = 1.0 }
+```
+
+- **The value has to be a module.** For `{ name: String } | None`, take the `None` out first, or it is `$notAModule`.
+- **Optional in one is optional in all.** Read it with a default or as an `Option`, as in [Optional Fields](#optional-fields):
+
+```milo
+Address :: { port?: Int } | { port: Int; host: String }
+
+@expect_error = $optionalField
+may_be_absent (a: Address) := a.port
+
+port (a: Address) := ({ port := 80 } := a; port)
+
+@expect = [80, 1]
+ports := [port {}, port { port = 1; host = "db" }]
+```
+
+- **Constructors don't have fields.** The names in `Rect (width: Float) (height: Float)` are documentation. Use `case`, or give the constructor a module: `Rect { width: Float; height: Float }`.
+
 ## Types That Contain Themselves
 
 A `::` type can mention itself inside a module, a constructor, a tuple or a function type:
@@ -629,6 +686,57 @@ probe (v: { y: Int }) := case v of
 
 @expect = "s"
 found := probe hiding
+```
+
+That includes a union where only one of the modules shows the field. A `{ small: Int }` can hide a `size` of any type, so the first branch of `loose` would take it. `strict` tests the type:
+
+```milo
+Sized :: { small: Int } | { size: Int }
+
+loose (s: Sized) := case s of
+    | { size } => size
+    | { small } => small
+
+strict (s: Sized) := case s of
+    | { size: Int } => size
+    | { small } => small
+
+@expect_type = Sized -> Any
+type_of_loose := loose
+
+@expect_type = Sized -> Int
+type_of_strict := strict
+```
+
+### A Field Like `kind` Tells Modules Apart
+
+No module has two values for `kind`, so the branches don't need to agree on their other fields. Compare the type of `area` with that of `value` in [An Untested Field Must Have the Right Type in Every Clause](#an-untested-field-must-have-the-right-type-in-every-clause), where each module mentions the field of the other one:
+
+```milo
+@expect_type = { kind: $circle; radius: 'A & Number } | { kind: $square; side: 'A & Number } -> 'A
+area { kind: $circle; radius } := radius * radius
+area { kind: $square; side } := side * side
+
+@expect = 4
+fine := area { kind = $square; side = 2; radius = "unrelated" }
+```
+
+It also makes mistakes easier to explain: `area { kind = $square; radius = 1 }` says that `side` is missing, and nothing about circles.
+
+### `else` Learns Nothing from a Pattern with a Binder
+
+`{ side: Float }` is a type, so a test for it narrows both sides. `{ side }` also binds a name, and only `then` learns from it:
+
+```milo
+Sized :: { side: Float } | { radius: Float }
+
+with_a_type (s: Sized) := if s is { side: Float } then s.side else s.radius
+
+@expect_error = $missingField
+with_a_binder (s: Sized) := if s is { side } then side else s.radius
+
+@expect = 1.0
+fine := with_a_type { radius = 1.0 }
 ```
 
 ### Members Are Stricter Than a File

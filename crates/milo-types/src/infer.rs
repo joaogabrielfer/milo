@@ -155,6 +155,8 @@ pub struct Checker {
     written: Vec<Ty>,
     /// The types of module patterns, with the fields that have no written type.
     untested: Vec<(Ty, Vec<Rc<str>>)>,
+    /// The same fields by where they are, which is also where the `Any` of a hidden one comes from.
+    untested_names: HashMap<Span, String>,
     /// Matches to check once the current group of definitions is inferred.
     matches: Vec<Match>,
     /// The `?`s and loose statements of the current group.
@@ -235,6 +237,7 @@ impl Checker {
             options: HashSet::new(),
             written: Vec::new(),
             untested: Vec::new(),
+            untested_names: HashMap::new(),
             matches: Vec::new(),
             failing: Vec::new(),
             facts: Facts::default(),
@@ -962,6 +965,12 @@ impl Checker {
         if let Some(note) = self.mismatch_note(&m.found, &m.expected) {
             d = d.with_note(note);
         }
+        if let Some(name) = self.untested_names.get(&m.found.prov).filter(|_| matches!(m.found.kind, TyKind::Any)) {
+            let writable = !is_open(&m.expected) && self.s.untestable(&m.expected).is_none();
+            let ty = if writable { &inner_e } else { "Int" };
+            let example = if writable { "" } else { "a type, such as " };
+            d = d.with_help(format!("`{{ {name} }}` doesn't test what `{name}` is; {example}`{{ {name}: {ty} }}` takes only the modules where it fits"));
+        }
         self.diags.push(d);
     }
 
@@ -1255,12 +1264,12 @@ impl Checker {
         let body_level = if self.s.packages.used { param_level + 1 } else { param_level };
         // What earlier clauses already handled, per parameter.
         let mut rest: Vec<Ty> = ps.clone();
-        // A module parameter has the fields that the declaration says.
+        // A parameter that can be a module has the fields that the declaration says.
         let mut given_modules: Vec<usize> = Vec::new();
         let mut misfit = false;
         let given = signature.or(member).map(|t| self.s.instantiate(t, self.s.level - 1, self.s.level, clauses[0].0.span));
         if let Some(TyKind::Fn(given, _)) = given.as_ref().map(|t| &t.kind) {
-            for (i, g) in given.iter().enumerate().take(n).filter(|(_, g)| self.s.is_module(g)).map(|(i, g)| (i, g.clone())).collect::<Vec<_>>() {
+            for (i, g) in given.iter().enumerate().take(n).filter(|(_, g)| self.can_be_module(g)).map(|(i, g)| (i, g.clone())).collect::<Vec<_>>() {
                 let _ = self.s.constrain(&ps[i], &g);
                 rest[i] = g;
                 given_modules.push(i);
@@ -1332,17 +1341,26 @@ impl Checker {
             // Reported at the pattern, so not again for the whole function.
             return mk(TyKind::Fn(given.clone(), r), clauses[0].0.span);
         }
-        self.check_clauses(clauses, &ps, accepts, covers_all, &mut tv);
+        self.check_clauses(clauses, &ps, accepts, covers_all, &given_modules, &mut tv);
         mk(TyKind::Fn(ps, r), clauses[0].0.span)
     }
 
-    /// The parameters of a function's clauses, as one match on all of them together.
+    fn can_be_module(&self, t: &Ty) -> bool {
+        match &t.kind {
+            TyKind::Union(xs) => xs.iter().any(|x| self.can_be_module(x)),
+            _ => self.s.is_module(t),
+        }
+    }
+
+    /// The parameters of a function's clauses, as one match on all of them together. The
+    /// declaration of the function says what the ones in `given` are.
     fn check_clauses(
         &mut self,
         clauses: &[(&Item, &Def)],
         ps: &[Ty],
         accepts: Vec<Vec<Option<Ty>>>,
         covers_all: bool,
+        given: &[usize],
         tv: &mut TvCtx,
     ) {
         let n = ps.len();
@@ -1369,7 +1387,7 @@ impl Checker {
                 _ => vec![shape.clone()],
             };
             for (i, column) in columns.iter().enumerate() {
-                if accepts[i].iter().all(Option::is_none) {
+                if given.contains(&i) || accepts[i].iter().all(Option::is_none) {
                     continue;
                 }
                 if !self.check(&ps[i], column, clauses[0].params[i].span, Ctx::Pattern) {
@@ -1576,7 +1594,9 @@ impl Checker {
                 self.report(rest, acc, m, pat.span, Ctx::Pattern);
             }
         } else {
-            let _ = self.s.constrain(s, &bound);
+            // What earlier branches took can't have the fields bound here. While `s` is still
+            // being inferred, that would only complicate its type.
+            let _ = self.s.constrain(if is_open(s) { s } else { rest }, &bound);
         }
     }
 

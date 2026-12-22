@@ -31,3 +31,5 @@ error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `Any`
   |
 8 | reads_any (v: { y: Int }) := case v of | { x } => x + 1 | { y } => y
   |                                                   ^ this is `Any`
+  |
+  = help: `{ x }` doesn't test what `x` is; `{ x: Number }` takes only the modules where it fits

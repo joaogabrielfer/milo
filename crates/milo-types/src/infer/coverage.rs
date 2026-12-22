@@ -124,7 +124,7 @@ impl Checker {
             PatKind::Module(fields) => {
                 let mut set = Vec::new();
                 for f in fields {
-                    let ty = f.ty.as_ref().map_or_else(any, |te| self.type_set(te, over, tv));
+                    let ty = f.ty.as_ref().map_or_else(|| mk(TyKind::Any, f.name.span), |te| self.type_set(te, over, tv));
                     set.push(Field { name: Rc::from(f.name.name.as_str()), optional: f.may_be_absent(), ty });
                 }
                 mk(TyKind::Module(Record { fields: set, exact: false, declared: false, ..Record::default() }), sp)
@@ -257,22 +257,23 @@ impl Checker {
 
     /// `{ x } | { y }` doesn't test what `x` is, so a module for the second branch could take
     /// the first one with an `x` of the wrong type. Each alternative gets the untested fields
-    /// of the others, as optional ones.
+    /// of the others, as optional ones, unless a field like `kind: $circle` tells them apart.
     fn share_untested_fields(&self, alternatives: &mut [Ty]) {
-        let mut untested: Vec<Field> = Vec::new();
+        // What each one tests, and the fields that it doesn't.
+        let mut untested: Vec<(Record, Vec<Field>)> = Vec::new();
         for t in alternatives.iter() {
             let (TyKind::Module(r), Some((_, names))) = (&t.kind, self.untested.iter().find(|(m, _)| Rc::ptr_eq(m, t))) else { continue };
-            untested.extend(names.iter().filter_map(|n| r.get(n)).map(|f| Field { optional: true, ..f.clone() }));
+            untested.push((r.clone(), names.iter().filter_map(|n| r.get(n)).map(|f| Field { optional: true, ..f.clone() }).collect()));
         }
         for t in alternatives {
             let TyKind::Module(r) = &t.kind else { continue };
-            let mut r = r.clone();
-            for f in &untested {
-                if r.get(&f.name).is_none() {
-                    r.fields.push(f.clone());
+            let mut all = r.clone();
+            for f in untested.iter().filter(|(other, _)| !self.s.told_apart(r, other)).flat_map(|(_, fields)| fields) {
+                if all.get(&f.name).is_none() {
+                    all.fields.push(f.clone());
                 }
             }
-            *t = mk(TyKind::Module(r), t.prov);
+            *t = mk(TyKind::Module(all), t.prov);
         }
     }
 
@@ -541,6 +542,10 @@ impl Checker {
             },
             _ => return d,
         };
+        // `None 1` would be another mistake.
+        if let PatKind::Ctor { args, .. } = &part.kind {
+            names.retain(|n| self.s.ctors.get(n.as_str()).is_none_or(|i| i.payload.len() == args.len()));
+        }
         match self.names.suggest(&written, span, names.iter().map(String::as_str)) {
             Some(best) if best != written => {
                 let best = best.to_string();

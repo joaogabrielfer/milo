@@ -451,6 +451,8 @@ impl Checker {
                         }
                         if is_failure(&m.found) {
                             d = d.with_help("unwrap it first: `?` passes the failure on, and `?? default` replaces it");
+                        } else if let Some(help) = self.match_first(&t, &field.name) {
+                            d = d.with_help(help);
                         }
                         d
                     }
@@ -476,6 +478,59 @@ impl Checker {
         }
     }
 
+    /// The modules that `t` can be, if it can be several things.
+    fn modules_in(&self, t: &Ty) -> Vec<Ty> {
+        self.s.sources(t).iter().map(|x| self.s.unfold(x).unwrap_or_else(|| x.clone())).filter(|x| record(x).is_some()).collect()
+    }
+
+    /// What to do when only some of the things that `t` can be have the field.
+    fn match_first(&self, t: &Ty, name: &str) -> Option<String> {
+        let modules = self.modules_in(t);
+        let types: Vec<&Ty> = modules.iter().filter_map(|m| record(m)?.get(name)).map(|f| &f.ty).collect();
+        if types.is_empty() {
+            return None;
+        }
+        if types.iter().any(|t| self.s.untestable(t).is_some()) {
+            return Some("match on it first, by a field that tells the modules apart, such as `kind: $circle`".into());
+        }
+        let mut shown: Vec<String> = types.iter().map(|t| self.s.display(t, true)).collect();
+        shown.dedup();
+        Some(format!("match on it first: the pattern `{{ {name}: {} }}` takes the modules that have `{name}`", shown.join(" | ")))
+    }
+
+    /// The diagnostic for a field that is read from one of several modules, and that this one
+    /// lacks.
+    fn missing_in_some(&self, modules: &[Ty], whole: &Ty, name: &str, span: Span, needed: Span) -> Diagnostic {
+        let lacking: Vec<String> =
+            modules.iter().filter(|m| record(m).is_some_and(|r| r.get(name).is_none())).map(|m| self.s.display(m, true)).collect();
+        let all = lacking.len() == modules.len();
+        let title = match all {
+            true => format!("none of these modules has a field `{name}`"),
+            false => format!("only some of these modules have the field `{name}`"),
+        };
+        let mut d = Diagnostic::error("$missingField", title, span);
+        d = match &lacking[..] {
+            _ if all => d.with_label("not a field of any of them"),
+            [one] => d.with_label(format!("`{one}` has no `{name}`")),
+            [one, other] => d.with_label(format!("`{one}` and `{other}` have no `{name}`")),
+            [one, rest @ ..] => d.with_label(format!("`{one}` and {} others have no `{name}`", rest.len())),
+            [] => d,
+        };
+        if needed != span {
+            d = d.with_secondary(needed, "it is needed here");
+        }
+        if let Some(help) = self.match_first(whole, name) {
+            return d.with_help(help);
+        }
+        // Only a field that they all have can be read.
+        let records: Vec<&Record> = modules.iter().filter_map(record).collect();
+        let shared = records[0].fields.iter().map(|f| &*f.name).filter(|n| records.iter().all(|r| r.get(n).is_some_and(|f| !f.optional)));
+        match closest_match(name, shared).filter(|_| needed == span) {
+            Some(best) => d.with_suggestion(span, best, format!("did you mean `{best}`?")),
+            None => d,
+        }
+    }
+
     /// The diagnostic for a module that lacks a field, or may lack it.
     pub(super) fn field_problem(&mut self, whole: &Ty, m: &Mismatch, span: Span) -> Diagnostic {
         let (outer, found) = (self.s.display(whole, true), self.s.display(&m.found, true));
@@ -492,6 +547,7 @@ impl Checker {
             declared.unwrap_or(m.expected.prov)
         };
         let at = |name: &str| m.path.iter().map(|p| &**p).chain([name]).collect::<Vec<_>>().join(".");
+        let several = Some(self.modules_in(whole)).filter(|ms| m.path.is_empty() && ms.len() > 1);
         let mut d = match &m.kind {
             MismatchKind::OptionalField(name) => {
                 let mut d = Diagnostic::error("$optionalField", format!("the field `{}` may be absent", at(name)), span);
@@ -513,6 +569,9 @@ impl Checker {
                     .with_secondary(needed(name), format!("`{name}` would be read from it here"))
                     .with_note("a type lists what a module has at least, so the module can have more fields than it shows")
                     .with_help(format!("mention `{name}?` in its type, or copy only what the type shows with `{{ ..value }}`"))
+            }
+            MismatchKind::MissingField(name) if several.is_some() => {
+                self.missing_in_some(&several.unwrap_or_default(), whole, name, span, needed(name))
             }
             MismatchKind::MissingField(name) => {
                 let mut d = Diagnostic::error("$missingField", format!("`{found}` has no field `{name}`"), span);
@@ -566,7 +625,10 @@ impl Checker {
             let written = f.ty.as_ref().map(|te| self.ty_of(te, tv));
             let ty = match (written, &f.default) {
                 (Some(t), None) => t,
-                (None, None) => self.fresh(at),
+                (None, None) => {
+                    self.untested_names.insert(at, f.name.name.clone());
+                    self.fresh(at)
+                }
                 (written, Some(d)) => self.default_type(f, d, written, binds, tv),
             };
             let bound = if f.optional && f.default.is_none() {

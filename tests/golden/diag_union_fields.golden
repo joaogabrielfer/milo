@@ -1,0 +1,163 @@
+error[$missingField]: only some of these modules have the field `size`
+  --> fields.milo:2:18
+  |
+2 | some (q: Q) := q.size
+  |                  ^^^^ `{ sz: Int }` has no `size`
+  |
+  = help: match on it first: the pattern `{ size: Int }` takes the modules that have `size`
+  = note: the whole type is `{ sz: Int } | { size: Int; name: String }`
+
+error[$missingField]: only some of these modules have the field `sz`
+  --> fields.milo:3:33
+  |
+3 | some_or_none (q: Q | None) := q.sz
+  |                                 ^^ `{ size: Int; name: String }` has no `sz`
+  |
+  = help: match on it first: the pattern `{ sz: Int }` takes the modules that have `sz`
+  = note: the whole type is `{ sz: Int } | { size: Int; name: String } | None`
+
+error[$missingField]: only some of these modules have the field `a`
+  --> fields.milo:4:61
+  |
+4 | one_of_three (q: { a: Int } | { b: Int } | { c: Int }) := q.a
+  |                                                             ^ `{ b: Int }` and `{ c: Int }` have no `a`
+  |
+  = help: match on it first: the pattern `{ a: Int }` takes the modules that have `a`
+  = note: the whole type is `{ a: Int } | { b: Int } | { c: Int }`
+
+error[$missingField]: only some of these modules have the field `a`
+  --> fields.milo:5:73
+  |
+5 | one_of_four (q: { a: Int } | { b: Int } | { c: Int } | { d: Int }) := q.a
+  |                                                                         ^ `{ b: Int }` and 2 others have no `a`
+  |
+  = help: match on it first: the pattern `{ a: Int }` takes the modules that have `a`
+  = note: the whole type is `{ a: Int } | { b: Int } | { c: Int } | { d: Int }`
+
+error[$missingField]: only some of these modules have the field `a`
+  --> fields.milo:6:61
+  |
+6 | two_types (q: { a: Int } | { a: String } | { b: Int }) := q.a
+  |                                                             ^ `{ b: Int }` has no `a`
+  |
+  = help: match on it first: the pattern `{ a: Int | String }` takes the modules that have `a`
+  = note: the whole type is `{ a: Int } | { a: String } | { b: Int }`
+
+error[$missingField]: only some of these modules have the field `a`
+  --> fields.milo:7:54
+  |
+7 | of_an_if b := (if b then { a := 1 } else { b := 1 }).a
+  |                                                      ^ `{ b: Int }` has no `a`
+  |
+  = help: match on it first: the pattern `{ a: Int }` takes the modules that have `a`
+  = note: the whole type is `{ a: Int } | { b: Int }`
+
+error[$missingField]: only some of these modules have the field `a`
+  --> fields.milo:8:53
+  |
+8 | inside (q: { at: { a: Int } | { b: Int } }) := q.at.a
+  |                                                     ^ `{ b: Int }` has no `a`
+  |
+  = help: match on it first: the pattern `{ a: Int }` takes the modules that have `a`
+  = note: the whole type is `{ a: Int } | { b: Int }`
+
+error[$missingField]: only some of these modules have the field `a`
+  --> fields.milo:9:49
+  |
+9 | in_a_pattern (q: { a: Int } | { b: Int }) := ({ a } := q; a)
+  |                                                 ^ `{ b: Int }` has no `a`
+  |
+  = help: match on it first: the pattern `{ a: Int }` takes the modules that have `a`
+  = note: the whole type is `{ a: Int } | { b: Int }`
+
+error[$missingField]: only some of these modules have the field `a`
+   --> fields.milo:10:60
+   |
+10 | as_a_type (q: { a: Int } | { b: Int }) := (z: { a: Int } = q; z)
+   |                                                    --- it is needed here
+   |                                                            ^ `{ b: Int }` has no `a`
+   |
+   = help: match on it first: the pattern `{ a: Int }` takes the modules that have `a`
+   = note: the whole type is `{ a: Int } | { b: Int }`
+
+error[$missingField]: only some of these modules have the field `size`
+   --> fields.milo:12:34
+   |
+11 | get m := m.size
+   |            ---- it is needed here
+12 | through_a_function (q: Q) := get q
+   |                                  ^ `{ sz: Int }` has no `size`
+   |
+   = help: match on it first: the pattern `{ size: Int }` takes the modules that have `size`
+   = note: the whole type is `{ sz: Int } | { size: Int; name: String }`
+
+error[$missingField]: only some of these modules have the field `f`
+   --> fields.milo:13:50
+   |
+13 | no_test (q: { f: Int -> Int } | { b: Int }) := q.f 1
+   |                                                  ^ `{ b: Int }` has no `f`
+   |
+   = help: match on it first, by a field that tells the modules apart, such as `kind: $circle`
+   = note: the whole type is `{ f: Int -> Int } | { b: Int }`
+
+error[$missingField]: none of these modules has a field `sise`
+   --> fields.milo:14:60
+   |
+14 | misspelled (q: { size: Int } | { size: Int; b: Int }) := q.sise
+   |                                                            ^^^^ not a field of any of them
+   |
+   = help: did you mean `size`?
+   |
+14 | misspelled (q: { size: Int } | { size: Int; b: Int }) := q.size
+   |                                                            ~~~~
+
+error[$missingField]: none of these modules has a field `sise`
+   --> fields.milo:15:53
+   |
+15 | misspelled_one (q: { size: Int } | { b: Int }) := q.sise
+   |                                                     ^^^^ not a field of any of them
+   |
+   = note: the whole type is `{ size: Int } | { b: Int }`
+
+error[$optionalField]: the field `x` may be absent
+   --> fields.milo:16:45
+   |
+16 | optional (q: { x?: Int } | { x: Int }) := q.x
+   |                    --- declared as `x?` here
+   |                                             ^ `x` is optional in this module
+   |
+   = help: take it out with a pattern that says what to do without it: `{ x := … }` gives a default, and `{ x?: T }` an `Option`
+
+error[$notAModule]: `Int` has no fields
+   --> fields.milo:17:41
+   |
+17 | not_a_module (q: { a: Int } | Int) := q.a
+   |                                       - this is `{ a: Int } | Int`
+   |                                         ^ `a` is a field to read from a module
+   |
+   = help: match on it first: the pattern `{ a: Int }` takes the modules that have `a`
+
+error[$missingField]: `{ a: Int }` has no field `b`
+   --> fields.milo:18:36
+   |
+18 | neither (q: { a: Int } | Int) := q.b
+   |                                    ^ not one of its fields
+   |
+   = note: the whole type is `{ a: Int } | Int`
+
+error[$typeMismatch]: mismatched types
+   --> fields.milo:19:64
+   |
+19 | two_functions (q: { x: Int -> Int } | { x: String -> Int }) := q.x 1
+   |                                            ------ `String` is expected because of this
+   |                                                                ^^^^^ expected `Int -> Any`, found `(Int -> Int) | (String -> Int)`
+   |
+   = note: `Int` is not a `String`
+
+error[$arityMismatch]: this function takes 2 arguments but 1 was supplied
+   --> fields.milo:20:66
+   |
+20 | two_arities (q: { x: Int -> Int } | { x: (Int, Int) -> Int }) := q.x 1
+   |                                                                  ^^^^^ expected 2 arguments, found 1
+   |
+   = note: functions are n-ary and never curried: `f a b` is one call with two arguments

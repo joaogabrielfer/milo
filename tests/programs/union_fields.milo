@@ -1,0 +1,137 @@
+// Reading a field of a value that can be one of several modules.
+
+Circle :: { kind: $circle; name: String; radius: Float }
+Square :: { kind: $square; name: String; side: Float; label: () -> String }
+Shape :: Circle | Square
+
+dot: Circle = { kind = $circle; name = "dot"; radius = 1.0 }
+box: Square = { kind = $square; name = "box"; side = 2.0; label () = "[]" }
+
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..map rest f]
+
+// ---- Fields that all of them have ----------------------------------------------------------
+
+@expect = ["dot", "box"]
+names := map [dot, box] (\s => s.name)
+
+kind (s: Shape) := s.kind
+@expect_type = Shape -> $circle | $square
+the_kind := kind
+
+@expect = $square
+of_an_if := (if False then dot else box).kind
+
+// Each one can have a type of its own.
+Amount :: { value: Int } | { value: String; unit: String }
+value (a: Amount) := a.value
+@expect_type = Amount -> Int | String
+the_value := value
+@expect = [1, "2"]
+values := map [{ value := 1 }, { value := "2"; unit := "kg" }] (\a => a.value)
+
+// Through functions that say nothing about unions.
+name_of m := m.name
+@expect = "box"
+inferred := name_of (box : Shape)
+loud (s: Shape) := s.name <> "!"
+@expect = "dot!"
+louder := loud dot
+
+nested (first: Bool) := if first then { at := { x := 1 } } else { at := { x := "one"; y := 2 } }
+@expect = "one"
+deep := (nested False).at.x
+
+counter (n: Int) := { step (by: Int) := n + by }
+teller (s: String) := { step (by: Int) := "$(s) $(by)" }
+@expect = [11, "at 1"]
+called := map [counter 10, teller "at"] (\m => m.step 1)
+
+Tree :: { value: Int; kids: List Tree } | { value: Int }
+root (t: Tree) := t.value
+@expect = 3
+recursive := root { value = 3; kids = [{ value := 1 }] }
+
+// Definitions with a pattern read the same fields.
+@expect = "box"
+taken := (
+    { name } := (box : Shape);
+    name)
+
+// Optional in one of them is optional in all.
+Opts :: { port?: Int } | { port: Int; host: String }
+port { port: Int = 80 } := port
+port_of (o: Opts) := port o
+@expect = [80, 1]
+ports := [port_of {}, port_of { port = 1; host = "h" }]
+
+// ---- Fields that only some have ------------------------------------------------------------
+
+// What earlier branches took doesn't count: only a `Square` gets to the second one.
+size (s: Shape) := case s of
+    | { kind: $circle; radius } => radius
+    | { side } => side
+@expect_type = Shape -> Float
+the_size := size
+@expect = [1.0, 2.0]
+sizes := map [dot, box] size
+
+clauses: Shape -> Float
+clauses { kind: $circle; radius } = radius
+clauses { side } = side
+@expect = 2.0
+by_clauses := clauses box
+
+after_is (s: Shape) := if s is { kind: $circle } then s.radius else s.side
+@expect = [1.0, 2.0]
+tested := map [dot, box] after_is
+
+by_type (s: Shape) := case s of
+    | (c: Circle) => c.radius
+    | other => other.side
+@expect = 2.0
+rest := by_type box
+
+or_none (s: Shape | None) := case s of
+    | None => "none"
+    | s => s.name
+@expect = ["none", "box"]
+without_none := [or_none None, or_none box]
+
+// A module can hide fields, so a field that isn't tested is an `Any`.
+Sized :: { small: Int } | { size: Int }
+untested (s: Sized) := case s of
+    | { size } => size
+    | { small } => small
+@expect_type = Sized -> Any
+hidden := untested
+written (s: Sized) := case s of
+    | { size: Int } => size
+    | { small } => small
+@expect_type = Sized -> Int
+no_any := written
+
+@expect_error = $missingField
+only_some (s: Shape) := s.radius
+@expect_error = $missingField
+in_none (s: Shape) := s.colour
+@expect_error = $missingField
+half_a_pattern (s: Shape) := ({ side } := s; side)
+@expect_error = $optionalField
+may_be_absent (o: Opts) := o.port
+@expect_error = $notAModule
+not_all_modules (s: Shape | None) := s.name
+
+// Without annotations, `kind` tells the two apart, so neither has to mention the other's field.
+area s := case s of
+    | { kind: $circle; radius } => radius * radius
+    | { kind: $square; side } => side * side
+@expect = [1.0, 4.0]
+areas := map ([dot, box] : List Shape) area
+
+// Two untested fields still have to agree, because nothing tells these modules apart.
+either { x } := x + 1
+either { y } := y
+@expect_error = $typeMismatch
+mixed := either { y = 1; x = "left" }

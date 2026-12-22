@@ -1,0 +1,49 @@
+error[$missingField]: `{ kind: $square; radius: Int }` has no field `side`
+  --> shapes.milo:2:18
+  |
+1 | Shape :: { kind: $circle; radius: Int } | { kind: $square; side: Int }
+  |                                                                  --- it is needed here
+2 | missing: Shape = { kind = $square; radius = 1 }
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `side` is missing here
+
+error[$typeMismatch]: mismatched types
+  --> shapes.milo:3:16
+  |
+3 | wrong: Shape = { kind = $square; side = "x" }
+  |        ----- expected because of this annotation
+  |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `{ kind: $circle; radius: Int } | { kind: $square; side: Int }`, found `{ kind: $square; side: String }`
+  |
+  = note: in the field `side`, `String` is not an `Int`
+
+error[$typeMismatch]: mismatched types
+  --> shapes.milo:4:25
+  |
+4 | wrong_and_more: Shape = { kind = $square; radius = 1; side = "x" }
+  |                 ----- expected because of this annotation
+  |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `{ kind: $circle; radius: Int } | { kind: $square; side: Int }`, found `{ kind: $square; radius: Int; side: String }`
+  |
+  = note: in the field `side`, `String` is not an `Int`
+
+error[$typeMismatch]: mismatched types
+  --> shapes.milo:5:23
+  |
+5 | unknown_kind: Shape = { kind = $squre; side = 1 }
+  |               ----- expected because of this annotation
+  |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `{ kind: $circle; radius: Int } | { kind: $square; side: Int }`, found `{ kind: $squre; side: Int }`
+  |
+  = note: in the field `kind`, `$squre` is not a `$square`
+
+error[$typeMismatch]: mismatched types
+  --> shapes.milo:6:18
+  |
+6 | no_kind: Shape = { radius = 1 }
+  |          ----- expected because of this annotation
+  |                  ^^^^^^^^^^^^^^ expected `{ kind: $circle; radius: Int } | { kind: $square; side: Int }`, found `{ radius: Int }`
+
+error[$missingField]: `{ kind: $square; radius: Int }` has no field `side`
+  --> shapes.milo:9:18
+  |
+8 | area { kind: $square; side } := side * side
+  |                       ---- it is needed here
+9 | inferred := area { kind = $square; radius = 1 }
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `side` is missing here

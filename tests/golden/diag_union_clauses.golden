@@ -1,0 +1,42 @@
+error[$nonExhaustiveMatch]: no clause of `no_square` covers `{ kind: $square; side: String }`
+  --> clauses.milo:3:1
+  |
+3 | no_square { kind: $circle; radius } = radius
+  | ^^^^^^^^^ no clause for `{ kind: $square; side: String }`
+  |
+  = help: add a clause for it, or a final one with binders
+
+error[$typeMismatch]: this definition doesn't match its declared type
+  --> clauses.milo:6:1
+  |
+5 | side: Shape -> Int
+  |       ------------ declared here
+6 | side { kind: $circle; radius } = radius
+  | ^^^^ expected `({ kind: $circle; radius: Int } | { kind: $square; side: String } | None) -> Int`, found `({ kind: $circle; radius: Int } | { kind: $square; side: String } | None) -> Int | String`
+  |
+  = note: `String` is not an `Int`
+
+error[$typeMismatch]: this definition doesn't match its declared type
+   --> clauses.milo:11:1
+   |
+10 | hidden: Sized -> Int
+   |         ------------ declared here
+11 | hidden { size } = size
+   | ^^^^^^ expected `({ small: Int } | { size: Int }) -> Int`, found `({ small: Int } | { size: Int }) -> Any`
+   |
+   = help: `{ size }` doesn't test what `size` is; `{ size: Int }` takes only the modules where it fits
+   = note: `Any` is not an `Int`
+
+error[$unreachableBranch]: this clause can never match
+   --> clauses.milo:14:20
+   |
+14 | none_takes_nothing (Some 1) = 1
+   |                    ^^^^^^^^ the value here is `{ kind: $circle; radius: Int } | { kind: $square; side: String } | None`
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `Any`
+   --> clauses.milo:16:48
+   |
+16 | operator (v: Sized) := case v of | { size } => size + 1 | { small } => small
+   |                                                ^^^^ this is `Any`
+   |
+   = help: `{ size }` doesn't test what `size` is; `{ size: Number }` takes only the modules where it fits

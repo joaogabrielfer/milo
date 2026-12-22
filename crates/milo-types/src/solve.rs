@@ -424,6 +424,31 @@ impl Solver {
         })
     }
 
+    /// Whether no module is both, because of a field that they both have: `kind: $circle` and
+    /// `kind: $square`.
+    pub fn told_apart(&self, a: &Record, b: &Record) -> bool {
+        a.fields.iter().any(|f| b.get(&f.name).is_some_and(|g| self.differ(f, g)))
+    }
+
+    fn differ(&self, a: &Field, b: &Field) -> bool {
+        let known = !a.optional && !b.optional && !is_open(&a.ty) && !is_open(&b.ty);
+        known && is_void(&self.narrow_to(&a.ty, &b.ty))
+    }
+
+    /// The one of several modules that `a` was meant to be, if a field says it: `kind = $square`
+    /// fits one of them, so what's wrong with the others doesn't matter.
+    fn meant(&self, a: &Record, modules: &[Ty]) -> Option<Ty> {
+        let records: Vec<&Record> = modules.iter().filter_map(record).collect();
+        let agrees = |f: &Field| records.iter().any(|r| r.get(&f.name).is_some_and(|g| !self.differ(f, g)));
+        let tags: Vec<&Field> = a.fields.iter().filter(|f| agrees(f)).collect();
+        let fits = |r: &Record| tags.iter().all(|f| r.get(&f.name).is_none_or(|g| !self.differ(f, g)));
+        let mut left = modules.iter().filter(|m| record(m).is_some_and(fits));
+        match (left.next(), left.next()) {
+            (Some(m), None) => Some(m.clone()),
+            _ => None,
+        }
+    }
+
     /// `lhs <: rhs` where one of them is a recursive `::` type. `None` if neither is, or if
     /// something else has to be taken apart first.
     fn constrain_unfolded(&mut self, lhs: &Ty, rhs: &Ty) -> Option<Result<(), Mismatch>> {
@@ -674,12 +699,16 @@ impl Solver {
                         .filter(|m| record(m).is_some_and(|b| Self::field_problem(a, b).is_none()))
                         .cloned()
                         .collect();
-                    return match &named[..] {
+                    let result = match &named[..] {
                         [] => Err(Self::mismatch(lhs, rhs)),
                         [m] => self.constrain(lhs, m),
                         _ => self
                             .constrain_any(named.into_iter().map(|m| (lhs.clone(), m)))
                             .map_err(|_| Self::mismatch(lhs, rhs)),
+                    };
+                    return match self.meant(a, &fitting) {
+                        Some(m) if result.is_err() => self.constrain(lhs, &m),
+                        _ => result,
                     };
                 }
                 if fitting.len() > 1 {

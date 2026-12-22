@@ -407,3 +407,76 @@ reads_any (v: { y: Int }) := case v of | { x } => x + 1 | { y } => y
 "#;
     assert_golden("diag_untested_fields.golden", &diagnostics("untested.milo", src));
 }
+
+#[test]
+fn union_field_programs_check_and_run() {
+    assert_program_passes("tests/programs/union_fields.milo", 27);
+}
+
+/// Reading a field of a value that can be one of several modules.
+#[test]
+fn golden_union_field_diagnostics() {
+    let src = r#"Q :: { sz: Int } | { size: Int; name: String }
+some (q: Q) := q.size
+some_or_none (q: Q | None) := q.sz
+one_of_three (q: { a: Int } | { b: Int } | { c: Int }) := q.a
+one_of_four (q: { a: Int } | { b: Int } | { c: Int } | { d: Int }) := q.a
+two_types (q: { a: Int } | { a: String } | { b: Int }) := q.a
+of_an_if b := (if b then { a := 1 } else { b := 1 }).a
+inside (q: { at: { a: Int } | { b: Int } }) := q.at.a
+in_a_pattern (q: { a: Int } | { b: Int }) := ({ a } := q; a)
+as_a_type (q: { a: Int } | { b: Int }) := (z: { a: Int } = q; z)
+get m := m.size
+through_a_function (q: Q) := get q
+no_test (q: { f: Int -> Int } | { b: Int }) := q.f 1
+misspelled (q: { size: Int } | { size: Int; b: Int }) := q.sise
+misspelled_one (q: { size: Int } | { b: Int }) := q.sise
+optional (q: { x?: Int } | { x: Int }) := q.x
+not_a_module (q: { a: Int } | Int) := q.a
+neither (q: { a: Int } | Int) := q.b
+two_functions (q: { x: Int -> Int } | { x: String -> Int }) := q.x 1
+two_arities (q: { x: Int -> Int } | { x: (Int, Int) -> Int }) := q.x 1
+"#;
+    assert_golden("diag_union_fields.golden", &diagnostics("fields.milo", src));
+}
+
+/// Clauses over a union: the declaration says what the fields are, and `kind` tells the
+/// modules apart.
+#[test]
+fn golden_union_clause_diagnostics() {
+    let src = r#"Shape :: { kind: $circle; radius: Int } | { kind: $square; side: String } | None
+no_square: Shape -> Int
+no_square { kind: $circle; radius } = radius
+no_square None = 0
+side: Shape -> Int
+side { kind: $circle; radius } = radius
+side { kind: $square; side } = side
+side None = 0
+Sized :: { small: Int } | { size: Int }
+hidden: Sized -> Int
+hidden { size } = size
+hidden { small } = small
+none_takes_nothing: Shape -> Int
+none_takes_nothing (Some 1) = 1
+none_takes_nothing _ = 2
+operator (v: Sized) := case v of | { size } => size + 1 | { small } => small
+"#;
+    assert_golden("diag_union_clauses.golden", &diagnostics("clauses.milo", src));
+}
+
+/// A field that fits one of the modules says which one was meant, so the message is about
+/// that one.
+#[test]
+fn golden_union_module_diagnostics() {
+    let src = r#"Shape :: { kind: $circle; radius: Int } | { kind: $square; side: Int }
+missing: Shape = { kind = $square; radius = 1 }
+wrong: Shape = { kind = $square; side = "x" }
+wrong_and_more: Shape = { kind = $square; radius = 1; side = "x" }
+unknown_kind: Shape = { kind = $squre; side = 1 }
+no_kind: Shape = { radius = 1 }
+area { kind: $circle; radius } := radius * 3
+area { kind: $square; side } := side * side
+inferred := area { kind = $square; radius = 1 }
+"#;
+    assert_golden("diag_union_modules.golden", &diagnostics("shapes.milo", src));
+}

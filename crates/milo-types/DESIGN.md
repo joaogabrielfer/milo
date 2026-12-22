@@ -246,9 +246,16 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **A pattern that has to match is a constraint.** For a definition or a parameter made of modules, tuples and binders (`is_structural`), `scrutinee <: accepted` must hold, and the innermost failure is reported at the field in the pattern (`check_structure`). Subtracting sets would only say that something is left.
 - **In a match, only written types are tested at run time.** The set of `{ x }` is `{ x: Any }`. So two rules keep untested fields sound:
   - An inferred default checks the scrutinee statically (`has_inferred_default`).
-  - When clauses describe a parameter together, `{ x } | { y }` becomes `{ x: A; y?: B } | { y: B; x?: A }` (`share_untested_fields`). Otherwise `{ y = 1; x = "s" }` would fit the second alternative and run the first clause.
+  - When clauses describe a parameter together, `{ x } | { y }` becomes `{ x: A; y?: B } | { y: B; x?: A }` (`share_untested_fields`). Otherwise `{ y = 1; x = "s" }` would fit the second alternative and run the first clause. Alternatives that a field tells apart (`kind: $circle` and `kind: $square`, `told_apart`) don't share theirs.
 - **`S <: { x?: Any }` needs neither a mention of `x` nor exactness:** whatever is hidden is an `Any`.
 - **`$defaultNeverUsed`** is decided with the other coverage checks: every alternative of the scrutinee has the field, and not as an optional one.
+
+**Unions of modules.** `u.x` needs no rule of its own: `A | B <: { x: 'R }` is one constraint for each of them, so `'R` gets the types of both. What makes it useful is around it:
+
+- **Later branches see less.** A binder gets the types of `rest`, what earlier branches left, once the scrutinee is known (`flow_into_pattern`). So `| { kind: $circle } => … | { side } => side` doesn't ask a circle for its `side`.
+- **A declared parameter that can be a module is known before its clauses** (`given_modules`). The clauses aren't asked for a shape of their own.
+- **Diagnostics talk about all the modules** (`missing_in_some`), or only about the one that was meant: in `{ kind = $square; radius = 1 }`, `kind` fits one of them, so `side` is missing (`Solver::meant`). This runs only after an error, so it never changes what is accepted.
+- **An `Any` from an untested field keeps the place of its pattern.** `untested_names` finds it there, for the help "`{ x }` doesn't test what `x` is".
 
 **Leaving out options.** A call with one argument too few, and at least one, passes `{}` if every module that the last parameter must be has only optional fields (`takes_options`). `Facts::omitted` tells lowering. The key is the call with its callee, since both calls of `f >> g` have the same span. Inside its own definition, a function isn't inferred yet, so `recursive_type` looks at the shape of its last pattern.
 
