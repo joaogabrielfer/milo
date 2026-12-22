@@ -138,3 +138,21 @@ types_in_tuple (x: Any) := x is (Int, String)
 
 @expect = [True, False]
 in_tuple := [types_in_tuple (1, "a"), types_in_tuple ("a", 1)]
+
+// ---- Matching a known value together with one that is still inferred ---------------------------
+
+// `n` is a `String | None`, so `None` here isn't about a whole `Option`, and `place` stays open.
+together (n: String | None) place := case (n, place) of
+    | (None, _) => "none"
+    | ((s: String), $loud) => s <> "!"
+    | ((s: String), _) => s
+@expect_type = (String | None, Any) -> String
+type_of_together := together
+@expect = ["none", "a!", "a"]
+all_together := [together None 1, together "a" $loud, together "a" $quiet]
+
+clause (n: String | None) $loud := 1
+clause None _ := 2
+clause (_: String) _ := 3
+@expect = [1, 2, 3]
+clauses := [clause None $loud, clause None 0, clause "a" 0]

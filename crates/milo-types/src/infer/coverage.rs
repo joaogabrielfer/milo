@@ -173,20 +173,27 @@ impl Checker {
     /// Constructors stand for their whole sum, so a missing one is reported at the match and
     /// not at some later call. When a position has both constructors and binders
     /// (`(True, _)` next to `(_, True)`), it is left open if the match is complete that way.
-    /// The binders get the types at their places.
-    pub(super) fn shape_match(&mut self, accepts: &[Ty], covers: &[Ty], sp: Span) -> Ty {
-        let open = self.shape(accepts, false, sp);
+    /// The binders get the types at their places. `of` is the scrutinee: in
+    /// `case (name, place) of`, the type of `name` may be known already.
+    pub(super) fn shape_match(&mut self, of: &Ty, accepts: &[Ty], covers: &[Ty], sp: Span) -> Ty {
+        let open = self.shape(Some(of), accepts, false, sp);
         let mut left = self.closed_shape(&open);
         for c in covers {
             left = self.s.without(&left, c);
         }
-        if is_void(&left) { open } else { self.shape(accepts, true, sp) }
+        if is_void(&left) { open } else { self.shape(Some(of), accepts, true, sp) }
     }
 
-    fn shape(&mut self, accepts: &[Ty], close: bool, sp: Span) -> Ty {
+    fn shape(&mut self, of: Option<&Ty>, accepts: &[Ty], close: bool, sp: Span) -> Ty {
         let mut out: Vec<Ty> = Vec::new();
         let (mut wild, mut solid): (Vec<Ty>, Vec<Ty>) = (Vec::new(), Vec::new());
         self.split_accepted(accepts, &mut wild, &mut solid, &mut out);
+        if let Some(t) = of.filter(|t| !is_open(t) && !has_unknown(t)) {
+            self.flow_into_binders(t, &wild);
+            return t.clone();
+        }
+        // Next to `(x: String | None)`, a `None` isn't about a whole `Option`.
+        solid.retain(|m| is_open(m) || !out.iter().any(|o| self.s.is_sub(m, o)));
         self.share_untested_fields(&mut solid);
         if solid.is_empty() && out.is_empty() || (!wild.is_empty() && !close) {
             let t = self.fresh(sp);
@@ -220,11 +227,15 @@ impl Checker {
             let column = |i: usize, of: &[&Ty]| -> Vec<Ty> { of.iter().map(|o| fields(o)[i].clone()).collect() };
             out.push(match &m.kind {
                 TyKind::Tuple(_) => {
-                    let xs = (0..columns).map(|i| self.shape(&column(i, &same), close, sp)).collect();
+                    let known = |i: usize| match of.map(|t| &t.kind) {
+                        Some(TyKind::Tuple(ts)) if ts.len() == columns => Some(&ts[i]),
+                        _ => None,
+                    };
+                    let xs = (0..columns).map(|i| self.shape(known(i), &column(i, &same), close, sp)).collect();
                     mk(TyKind::Tuple(xs), sp)
                 }
                 TyKind::Ctor(c, _) if key.starts_with("ctor") => {
-                    let xs = (0..columns).map(|i| self.shape(&column(i, &same), close, sp)).collect();
+                    let xs = (0..columns).map(|i| self.shape(None, &column(i, &same), close, sp)).collect();
                     mk(TyKind::Ctor(c.clone(), xs), sp)
                 }
                 TyKind::Ctor(c, _) => {
@@ -238,7 +249,7 @@ impl Checker {
                             continue;
                         }
                         for (i, template) in self.s.ctors[v].payload.clone().iter().enumerate() {
-                            let part = self.shape(&column(i, &of), close, sp);
+                            let part = self.shape(None, &column(i, &of), close, sp);
                             // A payload that can't be what the pattern says makes the branch
                             // unreachable, which is reported later.
                             let _ = self.s.constrain(&subst(template, &targs), &part);
@@ -408,7 +419,7 @@ impl Checker {
         // A scrutinee that no branch is even about has the wrong type altogether.
         if m.accepts.iter().all(|a| is_void(&self.s.within(t, &self.outline(a)))) {
             let sp = m.span;
-            let shape = self.shape(&m.accepts, true, sp);
+            let shape = self.shape(None, &m.accepts, true, sp);
             if let Err(e) = self.s.constrain(&m.scrutinee, &shape) {
                 let ctx = if matches!(m.site, Site::Binding) { Ctx::Pattern } else { Ctx::Plain };
                 self.report(&m.scrutinee, &shape, e, sp, ctx);

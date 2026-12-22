@@ -1381,7 +1381,7 @@ impl Checker {
             .collect();
         if !covers_all {
             let covers: Vec<Ty> = rows.iter().map(|(p, _)| self.exact_set(p, false, tv)).collect();
-            let shape = self.shape_match(&accs, &covers, sp);
+            let shape = self.shape_match(&tuple(ps.to_vec()), &accs, &covers, sp);
             let columns: Vec<Ty> = match &shape.kind {
                 TyKind::Tuple(xs) if n > 1 => xs.clone(),
                 _ => vec![shape.clone()],
@@ -1426,7 +1426,7 @@ impl Checker {
         }
         if self.needs_shape(s) {
             let covers = self.exact_set(pat, false, tv);
-            let shape = self.shape_match(&[acc.clone()], &[covers], pat.span);
+            let shape = self.shape_match(s, &[acc.clone()], &[covers], pat.span);
             if !self.check(s, &shape, pat.span, Ctx::Pattern) {
                 return binds;
             }
@@ -2163,7 +2163,7 @@ impl Checker {
         if shaped {
             let covers: Vec<Ty> =
                 rows.iter().filter(|(_, guarded)| !guarded).map(|(p, _)| self.exact_set(p, false, &mut tv)).collect();
-            let shape = self.shape_match(&accepts, &covers, scrut_span);
+            let shape = self.shape_match(s, &accepts, &covers, scrut_span);
             if !self.check(s, &shape, scrut_span, Ctx::Plain) {
                 return r;
             }
