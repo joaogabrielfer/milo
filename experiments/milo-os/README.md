@@ -1,6 +1,7 @@
-# Direction: Milo OS (Capability Microkernel + Live Image)
+# Direction: milOS (Capability Microkernel + Live Image)
 
-**Status:** long-term North Star / design record (post-Phase 2). Not a Core v0 language proposal; nothing in `docs/` depends on it.
+**Status:** long-term North Star / design record (post-Phase 2). Not a Core v0 language proposal; nothing in `docs/` depends on it. The roadmap note below is proposed, not approved.
+- **Start with [`plan.html`](./plan.html)** (open it in a browser): the illustrated plan, with the hard problems, feasibility, and the hosted version for Linux.
 - Examples use **Core v0 syntax** from [`docs/`](../../docs/README.md), plus Phase 2 `LinearType`, `Cell`, `Drop`, and hypothetical `std.os` Door primitives.
 
 ## Summary
@@ -42,7 +43,7 @@ To get the Common Lisp / Smalltalk live-image experience without Symbolics Gener
 7. **`checkpoint(store_cap)`:** pause domains at clean fiber yield points, mark dirty pages Copy-on-Write (EROS-style), and flush the delta + CSpace graph to disk.
 
 ### Canonical Door ABI & hybrid isolation
-- **Wire ABI:** primitives, atoms, tags, and `CapId`s travel in CPU registers; composite values sit in a linear `Frame` using pointer-free offset encoding (Cap'n Proto / rkyv style). Every Door carries a structural signature hash computed by `std.milo` so native Cranelift binaries and live-edited VM modules interoperate safely.
+- **Wire ABI:** primitives, atoms, tags, and `CapId`s travel in CPU registers; composite values sit in a linear `Frame` using pointer-free offset encoding (Cap'n Proto / rkyv style). Every Door carries its signature plus a hash of it. Equal hashes are the fast path; a hash can't show subtyping, so otherwise `std.milo` compares the full signatures.
 - **Hybrid isolation:** untrusted binaries, C FFI, and drivers run in hardware MMU domains; verified Milo binaries can optionally run in lightweight software-isolated domains (Singularity/Midori style) with zero TLB flush on Door calls.
 - **Userspace fibers:** every domain runs an M:N fiber scheduler over `ring_enter` and Doors, avoiding `async`/`await` coloring.
 
@@ -54,7 +55,7 @@ To get the Common Lisp / Smalltalk live-image experience without Symbolics Gener
 OS APIs never accept bare `Int` for time or memory sizes. Units are **opaque `:>` types built with plain functions (`seconds 5`, `ms 500`, `mib 64`), not raw constructors**:
 - Raw constructors (`Seconds 5` vs `Milliseconds 5000`) would break structural `Eq` (`Seconds 5 != Milliseconds 5000`), leak representation, and add tag overhead.
 - Opaque `:>` modules normalize into a single unboxed canonical `Int` (nanoseconds for `Duration`, bytes for `ByteSize`), so `seconds 5 == ms 5000` is `True` in O(1) and `sleep 5000` is a compile error.
-- Phase 2 `@view` can still offer structured decomposition (e.g. `.HMS h m s`) when matching is wanted. See [`std/time.milo`](./std/time.milo).
+- Phase 2 `@view` can still offer structured decomposition (e.g. `HMS h m s`) when matching is wanted. See [`std/time.milo`](./std/time.milo).
 
 ### Fully declarative system configuration
 Like NixOS / GNU Guix, the OS state (installed Doors, services, capability grants, network rules, keybindings) lives in `.milo` files (`system.milo`) compiled into atomic generations.
@@ -93,11 +94,24 @@ docs.stats ()
   - **Live state migration:** hot-swapping code with a compatible signature is automatic, but changing internal `Cell` layouts still needs explicit migration code.
   - **Checkpointing large ephemeral buffers:** streaming video/DB caches need explicit non-checkpointed memory regions so COW snapshots don't thrash storage.
 
+---
+
+## 4. Hosted milOS: the Linux app (epilogue of `plan.html`)
+
+The version worth building first: a daily environment on Linux that mixes Neovim, Emacs, desktop apps and milOS.
+
+- **Server and clients (from [Rex](https://www.superlogical.com/rex)):** a server owns sessions, windows attach to it. Read Rex's program status protocol. A block shows a *value*; a terminal is one kind of value.
+- **Neovim is embedded, not ported:** run the user's own `nvim --embed` with their own `init.lua`. Neovim keeps its own splits inside one block; a small plugin joins focus, sending code, and opening files. Hand-written terminal and REPL management moves to milOS.
+- **Agents are programs with grants:** one worktree and one host per task, connected through the Agent Client Protocol. Its permission requests are cooperative, so the Linux sandbox still enforces the limits.
+- **T3 Code is shown in a block, not ported.** A small agent block of our own comes later.
+- **Order:** REPL that shows values, session server, Neovim block, drawn inspector, agents, typed programs. The first step needs M5. Only the Neovim block is worth prototyping earlier.
+
 ## Files
 
 | File | What |
 |---|---|
 | `README.md` | This design record |
+| `plan.html` | The illustrated plan: self-contained page with a demonstration shell, feasibility, and the Linux app |
 | `std/time.milo` | Opaque `Duration` (`seconds`, `ms`, `ns`) and `ByteSize` (`kib`, `mib`, `gib`) examples |
 | `examples/live_notes.milo` | End-to-end sandboxed plugin server using Doors, linear `Page` IPC, `Duration`/`ByteSize`, capability wrapping, and live REPL hot-reload |
 

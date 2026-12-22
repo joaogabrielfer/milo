@@ -59,7 +59,7 @@ State :: {
 
 serve_page .{F: Files} (state: Cell State) (path: String) -> Fallible String (IoError | $badMarkdown | $timeout) = (
     st := std.cell.read state;
-    std.cell.modify state (\s => { ..s; requests = s.requests + 1 });
+    std.cell.modify state (\s => { ..s; requests := s.requests + 1 });
 
     // Read file straight into a linear zero-copy Page capability:
     (page, len) := F.read_page path ?;
@@ -93,13 +93,13 @@ main () := (
     control: DocsControl = {
         stats () = (
             s := std.cell.read state;
-            { requests = s.requests; cache_hits = s.cache_hits; active_plugin = s.plugin_name }
+            { requests := s.requests; cache_hits := s.cache_hits; active_plugin := s.plugin_name }
         )
-        clear_cache () = std.cell.modify state (\s => { ..s; cache_hits = 0 })
+        clear_cache () = std.cell.modify state (\s => { ..s; cache_hits := 0 })
         swap_plugin new_dom = (
             new_door := new_dom.bind_door.{RendererDoor} ?;
             old_dom := (std.cell.read state).plugin_dom;
-            std.cell.modify state (\s => { ..s; renderer = new_door; plugin_dom = new_dom });
+            std.cell.modify state (\s => { ..s; renderer := new_door; plugin_dom := new_dom });
             old_dom.revoke ();
             ()
         )
