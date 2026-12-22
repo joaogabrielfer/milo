@@ -114,7 +114,7 @@ Because defaults ask for base effects, a test can fake a single part of the root
 Effects are inferred, so a function gains one as soon as it calls something that has it. A metadata attribute states a limit, and the compiler enforces it:
 
 ```text
-@effects.allowed = []                       // pure
+@effects.allowed = []                       // requires no effects
 parse_entry (line: String) -> Fallible Entry EntryError = …
 
 @effects.forbidden = [Reads, Files]         // may write, may log, never reads input or the disk

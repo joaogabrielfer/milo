@@ -1,6 +1,6 @@
 # Experiment: a `Pure` that can be checked
 
-**Status:** accepted and merged into `docs/03` (December 2026). **`docs/` is authoritative where they overlap.** This file stays until M5 implements it, for the plan in [In the compiler](#in-the-compiler), the reasons, and the open questions. Nothing is implemented yet.
+**Status:** accepted and merged into `docs/03` (December 2026). **`docs/` is authoritative where they overlap.** This file stays until M5 implements it, for the plan in [In the compiler](#in-the-compiler), and the reasons. Every question is answered. Nothing is implemented yet.
 
 Syntax is Core v0's. The new part was that `Pure` applies to any type, not only to functions.
 
@@ -198,8 +198,9 @@ memoize: .{H: Hash 'A} -> Pure ('A -> Pure 'B) -> (Pure 'A -> 'B)
 
 ## Open questions
 
-Decided: `:>` doesn't hide purity, so sealed modules such as `std.queue` work in `parallel_map` right away. The price is that sealing shows one fact about the inside.
+None are left. What was decided:
 
-1. **Generic functions with declared types can't pass purity on.** `compose` works when it is inferred. Once its type is written, it returns either an ordinary function or, if it demands pure arguments, a pure one. Is that good enough until there is a real need?
-2. **Abstract types from a parameter.** With `w: Pure Component`, `w.update w.state ev` gives a `w.State` that isn't known to be pure. Do we need a way to say "every value of this type is pure" in a signature?
-3. **`@effects.allowed = []` is described as "pure" too,** but it only looks at requirements: a function that calls an effectful callback passes. Should it be described as "requires no effects", to keep one meaning for the word?
+- **`:>` doesn't hide purity,** so sealed modules such as `std.queue` work in `parallel_map` right away. The price is that sealing shows one fact about the inside.
+- **Generic functions with declared types can't pass purity on, for now.** `compose` works when it is inferred. Once its type is written, it returns either an ordinary function or, if it demands pure arguments, a pure one. That stays until something needs more.
+- **A signature can't say "every value of this abstract type is pure" yet.** With `w: Pure Component`, `w.update w.state ev` gives a `w.State` that isn't known to be pure. This waits for a real use.
+- **`@effects.allowed = []` means "requires no effects",** not "pure". It only looks at requirements, so a function that calls an effectful callback passes.

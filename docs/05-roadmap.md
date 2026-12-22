@@ -29,7 +29,7 @@ Matching on abstract and alternative representations without breaking `:>` seali
 - **Standard library views:** compiler syntax (`std.milo`'s `@view syntax`), live DOM (`std.web`'s `@view snapshot`), and automatic display of sealed types in `std.inspect`.
 
 ### 4. Effect Restrictions (`@effects.allowed` and `@effects.forbidden`)
-Metadata guards that limit which inferred effects a function or file may carry (`@effects.allowed = []` for pure, `@effects.forbidden = [Reads, Files]`). Core v0 already enforces effects on checked signatures; these attributes wait until metadata schemas support type values.
+Metadata guards that limit which inferred effects a function or file may carry (`@effects.allowed = []` for a function that requires no effects, `@effects.forbidden = [Reads, Files]`). Core v0 already enforces effects on checked signatures; these attributes wait until metadata schemas support type values.
 
 ### 5. Effect Libraries
 Moving the standard effect modules from drafts into `std/`:

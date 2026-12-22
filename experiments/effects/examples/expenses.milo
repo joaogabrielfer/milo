@@ -28,7 +28,7 @@ _: Showable EntryError = {
 }
 
 /// `food 12` → an entry; anything else → what's wrong with it.
-@effects.allowed = []                       // pure: any effect is a compile error
+@effects.allowed = []                       // requires no effects: any effect is a compile error
 parse_entry (line: String) -> Fallible Entry EntryError = case std.string.split line " " of
     | [category, amount] => (
         case std.int.parse amount of
