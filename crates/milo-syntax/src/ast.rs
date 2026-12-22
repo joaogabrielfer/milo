@@ -377,8 +377,23 @@ pub struct ModulePatField {
     pub name: Ident,
     pub optional: bool,
     pub ty: Option<TypeExpr>,
-    pub default: Option<(DefOp, Expr)>,
+    pub default: Option<FieldDefault>,
     pub span: Span,
+}
+
+/// `= 80` in `{ port: Int = 80 }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldDefault {
+    pub op: DefOp,
+    pub op_span: Span,
+    pub value: Expr,
+}
+
+impl ModulePatField {
+    /// Whether the pattern also matches a module without this field.
+    pub fn may_be_absent(&self) -> bool {
+        self.optional || self.default.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

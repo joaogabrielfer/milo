@@ -250,3 +250,160 @@ main () := println m.total
 "#;
     assert_eq!(output(src), "8\n");
 }
+
+#[test]
+fn module_pattern_programs_check_and_run() {
+    assert_program_passes("tests/programs/module_patterns.milo", 49);
+}
+
+#[test]
+fn golden_ir_module_patterns() {
+    let src = r#"connect (host: String) { port: Int = 80; user?: String; tag } := (host, port, user, tag)
+retry f { times := 3 } := f times
+short () := retry (\n => n)
+kind v := case v of | { w: Int; h := w } => h | _ => 0
+{ title; width := 80 } := { title := "t" }
+{ only } := { only := 1 }
+m () := { (a, b) := (1, 2); { c } := { c := b } }
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("patterns.milo", src);
+    assert_golden("ir_module_patterns.golden", &compile_file(&db, id).program.unwrap().dump());
+}
+
+/// A default runs only if its field is absent and everything else in the pattern matches, and
+/// it runs once.
+#[test]
+fn defaults_run_only_when_needed() {
+    let src = r#"say x := (_ := println "default $(x)"; x)
+pick { a := say 1; b := say (a + 1) } (Some n) := a + b + n
+pick { a := say 10 } None := a
+(p, q) := (say 5, say 6)
+{ r := say (p + q) } := {}
+main () := (
+    _ := println (pick {} (Some 0));
+    _ := println (pick { a = 7 } (Some 0));
+    _ := println (pick {} None);
+    _ := println (r + r)
+)
+"#;
+    assert_eq!(output(src), "default 5\ndefault 6\ndefault 11\ndefault 1\ndefault 2\n3\ndefault 8\n15\ndefault 10\n10\n22\n");
+}
+
+#[test]
+fn a_function_with_options_loops_in_constant_stack() {
+    let src = r#"count n { acc := 0 } := if n == 0 then acc else count (n - 1) { acc = acc + 1 }
+main () := count 100_000
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("tail.milo", src);
+    let out = run_file(&db, id, &mut BufferedIo::default()).unwrap();
+    assert_eq!(out.value.show_text(), "100000");
+    assert!(out.max_frame_depth <= 2, "{}", out.max_frame_depth);
+}
+
+/// Names and duplicates: what is reported before types are known.
+#[test]
+fn golden_module_pattern_name_diagnostics() {
+    let src = r#"both { port?: Int = 80 } := port
+twice { a; a: Int } := a
+@expect = 3
+(q, w) := (1, 2)
+q := 3
+{ z } := z
+(k, l) := (l, 1)
+is_test p := p is { x }
+n: Int
+(n, _) := (1, 2)
+unbound { a := b; b := 1 } := a
+m := { (x, y) := (1, 2); y := 3 }
+cycle := { (x, y) := (1, z); z := y }
+"#;
+    assert_golden("diag_module_pattern_names.golden", &diagnostics("names.milo", src));
+}
+
+#[test]
+fn golden_module_pattern_syntax_diagnostics() {
+    assert_golden("diag_module_pattern_syntax.golden", &diagnostics("syntax.milo", "f { a, b } := a\ng { (a, b) } := a\n"));
+}
+
+#[test]
+fn golden_default_diagnostics() {
+    let src = r#"f1 { port: Int := 80 } := port
+f2 { port = 80 } := port
+f3 { port: Int = "x" } := port
+f4 { x: 'T = 0 } := x
+f5 (y: 'T) { x: 'T = y } := x
+f6 { x: Option 'T = Some 1 } := x
+f7 { verbose := False } := verbose
+loud := f7 { verbose = True }
+f8 { mode := $fast } := mode
+slow := f8 { mode = $slow }
+f9 { at: { x: Int } = { x := 1 } } := at.x
+"#;
+    assert_golden("diag_defaults.golden", &diagnostics("defaults.milo", src));
+}
+
+#[test]
+fn golden_omitted_option_diagnostics() {
+    let src = r#"connect (host: String) { port: Int = 80 } := host
+apply f := f "x"
+passed := apply connect
+wrapped := apply (connect _)
+unknown f := f "x"
+required a { from := 0; to } := to
+missing := required 1
+alone { x := 1 } := x
+unit := alone ()
+two a b { x := 1 } := a
+few := two 1
+"#;
+    assert_golden("diag_omitted_options.golden", &diagnostics("options.milo", src));
+}
+
+#[test]
+fn golden_module_pattern_diagnostics() {
+    let src = r#"page := { title := "a" }
+opts: { port?: Int }
+opts = {}
+config: { name: String }
+config = { name = "a"; port := "x" }
+{ titel } := page
+t1 () := ({ title := "b" } := page; title)
+t2 () := ({ title: String = "b" } := page; title)
+t3 () := ({ title?: String } := page; title)
+t4 (o: { port: Int }) := case o of | { port := 1 } => port
+t5 () := ({ port } := opts; port)
+t6 () := ({ port: Int } := opts; port)
+t7 () := case opts of | { port } => port
+t8 () := ({ title: Int } := page; title)
+t9 () := ({ name; port: Int = 1 } := config; port)
+t10 () := ({ w := 80 } := { w := "a" }; w)
+t11 (v: { w: String } | Int) := case v of | { w := 80 } => w | _ => 2
+t12 () := ({ x } := 5; x)
+t13 () := ((a, { b }) := (1, { c := 2 }); b)
+t14 () := case page of | { title } => title | { x } => x
+t15: { a: Int } -> Int
+t15 { b } = b
+t16: { a?: Int } -> Int
+t16 { a } = a
+t17 (f: { xs: List Int | List String }) := case f of | { xs: List Int } => 1 | _ => 2
+"#;
+    assert_golden("diag_module_patterns.golden", &diagnostics("patterns.milo", src));
+}
+
+/// `{ x } | { y }` doesn't test what `x` is, so a module for the second clause must not take
+/// the first one with a wrong `x`.
+#[test]
+fn golden_untested_field_diagnostics() {
+    let src = r#"first { x } := x + 1
+first { y } := y
+taken_by_the_first := first { y = 1; x = "s" }
+pick { a := 1; b := 2 } (Some n) := b + n
+pick { a := 1 } None := a
+wrong_default := pick { b = "x" } (Some 1)
+hides (v: { y: Int }) := case v of | { x := 5 } => x
+reads_any (v: { y: Int }) := case v of | { x } => x + 1 | { y } => y
+"#;
+    assert_golden("diag_untested_fields.golden", &diagnostics("untested.milo", src));
+}

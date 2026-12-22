@@ -50,22 +50,32 @@ impl Walk {
         self.bound.last_mut().expect("inside a scope").extend(names);
     }
 
-    /// Reads the expressions in a pattern. The names it binds are up to the caller.
+    /// Reads the expressions in a pattern and binds its names, left to right: a default sees
+    /// the names before it.
     fn pat(&mut self, p: &Pat) {
         match &p.kind {
+            PatKind::Bind(n) => self.bind(vec![n.clone()]),
             PatKind::Range { start, end, .. } => {
                 self.expr(start);
                 self.expr(end);
             }
             PatKind::Ctor { args: ps, .. } | PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|p| self.pat(p)),
-            PatKind::Typed { pat, .. } | PatKind::As { pat, .. } => self.pat(pat),
+            PatKind::Typed { pat, .. } => self.pat(pat),
+            PatKind::As { pat, name } => {
+                self.pat(pat);
+                self.bind(vec![name.name.clone()]);
+            }
             PatKind::List { items, rest } => {
                 items.iter().for_each(|p| self.pat(p));
                 rest.iter().for_each(|p| self.pat(p));
             }
-            PatKind::Module(fields) => fields.iter().filter_map(|f| f.default.as_ref()).for_each(|(_, e)| self.expr(e)),
+            PatKind::Module(fields) => {
+                for f in fields {
+                    f.default.iter().for_each(|d| self.expr(&d.value));
+                    self.bind(vec![f.name.name.clone()]);
+                }
+            }
             PatKind::Wild
-            | PatKind::Bind(_)
             | PatKind::Int(_)
             | PatKind::Float(_)
             | PatKind::String(_)
@@ -75,21 +85,17 @@ impl Walk {
         }
     }
 
-    /// Parameters, left to right: a default sees the ones before it.
-    fn params(&mut self, params: &[Pat]) {
-        for p in params {
-            self.pat(p);
-            self.bind(bound_names(p));
-        }
-    }
-
     fn def_body(&mut self, def: &Def) {
         let own = match &def.lhs {
             DefLhs::Name(id) if !def.params.is_empty() => vec![id.name.clone()],
             _ => Vec::new(),
         };
+        // The right side of `{ x; y := x } := p` doesn't see the names it defines.
+        if let DefLhs::Pat(p) = &def.lhs {
+            self.scoped([], |w| w.pat(p));
+        }
         self.scoped(own, |w| {
-            w.params(&def.params);
+            def.params.iter().for_each(|p| w.pat(p));
             w.expr(&def.body);
         });
     }
@@ -129,7 +135,7 @@ impl Walk {
                 self.expr(expr);
                 match target {
                     IsTarget::Pat(p) => {
-                        self.pat(p);
+                        self.scoped([], |w| w.pat(p));
                         (bound_names(p), Vec::new())
                     }
                     IsTarget::Type(_) => Default::default(),
@@ -143,9 +149,8 @@ impl Walk {
     }
 
     fn branch(&mut self, b: &Branch) {
-        b.patterns.iter().for_each(|p| self.pat(p));
-        let names = b.patterns.iter().flat_map(bound_names).chain(b.as_name.iter().map(|n| n.name.clone()));
-        self.scoped(names, |w| {
+        self.scoped(b.as_name.iter().map(|n| n.name.clone()), |w| {
+            b.patterns.iter().for_each(|p| w.pat(p));
             b.guard.iter().for_each(|g| w.expr(g));
             w.expr(&b.body);
         });
@@ -163,11 +168,14 @@ impl Walk {
                 match m {
                     ModuleMember::Spread(e, _) => w.expr(e),
                     ModuleMember::Pun(path, _) => {
-                        w.outside(path.last(), |w| w.pun(path));
+                        w.outside(path.last().map(|id| id.name.clone()), |w| w.pun(path));
                     }
                     ModuleMember::Item(item) => match &item.kind {
                         ItemKind::Def(def) => match &def.lhs {
-                            DefLhs::Name(id) if def.params.is_empty() => w.outside(Some(id), |w| w.expr(&def.body)),
+                            DefLhs::Name(id) if def.params.is_empty() => {
+                                w.outside([id.name.clone()], |w| w.expr(&def.body));
+                            }
+                            DefLhs::Pat(p) => w.outside(bound_names(p), |w| w.def_body(def)),
                             _ => w.def_body(def),
                         },
                         _ => w.item(item),
@@ -177,13 +185,12 @@ impl Walk {
         });
     }
 
-    /// A member with no parameters doesn't see itself: its name means the outer one.
-    fn outside(&mut self, id: Option<&Ident>, f: impl FnOnce(&mut Self)) {
-        let hidden = id.is_some_and(|id| self.bound.last_mut().expect("inside the module").remove(&id.name));
+    /// A member with no parameters doesn't see what it defines: those names mean the outer ones.
+    fn outside(&mut self, own: impl IntoIterator<Item = String>, f: impl FnOnce(&mut Self)) {
+        let scope = self.bound.last_mut().expect("inside the module");
+        let hidden: Vec<String> = own.into_iter().filter(|n| scope.remove(n)).collect();
         f(self);
-        if let (true, Some(id)) = (hidden, id) {
-            self.bind(vec![id.name.clone()]);
-        }
+        self.bind(hidden);
     }
 
     fn all<'a>(&mut self, es: impl IntoIterator<Item = &'a Expr>) {
@@ -239,7 +246,7 @@ impl Walk {
                 self.cond(e);
             }
             ExprKind::Lambda { params, body, .. } => self.scoped([], |w| {
-                w.params(params);
+                params.iter().for_each(|p| w.pat(p));
                 w.expr(body);
             }),
             ExprKind::MultiLambda(branches) => branches.iter().for_each(|b| self.branch(b)),
@@ -254,8 +261,10 @@ impl Walk {
             }
             ExprKind::For { pat, source, body } => {
                 self.expr(source);
-                self.pat(pat);
-                self.scoped(bound_names(pat), |w| w.expr(body));
+                self.scoped([], |w| {
+                    w.pat(pat);
+                    w.expr(body);
+                });
             }
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -303,20 +312,32 @@ pub fn pun_expr(path: &[Ident]) -> Expr {
 
 /// The names a pattern binds.
 pub fn bound_names(p: &Pat) -> Vec<String> {
-    fn go(p: &Pat, out: &mut Vec<String>) {
+    bound_idents(p).into_iter().map(|id| id.name).collect()
+}
+
+/// The names a pattern binds, each where it is first bound.
+pub fn bound_idents(p: &Pat) -> Vec<Ident> {
+    fn go(p: &Pat, out: &mut Vec<Ident>) {
+        let mut add = |id: Ident| {
+            if !out.iter().any(|o| o.name == id.name) {
+                out.push(id);
+            }
+        };
         match &p.kind {
-            PatKind::Bind(n) => out.push(n.clone()),
+            PatKind::Bind(n) => add(Ident { name: n.clone(), span: p.span }),
             PatKind::Ctor { args: ps, .. } | PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|p| go(p, out)),
             PatKind::Typed { pat, .. } => go(pat, out),
             PatKind::As { pat, name } => {
                 go(pat, out);
-                out.push(name.name.clone());
+                if !out.iter().any(|o| o.name == name.name) {
+                    out.push(name.clone());
+                }
             }
             PatKind::List { items, rest } => {
                 items.iter().for_each(|p| go(p, out));
                 rest.iter().for_each(|p| go(p, out));
             }
-            PatKind::Module(fields) => out.extend(fields.iter().map(|f| f.name.name.clone())),
+            PatKind::Module(fields) => fields.iter().for_each(|f| add(f.name.clone())),
             _ => {}
         }
     }
@@ -411,5 +432,26 @@ mod tests {
         assert_eq!(free("{ =port; =cfg.host; b := port }"), "port cfg");
         assert_eq!(free("{ ..base; b := 1 }"), "base");
         assert_eq!(free("\\{ from := 0; to := length xs } => from + to"), "length xs");
+    }
+
+    #[test]
+    fn a_default_sees_the_names_before_it() {
+        assert_eq!(free("\\n { a := n; b := a; c := d; d := 1 } => 0"), "d");
+        assert_eq!(free("\\{ a := a } => a"), "a");
+        assert_eq!(free("({ a; b := a } := p; b)"), "p");
+        assert_eq!(free("{ { a; b := c } := a; c := b }"), "a");
+        assert_eq!(free("case p of | { a; b := a } => b | _ => a"), "p a");
+        assert_eq!(free("if p is { a := 1 } and a > b then a else c"), "p b c");
+    }
+
+    #[test]
+    fn a_pattern_binds_each_name_once() {
+        let parsed = parse(FileId(0), "[Some x, ..rest] | { x; rest?: Int } := p\n(a, _) as b := p\n");
+        let names = |i: usize| {
+            let ItemKind::Def(Def { lhs: DefLhs::Pat(p), .. }) = &parsed.file.items[i].kind else { panic!("not a pattern") };
+            bound_names(p).join(" ")
+        };
+        assert_eq!(names(0), "x rest");
+        assert_eq!(names(1), "a b");
     }
 }

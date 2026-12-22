@@ -13,9 +13,9 @@ use crate::types::*;
 use crate::{ExpectedType, Facts};
 use coverage::{Match, Site};
 use failure::{Failing, Loose};
-use modules::Signature;
+use modules::{has_inferred_default, is_structural, Signature};
 use milo_syntax::ast::*;
-use milo_syntax::{closest_match, free_names_of_def, strongly_connected, Diagnostic, Span};
+use milo_syntax::{bound_idents, bound_names, closest_match, free_names_of_def, strongly_connected, Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -137,8 +137,15 @@ pub struct Checker {
     params: Vec<VarId>,
     /// The parameters of the lambdas in them.
     lambda_params: Vec<VarId>,
+    /// Inferred defaults with a single value, like `False`: the field, where its type would go,
+    /// and that type if it's clear.
+    narrow_defaults: HashMap<Span, (String, Span, Option<Rc<str>>)>,
+    /// Parameters that are known to be options before their function is inferred.
+    options: HashSet<VarId>,
     /// The types written in patterns, as nodes of what `pat_ty` returns.
     written: Vec<Ty>,
+    /// The types of module patterns, with the fields that have no written type.
+    untested: Vec<(Ty, Vec<Rc<str>>)>,
     /// Matches to check once the current group of definitions is inferred.
     matches: Vec<Match>,
     /// The `?`s and loose statements of the current group.
@@ -197,7 +204,10 @@ impl Checker {
             exits: Vec::new(),
             params: Vec::new(),
             lambda_params: Vec::new(),
+            narrow_defaults: HashMap::new(),
+            options: HashSet::new(),
             written: Vec::new(),
+            untested: Vec::new(),
             matches: Vec::new(),
             failing: Vec::new(),
             facts: Facts::default(),
@@ -695,7 +705,16 @@ impl Checker {
             )
             .with_label(format!("expected {e} {}, found {f}", plural(e)))
             .with_note("functions are n-ary and never curried: `f a b` is one call with two arguments");
-            self.diags.push(d);
+            // `map hosts connect`, where `connect` has options.
+            let options = match &m.found.kind {
+                TyKind::Fn(ps, _) => ps.len() == f + 1 && f > 0 && ps.last().is_some_and(|p| self.takes_options(p)),
+                _ => false,
+            };
+            self.diags.push(if options {
+                d.with_help("only a call can leave out the options; to pass a function without them, write `f _`")
+            } else {
+                d
+            });
             return;
         }
         if matches!(m.kind, MismatchKind::MissingField(_) | MismatchKind::OptionalField(_) | MismatchKind::HiddenField(_)) {
@@ -802,6 +821,12 @@ impl Checker {
                 }
             }
         }
+        if let Some((name, fix, ty)) = self.narrow_defaults.get(&m.expected.prov).filter(|_| m.expected.prov != Span::dummy()) {
+            d = match ty {
+                Some(ty) => d.with_suggestion(*fix, format!(": {ty} ="), format!("`{name}` has only the type of its default; give it a wider one")),
+                None => d.with_help(format!("`{name}` has only the type of its default; give it a wider one, as in `{name}: {inner_e} | {inner_f} = {inner_e}`")),
+            };
+        }
         if non_error {
             d = d.with_note("this becomes the success part of a `Fallible`, which can't be an `Err`");
         } else if !matches!(ctx, Ctx::Operator(..) | Ctx::Propagate(_)) && (inner_f != outer_f || inner_e != outer_e) {
@@ -830,7 +855,15 @@ impl Checker {
         let mut groups: Vec<(String, Vec<(&Item, &Def)>)> = Vec::new();
         for item in &file.items {
             let ItemKind::Def(def) = &item.kind else { continue };
-            let DefLhs::Name(id) = &def.lhs else { continue };
+            let id = match &def.lhs {
+                DefLhs::Name(id) => id,
+                DefLhs::Pat(_) => {
+                    // No definition can have this name.
+                    groups.push((String::new(), vec![(item, def)]));
+                    continue;
+                }
+                DefLhs::Op(..) => continue,
+            };
             if !def.params.is_empty() {
                 if let Some((n, cl)) = groups.last_mut() {
                     if *n == id.name && !cl[0].1.params.is_empty() {
@@ -842,7 +875,15 @@ impl Checker {
             groups.push((id.name.clone(), vec![(item, def)]));
         }
 
-        let index: HashMap<&str, usize> = groups.iter().enumerate().map(|(i, (n, _))| (n.as_str(), i)).collect();
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for (i, (name, clauses)) in groups.iter().enumerate() {
+            match &clauses[0].1.lhs {
+                DefLhs::Pat(p) => index.extend(bound_names(p).into_iter().map(|n| (n, i))),
+                _ => {
+                    index.insert(name.clone(), i);
+                }
+            }
+        }
         let deps: Vec<Vec<usize>> = groups
             .iter()
             .map(|(_, cl)| {
@@ -855,7 +896,10 @@ impl Checker {
             .collect();
 
         for scc in strongly_connected(&deps) {
-            self.infer_scc(&scc, &groups, &decls);
+            match groups[scc[0]].1[..] {
+                [(item, def @ Def { lhs: DefLhs::Pat(p), .. })] => self.infer_top_pattern(p, item, def),
+                _ => self.infer_scc(&scc, &groups, &decls),
+            }
         }
 
         // `@expect = value`: type the expected value too, so errors in it are reported.
@@ -874,6 +918,39 @@ impl Checker {
         self.check_expected_types(file);
     }
 
+    /// Infers `(a, b) := …` at the top of a file. No definition it needs can need it back:
+    /// `milo-hir` rejects that.
+    fn infer_top_pattern(&mut self, p: &Pat, item: &Item, def: &Def) {
+        self.reject_expected_type(item);
+        let outer = self.s.level;
+        self.s.level += 1;
+        let start = self.notes.len();
+        let binds = self.pattern_def(p, item, def);
+        self.decide_failures(outer + 1);
+        self.check_matches();
+        self.record_failures();
+        let shown = mk(TyKind::Tuple(binds.iter().map(|(_, t)| t.clone()).collect()), item.span);
+        for (_, n) in &mut self.notes[start..] {
+            if let Noted::Inside { owner, .. } = n {
+                *owner = Some(self.owners.len());
+            }
+        }
+        let lambda_inputs = Rc::new(self.reached_from(&self.lambda_params));
+        self.owners.push(Owner { ty: shown, inputs: Rc::default(), lambda_inputs });
+        self.params.clear();
+        self.lambda_params.clear();
+        self.written.clear();
+        self.untested.clear();
+        self.s.level = outer;
+        for id in bound_idents(p) {
+            let Some((_, ty)) = binds.iter().find(|(n, _)| *n == id.name) else { continue };
+            let scheme = Scheme::Poly { level: outer, ty: ty.clone() };
+            self.globals.insert(id.name.clone(), scheme.clone());
+            self.notes.push((id.span, Noted::Global(id.name.clone())));
+            self.top.push(BindingInfo { name: id.name, span: id.span, scheme, shown: ty.clone() });
+        }
+    }
+
     fn infer_scc(&mut self, scc: &[usize], groups: &[(String, Vec<(&Item, &Def)>)], decls: &HashMap<String, &TypeExpr>) {
         let outer = self.s.level;
         self.s.level += 1;
@@ -886,7 +963,7 @@ impl Checker {
                 self.globals.insert(name.clone(), Scheme::Poly { level: outer, ty: t });
                 vars.push(None);
             } else {
-                let v = self.s.fresh(self.s.level, groups[i].1[0].0.span);
+                let v = self.recursive_type(&groups[i].1, groups[i].1[0].0.span);
                 self.globals.insert(name.clone(), Scheme::Mono(v.clone()));
                 vars.push(Some(v));
             }
@@ -945,6 +1022,7 @@ impl Checker {
         self.params.clear();
         self.lambda_params.clear();
         self.written.clear();
+        self.untested.clear();
         self.s.level = outer;
         for (k, &i) in scc.iter().enumerate() {
             let (name, clauses) = &groups[i];
@@ -1013,11 +1091,14 @@ impl Checker {
         // What earlier clauses already handled, per parameter.
         let mut rest: Vec<Ty> = ps.clone();
         // A module parameter has the fields that the declaration says.
+        let mut given_modules: Vec<usize> = Vec::new();
+        let mut misfit = false;
         let given = signature.map(|t| self.s.instantiate(t, self.s.level - 1, self.s.level, clauses[0].0.span));
         if let Some(TyKind::Fn(given, _)) = given.as_ref().map(|t| &t.kind) {
             for (i, g) in given.iter().enumerate().take(n).filter(|(_, g)| self.s.is_module(g)).map(|(i, g)| (i, g.clone())).collect::<Vec<_>>() {
                 let _ = self.s.constrain(&ps[i], &g);
                 rest[i] = g;
+                given_modules.push(i);
             }
         }
         for (_, def) in clauses {
@@ -1025,6 +1106,14 @@ impl Checker {
             for (i, pat) in def.params.iter().enumerate().take(n) {
                 let mut binds = Vec::new();
                 let acc = self.pat_ty(pat, Some(&rest[i]), &mut binds, &mut tv);
+                if let (true, Some(a)) = (given_modules.contains(&i), &acc) {
+                    let g = rest[i].clone();
+                    if clauses.len() == 1 && is_structural(pat) {
+                        misfit |= !self.check_structure(&g, a, pat);
+                    } else {
+                        self.flow_into_pattern(&g, &g, a, pat, &mut tv);
+                    }
+                }
                 if let (true, Some(a)) = (covers_all, &acc) {
                     self.flow_into_pattern(&ps[i], &rest[i], a, pat, &mut tv);
                 }
@@ -1054,6 +1143,10 @@ impl Checker {
             self.pop();
         }
         self.exits.pop();
+        if let (true, Some(TyKind::Fn(given, _))) = (misfit, given.as_ref().map(|t| &t.kind)) {
+            // Reported at the pattern, so not again for the whole function.
+            return mk(TyKind::Fn(given.clone(), r), clauses[0].0.span);
+        }
         self.check_clauses(clauses, &ps, accepts, covers_all, &mut tv);
         mk(TyKind::Fn(ps, r), clauses[0].0.span)
     }
@@ -1114,6 +1207,12 @@ impl Checker {
     fn destructure(&mut self, s: &Ty, pat: &Pat, tv: &mut TvCtx) -> Vec<(String, Ty)> {
         let mut binds = Vec::new();
         let Some(acc) = self.pat_ty(pat, Some(s), &mut binds, tv) else { return binds };
+        if is_structural(pat) && !self.needs_shape(s) {
+            if self.check_structure(s, &acc, pat) {
+                self.add_match(s, &[(pat.clone(), false)], vec![acc], Site::Binding, pat.span);
+            }
+            return binds;
+        }
         if self.needs_shape(s) {
             let covers = self.exact_set(pat, false, tv);
             let shape = self.shape_match(&[acc.clone()], &[covers], pat.span);
@@ -1193,12 +1292,7 @@ impl Checker {
                 }
                 Some(tail)
             }
-            PatKind::Module(fields) => {
-                for f in fields {
-                    binds.push((f.name.name.clone(), unknown()));
-                }
-                scrut.is_none().then(unknown)
-            }
+            PatKind::Module(fields) => Some(self.module_pat_ty(fields, sp, binds, tv)),
             PatKind::Or(alts) => {
                 let mut per_alt: Vec<Vec<(String, Ty)>> = Vec::new();
                 let mut accs = Vec::new();
@@ -1260,14 +1354,16 @@ impl Checker {
     /// matches flows in. A binder whose type can't be tested (`(f: Int -> Int)`) must fit
     /// all that earlier branches left, `rest`.
     fn flow_into_pattern(&mut self, s: &Ty, rest: &Ty, acc: &Ty, pat: &Pat, tv: &mut TvCtx) {
-        let checked = self.s.untestable(acc).is_some_and(|t| !matches!(t.kind, TyKind::Var(_)));
+        let checked = has_inferred_default(pat) || self.s.untestable(acc).is_some_and(|t| !matches!(t.kind, TyKind::Var(_)));
         if !is_open(acc) && !checked {
             return;
         }
         let set = self.pattern_set(pat, true, tv);
         let bound = self.s.when(acc, &[self.s.op(&set, true)]);
         if checked {
-            self.check(rest, &bound, pat.span, Ctx::Pattern);
+            if let Err(m) = self.s.constrain(rest, &bound) {
+                self.report(rest, acc, m, pat.span, Ctx::Pattern);
+            }
         } else {
             let _ = self.s.constrain(s, &bound);
         }
@@ -1536,7 +1632,13 @@ impl Checker {
         // When the callee is visibly a function, check each argument on its own so the
         // diagnostic points at the right one.
         if let TyKind::Fn(ps, r) = &f.kind {
-            if ps.len() != args.len() {
+            let omitted = !args.is_empty() && ps.len() == args.len() + 1 && self.takes_options(&ps[args.len()]);
+            if omitted {
+                // `connect "foo"` is `connect "foo" {}`.
+                let none = mk(TyKind::Module(Record { fields: Vec::new(), exact: true, declared: false }), sp);
+                self.check(&none, &ps[args.len()], sp, Ctx::Arg(name, args.len()));
+                self.facts.omitted.insert((sp, callee.span));
+            } else if ps.len() != args.len() {
                 self.report(
                     &f,
                     &f,
@@ -1689,6 +1791,11 @@ impl Checker {
     fn infer_lambda(&mut self, params: &[Pat], ret: Option<&TypeExpr>, body: &Expr, sp: Span) -> Ty {
         let mut tv = TvCtx::flex(self.s.level);
         self.push();
+        let declared = ret.map(|te| (self.ty_of(te, &mut tv), te.span));
+        let target = declared.as_ref().map(|(t, _)| t.clone()).unwrap_or_else(|| self.fresh(body.span));
+        let span = declared.as_ref().map(|(_, s)| *s);
+        // A default in a parameter runs inside the function, so its `?` leaves it.
+        self.exits.push(FnExits { ret: target.clone(), declared: span, ret_used: false, blocks: Vec::new() });
         let mut ps = Vec::new();
         for p in params {
             let v = self.lambda_param(p.span);
@@ -1696,10 +1803,6 @@ impl Checker {
             self.bind_all(binds);
             ps.push(v);
         }
-        let declared = ret.map(|te| (self.ty_of(te, &mut tv), te.span));
-        let target = declared.as_ref().map(|(t, _)| t.clone()).unwrap_or_else(|| self.fresh(body.span));
-        let span = declared.as_ref().map(|(_, s)| *s);
-        self.exits.push(FnExits { ret: target.clone(), declared: span, ret_used: false, blocks: Vec::new() });
         let b = self.infer(body);
         let used = self.exits.pop().is_some_and(|ex| ex.ret_used);
         let r = match declared {
@@ -1947,14 +2050,18 @@ impl Checker {
                 self.infer_local_groups(&[Group { id, clauses: clauses.to_vec(), declared }]);
             }
             DefLhs::Pat(p) => {
-                self.check_ops(clauses, None);
-                let t = self.infer(&def.body);
-                let mut tv = TvCtx::flex(self.s.level);
-                let binds = self.destructure(&t, p, &mut tv);
+                let binds = self.pattern_def(p, clauses[0].0, def);
                 self.bind_all(binds);
             }
             DefLhs::Op(..) => {}
         }
+    }
+
+    /// Infers `(a, b) := …` and returns what it binds.
+    fn pattern_def(&mut self, p: &Pat, item: &Item, def: &Def) -> Vec<(String, Ty)> {
+        self.check_ops(&[(item, def)], None);
+        let t = self.infer_group(&[(item, def)], None);
+        self.destructure(&t, p, &mut TvCtx::flex(self.s.level))
     }
 
     /// Infers local definitions that refer to each other, or one that may refer to itself, and
@@ -1969,7 +2076,7 @@ impl Checker {
             // A function sees itself (self-recursion); a value on its own never does.
             let mut var = None;
             if !g.clauses[0].1.params.is_empty() || groups.len() > 1 {
-                let v = self.fresh(g.id.span);
+                let v = self.recursive_type(&g.clauses, g.id.span);
                 match &d {
                     Some(t) => self.bind(&g.id.name, Scheme::Poly { level: outer, ty: t.clone() }),
                     None => self.bind(&g.id.name, Scheme::Mono(v.clone())),

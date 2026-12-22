@@ -2555,10 +2555,10 @@ impl Parser {
                     }
 
                     if p.at(&TokenKind::Eq) || p.at(&TokenKind::ColonEq) {
-                        let op = p.parse_def_eq_or_infer();
-                        let expr = p.parse_expr();
-                        end = expr.span;
-                        default = Some((op.0, expr));
+                        let (op, op_span) = p.parse_def_eq_or_infer();
+                        let value = p.parse_expr();
+                        end = value.span;
+                        default = Some(FieldDefault { op, op_span, value });
                     }
 
                     let span = name.span.merge(end);
@@ -2571,11 +2571,15 @@ impl Parser {
                     });
                 } else {
                     let bad = p.bump();
-                    p.error(
+                    let mut d = Diagnostic::error(
                         "$syntaxError",
                         format!("expected field name in module pattern, found {}", bad.kind),
                         bad.span,
                     );
+                    if matches!(bad.kind, TokenKind::Comma) {
+                        d = d.with_suggestion(bad.span, ";", "separate the fields of a module with `;`");
+                    }
+                    p.diagnostics.push(d);
                 }
                 p.eat(&TokenKind::Semi);
             }

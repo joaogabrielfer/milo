@@ -1,0 +1,27 @@
+global #0 connect = fn#0
+global #1 retry = fn#1
+global #2 short = fn#2
+global #3 kind = fn#3
+global #4 title, width = <value>
+global #5 title = <value>
+global #6 width = <value>
+global #7 only = <value>
+global #8 m = fn#4
+
+fn#0 connect (arity=2, locals=6):
+  (case (local#0, local#1) [((local#2: String), { port = local#3: Int else 80; user? = local#4: String; tag = local#5 }) => (local#2, local#3, local#4, local#5)])
+
+fn#1 retry (arity=2, locals=4):
+  (case (local#0, local#1) [(local#2, { times = local#3 else 3 }) => (tail_call local#2 [local#3])])
+
+fn#2 short (arity=1, locals=1):
+  (tail_call global#1 [closure(fn#5, caps=0), (module [])])
+
+fn#3 kind (arity=1, locals=3):
+  (case local#0 [{ w = local#1: Int; h = local#2 else local#1 } => local#2 | _ => 0])
+
+fn#4 m (arity=1, locals=9):
+  (block#3 [4 stmts] => (module [a = local#4; b = local#5; c = local#8]))
+
+fn#5 __lambda_0 (arity=1, locals=1):
+  local#0

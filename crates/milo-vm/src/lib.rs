@@ -1,6 +1,7 @@
 use milo_ir::{
     BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrExpr, IrExprKind, IrPat,
-    IrProgram, IrStmt, IrTypeTag, IrUnaryOp, CTOR_CONS, CTOR_NIL,
+    IrPatField, IrPatFieldKind, IrProgram, IrStmt, IrTypeTag, IrUnaryOp, CTOR_CONS, CTOR_NIL,
+    CTOR_NONE, CTOR_SOME,
 };
 use std::fmt;
 use std::rc::Rc;
@@ -383,6 +384,8 @@ enum Op {
     TestTuple(u16),
     TestCtor(u32),
     TestType(u32),
+    /// Whether a module has the field.
+    HasField(u32),
     InRange(bool),
     MakeRange(bool),
     IterInit,
@@ -519,14 +522,53 @@ fn min_locals_for_pat(pat: &IrPat) -> u16 {
             min_locals_for_expr(start).max(min_locals_for_expr(end))
         }
         IrPat::As { pat, slot } => min_locals_for_pat(pat).max(*slot + 1),
+        IrPat::Module(fields) => {
+            let mut m = fields.iter().map(|f| f.slot + 1).max().unwrap_or(0);
+            pat.for_each_expr(&mut |e| m = m.max(min_locals_for_expr(e)));
+            m
+        }
         _ => 0,
     }
 }
 
+/// A field with a default, and the slot of the module that may have it.
+type PendingDefault<'a> = (u16, &'a IrPatField, &'a IrExpr);
+
+/// Jumps to one of `on_fail` if the pattern doesn't match.
 fn compile_pat(
     chunk: &mut Chunk,
     val_slot: u16,
     pat: &IrPat,
+    on_fail: &mut Vec<usize>,
+    block_exits: &mut Vec<(BlockId, Vec<usize>)>,
+) {
+    let mut defaults = Vec::new();
+    compile_tests(chunk, val_slot, pat, &mut defaults, on_fail, block_exits);
+    compile_defaults(chunk, &mut defaults, block_exits);
+}
+
+/// Evaluates the defaults of the fields that are absent. They can do anything, so they wait
+/// until nothing else can make the pattern fail.
+fn compile_defaults(chunk: &mut Chunk, defaults: &mut Vec<PendingDefault<'_>>, block_exits: &mut Vec<(BlockId, Vec<usize>)>) {
+    for (module, field, value) in defaults.drain(..) {
+        let name = chunk.add_const(Const::String(Rc::from(field.name.as_str())));
+        chunk.emit(Op::LoadLocal(module));
+        chunk.emit(Op::HasField(name));
+        let absent = chunk.emit(Op::JumpIfFalse(0));
+        let present = chunk.emit(Op::Jump(0));
+        chunk.patch_jump(absent);
+        compile_expr(chunk, value, block_exits);
+        chunk.emit(Op::StoreLocal(field.slot));
+        chunk.patch_jump(present);
+    }
+}
+
+/// Tests a value and binds what doesn't need a default.
+fn compile_tests<'a>(
+    chunk: &mut Chunk,
+    val_slot: u16,
+    pat: &'a IrPat,
+    defaults: &mut Vec<PendingDefault<'a>>,
     on_fail: &mut Vec<usize>,
     block_exits: &mut Vec<(BlockId, Vec<usize>)>,
 ) {
@@ -588,7 +630,7 @@ fn compile_pat(
                 chunk.emit(Op::LoadLocal(val_slot));
                 chunk.emit(Op::TupleGet(i as u16));
                 chunk.emit(Op::StoreLocal(elem_slot));
-                compile_pat(chunk, elem_slot, elem, on_fail, block_exits);
+                compile_tests(chunk, elem_slot, elem, defaults, on_fail, block_exits);
             }
         }
         IrPat::Ctor { ctor_id, args } => {
@@ -603,7 +645,7 @@ fn compile_pat(
                 chunk.emit(Op::LoadLocal(val_slot));
                 chunk.emit(Op::CtorGet(i as u16));
                 chunk.emit(Op::StoreLocal(arg_slot));
-                compile_pat(chunk, arg_slot, arg, on_fail, block_exits);
+                compile_tests(chunk, arg_slot, arg, defaults, on_fail, block_exits);
             }
         }
         IrPat::TypeTest { pat: inner, tag } => {
@@ -611,13 +653,15 @@ fn compile_pat(
             chunk.emit(Op::LoadLocal(val_slot));
             chunk.emit(Op::TestType(tag_idx));
             on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
-            compile_pat(chunk, val_slot, inner, on_fail, block_exits);
+            compile_tests(chunk, val_slot, inner, defaults, on_fail, block_exits);
         }
         IrPat::Range {
             inclusive,
             start,
             end,
         } => {
+            // The bounds may use a name with a default.
+            compile_defaults(chunk, defaults, block_exits);
             chunk.emit(Op::LoadLocal(val_slot));
             compile_expr(chunk, start, block_exits);
             compile_expr(chunk, end, block_exits);
@@ -625,9 +669,46 @@ fn compile_pat(
             on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
         }
         IrPat::As { pat: inner, slot } => {
-            compile_pat(chunk, val_slot, inner, on_fail, block_exits);
+            compile_tests(chunk, val_slot, inner, defaults, on_fail, block_exits);
             chunk.emit(Op::LoadLocal(val_slot));
             chunk.emit(Op::StoreLocal(*slot));
+        }
+        IrPat::Module(fields) => {
+            let module = chunk.add_type_tag(IrTypeTag::Module(Vec::new()));
+            chunk.emit(Op::LoadLocal(val_slot));
+            chunk.emit(Op::TestType(module));
+            on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+            for f in fields {
+                let name = chunk.add_const(Const::String(Rc::from(f.name.as_str())));
+                chunk.emit(Op::LoadLocal(val_slot));
+                chunk.emit(Op::HasField(name));
+                let absent = chunk.emit(Op::JumpIfFalse(0));
+                chunk.emit(Op::LoadLocal(val_slot));
+                chunk.emit(Op::GetField(name));
+                chunk.emit(Op::StoreLocal(f.slot));
+                if let Some(tag) = &f.tag {
+                    let tag = chunk.add_type_tag(tag.clone());
+                    chunk.emit(Op::LoadLocal(f.slot));
+                    chunk.emit(Op::TestType(tag));
+                    on_fail.push(chunk.emit(Op::JumpIfFalse(0)));
+                }
+                match &f.kind {
+                    IrPatFieldKind::Required => on_fail.push(absent),
+                    IrPatFieldKind::Default(value) => {
+                        chunk.patch_jump(absent);
+                        defaults.push((val_slot, f, value));
+                    }
+                    IrPatFieldKind::Optional => {
+                        chunk.emit(Op::LoadLocal(f.slot));
+                        chunk.emit(Op::MakeCtor(CTOR_SOME.0, 1));
+                        let done = chunk.emit(Op::Jump(0));
+                        chunk.patch_jump(absent);
+                        chunk.emit(Op::MakeCtor(CTOR_NONE.0, 0));
+                        chunk.patch_jump(done);
+                        chunk.emit(Op::StoreLocal(f.slot));
+                    }
+                }
+            }
         }
         IrPat::Or(alts) => {
             if alts.is_empty() {
@@ -1257,6 +1338,13 @@ impl Vm {
                     let val = stack.pop().unwrap();
                     let tag = &self.chunks[fn_id].type_tags[tag_idx as usize];
                     stack.push(Value::Bool(val.matches_type_tag(tag)));
+                }
+                Op::HasField(idx) => {
+                    let val = stack.pop().unwrap();
+                    let Const::String(name) = &self.chunks[fn_id].constants[idx as usize] else {
+                        unreachable!("a field's name is a string");
+                    };
+                    stack.push(Value::Bool(val.field(name).is_some()));
                 }
                 Op::InRange(inclusive) => {
                     let end = stack.pop().unwrap();

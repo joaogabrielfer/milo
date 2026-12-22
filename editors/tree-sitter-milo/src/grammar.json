@@ -1188,6 +1188,14 @@
                   {
                     "type": "SYMBOL",
                     "name": "constructor_pattern"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "unit"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "as_pattern"
                   }
                 ]
               }

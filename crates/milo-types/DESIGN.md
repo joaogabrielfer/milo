@@ -64,6 +64,7 @@ Constructs that the current slice doesn't type get the unknown type `?`. It is c
 | **3.4** | `NonError`, `Try`, loose-statement propagation, `unused_value` | modules, fields, implicits |
 | **3.5** | the `TypeTable` for the LSP and `std.milo`, `@expect_type` | modules (M4), implicits (M5) |
 | **4.1** | module literals, fields, spreads, signatures, exactness, `=` and `:=`, recursive types | type members, module patterns, names from other files, implicits (M5) |
+| **4.2** | module patterns, defaults, options left out of a call, patterns as definitions | type members, names from other files, implicits (M5) |
 
 ## Differences and narrowing (slice 3.2)
 
@@ -238,6 +239,29 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - Signatures with type members (`Item: Type`) are `?` until 4.3.
 - A private member is dropped from the type, so reading one is reported as a missing field.
 
+## Module patterns (slice 4.2)
+
+`{ port: Int = 80; user?: String; tag }` accepts `{ port?: Int; user?: String; tag: 'A }` (`module_pat_ty`). That record is `declared`, so callers define its fields with `=`.
+
+- **An inferred default gives its type to the field.** `{ n := a + 1 }` is an `Int` if that is all the default can be; a default that is still open (`[]`, a parameter) keeps its variables. `todo` says nothing, so the field gets a fresh variable.
+- **`{ x: 'T = 0 }` is checked with `'T` pinned to a skolem,** in a trial that is rolled back. The same default is fine for a variable that it really shares (`(y: 'T) { x: 'T = y }`).
+- **A pattern that has to match is a constraint.** For a definition or a parameter made of modules, tuples and binders (`is_structural`), `scrutinee <: accepted` must hold, and the innermost failure is reported at the field in the pattern (`check_structure`). Subtracting sets would only say that something is left.
+- **In a match, only written types are tested at run time.** The set of `{ x }` is `{ x: Any }`. So two rules keep untested fields sound:
+  - An inferred default checks the scrutinee statically (`has_inferred_default`).
+  - When clauses describe a parameter together, `{ x } | { y }` becomes `{ x: A; y?: B } | { y: B; x?: A }` (`share_untested_fields`). Otherwise `{ y = 1; x = "s" }` would fit the second alternative and run the first clause.
+- **`S <: { x?: Any }` needs neither a mention of `x` nor exactness:** whatever is hidden is an `Any`.
+- **`$defaultNeverUsed`** is decided with the other coverage checks: every alternative of the scrutinee has the field, and not as an optional one.
+
+**Leaving out options.** A call with one argument too few, and at least one, passes `{}` if every module that the last parameter must be has only optional fields (`takes_options`). `Facts::omitted` tells lowering. The key is the call with its callee, since both calls of `f >> g` have the same span. Inside its own definition, a function isn't inferred yet, so `recursive_type` looks at the shape of its last pattern.
+
+**A definition with a pattern** (`pattern_def`) is a group of its own, with several names. It is never recursive: `milo-hir` rejects a value that needs itself.
+
+**At run time,** defaults wait until the rest of the pattern has matched, because they can have effects. Only a range pattern makes them run earlier, if its bounds come after them.
+
+**Limits:**
+- The operator of a pattern as a module member isn't checked against the signature around it: `{ x; y } := p` always uses `:=`. The types are.
+- A declaration on its own (`a: Int`) can't be followed by a pattern that defines `a`.
+
 ## Recursive types
 
 `infer/recursive.rs`. Most `::` types are replaced by their right side. One that contains itself (`Tree :: { kids: List Tree }`) can't be, so it stays a name: a `Sum` with a `body` instead of variants. `Solver::unfold` gives the body, with the arguments filled in.
@@ -269,6 +293,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | `$optionalField` | A field that may be absent is used as if it were there. |
 | `$hiddenField` | A module's type doesn't mention an optional field, so it could have one of another type. |
 | `$notAModule` | A field is read from something else. |
+| `$defaultNeverUsed` | A pattern has a default, or `?:`, for a field that is always there. |
 | `$ambiguousField` | Two spreads copy the same field. |
 | `$unknownSpread` | Nothing says which fields a spread copies. |
 | `$emptyIntersection` | Nothing is both sides of an `&`, or a field can't be. |

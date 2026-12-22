@@ -1,0 +1,188 @@
+error[$missingField]: `{ title: String }` has no field `titel`
+  --> patterns.milo:6:3
+  |
+6 | { titel } := page
+  |   ^^^^^ not one of its fields
+  |
+  = help: did you mean `title`?
+  |
+6 | { title } := page
+  |   ~~~~~
+
+error[$defaultNeverUsed]: the default of `title` is never used
+  --> patterns.milo:7:22
+  |
+1 | page := { title := "a" }
+  |                    --- `title` comes from here
+...
+7 | t1 () := ({ title := "b" } := page; title)
+  |                      ^^^ the value here always has `title`
+  |
+  = help: remove the default
+  |
+7 | t1 () := ({ title } := page; title)
+
+error[$defaultNeverUsed]: the default of `title` is never used
+  --> patterns.milo:8:29
+  |
+1 | page := { title := "a" }
+  |                    --- `title` comes from here
+...
+8 | t2 () := ({ title: String = "b" } := page; title)
+  |                             ^^^ the value here always has `title`
+  |
+  = help: remove the default
+  |
+8 | t2 () := ({ title: String } := page; title)
+
+error[$defaultNeverUsed]: `title` is never absent, so this is always a `Some`
+  --> patterns.milo:9:18
+  |
+1 | page := { title := "a" }
+  |                    --- `title` comes from here
+...
+9 | t3 () := ({ title?: String } := page; title)
+  |                  ^^^ the value here always has `title`
+  |
+  = help: bind the field itself
+  |
+9 | t3 () := ({ title: String } := page; title)
+  |                  ~~
+
+error[$defaultNeverUsed]: the default of `port` is never used
+   --> patterns.milo:10:48
+   |
+10 | t4 (o: { port: Int }) := case o of | { port := 1 } => port
+   |                --- `port` comes from here
+   |                                                ^ the value here always has `port`
+   |
+   = help: remove the default
+   |
+10 | t4 (o: { port: Int }) := case o of | { port } => port
+
+error[$optionalField]: the field `port` may be absent
+   --> patterns.milo:11:13
+   |
+ 2 | opts: { port?: Int }
+   |                --- declared as `port?` here
+...
+11 | t5 () := ({ port } := opts; port)
+   |             ^^^^ `port` is optional in this module
+   |
+   = help: say what to do without it: `port := …` gives a default, and `port?: T` binds an `Option`
+
+error[$optionalField]: the field `port` may be absent
+   --> patterns.milo:12:13
+   |
+ 2 | opts: { port?: Int }
+   |                --- declared as `port?` here
+...
+12 | t6 () := ({ port: Int } := opts; port)
+   |             ^^^^ `port` is optional in this module
+   |
+   = help: say what to do without it: `port := …` gives a default, and `port?: T` binds an `Option`
+   = help: bind an `Option`
+   |
+12 | t6 () := ({ port?: Int } := opts; port)
+   |                 ~~~
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover a module without `port`
+   --> patterns.milo:13:15
+   |
+13 | t7 () := case opts of | { port } => port
+   |               ^^^^ no branch for a module without `port`
+   |
+   = help: add a branch for it, or a final `_ => …`
+
+error[$typeMismatch]: this pattern can't match a value of type `{ title: String }`
+   --> patterns.milo:14:11
+   |
+14 | t8 () := ({ title: Int } := page; title)
+   |           ^^^^^^^^^^^^^^ expected `{ title: Int }`, found `{ title: String }`
+   |                    --- `Int` is expected because of this
+   |
+   = note: in the field `title`, `String` is not an `Int`
+
+error[$hiddenField]: this module might hide a `port` of any type
+   --> patterns.milo:15:11
+   |
+15 | t9 () := ({ name; port: Int = 1 } := config; port)
+   |           ^^^^^^^^^^^^^^^^^^^^^^^ the type `{ name: String }` doesn't mention `port`
+   |                         --- `port` would be read from it here
+   |
+   = help: mention `port?` in its type, or copy only what the type shows with `{ ..value }`
+   = note: a type lists what a module has at least, so the module can have more fields than it shows
+
+error[$typeMismatch]: this pattern can't match a value of type `{ w: String }`
+   --> patterns.milo:16:12
+   |
+16 | t10 () := ({ w := 80 } := { w := "a" }; w)
+   |            ^^^^^^^^^^^ expected `{ w?: Int }`, found `{ w: String }`
+   |                   -- `Int` is expected because of this
+   |
+   = note: in the field `w`, `String` is not an `Int`
+
+error[$typeMismatch]: this pattern can't match a value of type `{ w: String } | Int`
+   --> patterns.milo:17:45
+   |
+17 | t11 (v: { w: String } | Int) := case v of | { w := 80 } => w | _ => 2
+   |                                             ^^^^^^^^^^^ expected `{ w?: Int }`, found `{ w: String } | Int`
+   |                                                    -- `Int` is expected because of this
+   |
+   = note: in the field `w`, `String` is not an `Int`
+
+error[$defaultNeverUsed]: the default of `w` is never used
+   --> patterns.milo:17:52
+   |
+17 | t11 (v: { w: String } | Int) := case v of | { w := 80 } => w | _ => 2
+   |              ------ `w` comes from here
+   |                                                    ^^ the value here always has `w`
+   |
+   = help: remove the default
+   |
+17 | t11 (v: { w: String } | Int) := case v of | { w } => w | _ => 2
+
+error[$typeMismatch]: this pattern can't match a value of type `Int`
+   --> patterns.milo:18:12
+   |
+18 | t12 () := ({ x } := 5; x)
+   |            ^^^^^ expected `{ x: Any }`, found `Int`
+
+error[$missingField]: `{ c: Int }` has no field `b`
+   --> patterns.milo:19:18
+   |
+19 | t13 () := ((a, { b }) := (1, { c := 2 }); b)
+   |                  ^ not one of its fields
+   |
+   = note: the whole type is `Int * { c: Int }`
+
+error[$unreachableBranch]: this branch can never match
+   --> patterns.milo:20:47
+   |
+20 | t14 () := case page of | { title } => title | { x } => x
+   |                                               ^^^^^ the value here is `{ title: String }`
+
+error[$missingField]: `{ a: Int }` has no field `b`
+   --> patterns.milo:22:7
+   |
+22 | t15 { b } = b
+   |       ^ not one of its fields
+
+error[$optionalField]: the field `a` may be absent
+   --> patterns.milo:24:7
+   |
+23 | t16: { a?: Int } -> Int
+   |            --- declared as `a?` here
+24 | t16 { a } = a
+   |       ^ `a` is optional in this module
+   |
+   = help: say what to do without it: `a := …` gives a default, and `a?: T` binds an `Option`
+
+error[$deepTypeTest]: testing for `List Int` would have to visit every element
+   --> patterns.milo:25:62
+   |
+25 | t17 (f: { xs: List Int | List String }) := case f of | { xs: List Int } => 1 | _ => 2
+   |                                                              ^^^^^^^^ the value here is `List Int | List String`
+   |
+   = help: test for `List Any` and check the elements with `all`, or keep the ones that match with `filter_map`
+   = note: a type test has a fixed cost, so it can't walk a value of any size

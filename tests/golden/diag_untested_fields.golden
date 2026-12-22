@@ -1,0 +1,33 @@
+error[$typeMismatch]: mismatched types in argument 1 of `first`
+  --> untested.milo:3:29
+  |
+1 | first { x } := x + 1
+  |       ----- `{ x: Number; y?: Any } | { y: Any; x?: Number }` is expected because of this
+2 | first { y } := y
+3 | taken_by_the_first := first { y = 1; x = "s" }
+  |                             ^^^^^^^^^^^^^^^^^^ expected `{ x: Number; y?: Any } | { y: Any; x?: Number }`, found `{ y: Int; x: String }`
+
+error[$typeMismatch]: mismatched types in the field `b`
+  --> untested.milo:6:29
+  |
+4 | pick { a := 1; b := 2 } (Some n) := b + n
+  |                     - `Int` is expected because of this
+5 | pick { a := 1 } None := a
+6 | wrong_default := pick { b = "x" } (Some 1)
+  |                             ^^^ expected `Int`, found `String`
+
+error[$hiddenField]: this module might hide a `x` of any type
+  --> untested.milo:7:38
+  |
+7 | hides (v: { y: Int }) := case v of | { x := 5 } => x
+  |                                      ^^^^^^^^^^ the type `{ y: Int }` doesn't mention `x`
+  |                                             - `x` would be read from it here
+  |
+  = help: mention `x?` in its type, or copy only what the type shows with `{ ..value }`
+  = note: a type lists what a module has at least, so the module can have more fields than it shows
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `Any`
+  --> untested.milo:8:51
+  |
+8 | reads_any (v: { y: Int }) := case v of | { x } => x + 1 | { y } => y
+  |                                                   ^ this is `Any`

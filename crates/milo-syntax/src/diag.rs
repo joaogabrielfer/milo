@@ -313,17 +313,19 @@ impl Diagnostic {
                     let suffix = &orig[col1..];
                     let patched = format!("{prefix}{}{suffix}", sug.replacement);
                     let pad = " ".repeat(col0);
-                    let tilde_len = sug.replacement.len().max(1);
-                    let tildes = "~".repeat(tilde_len);
+                    let tildes = "~".repeat(sug.replacement.len());
                     out.push_str(&format!("{gutter} {}|{}\n", p.blue_bold, p.reset));
                     out.push_str(&format!(
                         "{}{:>gutter_width$} |{} {patched}\n",
                         p.blue_bold, slc.line, p.reset
                     ));
-                    out.push_str(&format!(
-                        "{gutter} {}|{} {pad}{}{tildes}{}\n",
-                        p.blue_bold, p.reset, p.green_bold, p.reset
-                    ));
+                    // Nothing to underline when the fix only removes something.
+                    if !tildes.is_empty() {
+                        out.push_str(&format!(
+                            "{gutter} {}|{} {pad}{}{tildes}{}\n",
+                            p.blue_bold, p.reset, p.green_bold, p.reset
+                        ));
+                    }
                 }
             }
         }

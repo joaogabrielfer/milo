@@ -4,13 +4,13 @@
 use crate::{sources, FnCtx, Lowerer};
 use milo_ir::{BlockId, CaptureSource, FnId, IrExpr, IrExprKind, IrField, IrFn, IrStmt};
 use milo_syntax::ast::*;
-use milo_syntax::{free_names_of_def, pun_expr, strongly_connected, Diagnostic, Span};
+use milo_syntax::{bound_idents, free_names_of_def, pun_expr, strongly_connected, Diagnostic, Span};
 use milo_types::FieldFact;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// A member: a value, or the clauses of a function.
+/// A member: a value, the clauses of a function, or a pattern that defines several names.
 struct Member<'a> {
-    name: &'a Ident,
+    names: Vec<Ident>,
     span: Span,
     private: bool,
     kind: Kind<'a>,
@@ -18,6 +18,7 @@ struct Member<'a> {
 
 enum Kind<'a> {
     Value(&'a Expr),
+    Pattern(&'a Pat, &'a Def),
     Fn(Vec<(&'a Def, Span)>),
     /// `=cfg.port`
     Pun(Expr),
@@ -28,20 +29,31 @@ impl Member<'_> {
         matches!(self.kind, Kind::Fn(_))
     }
 
+    /// The name of anything but a pattern.
+    fn name(&self) -> &Ident {
+        &self.names[0]
+    }
+
     /// The names it reads from around it, and where. A value's own name is the outer one.
     fn reads(&self) -> Vec<(String, Span)> {
         let mut names = match &self.kind {
             Kind::Value(e) => milo_syntax::free_names(e),
+            Kind::Pattern(_, def) => free_names_of_def(def),
             Kind::Pun(e) => milo_syntax::free_names(e),
             Kind::Fn(clauses) => clauses.iter().flat_map(|(d, _)| free_names_of_def(d)).collect(),
         };
-        names.retain(|(n, _)| *n != self.name.name);
+        names.retain(|(n, _)| self.names.iter().all(|own| own.name != *n));
         names
     }
 }
 
 fn is_private(item: &Item) -> bool {
     item.attrs.iter().any(|a| a.is("private"))
+}
+
+/// Whether an item is `pattern := …` with this name in the pattern.
+fn binds(item: &Item, name: &str) -> bool {
+    matches!(&item.kind, ItemKind::Def(Def { lhs: DefLhs::Pat(p), .. }) if bound_idents(p).iter().any(|id| id.name == name))
 }
 
 impl Lowerer {
@@ -65,6 +77,8 @@ impl Lowerer {
                 Some(before) => d
                     .with_secondary(before.span, "defined here, before its declaration")
                     .with_help("put the declaration first"),
+                None if items.iter().any(|x| binds(x, &name.name)) => d
+                    .with_help("a pattern takes its types inside, so there is no declaration to write: `(a: Int, b) := …`"),
                 None => d.with_help(format!("define it below, as in `{} = …`, or `= todo` to leave it for later", name.name)),
             };
             self.emit_diag(d);
@@ -76,7 +90,8 @@ impl Lowerer {
             literal.iter().filter_map(|m| if let ModuleMember::Item(item) = m { Some(item) } else { None }).collect();
         self.require_definitions(&items);
         let members = self.group_members(literal);
-        let index: HashMap<&str, usize> = members.iter().enumerate().map(|(i, m)| (m.name.name.as_str(), i)).collect();
+        let index: HashMap<&str, usize> =
+            members.iter().enumerate().flat_map(|(i, m)| m.names.iter().map(move |id| (id.name.as_str(), i))).collect();
         let reads: Vec<Vec<(usize, Span)>> = members
             .iter()
             .map(|m| m.reads().into_iter().filter_map(|(n, sp)| Some((*index.get(n.as_str())?, sp))).collect())
@@ -93,8 +108,8 @@ impl Lowerer {
             if group.len() > 1 {
                 self.report_member_cycle(&members, &reads, &group);
                 // Their names still resolve, so nothing else is reported about them.
-                for i in &group {
-                    self.ctx().alloc_local(Some(members[*i].name.name.clone()));
+                for id in group.iter().flat_map(|i| &members[*i].names) {
+                    self.ctx().alloc_local(Some(id.name.clone()));
                 }
                 continue;
             }
@@ -102,9 +117,26 @@ impl Lowerer {
             let value = match &m.kind {
                 Kind::Value(e) => self.lower_expr(e, false),
                 Kind::Pun(e) => self.lower_expr(e, false),
+                Kind::Pattern(pat, def) => {
+                    let value = self.lower_expr(&def.body, false);
+                    let value = self.lower_destructured(pat, value, m.span);
+                    if m.names.len() == 1 {
+                        value
+                    } else {
+                        let all = self.ctx().alloc_local(None);
+                        stmts.push(IrStmt::StoreLocal { slot: all, value });
+                        for (index, id) in m.names.iter().enumerate() {
+                            let tuple = Box::new(IrExprKind::Local(all).at(id.span));
+                            let value = IrExprKind::TupleGet { tuple, index: index as u16 }.at(id.span);
+                            let slot = self.ctx().alloc_local(Some(id.name.clone()));
+                            stmts.push(IrStmt::StoreLocal { slot, value });
+                        }
+                        continue;
+                    }
+                }
                 Kind::Fn(_) => unreachable!("functions are handled above"),
             };
-            let slot = self.ctx().alloc_local(Some(m.name.name.clone()));
+            let slot = self.ctx().alloc_local(Some(m.name().name.clone()));
             stmts.push(IrStmt::StoreLocal { slot, value });
         }
         let mut spreads: Vec<u16> = Vec::new();
@@ -119,8 +151,8 @@ impl Lowerer {
 
         // With a spread, the type checker says which fields there are.
         let facts = self.facts.modules.get(&span).cloned().unwrap_or_else(|| {
-            let public = members.iter().filter(|m| !m.private);
-            public.map(|m| FieldFact { name: m.name.name.clone(), spread: None, optional: false }).collect()
+            let public = members.iter().filter(|m| !m.private).flat_map(|m| &m.names);
+            public.map(|id| FieldFact { name: id.name.clone(), spread: None, optional: false }).collect()
         });
         let mut fields: Vec<IrField> = Vec::new();
         for f in facts {
@@ -150,23 +182,31 @@ impl Lowerer {
     fn group_members<'a>(&mut self, literal: &'a [ModuleMember]) -> Vec<Member<'a>> {
         let mut members: Vec<Member<'a>> = Vec::new();
         for m in literal {
-            let (name, span, private, kind) = match m {
+            let (names, span, private, kind) = match m {
                 ModuleMember::Spread(..) => continue,
                 ModuleMember::Pun(path, span) => {
                     let Some(name) = path.last() else { continue };
-                    (name, *span, false, Kind::Pun(pun_expr(path)))
+                    (vec![name.clone()], *span, false, Kind::Pun(pun_expr(path)))
                 }
                 ModuleMember::Item(item) => match &item.kind {
                     ItemKind::Def(def) => {
-                        let DefLhs::Name(name) = &def.lhs else {
-                            self.error("$unsupportedM2", "patterns as module members are not yet supported", item.span);
-                            continue;
+                        let name = match &def.lhs {
+                            DefLhs::Name(name) => name,
+                            DefLhs::Pat(pat) => {
+                                let kind = Kind::Pattern(pat, def);
+                                self.add_member(&mut members, bound_idents(pat), item.span, is_private(item), kind);
+                                continue;
+                            }
+                            DefLhs::Op(..) => {
+                                self.error("$unsupportedM2", "operator definitions are not yet supported", item.span);
+                                continue;
+                            }
                         };
                         if def.params.is_empty() {
-                            (name, item.span, is_private(item), Kind::Value(&def.body))
+                            (vec![name.clone()], item.span, is_private(item), Kind::Value(&def.body))
                         } else {
-                            if let Some(Member { name: last, kind: Kind::Fn(clauses), .. }) = members.last_mut() {
-                                if last.name == name.name {
+                            if let Some(Member { names: last, kind: Kind::Fn(clauses), .. }) = members.last_mut() {
+                                if last[0].name == name.name {
                                     let (first, first_span) = (clauses[0].0, clauses[0].1);
                                     if first.params.len() == def.params.len() {
                                         clauses.push((def, item.span));
@@ -176,7 +216,7 @@ impl Lowerer {
                                     continue;
                                 }
                             }
-                            (name, item.span, is_private(item), Kind::Fn(vec![(def, item.span)]))
+                            (vec![name.clone()], item.span, is_private(item), Kind::Fn(vec![(def, item.span)]))
                         }
                     }
                     ItemKind::Decl { .. } => continue,
@@ -186,19 +226,26 @@ impl Lowerer {
                     }
                 },
             };
-            if let Some(before) = members.iter().find(|m| m.name.name == name.name) {
-                let mut d = Diagnostic::error("$duplicateDefinition", format!("this module defines `{}` twice", name.name), name.span)
-                    .with_label("defined again here")
-                    .with_secondary(before.name.span, "first defined here");
-                if matches!(kind, Kind::Fn(_)) && before.is_fn() {
-                    d = d.with_help("the clauses of a function go right after each other");
-                }
-                self.emit_diag(d);
-                continue;
-            }
-            members.push(Member { name, span, private, kind });
+            self.add_member(&mut members, names, span, private, kind);
         }
         members
+    }
+
+    /// Adds a member, unless one of its names is taken.
+    fn add_member<'a>(&mut self, members: &mut Vec<Member<'a>>, names: Vec<Ident>, span: Span, private: bool, kind: Kind<'a>) {
+        for name in &names {
+            let taken = members.iter().find_map(|m| Some((m, m.names.iter().find(|id| id.name == name.name)?)));
+            let Some((before, id)) = taken else { continue };
+            let mut d = Diagnostic::error("$duplicateDefinition", format!("this module defines `{}` twice", name.name), name.span)
+                .with_label("defined again here")
+                .with_secondary(id.span, "first defined here");
+            if matches!(kind, Kind::Fn(_)) && before.is_fn() {
+                d = d.with_help("the clauses of a function go right after each other");
+            }
+            self.emit_diag(d);
+            return;
+        }
+        members.push(Member { names, span, private, kind });
     }
 
     fn clause_arity(&mut self, name: &Ident, found: usize, expected: usize, span: Span, first: Span) {
@@ -219,13 +266,13 @@ impl Lowerer {
             let id = FnId(self.functions.len() as u32);
             self.functions.push(IrFn {
                 id,
-                name: m.name.name.clone(),
+                name: m.name().name.clone(),
                 arity: clauses[0].0.params.len() as u16,
                 num_locals: 0,
                 body: IrExprKind::Unit.at(m.span),
                 span: m.span,
             });
-            siblings.push((m.name.name.clone(), id));
+            siblings.push((m.name().name.clone(), id));
         }
         let mut captures: Vec<(String, CaptureSource)> = Vec::new();
         for (m, (_, id)) in group.iter().zip(&siblings) {
@@ -268,7 +315,8 @@ impl Lowerer {
             at = from;
         }
         path.reverse();
-        let name = |i: usize| &members[i].name.name;
+        // What a pattern defines has several names.
+        let name = |i: usize| members[i].names.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join(", ");
         let mut d = Diagnostic::error("$cyclicValue", format!("the value of `{}` depends on itself", name(start)), path[0].2);
         for (i, (from, to, span)) in path.iter().enumerate() {
             let label = format!("`{}` needs `{}`", name(*from), name(*to));

@@ -3,12 +3,12 @@ mod modules;
 
 use milo_ir::{
     prelude_ctors, BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrBranch, IrCtor,
-    IrExpect, IrExpr, IrExprKind, IrFn, IrGlobal, IrPat, IrProgram, IrStmt, IrTest, IrTypeTag,
-    IrUnaryOp, CTOR_BREAK, CTOR_CONS, CTOR_CONTINUE, CTOR_EQUAL, CTOR_ERR, CTOR_GREATER,
+    IrExpect, IrExpr, IrExprKind, IrFn, IrGlobal, IrPat, IrPatField, IrPatFieldKind, IrProgram,
+    IrStmt, IrTest, IrTypeTag, IrUnaryOp, CTOR_BREAK, CTOR_CONS, CTOR_CONTINUE, CTOR_EQUAL, CTOR_ERR, CTOR_GREATER,
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{closest_match, Diagnostic, Severity, Span};
+use milo_syntax::{bound_idents, closest_match, Diagnostic, Severity, Span};
 use milo_types::{Facts, TryRow};
 use std::collections::{HashMap, HashSet};
 
@@ -135,6 +135,18 @@ impl FnCtx {
             .map(|i| i as u16)
     }
 }
+
+/// The globals of a top-level pattern.
+struct TopPattern {
+    /// Holds a tuple of everything it binds, unless that is one name.
+    all: Option<u16>,
+    /// One for each name.
+    slots: Vec<u16>,
+}
+
+/// The names of an or-pattern: their slots, whether this is the first alternative (the one that
+/// makes them), and the names that this alternative has bound so far.
+type OrNames = (HashMap<String, u16>, bool, HashSet<String>);
 
 /// A sum type as run-time tests see it.
 #[derive(Clone)]
@@ -726,18 +738,22 @@ impl Lowerer {
             clauses: Vec<(&'a Item, &'a Def)>,
         }
         let mut groups: Vec<TopGroup<'_>> = Vec::new();
+        let mut patterns: Vec<(&Item, &Def, &Pat, TopPattern)> = Vec::new();
 
         for item in &file.items {
             let ItemKind::Def(def) = &item.kind else {
                 continue;
             };
-            let DefLhs::Name(ident) = &def.lhs else {
-                self.error(
-                    "$unsupportedM2",
-                    "top-level pattern destructuring is not yet supported",
-                    item.span,
-                );
-                continue;
+            let ident = match &def.lhs {
+                DefLhs::Name(ident) => ident,
+                DefLhs::Pat(pat) => {
+                    patterns.push((item, def, pat, self.register_top_pattern(item, pat)));
+                    continue;
+                }
+                DefLhs::Op(..) => {
+                    self.error("$unsupportedM2", "operator definitions are not yet supported", item.span);
+                    continue;
+                }
             };
 
             let is_fn = !def.params.is_empty();
@@ -780,24 +796,7 @@ impl Lowerer {
             }
 
             if self.global_names.contains_key(&ident.name) {
-                let mut diag = Diagnostic::error(
-                    "$duplicateDefinition",
-                    format!("duplicate top-level definition `{}`", ident.name),
-                    ident.span,
-                )
-                .with_label("redefined here");
-                if let Some(&prev_span) = self.global_spans.get(&ident.name) {
-                    diag = diag.with_secondary(
-                        prev_span,
-                        format!("previous definition of `{}` here", ident.name),
-                    );
-                }
-                if is_fn {
-                    diag = diag.with_help(
-                        "to define a multi-clause function, place all clauses consecutively",
-                    );
-                }
-                self.emit_diag(diag);
+                self.report_duplicate_global(ident, is_fn);
                 continue;
             }
 
@@ -839,6 +838,9 @@ impl Lowerer {
         }
 
         // Pass 2: lower each top-level group
+        for (item, def, pat, top) in patterns {
+            self.lower_top_pattern(item, def, pat, top);
+        }
         for group in groups {
             let (first_item, first_def) = group.clauses[0];
             let item_attrs: Vec<(&[Ident], &Attr)> =
@@ -878,7 +880,8 @@ impl Lowerer {
             } else {
                 // Value binding: evaluate in a temporary root context (never sees itself!)
                 self.fn_stack.push(FnCtx::for_value());
-                let init = self.lower_expr_excluding(&first_def.body, Some(&group.name), false);
+                let own = if let DefLhs::Name(id) = &first_def.lhs { std::slice::from_ref(id) } else { &[] };
+                let init = self.lower_expr_excluding(&first_def.body, Some(own), false);
                 self.fn_stack.pop();
                 self.globals[group.slot as usize].init = Some(init);
 
@@ -895,6 +898,99 @@ impl Lowerer {
                 }
             }
         }
+    }
+
+    fn report_duplicate_global(&mut self, ident: &Ident, is_fn: bool) {
+        let mut diag = Diagnostic::error(
+            "$duplicateDefinition",
+            format!("duplicate top-level definition `{}`", ident.name),
+            ident.span,
+        )
+        .with_label("redefined here");
+        if let Some(&prev_span) = self.global_spans.get(&ident.name) {
+            diag = diag.with_secondary(prev_span, format!("previous definition of `{}` here", ident.name));
+        }
+        if is_fn {
+            diag = diag.with_help("to define a multi-clause function, place all clauses consecutively");
+        }
+        self.emit_diag(diag);
+    }
+
+    fn add_value_global(&mut self, name: String, span: Span) -> u16 {
+        let slot = self.globals.len() as u16;
+        self.globals.push(IrGlobal { slot, name, is_fn: false, init: None, fn_id: None, span });
+        slot
+    }
+
+    /// Makes a global for each name in `(a, b) := …`. Unless there is exactly one, another
+    /// global holds all of them, so the right side is evaluated once.
+    fn register_top_pattern(&mut self, item: &Item, pat: &Pat) -> TopPattern {
+        let names = bound_idents(pat);
+        let all = (names.len() != 1).then(|| {
+            let shown: Vec<&str> = names.iter().map(|id| id.name.as_str()).collect();
+            let shown = if shown.is_empty() { "_".to_string() } else { shown.join(", ") };
+            self.add_value_global(shown, item.span)
+        });
+        let mut slots = Vec::new();
+        for id in &names {
+            let slot = self.add_value_global(id.name.clone(), id.span);
+            slots.push(slot);
+            if self.global_names.contains_key(&id.name) {
+                self.report_duplicate_global(id, false);
+                continue;
+            }
+            self.global_names.insert(id.name.clone(), slot);
+            self.global_spans.insert(id.name.clone(), id.span);
+        }
+        for a in item.attrs.iter().filter(|a| a.is("expect") || a.is("test")) {
+            let name = &a.path[0].name;
+            self.emit_diag(
+                Diagnostic::error("$misplacedAttribute", format!("`@{name}` needs a definition with one name"), a.span)
+                    .with_label("this checks a single binding")
+                    .with_secondary(pat.span, "but this is a pattern")
+                    .with_help("give the value a name, and check that"),
+            );
+        }
+        TopPattern { all, slots }
+    }
+
+    fn lower_top_pattern(&mut self, item: &Item, def: &Def, pat: &Pat, top: TopPattern) {
+        let item_attrs: Vec<(&[Ident], &Attr)> = item.attrs.iter().map(|a| (a.path.as_slice(), a)).collect();
+        self.item_lints = self.read_lint_attrs(item_attrs.into_iter());
+        self.fn_stack.push(FnCtx::for_value());
+        let value = self.lower_expr_excluding(&def.body, Some(&bound_idents(pat)), false);
+        let value = self.lower_destructured(pat, value, item.span);
+        self.fn_stack.pop();
+        let Some(all) = top.all else {
+            self.globals[top.slots[0] as usize].init = Some(value);
+            return;
+        };
+        self.globals[all as usize].init = Some(value);
+        for (index, slot) in top.slots.into_iter().enumerate() {
+            let span = self.globals[slot as usize].span;
+            let tuple = Box::new(IrExprKind::Global(all).at(span));
+            self.globals[slot as usize].init = Some(IrExprKind::TupleGet { tuple, index: index as u16 }.at(span));
+        }
+    }
+
+    /// What `pat` binds when it takes `value` apart: the one name's value, or a tuple with
+    /// one for each of `bound_idents`.
+    fn lower_destructured(&mut self, pat: &Pat, value: IrExpr, span: Span) -> IrExpr {
+        self.fn_stack.last_mut().expect("inside a context").scopes.push(HashMap::new());
+        let ir_pat = self.lower_pat(pat, None);
+        let ctx = self.fn_stack.last_mut().expect("still there");
+        let mut bound: Vec<IrExpr> = bound_idents(pat)
+            .iter()
+            .filter_map(|id| Some(IrExprKind::Local(ctx.lookup_local(&id.name)?).at(id.span)))
+            .collect();
+        ctx.scopes.pop();
+        let body = match bound.len() {
+            0 => IrExprKind::Unit.at(span),
+            1 => bound.remove(0),
+            _ => IrExprKind::Tuple(bound).at(span),
+        };
+        let branches = vec![IrBranch { pat: ir_pat, guard: None, body, span }];
+        IrExprKind::Case { scrutinee: Box::new(value), branches, pass_through: false }.at(span)
     }
 
     fn is_simple_irrefutable_param(pat: &Pat) -> bool {
@@ -1135,7 +1231,7 @@ impl Lowerer {
     fn lower_pat(
         &mut self,
         pat: &Pat,
-        or_reuse: Option<&mut (HashMap<String, u16>, bool, HashSet<String>)>,
+        or_reuse: Option<&mut OrNames>,
     ) -> IrPat {
         match &pat.kind {
             PatKind::Wild => IrPat::Wild,
@@ -1321,8 +1417,7 @@ impl Lowerer {
                     return IrPat::Or(ir_alts);
                 }
                 // Top-level Or: first alt defines slots, subsequent alts must bind the exact same names
-                let mut state: (HashMap<String, u16>, bool, HashSet<String>) =
-                    (HashMap::new(), true, HashSet::new());
+                let mut state: OrNames = (HashMap::new(), true, HashSet::new());
                 let mut ir_alts = Vec::with_capacity(alts.len());
                 ir_alts.push(self.lower_pat(&alts[0], Some(&mut state)));
 
@@ -1367,23 +1462,65 @@ impl Lowerer {
                 }
                 IrPat::Or(ir_alts)
             }
-            PatKind::Module(_) => {
-                self.error(
-                    "$unsupportedM2",
-                    "module destructuring patterns arrive with modules in M4",
-                    pat.span,
-                );
-                IrPat::Wild
-            }
+            PatKind::Module(fields) => self.lower_module_pat(fields, or_reuse),
             PatKind::Error => IrPat::Wild,
         }
+    }
+
+    fn lower_module_pat(&mut self, fields: &[ModulePatField], mut or_reuse: Option<&mut OrNames>) -> IrPat {
+        let mut out = Vec::new();
+        for (i, f) in fields.iter().enumerate() {
+            if let Some(before) = fields[..i].iter().find(|g| g.name.name == f.name.name) {
+                self.emit_diag(
+                    Diagnostic::error("$duplicateDefinition", format!("this pattern names `{}` twice", f.name.name), f.name.span)
+                        .with_label("named again here")
+                        .with_secondary(before.name.span, "first named here"),
+                );
+                continue;
+            }
+            let tag = f.ty.as_ref().map(|t| self.lower_type_tag(t)).filter(|t| !matches!(t, IrTypeTag::Any));
+            let kind = match &f.default {
+                Some(d) => {
+                    if f.optional {
+                        self.report_optional_default(f, d);
+                    }
+                    // Inside an or-pattern, names aren't in scope until all of it is lowered.
+                    let mut before = HashMap::new();
+                    if let Some((slots, is_first, seen)) = or_reuse.as_deref() {
+                        before.extend(slots.iter().filter(|(n, _)| *is_first || seen.contains(*n)).map(|(n, s)| (n.clone(), *s)));
+                    }
+                    let ctx = self.fn_stack.last_mut().expect("patterns are lowered inside a context");
+                    ctx.scopes.push(before);
+                    let value = self.lower_expr(&d.value, false);
+                    self.fn_stack.last_mut().expect("still there").scopes.pop();
+                    IrPatFieldKind::Default(value)
+                }
+                None if f.optional => IrPatFieldKind::Optional,
+                None => IrPatFieldKind::Required,
+            };
+            let slot = self.bind_pat_var(&f.name.name, f.name.span, or_reuse.as_deref_mut());
+            out.push(IrPatField { name: f.name.name.clone(), slot, tag, kind });
+        }
+        IrPat::Module(out)
+    }
+
+    fn report_optional_default(&mut self, f: &ModulePatField, d: &FieldDefault) {
+        let name = &f.name.name;
+        let Some(ty) = &f.ty else { return };
+        let mark = Span { start: f.name.span.end, end: ty.span.start, ..f.span };
+        self.emit_diag(
+            Diagnostic::error("$optionalWithDefault", format!("`{name}` has both `?` and a default"), mark)
+                .with_label("`?` binds an `Option`, for a field with no default")
+                .with_secondary(d.value.span, "but this is used when the field is absent")
+                .with_suggestion(mark, ": ", "the default already lets callers leave it out"),
+        );
     }
 
     fn bind_pat_var(
         &mut self,
         name: &str,
         span: Span,
-        or_reuse: Option<&mut (HashMap<String, u16>, bool, HashSet<String>)>,
+        or_reuse: Option<&mut OrNames>,
     ) -> u16 {
         match or_reuse {
             None => self
@@ -1416,6 +1553,7 @@ impl Lowerer {
     fn pat_has_binder(pat: &Pat) -> bool {
         match &pat.kind {
             PatKind::Bind(_) | PatKind::As { .. } => true,
+            PatKind::Module(fields) => !fields.is_empty(),
             PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().any(Self::pat_has_binder),
             PatKind::Ctor { args, .. } => args.iter().any(Self::pat_has_binder),
             PatKind::Typed { pat: inner, .. } => Self::pat_has_binder(inner),
@@ -1474,7 +1612,7 @@ impl Lowerer {
     fn lower_expr_excluding(
         &mut self,
         expr: &Expr,
-        exclude_self_global: Option<&str>,
+        exclude_self_global: Option<&[Ident]>,
         is_tail: bool,
     ) -> IrExpr {
         // Handle partial application holes `_` on the nearest enclosing application or binary op
@@ -1536,7 +1674,7 @@ impl Lowerer {
                 }
             },
             ExprKind::Ident(name) => {
-                if exclude_self_global == Some(name.as_str()) {
+                if exclude_self_global.is_some_and(|own| own.iter().any(|id| id.name == *name)) {
                     let mut diag = Diagnostic::error(
                         "$selfReferentialValue",
                         format!("value binding `{name}` cannot refer to itself"),
@@ -1762,10 +1900,13 @@ impl Lowerer {
                     }
                 }
                 let c = self.lower_expr_excluding(callee, exclude_self_global, false);
-                let a = args
+                let mut a: Vec<IrExpr> = args
                     .iter()
                     .map(|arg| self.lower_expr_excluding(arg, exclude_self_global, false))
                     .collect();
+                if self.facts.omitted.contains(&(expr.span, callee.span)) {
+                    a.push(IrExprKind::MakeModule(Vec::new()).at(expr.span));
+                }
                 IrExpr {
                     kind: IrExprKind::Call {
                         callee: Box::new(c),
@@ -1839,7 +1980,7 @@ impl Lowerer {
         val_expr: &Expr,
         target: &IsTarget,
         span: Span,
-        exclude: Option<&str>,
+        exclude: Option<&[Ident]>,
     ) -> IrExpr {
         let scrutinee = self.lower_expr_excluding(val_expr, exclude, false);
         let ir_pat = match target {
@@ -1858,9 +1999,10 @@ impl Lowerer {
                         pat.span,
                     )
                     .with_label("pattern binder not allowed here")
-                    .with_help(
-                        "replace binders with `_` for a plain `Bool` check (e.g. `x is Some _`), or move the test into an `if` condition",
-                    );
+                    .with_help(match &pat.kind {
+                        PatKind::Module(_) => "test for a type (`x is { port: Int }`), or move the test into an `if` condition",
+                        _ => "replace binders with `_` for a plain `Bool` check (e.g. `x is Some _`), or move the test into an `if` condition",
+                    });
                     self.emit_diag(diag);
                 }
                 self.fn_stack.last_mut().unwrap().scopes.push(HashMap::new());
@@ -1904,7 +2046,7 @@ impl Lowerer {
         then_ast: &Expr,
         else_ast: Option<&Expr>,
         span: Span,
-        exclude: Option<&str>,
+        exclude: Option<&[Ident]>,
         is_tail: bool,
     ) -> IrExpr {
         if let ExprKind::Paren(inner) = &cond.kind {
@@ -2064,7 +2206,7 @@ impl Lowerer {
         lhs: &Expr,
         rhs: &Expr,
         span: Span,
-        exclude: Option<&str>,
+        exclude: Option<&[Ident]>,
         is_tail: bool,
     ) -> IrExpr {
         match op {
@@ -2439,7 +2581,7 @@ impl Lowerer {
         op: PostfixOp,
         inner: &Expr,
         span: Span,
-        exclude: Option<&str>,
+        exclude: Option<&[Ident]>,
     ) -> IrExpr {
         self.check_exit_target(op, span);
         let sym = match op {

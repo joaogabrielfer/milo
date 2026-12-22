@@ -62,7 +62,7 @@ pub struct Mismatch {
 }
 
 /// Everything that a failed constraint may have changed.
-type Saved = (Vec<VarState>, HashMap<(usize, usize), (Ty, Ty)>, Vec<OpVar>);
+pub type Saved = (Vec<VarState>, HashMap<(usize, usize), (Ty, Ty)>, Vec<OpVar>);
 
 /// See `Solver::shared_bounds`.
 #[derive(Default)]
@@ -360,11 +360,11 @@ impl Solver {
         Mismatch { found: found.clone(), expected: expected.clone(), kind, path: Vec::new() }
     }
 
-    fn save(&self) -> Saved {
+    pub fn save(&self) -> Saved {
         (self.vars.clone(), self.cache.clone(), self.op_vars.clone())
     }
 
-    fn restore(&mut self, saved: Saved) {
+    pub fn restore(&mut self, saved: Saved) {
         (self.vars, self.cache, self.op_vars) = saved;
     }
 
@@ -395,7 +395,8 @@ impl Solver {
             Some(has) if has.optional && !want.optional => Some(MismatchKind::OptionalField(want.name.clone())),
             Some(_) => None,
             None if !want.optional => Some(MismatchKind::MissingField(want.name.clone())),
-            None if !a.exact => Some(MismatchKind::HiddenField(want.name.clone())),
+            // What it might hide is an `Any` too.
+            None if !a.exact && !matches!(want.ty.kind, TyKind::Any) => Some(MismatchKind::HiddenField(want.name.clone())),
             None => None,
         })
     }

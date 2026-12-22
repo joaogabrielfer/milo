@@ -10,7 +10,7 @@ pub use diag::{
     closest_match, damerau_levenshtein, Diagnostic, Label, LabelStyle, RenderConfig, Severity,
     Suggestion,
 };
-pub use free::{bound_names, free_names, free_names_of_def, member_names, pun_expr, strongly_connected, FreeName};
+pub use free::{bound_idents, bound_names, free_names, free_names_of_def, member_names, pun_expr, strongly_connected, FreeName};
 pub use lexer::{lex, LexResult};
 pub use parser::{parse, ParseResult};
 pub use span::{FileId, LineCol, LineIndex, Span, Utf16Pos, Utf16Range};

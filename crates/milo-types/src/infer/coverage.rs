@@ -42,6 +42,15 @@ pub(super) struct Match {
     span: Span,
 }
 
+impl Match {
+    /// Whether a module pattern at the top of this match only takes modules with this field.
+    fn needs_field(&self, name: &str) -> bool {
+        self.rows.iter().any(|row| {
+            matches!(&row.pat.kind, PatKind::Module(fields) if fields.iter().any(|f| *f.name.name == *name && !f.may_be_absent()))
+        })
+    }
+}
+
 /// Variables whose values come from outside the code being checked.
 pub(super) type Inputs = HashSet<VarId>;
 
@@ -114,8 +123,15 @@ impl Checker {
                 mk(TyKind::Union(xs), sp)
             }
             PatKind::As { pat: inner, .. } => self.exact_set(inner, over, tv),
-            // Modules aren't typed yet (M4).
-            PatKind::Module(_) | PatKind::Error => any(),
+            PatKind::Module(fields) => {
+                let mut set = Vec::new();
+                for f in fields {
+                    let ty = f.ty.as_ref().map_or_else(any, |te| self.type_set(te, over, tv));
+                    set.push(Field { name: Rc::from(f.name.name.as_str()), optional: f.may_be_absent(), ty });
+                }
+                mk(TyKind::Module(Record { fields: set, exact: false, declared: false }), sp)
+            }
+            PatKind::Error => any(),
         }
     }
 
@@ -173,6 +189,7 @@ impl Checker {
         let mut out: Vec<Ty> = Vec::new();
         let (mut wild, mut solid): (Vec<Ty>, Vec<Ty>) = (Vec::new(), Vec::new());
         self.split_accepted(accepts, &mut wild, &mut solid, &mut out);
+        self.share_untested_fields(&mut solid);
         if solid.is_empty() && out.is_empty() || (!wild.is_empty() && !close) {
             let t = self.fresh(sp);
             for m in solid.iter().chain(&out) {
@@ -240,6 +257,27 @@ impl Checker {
         t
     }
 
+    /// `{ x } | { y }` doesn't test what `x` is, so a module for the second branch could take
+    /// the first one with an `x` of the wrong type. Each alternative gets the untested fields
+    /// of the others, as optional ones.
+    fn share_untested_fields(&self, alternatives: &mut [Ty]) {
+        let mut untested: Vec<Field> = Vec::new();
+        for t in alternatives.iter() {
+            let (TyKind::Module(r), Some((_, names))) = (&t.kind, self.untested.iter().find(|(m, _)| Rc::ptr_eq(m, t))) else { continue };
+            untested.extend(names.iter().filter_map(|n| r.get(n)).map(|f| Field { optional: true, ..f.clone() }));
+        }
+        for t in alternatives {
+            let TyKind::Module(r) = &t.kind else { continue };
+            let mut r = r.clone();
+            for f in &untested {
+                if r.get(&f.name).is_none() {
+                    r.fields.push(f.clone());
+                }
+            }
+            *t = mk(TyKind::Module(r), t.prov);
+        }
+    }
+
     /// Splits what patterns accept into binders, constructors and the like, and types that
     /// were written out (`(s: Shape)`), which say exactly what they are.
     fn split_accepted(&self, accepts: &[Ty], wild: &mut Vec<Ty>, solid: &mut Vec<Ty>, written: &mut Vec<Ty>) {
@@ -296,7 +334,7 @@ impl Checker {
         seen
     }
 
-    fn closed(&self, t: &Ty, inputs: &Inputs) -> Ty {
+    pub(super) fn closed(&self, t: &Ty, inputs: &Inputs) -> Ty {
         Closing::new(&self.s, inputs).close(t)
     }
 
@@ -550,6 +588,10 @@ impl Checker {
                     _ => "any other value".into(),
                 },
                 TyKind::Any | TyKind::Skolem(..) => "any value".into(),
+                TyKind::Module(r) if r.fields.iter().any(|f| f.optional && m.needs_field(&f.name)) => {
+                    let absent = r.fields.iter().find(|f| f.optional && m.needs_field(&f.name)).expect("just found");
+                    format!("a module without `{}`", absent.name)
+                }
                 _ => format!("`{}`", self.example(t, 0)),
             };
             if !names.contains(&shown) {
@@ -623,7 +665,7 @@ impl Checker {
                 format!("({})", xs.iter().map(|x| self.example(x, 1)).collect::<Vec<_>>().join(", "))
             }
             TyKind::Union(xs) if !xs.is_empty() => self.example(&xs[0], prec),
-            TyKind::Prim(_) | TyKind::Sum(..) | TyKind::Fn(..) if prec == 0 => self.s.display(t, true),
+            TyKind::Prim(_) | TyKind::Sum(..) | TyKind::Fn(..) | TyKind::Module(_) if prec == 0 => self.s.display(t, true),
             _ => "_".into(),
         }
     }
@@ -672,8 +714,56 @@ impl Checker {
             }
             PatKind::Or(alts) => alts.iter().for_each(|a| self.check_tests(a, t)),
             PatKind::As { pat, .. } => self.check_tests(pat, t),
+            PatKind::Module(fields) => self.check_fields(fields, t),
             _ => {}
         }
+    }
+
+    /// Checks the type tests of a module pattern, and that its defaults can be used.
+    fn check_fields(&mut self, fields: &[ModulePatField], t: &Ty) {
+        let any_module = mk(TyKind::Module(Record { fields: Vec::new(), exact: false, declared: false }), t.prov);
+        let mut members = Vec::new();
+        self.s.alternatives(&self.s.within(t, &any_module), &mut members);
+        members.retain(|m| !is_void(m));
+        for f in fields {
+            // `None` where the type doesn't show the field, or not all of it is known.
+            let found: Vec<Option<Field>> = members
+                .iter()
+                .map(|m| match &self.s.unfold(m).as_ref().unwrap_or(m).kind {
+                    TyKind::Module(r) => r.get(&f.name.name).cloned(),
+                    _ => None,
+                })
+                .collect();
+            if let Some(te) = &f.ty {
+                for g in found.iter().flatten() {
+                    self.check_test(te, &g.ty, true);
+                }
+            }
+            let always = !found.is_empty() && found.iter().all(|g| g.as_ref().is_some_and(|g| !g.optional));
+            if always && f.may_be_absent() {
+                self.report_never_absent(f, found[0].as_ref().map(|g| g.ty.prov).filter(|p| *p != DUMMY));
+            }
+        }
+    }
+
+    fn report_never_absent(&mut self, f: &ModulePatField, declared: Option<Span>) {
+        let name = &f.name.name;
+        let end = f.ty.as_ref().map_or(f.name.span.end, |te| te.span.end);
+        let d = match &f.default {
+            Some(d) => Diagnostic::error("$defaultNeverUsed", format!("the default of `{name}` is never used"), d.value.span)
+                .with_label(format!("the value here always has `{name}`"))
+                .with_suggestion(Span { start: end, end: d.value.span.end, ..f.span }, "", "remove the default"),
+            None => {
+                let mark = Span { start: f.name.span.end, end: f.ty.as_ref().map_or(end, |te| te.span.start), ..f.span };
+                Diagnostic::error("$defaultNeverUsed", format!("`{name}` is never absent, so this is always a `Some`"), mark)
+                    .with_label(format!("the value here always has `{name}`"))
+                    .with_suggestion(mark, ": ", "bind the field itself")
+            }
+        };
+        self.diags.push(match declared {
+            Some(at) => d.with_secondary(at, format!("`{name}` comes from here")),
+            None => d,
+        });
     }
 
     /// `binder`: the test is a typed binder, so a part that can't be tested is checked
@@ -962,7 +1052,7 @@ fn cases(t: &Ty) -> usize {
     }
 }
 
-fn has_unknown(t: &Ty) -> bool {
+pub(super) fn has_unknown(t: &Ty) -> bool {
     match &t.kind {
         TyKind::Unknown => true,
         TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) => xs.iter().any(has_unknown),

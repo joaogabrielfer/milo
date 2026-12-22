@@ -1,0 +1,32 @@
+error[$arityMismatch]: this function takes 2 arguments but 1 was supplied
+  --> options.milo:3:17
+  |
+3 | passed := apply connect
+  |                 ^^^^^^^ expected 2 arguments, found 1
+  |
+  = help: only a call can leave out the options; to pass a function without them, write `f _`
+  = note: functions are n-ary and never curried: `f a b` is one call with two arguments
+
+error[$arityMismatch]: this function takes 2 arguments but 1 was supplied
+  --> options.milo:7:12
+  |
+7 | missing := required 1
+  |            ^^^^^^^^^^ expected 2 arguments, found 1
+  |
+  = note: functions are n-ary and never curried: `f a b` is one call with two arguments
+
+error[$typeMismatch]: mismatched types in argument 1 of `alone`
+  --> options.milo:9:15
+  |
+8 | alone { x := 1 } := x
+  |       ---------- `{ x?: Int }` is expected because of this
+9 | unit := alone ()
+  |               ^^ expected `{ x?: Int }`, found `()`
+
+error[$arityMismatch]: this function takes 3 arguments but 1 was supplied
+   --> options.milo:11:8
+   |
+11 | few := two 1
+   |        ^^^^^ expected 3 arguments, found 1
+   |
+   = note: functions are n-ary and never curried: `f a b` is one call with two arguments

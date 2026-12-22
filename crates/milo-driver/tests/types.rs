@@ -595,7 +595,7 @@ fn with_expected_types(src: &str) -> (String, usize) {
 fn printed_types_are_the_types() {
     let mut sources: Vec<(String, String)> = Vec::new();
     for dir in ["examples", "tests/programs"] {
-        for name in ["m1_showcase", "m2_patterns", "fizzbuzz", "vm_test", "coverage", "failures", "narrowing", "generics", "modules", "signatures", "recursive_types"] {
+        for name in ["m1_showcase", "m2_patterns", "fizzbuzz", "vm_test", "coverage", "failures", "narrowing", "generics", "modules", "signatures", "recursive_types", "module_patterns"] {
             let path = repo_root().join(dir).join(format!("{name}.milo"));
             if let Ok(src) = fs::read_to_string(&path) {
                 sources.push((path.display().to_string(), src));

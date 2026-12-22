@@ -1,0 +1,95 @@
+error[$missingDefinition]: `n` has a type but no value
+  --> names.milo:9:1
+  |
+9 | n: Int
+  | ^^^^^^ only declared
+  |
+  = help: a pattern takes its types inside, so there is no declaration to write: `(a: Int, b) := …`
+
+error[$misplacedAttribute]: `@expect` needs a definition with one name
+  --> names.milo:3:1
+  |
+3 | @expect = 3
+  | ^^^^^^^^^^^ this checks a single binding
+4 | (q, w) := (1, 2)
+  | ------ but this is a pattern
+  |
+  = help: give the value a name, and check that
+
+error[$duplicateDefinition]: duplicate top-level definition `q`
+  --> names.milo:5:1
+  |
+4 | (q, w) := (1, 2)
+  |  - previous definition of `q` here
+5 | q := 3
+  | ^ redefined here
+
+error[$selfReferentialValue]: value binding `z` cannot refer to itself
+  --> names.milo:6:10
+  |
+6 | { z } := z
+  |   - value binding `z` is declared here
+  |          ^ references `z` while initializing it
+  |
+  = help: to shadow an outer variable, bind it inside a block `( ... )`; to recurse, add a parameter to make it a function
+  = note: value bindings never see themselves; only function bindings may recurse
+
+error[$selfReferentialValue]: value binding `l` cannot refer to itself
+  --> names.milo:7:12
+  |
+7 | (k, l) := (l, 1)
+  |     - value binding `l` is declared here
+  |            ^ references `l` while initializing it
+  |
+  = help: to shadow an outer variable, bind it inside a block `( ... )`; to recurse, add a parameter to make it a function
+  = note: value bindings never see themselves; only function bindings may recurse
+
+error[$optionalWithDefault]: `port` has both `?` and a default
+  --> names.milo:1:12
+  |
+1 | both { port?: Int = 80 } := port
+  |            ^^^ `?` binds an `Option`, for a field with no default
+  |                     -- but this is used when the field is absent
+  |
+  = help: the default already lets callers leave it out
+  |
+1 | both { port: Int = 80 } := port
+  |            ~~
+
+error[$duplicateDefinition]: this pattern names `a` twice
+  --> names.milo:2:12
+  |
+2 | twice { a; a: Int } := a
+  |         - first named here
+  |            ^ named again here
+
+error[$isBinderOutsideIf]: pattern binders in `is` are only allowed in `if` conditions
+  --> names.milo:8:19
+  |
+8 | is_test p := p is { x }
+  |                   ^^^^^ pattern binder not allowed here
+  |
+  = help: test for a type (`x is { port: Int }`), or move the test into an `if` condition
+
+error[$unboundName]: unbound name `b`
+   --> names.milo:11:16
+   |
+11 | unbound { a := b; b := 1 } := a
+   |                ^ not found in this scope
+
+error[$duplicateDefinition]: this module defines `y` twice
+   --> names.milo:12:26
+   |
+12 | m := { (x, y) := (1, 2); y := 3 }
+   |            - first defined here
+   |                          ^ defined again here
+
+error[$cyclicValue]: the value of `x, y` depends on itself
+   --> names.milo:13:26
+   |
+13 | cycle := { (x, y) := (1, z); z := y }
+   |                          ^ `x, y` needs `z`
+   |                                   - `z` needs `x, y`
+   |
+   = help: make one of the values a function (`name () := …`), or compute both from a third value
+   = note: a module's members are made one by one, each after the ones it mentions

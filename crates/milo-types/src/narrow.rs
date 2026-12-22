@@ -875,7 +875,7 @@ impl Solver {
             }
             (TyKind::Module(r), TyKind::Module(q)) => q.fields.iter().all(|g| match r.get(&g.name) {
                 Some(f) => (g.optional || !f.optional) && go(&f.ty, &g.ty),
-                None => g.optional && r.exact,
+                None => g.optional && (r.exact || matches!(g.ty.kind, TyKind::Any)),
             }),
             (_, TyKind::Forall(_, y)) => go(a, y),
             (TyKind::Ctor(c, xs), TyKind::Sum(n, args)) if self.owned_by(c, n) => {

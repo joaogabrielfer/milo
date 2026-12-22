@@ -272,11 +272,184 @@ safe := connect { ..config }
 
 A module literal, and a name bound to one with `:=`, has no hidden fields, so it always fits.
 
-**An optional field can't be read with `.`,** since there may be nothing to read. Module patterns, with defaults, come next in the compiler.
+**An optional field can't be read with `.`,** since there may be nothing to read. A [module pattern](#module-patterns) says what to do then.
 
 ```milo
 @expect_error = $optionalField
 port_of (o: { port?: Int }) := o.port
+```
+
+## Module Patterns
+
+`{ width; height }` takes a module apart. It works wherever a pattern does: parameters, definitions, `case`, `for`.
+
+```milo
+@expect_type = { width: 'A & Number; height: 'A & Number } -> 'A
+area { width; height } := width * height
+
+@expect = 6
+small := area { width = 2; height = 3 }
+
+page := { title := "Home"; draft := False }
+{ title } := page
+
+@expect = "Home"
+copied := title
+```
+
+| Field | Accepts | Binds |
+|---|---|---|
+| `port` | a module with `port` | the field |
+| `port: Int` | a module with an `Int` there | an `Int` |
+| `port: Int = 80`, `port := 80` | one with or without it | an `Int`: the field, or the default |
+| `port?: Int` | one with or without it | an `Option Int` |
+
+Fields that the pattern doesn't name are ignored. A field and its variable have the same name: there is no renaming.
+
+### Defaults and Options
+
+A default makes the field optional for callers. That is how Milo spells named and optional arguments:
+
+```milo
+@expect_type = (String, { port?: Int; user?: String }) -> String
+connect (host: String) { port: Int = 80; user?: String } := case user of
+    | Some name => "$(name)@$(host):$(port)"
+    | None => "$(host):$(port)"
+
+@expect = "db:5432"
+with_port := connect "db" { port = 5432 }
+
+@expect = "ana@db:80"
+with_user := connect "db" { user = "ana" }
+
+// The options are the last argument and all optional, so they can be left out.
+@expect = "db:80"
+plain := connect "db"
+
+@expect = ["a:80", "b:80"]
+piped := ["a" |> connect, "b" |> connect]
+```
+
+Like any definition, a default uses `=` when the field has a written type and `:=` when it doesn't. `?` and a default exclude each other:
+
+```milo
+@expect_error = $optionalWithDefault
+listen { port?: Int = 80 } := port
+```
+
+**A default is evaluated in each call that needs it,** after the rest of the pattern matches. It sees the parameters and the fields before it:
+
+```milo
+slice (text: String) { from := 0; to := from + 10 } := (text, from, to)
+
+@expect = ("abc", 0, 10)
+start := slice "abc"
+
+@expect = ("abc", 5, 15)
+later := slice "abc" { from = 5 }
+```
+
+**Leaving the options out needs another argument before them,** and a callee whose type is known:
+
+```milo
+greet { name := "you" } := "hi $(name)"
+
+@expect = "hi you"
+hello := greet {}
+
+connect (host: String) { port := 80 } := "$(host):$(port)"
+apply f := f "db"
+
+@expect_error = $arityMismatch
+passed := apply connect
+
+// `connect _` is a function of one argument.
+@expect = "db:80"
+wrapped := apply (connect _)
+```
+
+**A default has to fit every type** that callers can choose:
+
+```milo
+@expect_error = $typeMismatch
+zero { x: 'T = 0 } := x
+
+@expect_type = { xs?: List 'T } -> List 'T
+items { xs: List 'T = [] } := xs
+```
+
+### A Default That Is Never Used
+
+If the field is always there, a default is dead code, and usually a misspelling or a leftover:
+
+```milo
+page := { title := "Home" }
+
+@expect_error = $defaultNeverUsed
+name () := ({ title := "Untitled" } := page; title)
+```
+
+The opposite is an error too, because a pattern in a definition has to match every value:
+
+```milo
+options: { port?: Int }
+options = {}
+
+@expect_error = $optionalField
+port () := ({ port } := options; port)
+
+@expect = 80
+port_or_80 := ({ port := 80 } := options; port)
+```
+
+### Definitions with a Pattern
+
+A pattern on the left defines all its names, in a file, a block or a module literal. The right side is evaluated once:
+
+```milo
+(low, high) := (1, 10)
+{ first; last } := low..=high
+
+@expect = 9
+distance := last - first
+
+settings := {
+    { host; port := 80 } := { host := "db" }
+    url := "$(host):$(port)"
+}
+
+@expect_type = { host: String; port: Int; url: String }
+same := settings
+```
+
+These definitions use `:=`, with any types written inside the pattern: `(low: Int, high) := …`. An attribute that checks one value, such as `@expect`, needs a definition with one name.
+
+### Module Patterns in `case`
+
+In a match, `{ x }` tests that the value is a module with an `x`. A written type is tested as well:
+
+```milo
+size s := case s of
+    | { radius: Float } => radius * 2.0
+    | { width: Float; height: Float } => width + height
+    | _ => 0.0
+
+@expect = [3.0, 5.0, 0.0]
+sizes := [size { radius := 1.5 }, size { width := 2.0; height := 3.0 }, size { radius := "?" }]
+```
+
+After `is`, `{ x: Int }` is a **type**, so it tests without binding, and `{ x }` is a pattern:
+
+```milo
+x_of (v: Int | { x: Int }) := if v is { x } then x else v
+
+@expect = [1, 2]
+both := [x_of 1, x_of { x = 2 }]
+
+has_x (v: Any) := v is { x: Int }
+
+@expect = [True, False]
+tested := [has_x { x := 1 }, has_x { x := "one" }]
 ```
 
 ## Modules in Matches
@@ -411,6 +584,53 @@ no_y := common True
 
 `{ y := 1; x := 2 }` and `{ x := 2; y := 1 }` are the same module with the same type. Only printing keeps the order they were written in.
 
+### `:=` Gives a Default Its Exact Type
+
+`False`, `None` and atoms are never widened, so an inferred default leaves callers only that one value. Write the type when there is a choice:
+
+```milo
+log_all { verbose := False } := verbose
+
+@expect_error = $typeMismatch
+loud := log_all { verbose = True }
+
+log { verbose: Bool = False } := verbose
+
+@expect = True
+fine := log { verbose = True }
+```
+
+### An Untested Field Must Have the Right Type in Every Clause
+
+`{ x }` doesn't test what `x` is. A module with a `y` and an unrelated `x` would take the first clause below, so its `x` has to be a number as well. The signature says so:
+
+```milo
+@expect_type = { x: 'A & Number; y?: 'A } | { y: 'A; x?: 'A & Number } -> 'A | Int
+value { x } := x + 1
+value { y } := y
+
+@expect_error = $typeMismatch
+mixed := value { y = 1; x = "left" }
+```
+
+Written types are tested, so `value { x: Int }` and `value { y: Int }` accept any other `x` or `y`.
+
+### A Pattern Finds Hidden Fields
+
+A match tests the value, which can have more fields than its type shows. What it finds there is an `Any`:
+
+```milo
+hiding: { y: Int } = { y = 1; x := "s" }
+
+@expect_type = { y: Int } -> Any
+probe (v: { y: Int }) := case v of
+    | { x } => x
+    | { y } => y
+
+@expect = "s"
+found := probe hiding
+```
+
 ### Members Are Stricter Than a File
 
 In a file, a value and a function may mention each other, as long as the function isn't called before the value is ready. In a module literal that is always `$cyclicValue`, because each member is made after all the ones it mentions:
@@ -432,6 +652,5 @@ in_a_module := {
 
 ## Not Yet Implemented
 
-- Module patterns (`{ port: Int = 80 }`), so optional fields can be passed on but not read.
 - Types and constructors as members (`geo.Shape`), and sealing with `:>`.
 - `import` and `use`.

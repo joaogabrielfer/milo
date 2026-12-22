@@ -1,0 +1,209 @@
+// Module patterns: defaults, optional fields, omitted options and destructuring.
+
+// ---- Parameters
+
+connect (host: String) { port: Int = 80; timeout: Int = 30 } := "$(host):$(port)/$(timeout)"
+slice (xs: List Int) { from := 0; to := from + 10 } := (from, to)
+read_line () { prompt?: String } := prompt
+area { width; height } := width * height
+
+@expect = "foo:80/30"
+plain := connect "foo"
+@expect = "foo:8080/30"
+with_port := connect "foo" { port = 8080 }
+@expect = "foo:80/5"
+piped := "foo" |> connect { timeout = 5 }
+@expect = "foo:80/30"
+piped_alone := "foo" |> connect
+@expect = (0, 10)
+no_options := slice [1]
+@expect = (3, 13)
+from_three := slice [1] { from = 3 }
+@expect = None
+no_prompt := read_line ()
+@expect = Some "> "
+prompted := read_line () { prompt = "> " }
+@expect = 6
+six := area { width = 2; height = 3 }
+
+// ---- Destructuring, and patterns in `case`
+
+options: { title: String; width?: Int }
+options = { title = "Home" }
+{ title; width := 80 } := options
+
+@expect = ("Home", 80)
+both := (title, width)
+
+(p, q) := (1, "two")
+@expect = "two"
+r := q
+
+members := { { x; y } := { x := 1; y := x2 }; x2 := 5; sum := x + y }
+@expect = 6
+member_sum := members.sum
+@expect = 5
+member_y := members.y
+
+local := (
+    { a; b := a + 1 } := { a := 1 };
+    b
+)
+
+kind v := case v of
+    | { radius } => "circle"
+    | { side: Int } => "square"
+    | _ => "?"
+
+@expect = ["circle", "square", "?"]
+kinds := [kind { radius := 1 }, kind { side := 2 }, kind { side := "x" }]
+count n { step: Int = 1; acc: Int = 0 } := if n <= 0 then acc else count (n - step) { acc = acc + 1 }
+@expect = 10
+t := count 10
+down n { step := 1 } := if n <= 0 then n else down (n - step)
+@expect = 0
+u := down 3
+
+// ---- Everything else
+
+Opts :: { port?: Int; host?: String }
+
+// Defaults run only when needed, after the rest of the pattern matches.
+trace x := (_ := println "default $(x)"; x)
+late { a := trace 1 } (Some n) := a + n
+late { a := trace 10 } None := a
+@expect = 5
+l1 := late {} (Some 4)
+@expect = 10
+l2 := late {} None
+@expect = 7
+l3 := late { a = 3 } (Some 4)
+
+@expect = [1, 9, 3]
+in_list := [f {}, f { x = 9 }, (\{ x := 3 } => x) {}]
+f { x := 1 } := x
+
+closure { base := 10; add := \n => n + base } := add 1
+@expect = 11
+c1 := closure {}
+@expect = 6
+c2 := closure { base = 5 }
+@expect = 2
+c3 := closure { add = \n => n * 2 }
+
+shape s := case s of
+    | { w; h := w } | { h; w := h } => (w, h)
+@expect = (2, 2)
+s1 := shape { w = 2 }
+@expect = (3, 3)
+s2 := shape { h = 3 }
+
+get r := case r of
+    | { value?: Int } => value
+@expect = Some 3
+g1 := get { value = 3 }
+
+guard { n := 5 } := case n of | 0..<n => "in" | _ => "out"
+@expect = "out"
+g2 := guard {}
+
+parse s := if s == "ok" then 1 else Err $bad
+try_default s { n := parse s ? } := n
+@expect = Err $bad
+e1 := try_default "no" {}
+@expect = Err $bad
+e2 := try_default "no"
+@expect = 1
+e3 := try_default "ok"
+@expect = 4
+e4 := try_default "no" { n = 4 }
+
+@expect = 85
+composed := (addp >> addp) 5
+addp n { by := 40 } := n + by
+
+@expect = [41, 42]
+holes := [addh 1, addh 2]
+addh := addp _
+
+show_all (o: Opts) := (
+    { port := 80; host := "localhost" } := o;
+    "$(host):$(port)"
+)
+@expect = "localhost:80"
+sa := show_all {}
+
+typed ({ port := 1; host?: String }: Opts) := (port, host)
+@expect = (1, None)
+ty := typed {}
+
+m := {
+    @private
+    (a, b) := (1, 2)
+    c := a + b
+    { d; e := d } := { d := c }
+}
+@expect_type = { c: Int; d: Int; e: Int }
+m2 := m
+@expect = 3
+m3 := m.e
+
+total xs := (
+    sum { acc := 0; rest: List Int } := case rest of
+        | [] => acc
+        | [x, ..more] => sum { acc = acc + x; rest = more };
+    sum { rest = xs }
+)
+@expect = 6
+tt := total [1, 2, 3]
+
+looped := (for { k; v := k } in [{ k := 1 }, { k := 2 }] => println "$(k) $(v)")
+
+range { first; last } := last - first
+@expect = 4
+rr := range (1..=5)
+
+as_test o := case o of | ({ port := 1 } as whole) => (port, whole)
+@expect = (1, {})
+a1 := as_test {}
+
+if_test (v: Int | { w: Int }) := if v is { w } then w else 0
+@expect = 7
+i1 := if_test { w = 7 }
+_ := println "discarded"
+() := println "unit"
+(one, _) as pair := (1, 2)
+@expect = (1, (1, 2))
+p1 := (one, pair)
+
+// Each clause gets the untested fields of the others, so neither can take a wrong one.
+@expect_type = { x: 'A & Number; y?: 'A } | { y: 'A; x?: 'A & Number } -> 'A | Int
+first { x } := x + 1
+first { y } := y
+@expect = (2, 1)
+firsts := (first { x = 1 }, first { y = 1 })
+
+// A field that the type doesn't mention may still be there, so it is an `Any`.
+hiding: { y: Int }
+hiding = { y = 1; x := "s" }
+@expect_type = { y: Int } -> Any
+probe (v: { y: Int }) := case v of
+    | { x } => x
+    | { y } => y
+@expect = ("s", 2)
+probed := (probe hiding, probe { y = 2 })
+
+// Nested in other patterns.
+corner ({ x; y }, scale) := (x * scale, y * scale)
+@expect = (2, 4)
+cornered := corner ({ x := 1; y := 2 }, 2)
+widths xs := case xs of
+    | [] => 0
+    | [{ width := 1 }, ..rest] => width + widths rest
+@expect = 6
+all_widths := widths [{ width := 5 }, {}]
+@expect = Some 3
+found := of_option (Some { n := 3 })
+of_option o := case o of
+    | Some { n } => Some n
+    | None => None

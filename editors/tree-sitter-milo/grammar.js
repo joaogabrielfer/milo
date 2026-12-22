@@ -253,7 +253,7 @@ module.exports = grammar({
           )
         ),
         seq(
-          field("pattern", choice($.tuple_pattern, $.list_pattern, $.module_pattern, $.hole, $.constructor_pattern)),
+          field("pattern", choice($.tuple_pattern, $.list_pattern, $.module_pattern, $.hole, $.constructor_pattern, $.unit, $.as_pattern)),
           optional(seq(":", field("type", $._type))),
           choice(":=", "="),
           field("body", $._expr)

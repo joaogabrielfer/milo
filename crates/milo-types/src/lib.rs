@@ -9,7 +9,7 @@ mod types;
 
 use milo_syntax::ast::File;
 use milo_syntax::{Diagnostic, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub use table::{TypeAt, TypeTable};
 
@@ -58,6 +58,9 @@ pub struct Facts {
     pub loose: HashMap<Span, LooseFact>,
     /// The fields of a module literal that spreads another module, in order.
     pub modules: HashMap<Span, Vec<FieldFact>>,
+    /// Calls that leave out the last argument, a module of options: the call and its callee,
+    /// because both calls of `f >> g` have the same span.
+    pub omitted: HashSet<(Span, Span)>,
 }
 
 /// Where a field of a module literal comes from.

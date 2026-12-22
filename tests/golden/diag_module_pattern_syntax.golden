@@ -1,0 +1,33 @@
+error[$syntaxError]: expected field name in module pattern, found `,`
+  --> syntax.milo:1:6
+  |
+1 | f { a, b } := a
+  |      ^
+  |
+  = help: separate the fields of a module with `;`
+  |
+1 | f { a; b } := a
+  |      ~
+
+error[$syntaxError]: expected field name in module pattern, found `(`
+  --> syntax.milo:2:5
+  |
+2 | g { (a, b) } := a
+  |     ^
+
+error[$syntaxError]: expected field name in module pattern, found `,`
+  --> syntax.milo:2:7
+  |
+2 | g { (a, b) } := a
+  |       ^
+  |
+  = help: separate the fields of a module with `;`
+  |
+2 | g { (a; b) } := a
+  |       ~
+
+error[$syntaxError]: expected field name in module pattern, found `)`
+  --> syntax.milo:2:10
+  |
+2 | g { (a, b) } := a
+  |          ^

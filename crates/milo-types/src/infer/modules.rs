@@ -1,8 +1,9 @@
 //! Modules and signatures (M4; see DESIGN.md, "Modules").
 
+use super::coverage::has_unknown;
 use super::*;
 use crate::FieldFact;
-use milo_syntax::pun_expr;
+use milo_syntax::{bound_idents, bound_names, pun_expr};
 
 /// The fields that the type around a module literal declares. They decide which members are
 /// defined with `=`.
@@ -16,6 +17,21 @@ pub(super) struct Signature {
     declared: bool,
     /// Whether the type isn't known, so nothing can be said.
     unknown: bool,
+}
+
+/// Members of a module that are inferred together.
+enum MemberGroup<'a> {
+    Named(Group<'a>),
+    Pattern(&'a Pat, &'a Item, &'a Def),
+}
+
+impl MemberGroup<'_> {
+    fn names(&self) -> Vec<String> {
+        match self {
+            MemberGroup::Named(g) => vec![g.id.name.clone()],
+            MemberGroup::Pattern(p, ..) => bound_names(p),
+        }
+    }
 }
 
 impl Checker {
@@ -146,7 +162,7 @@ impl Checker {
     /// groups, like the definitions of a file.
     pub(super) fn infer_module(&mut self, members: &[ModuleMember], sp: Span) -> Ty {
         let puns: Vec<Option<Item>> = members.iter().map(pun_item).collect();
-        let mut groups: Vec<Group<'_>> = Vec::new();
+        let mut groups: Vec<MemberGroup<'_>> = Vec::new();
         let mut decls: HashMap<&str, &TypeExpr> = HashMap::new();
         for (m, pun) in members.iter().zip(&puns) {
             let item = match (m, pun) {
@@ -158,27 +174,35 @@ impl Checker {
                 ItemKind::Decl { name, ty } => {
                     decls.insert(&name.name, ty);
                 }
-                ItemKind::Def(def) => {
-                    let DefLhs::Name(id) = &def.lhs else { continue };
-                    match groups.last_mut() {
-                        Some(g) if g.id.name == id.name && !def.params.is_empty() => g.clauses.push((item, def)),
-                        _ => groups.push(Group { id, clauses: vec![(item, def)], declared: None }),
+                ItemKind::Def(def) => match (&def.lhs, groups.last_mut()) {
+                    (DefLhs::Name(id), Some(MemberGroup::Named(g))) if g.id.name == id.name && !def.params.is_empty() => {
+                        g.clauses.push((item, def));
                     }
-                }
+                    (DefLhs::Name(id), _) => {
+                        groups.push(MemberGroup::Named(Group { id, clauses: vec![(item, def)], declared: None }));
+                    }
+                    (DefLhs::Pat(p), _) => groups.push(MemberGroup::Pattern(p, item, def)),
+                    (DefLhs::Op(..), _) => {}
+                },
                 _ => {}
             }
         }
-        let index: HashMap<&str, usize> = groups.iter().enumerate().map(|(i, g)| (g.id.name.as_str(), i)).collect();
+        let index: HashMap<String, usize> =
+            groups.iter().enumerate().flat_map(|(i, g)| g.names().into_iter().map(move |n| (n, i))).collect();
         let deps: Vec<Vec<usize>> = groups
             .iter()
             .enumerate()
             .map(|(i, g)| {
-                let reads = g.clauses.iter().flat_map(|(_, d)| free_names_of_def(d));
+                let reads: Vec<_> = match g {
+                    MemberGroup::Named(g) => g.clauses.iter().flat_map(|(_, d)| free_names_of_def(d)).collect(),
+                    MemberGroup::Pattern(_, _, def) => free_names_of_def(def),
+                };
                 // A value's own name is the outer one.
-                reads.filter_map(|(n, _)| index.get(n.as_str()).copied()).filter(|d| *d != i).collect()
+                reads.iter().filter_map(|(n, _)| index.get(n).copied()).filter(|d| *d != i).collect()
             })
             .collect();
         for g in &mut groups {
+            let MemberGroup::Named(g) = g else { continue };
             g.declared = decls.get(g.id.name.as_str()).copied();
             // What the others are defined with depends on what the literal is for.
             if g.declared.is_some() || g.clauses.iter().any(|(_, d)| d.ret.is_some()) {
@@ -189,8 +213,18 @@ impl Checker {
         self.push();
         let mut own: HashMap<String, Ty> = HashMap::new();
         for scc in strongly_connected(&deps) {
-            let together: Vec<Group<'_>> =
-                scc.iter().map(|i| Group { clauses: groups[*i].clauses.clone(), ..groups[*i] }).collect();
+            if let MemberGroup::Pattern(p, item, def) = &groups[scc[0]] {
+                let binds = self.pattern_def(p, item, def);
+                own.extend(binds.iter().cloned());
+                self.bind_all(binds);
+                continue;
+            }
+            let named = |i: &usize| match &groups[*i] {
+                MemberGroup::Named(g) => Some(Group { clauses: g.clauses.clone(), ..*g }),
+                // `milo-hir` rejects a value that needs itself.
+                MemberGroup::Pattern(..) => None,
+            };
+            let together: Vec<Group<'_>> = scc.iter().filter_map(named).collect();
             let types = self.infer_local_groups(&together);
             own.extend(together.iter().map(|g| g.id.name.clone()).zip(types));
         }
@@ -219,7 +253,7 @@ impl Checker {
         // A private member is only for the others.
         let private = private_names(members);
         for name in private.keys() {
-            own.remove(*name);
+            own.remove(name);
         }
         let mine = |name: &str| own.get(name).map(|ty| Field { name: Rc::from(name), optional: false, ty: ty.clone() });
         let mut next = 0;
@@ -235,8 +269,8 @@ impl Checker {
                     next += 1;
                 }
                 (_, Some(item)) | (ModuleMember::Item(item), _) => {
-                    if let ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) = &item.kind {
-                        mine(&id.name).into_iter().for_each(|f| add(f, None));
+                    for name in defined_names(item) {
+                        mine(&name).into_iter().for_each(|f| add(f, None));
                     }
                 }
                 _ => {}
@@ -352,7 +386,15 @@ impl Checker {
                         }
                         d
                     }
-                    _ => self.field_problem(&t, &m, field.span),
+                    kind => {
+                        let d = self.field_problem(&t, &m, field.span);
+                        match kind {
+                            MismatchKind::OptionalField(name) => d.with_help(format!(
+                                "take it out with a pattern that says what to do without it: `{{ {name} := … }}` gives a default, and `{{ {name}?: T }}` an `Option`"
+                            )),
+                            _ => d,
+                        }
+                    }
                 };
                 self.diags.push(d);
                 unknown()
@@ -421,6 +463,185 @@ impl Checker {
         d
     }
 
+    // ---- Module patterns -----------------------------------------------------------------
+
+    /// The module that a pattern accepts. See `pat_ty`.
+    ///
+    /// `{ port: Int = 80 }` accepts `{ port?: Int }` and binds an `Int`: a default is what
+    /// makes a field optional.
+    pub(super) fn module_pat_ty(&mut self, fields: &[ModulePatField], sp: Span, binds: &mut Vec<(String, Ty)>, tv: &mut TvCtx) -> Ty {
+        let mut accepted: Vec<Field> = Vec::new();
+        for f in fields {
+            let at = f.name.span;
+            let written = f.ty.as_ref().map(|te| self.ty_of(te, tv));
+            let ty = match (written, &f.default) {
+                (Some(t), None) => t,
+                (None, None) => self.fresh(at),
+                (written, Some(d)) => self.default_type(f, d, written, binds, tv),
+            };
+            let bound = if f.optional && f.default.is_none() {
+                mk(TyKind::Sum(Rc::from("Option"), vec![ty.clone()]), at)
+            } else {
+                ty.clone()
+            };
+            self.note(at, &bound);
+            binds.push((f.name.name.clone(), bound));
+            accepted.push(Field { name: Rc::from(f.name.name.as_str()), optional: f.may_be_absent(), ty });
+        }
+        let t = mk(TyKind::Module(Record { fields: accepted, exact: false, declared: true }), sp);
+        let untested: Vec<Rc<str>> = fields.iter().filter(|f| f.ty.is_none()).map(|f| Rc::from(f.name.name.as_str())).collect();
+        if !untested.is_empty() {
+            self.untested.push((t.clone(), untested));
+        }
+        t
+    }
+
+    /// Checks a default and returns the type of its field. It sees the names before it.
+    fn default_type(&mut self, f: &ModulePatField, d: &FieldDefault, written: Option<Ty>, binds: &[(String, Ty)], tv: &TvCtx) -> Ty {
+        self.check_op(&format!("`{}`", f.name.name), d.op, d.op_span, f.ty.as_ref().map(|te| te.span));
+        self.push();
+        self.bind_all(binds.to_vec());
+        let found = self.infer_literal(&d.value);
+        self.pop();
+        self.check_definition_ops(&d.value, written.as_ref());
+        let (Some(ty), Some(te)) = (written, &f.ty) else {
+            // `todo` fits any type, so it doesn't say which one the field has.
+            if is_void(&found) {
+                return self.fresh(f.name.span);
+            }
+            let sum = match &found.kind {
+                TyKind::AtomLit(_) => Some(None),
+                TyKind::Ctor(c, xs) if xs.is_empty() => {
+                    let owner = self.s.ctors.get(c).and_then(|i| i.owner.clone());
+                    Some(owner.filter(|o| self.s.sums[o].n_params == 0))
+                }
+                _ => None,
+            };
+            if let Some(sum) = sum {
+                let fix = Span { start: f.name.span.end, end: d.op_span.end, ..d.op_span };
+                self.narrow_defaults.insert(found.prov, (f.name.name.clone(), fix, sum));
+            }
+            // `a + 1` is an `Int` for callers too, not something with an `Int` in it.
+            let known = self.closed(&found, &self.inputs());
+            return if is_open(&known) || has_unknown(&known) { found } else { known };
+        };
+        if self.check_value(&d.value, &found, &ty, Ctx::Annotation(te.span)) {
+            self.check_generic_default(te, &ty, &found, d, tv);
+        }
+        ty
+    }
+
+    /// `{ x: 'T = 0 }`: callers choose `'T`, so a default has to fit all of them.
+    fn check_generic_default(&mut self, te: &TypeExpr, ty: &Ty, found: &Ty, d: &FieldDefault, tv: &TvCtx) {
+        let mut names = Vec::new();
+        type_vars(te, &mut names);
+        let vars: Vec<(&str, Ty)> = names.into_iter().filter_map(|n| Some((n, tv.vars.get(n)?.clone()))).collect();
+        if vars.is_empty() || is_void(found) {
+            return;
+        }
+        let saved = self.s.save();
+        let mut rigid = TvCtx::rigid();
+        let mut fits = true;
+        for (name, var) in &vars {
+            let one = TypeExpr { kind: TypeKind::Var { name: name.to_string(), args: Vec::new() }, span: te.span };
+            let any = self.ty_of(&one, &mut rigid);
+            fits &= self.s.constrain(var, &any).is_ok() && self.s.constrain(&any, var).is_ok();
+        }
+        fits = fits && self.s.constrain(found, ty).is_ok();
+        self.s.restore(saved);
+        if fits {
+            return;
+        }
+        let shown = self.s.display(found, true);
+        let list = vars.iter().map(|(n, _)| format!("`'{n}`")).collect::<Vec<_>>().join(" and ");
+        self.diags.push(
+            Diagnostic::error("$typeMismatch", format!("this default doesn't fit every {list}"), d.value.span)
+                .with_label(format!("this is `{shown}`"))
+                .with_secondary(te.span, format!("callers choose {list}"))
+                .with_note("a default is used whatever the type variables stand for")
+                .with_help("write the type of the default, or take an `Option` with `?:` and no default"),
+        );
+    }
+
+    /// Whether a call can leave out a last argument of type `t`: every field is optional.
+    pub(super) fn takes_options(&self, t: &Ty) -> bool {
+        let mut modules = 0;
+        self.only_options(t, &mut Vec::new(), &mut modules) && modules > 0
+    }
+
+    fn only_options(&self, t: &Ty, seen: &mut Vec<VarId>, modules: &mut usize) -> bool {
+        if let Some(u) = self.s.unfold(t) {
+            return self.only_options(&u, seen, modules);
+        }
+        match &t.kind {
+            TyKind::Module(r) => {
+                *modules += 1;
+                !r.fields.is_empty() && r.fields.iter().all(|f| f.optional)
+            }
+            TyKind::Union(xs) | TyKind::Inter(xs) => xs.iter().all(|x| self.only_options(x, seen, modules)),
+            TyKind::Var(v) => {
+                if seen.contains(v) {
+                    return true;
+                }
+                seen.push(*v);
+                if self.options.contains(v) {
+                    *modules += 1;
+                }
+                self.s.vars[v.0 as usize].upper.iter().all(|u| self.only_options(u, seen, modules))
+            }
+            _ => false,
+        }
+    }
+
+    /// The type of a function inside its own definition. If its last parameter is a pattern of
+    /// options, that is already known, so its own calls can leave them out too.
+    pub(super) fn recursive_type(&mut self, clauses: &[(&Item, &Def)], span: Span) -> Ty {
+        let params = &clauses[0].1.params;
+        let options = |p: &Pat| matches!(&p.kind, PatKind::Module(fs) if !fs.is_empty() && fs.iter().all(|f| f.may_be_absent()));
+        if params.len() < 2 || !params.last().is_some_and(options) {
+            return self.fresh(span);
+        }
+        let ps: Vec<Ty> = params.iter().map(|p| self.fresh(p.span)).collect();
+        if let Some(TyKind::Var(v)) = ps.last().map(|p| &p.kind) {
+            self.options.insert(*v);
+        }
+        let r = self.fresh(span);
+        mk(TyKind::Fn(ps, r), span)
+    }
+
+    /// Checks that a pattern made of modules, tuples and binders matches every value of `s`,
+    /// reporting a field at its place in the pattern.
+    pub(super) fn check_structure(&mut self, s: &Ty, accepted: &Ty, pat: &Pat) -> bool {
+        let Err(m) = self.s.constrain(s, accepted) else { return true };
+        let (MismatchKind::MissingField(name) | MismatchKind::OptionalField(name)) = &m.kind else {
+            self.report(s, accepted, m, pat.span, Ctx::Pattern);
+            return false;
+        };
+        let wanted = self.s.unfold(&m.expected).unwrap_or_else(|| m.expected.clone());
+        let field = match &wanted.kind {
+            TyKind::Module(r) => pattern_field(pat, name, r.get(name).map(|f| f.ty.prov)),
+            _ => None,
+        };
+        let Some(field) = field else {
+            self.report(s, accepted, m, pat.span, Ctx::Pattern);
+            return false;
+        };
+        let at = field.name.span;
+        // As if the pattern had read the field with `.name`.
+        let part = Record { fields: vec![Field { name: name.clone(), optional: false, ty: unknown() }], exact: false, declared: false };
+        let part = Mismatch { expected: mk(TyKind::Module(part), at), ..m.clone() };
+        let mut d = self.field_problem(s, &part, at);
+        if matches!(m.kind, MismatchKind::OptionalField(_)) {
+            d = match &field.ty {
+                Some(te) => d.with_suggestion(Span { start: at.end, end: te.span.start, ..at }, "?: ", "bind an `Option`"),
+                None => d,
+            };
+            d = d.with_help(format!("say what to do without it: `{name} := …` gives a default, and `{name}?: T` binds an `Option`"));
+        }
+        self.diags.push(d);
+        false
+    }
+
     // ---- `=` and `:=` --------------------------------------------------------------------
 
     /// Infers `e`. If it is a module literal, the caller checks how its members are defined,
@@ -464,9 +685,18 @@ impl Checker {
             TyKind::Union(xs) | TyKind::Inter(xs) => xs.iter().for_each(|x| self.collect_signature(x, seen, sig)),
             TyKind::Var(v) if !seen.contains(v) => {
                 seen.push(*v);
+                // A function's own options, before its type is known.
+                sig.unknown |= self.options.contains(v);
                 self.s.vars[v.0 as usize].upper.iter().for_each(|u| self.collect_signature(u, seen, sig));
             }
-            TyKind::Forall(_, b) | TyKind::When(b, _) | TyKind::Filter(b, _) => self.collect_signature(b, seen, sig),
+            TyKind::Forall(_, b) | TyKind::Filter(b, _) => self.collect_signature(b, seen, sig),
+            // One of several patterns: it may match, but nothing has to have its fields.
+            TyKind::When(b, _) => {
+                let mut maybe = Signature::default();
+                self.collect_signature(b, seen, &mut maybe);
+                sig.used.extend(maybe.fields.into_iter().map(|f| f.name).chain(maybe.used));
+                sig.unknown |= maybe.unknown;
+            }
             TyKind::Unknown => sig.unknown = true,
             _ => {}
         }
@@ -556,20 +786,24 @@ impl Checker {
                 DefLhs::Op(..) => continue,
             };
             let ty = declared.or(def.ret.as_ref().or(first.ret.as_ref()).map(|(_, te)| te.span));
-            match (def.op, ty) {
-                (DefOp::Check, None) => self.undeclared(&what, def.op_span),
-                (DefOp::Infer, Some(ty)) => self.diags.push(
-                    Diagnostic::error(
-                        "$wrongDefinitionOperator",
-                        format!("{what} has a declared type, so it is defined with `=`"),
-                        def.op_span,
-                    )
-                    .with_label("this infers a new type")
-                    .with_secondary(ty, "its type is declared here")
-                    .with_suggestion(def.op_span, "=", "check it against the declared type"),
-                ),
-                _ => {}
-            }
+            self.check_op(&what, def.op, def.op_span, ty);
+        }
+    }
+
+    fn check_op(&mut self, what: &str, op: DefOp, op_span: Span, ty: Option<Span>) {
+        match (op, ty) {
+            (DefOp::Check, None) => self.undeclared(what, op_span),
+            (DefOp::Infer, Some(ty)) => self.diags.push(
+                Diagnostic::error(
+                    "$wrongDefinitionOperator",
+                    format!("{what} has a declared type, so it is defined with `=`"),
+                    op_span,
+                )
+                .with_label("this infers a new type")
+                .with_secondary(ty, "its type is declared here")
+                .with_suggestion(op_span, "=", "check it against the declared type"),
+            ),
+            _ => {}
         }
     }
 
@@ -609,7 +843,6 @@ impl Checker {
                 seen.push(*v);
                 self.s.vars[v.0 as usize].upper.iter().find_map(|u| self.declared_module(u, seen))
             }
-            TyKind::When(b, _) => self.declared_module(b, seen),
             _ => None,
         }
     }
@@ -645,14 +878,29 @@ impl Checker {
 }
 
 /// The members marked `@private`, and where they are defined.
-fn private_names(members: &[ModuleMember]) -> HashMap<&str, Span> {
+/// The names that a definition gives a value.
+fn defined_names(item: &Item) -> Vec<String> {
+    match &item.kind {
+        ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => vec![id.name.clone()],
+        ItemKind::Def(Def { lhs: DefLhs::Pat(p), .. }) => bound_names(p),
+        _ => Vec::new(),
+    }
+}
+
+fn private_names(members: &[ModuleMember]) -> HashMap<String, Span> {
     let mut names = HashMap::new();
     for m in members {
         let ModuleMember::Item(item) = m else { continue };
-        if let ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) = &item.kind {
-            if item.attrs.iter().any(|a| a.is("private")) {
-                names.entry(id.name.as_str()).or_insert(id.span);
-            }
+        if !item.attrs.iter().any(|a| a.is("private")) {
+            continue;
+        }
+        let ids = match &item.kind {
+            ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => vec![id.clone()],
+            ItemKind::Def(Def { lhs: DefLhs::Pat(p), .. }) => bound_idents(p),
+            _ => continue,
+        };
+        for id in ids {
+            names.entry(id.name).or_insert(id.span);
         }
     }
     names
@@ -686,9 +934,76 @@ fn member_span(members: &[ModuleMember], name: &str) -> Option<Span> {
     members.iter().find_map(|m| match m {
         ModuleMember::Item(Item { kind: ItemKind::Def(def), .. }) => match &def.lhs {
             DefLhs::Name(id) if id.name == name => Some(if def.params.is_empty() { def.body.span } else { id.span }),
+            DefLhs::Pat(p) => bound_idents(p).into_iter().find(|id| id.name == name).map(|id| id.span),
             _ => None,
         },
         ModuleMember::Pun(path, _) => path.last().filter(|id| id.name == name).map(|id| id.span),
         _ => None,
     })
+}
+
+/// The type variables that a written type mentions.
+fn type_vars<'a>(te: &'a TypeExpr, out: &mut Vec<&'a str>) {
+    match &te.kind {
+        TypeKind::Var { name, args } => {
+            if !out.contains(&name.as_str()) {
+                out.push(name);
+            }
+            args.iter().for_each(|a| type_vars(a, out));
+        }
+        TypeKind::Named { args: xs, .. } | TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => {
+            xs.iter().for_each(|x| type_vars(x, out));
+        }
+        TypeKind::Fn { params, ret, .. } => {
+            params.iter().for_each(|x| type_vars(x, out));
+            type_vars(ret, out);
+        }
+        TypeKind::Diff(a, b) => {
+            type_vars(a, out);
+            type_vars(b, out);
+        }
+        // Each member of a signature has type variables of its own.
+        _ => {}
+    }
+}
+
+/// Whether a pattern is made of modules, and of what matches anything around them. It then has
+/// to match every value of its type, or something is wrong with a field.
+pub(super) fn is_structural(p: &Pat) -> bool {
+    fn plain(p: &Pat) -> bool {
+        match &p.kind {
+            PatKind::Wild | PatKind::Bind(_) | PatKind::Module(_) => true,
+            PatKind::Typed { pat, .. } | PatKind::As { pat, .. } => plain(pat),
+            PatKind::Tuple(ps) => ps.iter().all(plain),
+            _ => false,
+        }
+    }
+    plain(p) && has_module(p, &|_| true)
+}
+
+/// Whether a field's type is only known statically, so the pattern doesn't test it.
+pub(super) fn has_inferred_default(p: &Pat) -> bool {
+    has_module(p, &|fields| fields.iter().any(|f| f.ty.is_none() && f.default.is_some()))
+}
+
+fn has_module(p: &Pat, which: &dyn Fn(&[ModulePatField]) -> bool) -> bool {
+    match &p.kind {
+        PatKind::Module(fields) => which(fields),
+        PatKind::Typed { pat, .. } | PatKind::As { pat, .. } => has_module(pat, which),
+        PatKind::Ctor { args: ps, .. } | PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().any(|p| has_module(p, which)),
+        PatKind::List { items, rest } => items.iter().chain(rest.as_deref()).any(|p| has_module(p, which)),
+        _ => false,
+    }
+}
+
+/// The field `name` of a pattern whose type was made at `prov`.
+fn pattern_field<'p>(p: &'p Pat, name: &str, prov: Option<Span>) -> Option<&'p ModulePatField> {
+    match &p.kind {
+        PatKind::Module(fields) => fields.iter().find(|f| {
+            *f.name.name == *name && (prov == Some(f.name.span) || prov == f.ty.as_ref().map(|te| te.span))
+        }),
+        PatKind::Typed { pat, .. } | PatKind::As { pat, .. } => pattern_field(pat, name, prov),
+        PatKind::Tuple(ps) => ps.iter().find_map(|p| pattern_field(p, name, prov)),
+        _ => None,
+    }
 }

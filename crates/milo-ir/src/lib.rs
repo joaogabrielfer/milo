@@ -166,6 +166,28 @@ pub enum IrPat {
         pat: Box<IrPat>,
         slot: u16,
     },
+    /// A module with these fields.
+    Module(Vec<IrPatField>),
+}
+
+/// A field of a module pattern.
+#[derive(Debug, Clone)]
+pub struct IrPatField {
+    pub name: String,
+    pub slot: u16,
+    /// The test for the field's written type, if it has one.
+    pub tag: Option<IrTypeTag>,
+    pub kind: IrPatFieldKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum IrPatFieldKind {
+    /// Without the field, the pattern doesn't match.
+    Required,
+    /// `slot` gets `Some` of the field, or `None`.
+    Optional,
+    /// Evaluated if the field is absent, once the rest of the pattern matches.
+    Default(IrExpr),
 }
 
 #[derive(Debug, Clone)]
@@ -406,7 +428,7 @@ impl IrExpr {
 }
 
 impl IrPat {
-    /// Visit the expressions a pattern evaluates: range bounds.
+    /// Visit the expressions a pattern evaluates: range bounds and defaults.
     pub fn for_each_expr(&self, f: &mut dyn FnMut(&IrExpr)) {
         match self {
             IrPat::Range { start, end, .. } => {
@@ -419,6 +441,13 @@ impl IrPat {
                 }
             }
             IrPat::TypeTest { pat, .. } | IrPat::As { pat, .. } => pat.for_each_expr(f),
+            IrPat::Module(fields) => {
+                for field in fields {
+                    if let IrPatFieldKind::Default(e) = &field.kind {
+                        f(e);
+                    }
+                }
+            }
             IrPat::Wild
             | IrPat::Bind(_)
             | IrPat::Int(_)
@@ -508,6 +537,18 @@ fn fmt_pat(p: &IrPat, ctors: &[IrCtor]) -> String {
             format!("({})", parts.join(" | "))
         }
         IrPat::As { pat, slot } => format!("({} as local#{slot})", fmt_pat(pat, ctors)),
+        IrPat::Module(fields) => {
+            let show = |f: &IrPatField| {
+                let tag = f.tag.as_ref().map(|t| format!(": {t:?}")).unwrap_or_default();
+                let (mark, default) = match &f.kind {
+                    IrPatFieldKind::Required => ("", String::new()),
+                    IrPatFieldKind::Optional => ("?", String::new()),
+                    IrPatFieldKind::Default(e) => ("", format!(" else {}", fmt_expr(e, ctors))),
+                };
+                format!("{}{mark} = local#{}{tag}{default}", f.name, f.slot)
+            };
+            format!("{{ {} }}", fields.iter().map(show).collect::<Vec<_>>().join("; "))
+        }
     }
 }
 

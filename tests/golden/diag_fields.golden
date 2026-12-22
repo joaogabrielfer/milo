@@ -39,6 +39,8 @@ error[$optionalField]: the field `port` may be absent
 ...
 10 | optional (o: Opts) := o.port
    |                         ^^^^ `port` is optional in this module
+   |
+   = help: take it out with a pattern that says what to do without it: `{ port := … }` gives a default, and `{ port?: T }` an `Option`
 
 error[$missingField]: `{ x: Int; y: Int }` has no field `z`
    --> fields.milo:11:35

@@ -1,0 +1,84 @@
+error[$wrongDefinitionOperator]: `port` has a declared type, so it is defined with `=`
+  --> defaults.milo:1:16
+  |
+1 | f1 { port: Int := 80 } := port
+  |            --- its type is declared here
+  |                ^^ this infers a new type
+  |
+  = help: check it against the declared type
+  |
+1 | f1 { port: Int = 80 } := port
+  |                ~
+
+error[$wrongDefinitionOperator]: `port` has no declared type, so it is defined with `:=`
+  --> defaults.milo:2:11
+  |
+2 | f2 { port = 80 } := port
+  |           ^ this checks against a type that isn't there
+  |
+  = help: infer the type
+  |
+2 | f2 { port := 80 } := port
+  |           ~~
+
+error[$typeMismatch]: mismatched types
+  --> defaults.milo:3:18
+  |
+3 | f3 { port: Int = "x" } := port
+  |            --- expected because of this annotation
+  |                  ^^^ expected `Int`, found `String`
+
+error[$typeMismatch]: this default doesn't fit every `'T`
+  --> defaults.milo:4:14
+  |
+4 | f4 { x: 'T = 0 } := x
+  |         -- callers choose `'T`
+  |              ^ this is `Int`
+  |
+  = help: write the type of the default, or take an `Option` with `?:` and no default
+  = note: a default is used whatever the type variables stand for
+
+error[$typeMismatch]: this default doesn't fit every `'T`
+  --> defaults.milo:6:21
+  |
+6 | f6 { x: Option 'T = Some 1 } := x
+  |         --------- callers choose `'T`
+  |                     ^^^^^^ this is `Some Int`
+  |
+  = help: write the type of the default, or take an `Option` with `?:` and no default
+  = note: a default is used whatever the type variables stand for
+
+error[$typeMismatch]: mismatched types in the field `verbose`
+  --> defaults.milo:8:24
+  |
+7 | f7 { verbose := False } := verbose
+  |                 ----- `False` is expected because of this
+8 | loud := f7 { verbose = True }
+  |                        ^^^^ expected `False`, found `True`
+  |
+  = help: `verbose` has only the type of its default; give it a wider one
+  |
+7 | f7 { verbose: Bool = False } := verbose
+  |             ~~~~~~~~
+
+error[$typeMismatch]: mismatched types in the field `mode`
+   --> defaults.milo:10:21
+   |
+ 9 | f8 { mode := $fast } := mode
+   |              ----- `$fast` is expected because of this
+10 | slow := f8 { mode = $slow }
+   |                     ^^^^^ expected `$fast`, found `$slow`
+   |
+   = help: `mode` has only the type of its default; give it a wider one, as in `mode: $fast | $slow = $fast`
+
+error[$wrongDefinitionOperator]: `x` is declared by the signature, so it is defined with `=`
+   --> defaults.milo:11:27
+   |
+11 | f9 { at: { x: Int } = { x := 1 } } := at.x
+   |               --- the type of `x` is declared here
+   |                           ^^ this infers a new type
+   |
+   = help: check it against the declared type
+   |
+11 | f9 { at: { x: Int } = { x = 1 } } := at.x
+   |                           ~

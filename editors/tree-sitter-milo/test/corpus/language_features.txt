@@ -8,7 +8,7 @@ use std.list.* except { head }
 module :> Public = {
     implicit Showable Int = { show n = "$(n)" }
 
-    connect (host: String) { port ?: Int = 8080; tls ?: Bool = True } :=
+    connect (host: String) { port: Int = 8080; tls: Bool = True } :=
         (host, port, tls)
 }
 
@@ -221,3 +221,42 @@ steps := 1
   (definition
     (identifier)
     (integer)))
+
+==================
+Definitions with a pattern on the left
+==================
+
+{ title; width := 80; host?: String } := options
+(one, _) as pair := (1, 2)
+() := println "ready"
+
+---
+
+(source_file
+  (definition
+    (module_pattern
+      (module_pattern_field
+        (identifier))
+      (module_pattern_field
+        (identifier)
+        (integer))
+      (module_pattern_field
+        (identifier)
+        (qualified_upper
+          (upper_identifier))))
+    (identifier))
+  (definition
+    (as_pattern
+      (tuple_pattern
+        (identifier)
+        (hole))
+      (identifier))
+    (tuple_expression
+      (integer)
+      (integer)))
+  (definition
+    (unit)
+    (call_expression
+      (identifier)
+      (string
+        (string_content)))))
