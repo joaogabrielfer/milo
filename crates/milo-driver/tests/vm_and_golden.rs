@@ -728,6 +728,37 @@ both := nested ()
 }
 
 /// What a parameter pattern takes out of one argument must not land on the next one.
+/// `(p : T)` starts like the typed definition `p: T = …`, so the parser has to look for the `=`.
+#[test]
+fn ascriptions_of_bracketed_literals() {
+    let src = r#"
+@expect = [1, 2]
+list := ([1, 2] : List Int)
+@expect = (1, "a")
+tuple := ((1, "a") : Int * String)
+@expect = 1
+module_literal := ({ x := 1 } : { x: Int }).x
+@expect = 3
+argument := (f := \x => x + 1; f (2 : Int))
+@expect = 3
+definitions := (
+    (a, b): Int * Int = (1, 2);
+    a + b)
+@expect = 4
+in_a_block := (
+    { c; d } := ({ c := 1; d := 3 } : { c: Int; d: Int });
+    c + d)
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("ascriptions.milo", src);
+    let report = test_file(&db, id);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), 6);
+    for r in &report.results {
+        assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
+    }
+}
+
 #[test]
 fn tuple_parameters_come_with_others() {
     let src = r#"

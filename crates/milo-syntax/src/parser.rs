@@ -1950,6 +1950,7 @@ impl Parser {
         let mut depth = 0usize;
         let layout_col = self.layout_stack.last().copied().flatten();
         let start_line = self.cur().line;
+        let mut annotated = false;
         loop {
             let tok = self.tokens.get(self.pos + i).unwrap_or_else(|| self.tokens.last().unwrap());
             if depth == 0 && i > 0 {
@@ -1969,12 +1970,13 @@ impl Parser {
                         return false;
                     }
                     depth -= 1;
-                    if depth == 0 && i > 0 {
-                        if matches!(self.peek(), TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket) {
-                            return matches!(
-                                self.peek_at(i + 1),
-                                TokenKind::ColonEq | TokenKind::Eq | TokenKind::Colon
-                            );
+                    let is_bracketed = matches!(self.peek(), TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket);
+                    if depth == 0 && i > 0 && is_bracketed && !annotated {
+                        match self.peek_at(i + 1) {
+                            TokenKind::ColonEq | TokenKind::Eq => return true,
+                            // `[a, b]: T = …` is a definition, and `([1, 2] : T)` an ascription.
+                            TokenKind::Colon => annotated = true,
+                            _ => return false,
                         }
                     }
                 }
