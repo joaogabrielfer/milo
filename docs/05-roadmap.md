@@ -68,6 +68,17 @@ The site may only use general features (see Phase 2 §7); anything it needs that
 
 ---
 
+## Long-Term North Star: milOS
+
+A long-term direction (post-Phase 2, recorded in [`experiments/milo-os/`](../experiments/milo-os/README.md), with an [illustrated plan](../experiments/milo-os/plan.html)) is a small capability microkernel with Solaris-style Doors and a live, declarative Milo userspace image:
+
+1. **Stage 1 (hosted):** a live Milo shell, declarative `.milo` system configuration, typed IPC services, and signature-checked hot reload running in userspace on Linux/macOS.
+2. **Stage 2 (bare-metal microkernel):** a ~10k LOC Rust capability microkernel (QEMU / VirtIO and select hardware—Mezzano / Hubris / Oberon scale, not a mainstream desktop replacement) swapping in directly behind `Interacts`.
+
+Keeping `Interacts` capability-clean (no ambient global IO) and standardizing opaque units (`Duration`, `ByteSize`) keeps this path open at zero cost to Core v0.
+
+---
+
 ## Exploratory — Future Research
 
 - **Occurrence typing (latent type predicates):** threading positive/negative type filters through `Bool`-returning arrows so `values |> filter (\v => v is Int)` infers `List Int` (Core v0 uses `filter_map`).

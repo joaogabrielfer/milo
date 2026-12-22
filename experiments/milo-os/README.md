@@ -1,6 +1,6 @@
 # Direction: milOS (Capability Microkernel + Live Image)
 
-**Status:** long-term North Star / design record (post-Phase 2). Not a Core v0 language proposal; nothing in `docs/` depends on it. The roadmap note below is proposed, not approved.
+**Status:** long-term North Star / design record (post-Phase 2). Not a Core v0 language proposal; nothing in `docs/` depends on it. Noted on the [roadmap](../../docs/05-roadmap.md#long-term-north-star-milos) (approved 2026-12-21).
 - **Start with [`plan.html`](./plan.html)** (open it in a browser): the illustrated plan, with the hard problems, feasibility, and the hosted version for Linux.
 - Examples use **Core v0 syntax** from [`docs/`](../../docs/README.md), plus Phase 2 `LinearType`, `Cell`, `Drop`, and hypothetical `std.os` Door primitives.
 
@@ -115,6 +115,6 @@ The version worth building first: a daily environment on Linux that mixes Neovim
 | `std/time.milo` | Opaque `Duration` (`seconds`, `ms`, `ns`) and `ByteSize` (`kib`, `mib`, `gib`) examples |
 | `examples/live_notes.milo` | End-to-end sandboxed plugin server using Doors, linear `Page` IPC, `Duration`/`ByteSize`, capability wrapping, and live REPL hot-reload |
 
-## What changes in `docs/` if noted on the roadmap
+## What changed in `docs/`
 
-- **`docs/05-roadmap.md`:** add a short *Long-Term North Star: Milo OS* section next to *Direction: Docs as a Program and a Live Environment*, linking here and noting that keeping `Interacts` capability-clean and units opaque keeps the door open at zero cost to Core v0.
+- **`docs/05-roadmap.md`:** a short *Long-Term North Star: milOS* section after *Direction: Docs as a Program and a Live Environment*. Nothing else in `docs/` changes.
