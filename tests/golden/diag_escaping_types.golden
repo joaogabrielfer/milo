@@ -1,0 +1,97 @@
+error[$typeMismatch]: mismatched types in argument 1 of `step`
+  --> escaping_types.milo:3:37
+  |
+1 | Component :: { State: Type; state: State; step: State -> State; out: State -> Int }
+  |                ----- `c.State` is expected because of this
+2 | make (n: Int) :> Component = { State :: Int; state = n; step s = s + n; out s = s }
+3 | a (c: Component) (s: Int) := c.step s
+  |                                     ^ expected `c.State`, found `Int`
+  |
+  = note: `c.State` is abstract: only its module knows what it is
+
+error[$escapingType]: nothing from outside this function can be a `c.State`
+  --> escaping_types.milo:4:30
+  |
+4 | b (c: Component) s := c.step s
+  |                              ^ this has to be a `c.State`, a type that exists only inside the function
+  |
+  = help: take the value from the same module, or take both in one module
+  = note: each time the function runs, the module it opens has a type of its own
+
+error[$typeMismatch]: mismatched types in argument 1 of `out`
+  --> escaping_types.milo:5:42
+  |
+1 | Component :: { State: Type; state: State; step: State -> State; out: State -> Int }
+  |                ----- `c.State` is expected because of this
+...
+5 | c (c: Component) (d: Component) := c.out d.state
+  |                                          ^^^^^^^ expected `c.State`, found `d.State`
+  |
+  = note: each module has its own `State`, even if they were made the same way
+
+error[$escapingType]: nothing from outside this function can be a `c.State`
+  --> escaping_types.milo:6:18
+  |
+6 | d (c: Component) (s: c.State) := c.step s
+  |                  ^^^^^^^^^^^^ this has to be a `c.State`, a type that exists only inside the function
+  |
+  = help: take the value from the same module, or take both in one module
+  = note: each time the function runs, the module it opens has a type of its own
+
+error[$escapingType]: what this returns takes a `c.State`, which nothing outside can be
+  --> escaping_types.milo:7:21
+  |
+7 | e (c: Component) := \s => c.out s
+  |                     ^^^^^^^^^^^^^ `c.State` exists only inside the function
+  |
+  = help: return a module that has the type as well, as in `{ State :: c.State; … }`
+  = note: each time the function runs, the module it opens has a type of its own
+
+error[$escapingType]: what this returns takes a `c.State`, which nothing outside can be
+  --> escaping_types.milo:8:21
+  |
+8 | f (c: Component) := { get () := c.state; eat s := c.out s }
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `c.State` exists only inside the function
+  |
+  = help: return a module that has the type as well, as in `{ State :: c.State; … }`
+  = note: each time the function runs, the module it opens has a type of its own
+
+error[$escapingType]: what this returns takes a `c.State`, which nothing outside can be
+  --> escaping_types.milo:9:25
+  |
+9 | g := \(c: Component) => c.out
+  |                         ^^^^^ `c.State` exists only inside the function
+  |
+  = help: return a module that has the type as well, as in `{ State :: c.State; … }`
+  = note: each time the function runs, the module it opens has a type of its own
+
+error[$escapingType]: nothing from outside this function can be a `c.State`
+   --> escaping_types.milo:10:28
+   |
+10 | h x := (c := make 1; c.out x)
+   |                            ^ this has to be a `c.State`, a type that exists only inside the function
+   |
+   = help: take the value from the same module, or take both in one module
+   = note: each time the function runs, the module it opens has a type of its own
+
+error[$typeMismatch]: mismatched types in argument 1 of `out`
+   --> escaping_types.milo:12:19
+   |
+ 1 | Component :: { State: Type; state: State; step: State -> State; out: State -> Int }
+   |                ----- `State` is expected because of this
+...
+12 | i := (make 1).out (leak (make 1))
+   |                   ^^^^^^^^^^^^^^^ expected `State`, found `Any`
+   |
+   = note: `State` is abstract: only its module knows what it is
+
+error[$missingField]: `{ State :: Int; state: Int }` has no field `step`
+   --> escaping_types.milo:13:21
+   |
+ 1 | Component :: { State: Type; state: State; step: State -> State; out: State -> Int }
+   |                                                 -------------- it is needed here
+...
+13 | j: List Component = [{ State :: Int; state := 1 }]
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `step` is missing here
+   |
+   = note: the whole type is `List { State :: Int; state: Int }`

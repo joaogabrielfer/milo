@@ -8,8 +8,8 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, closest_match, Diagnostic, Severity, Span};
-use milo_types::{Facts, TryRow};
+use milo_syntax::{bound_idents, closest_match, declared_name, path_span, shown_name, suggest_name, Diagnostic, Severity, Span};
+use milo_types::{Facts, PathFact, TryRow};
 use std::collections::{HashMap, HashSet};
 
 /// A lint level, set with `@lints.<name> = $allow | $warn | $deny` on a declaration or
@@ -61,7 +61,7 @@ fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
     }
     LowerResult {
         program: IrProgram {
-            constructors: lowerer.constructors,
+            constructors: Lowerer::shown_ctors(lowerer.constructors),
             functions: lowerer.functions,
             globals: lowerer.globals,
             init_order,
@@ -228,6 +228,11 @@ struct Lowerer {
 }
 
 impl Lowerer {
+    /// What `show` prints for a constructor: its name without the module.
+    fn shown_ctors(ctors: Vec<IrCtor>) -> Vec<IrCtor> {
+        ctors.into_iter().map(|c| IrCtor { name: declared_name(&c.name).to_string(), ..c }).collect()
+    }
+
     fn new(facts: Facts) -> Self {
         let constructors = prelude_ctors();
         let mut ctor_names = HashMap::new();
@@ -484,7 +489,7 @@ impl Lowerer {
             candidates.extend(self.type_tags.keys().map(String::as_str));
             candidates.extend(self.type_aliases.keys().map(String::as_str));
         }
-        let suggestion = closest_match(name, candidates).map(str::to_string);
+        let suggestion = suggest_name(name, candidates).map(str::to_string);
 
         let headline = if in_pattern {
             format!("unknown constructor `{name}` in pattern")
@@ -530,6 +535,7 @@ impl Lowerer {
         span: Span,
         in_expr: bool,
     ) {
+        let name = shown_name(name);
         let mut diag = Diagnostic::error(
             "$arityMismatch",
             format!("constructor `{name}` expects {expected} argument(s), got {got}"),
@@ -625,6 +631,7 @@ impl Lowerer {
             }
             return CTOR_NIL; // sentinel; True/False lower as Bool
         }
+        let shown = shown_name(name);
         if let Some(&existing_id) = self.ctor_names.get(name) {
             let existing = &self.constructors[existing_id.0 as usize];
             if existing.is_prelude && existing.arity == arity {
@@ -634,7 +641,7 @@ impl Lowerer {
             let mut diag = Diagnostic::error(
                 "$duplicateConstructor",
                 format!(
-                    "constructor `{name}` is already declared (existing arity {existing_arity}, new arity {arity})"
+                    "constructor `{shown}` is already declared (existing arity {existing_arity}, new arity {arity})"
                 ),
                 decl.name.span,
             )
@@ -642,7 +649,7 @@ impl Lowerer {
             if let Some(&prev_span) = self.ctor_spans.get(&existing_id) {
                 diag = diag.with_secondary(
                     prev_span,
-                    format!("previous declaration of `{name}` here (arity {existing_arity})"),
+                    format!("previous declaration of `{shown}` here (arity {existing_arity})"),
                 );
             }
             diag = diag.with_help(
@@ -1070,6 +1077,9 @@ impl Lowerer {
         env: &HashMap<String, IrTypeTag>,
         visiting: &mut HashSet<String>,
     ) -> IrTypeTag {
+        if let Some(known) = self.facts.tests.get(&ty.span).cloned() {
+            return self.type_tag(&known, &HashMap::new(), visiting);
+        }
         match &ty.kind {
             TypeKind::Unit => IrTypeTag::Unit,
             TypeKind::Atom(a) => IrTypeTag::AtomLit(a.clone()),
@@ -1096,16 +1106,44 @@ impl Lowerer {
             TypeKind::Fn { .. } => IrTypeTag::Fn,
             TypeKind::Named { path, args } => {
                 let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
-                if let (Some(tag), true) = (env.get(name), args.is_empty()) {
-                    return tag.clone();
+                if path.len() > 1 {
+                    // `counter.Counter`: the type checker knows what it is.
+                    let args = self.type_tags_of(args, env, visiting);
+                    let Some(PathFact::Type { params, body }) = self.facts.paths.get(&path_span(path)).cloned() else {
+                        return IrTypeTag::Any;
+                    };
+                    let env = params.into_iter().zip(args).collect();
+                    return self.type_tag(&body, &env, visiting);
+                }
+                if let Some(tag) = env.get(name) {
+                    // `F Int`: the type checker says what it is, in `facts.tests`.
+                    return if args.is_empty() { tag.clone() } else { IrTypeTag::Any };
                 }
                 let args = self.type_tags_of(args, env, visiting);
                 self.named_type_tag(name, args, ty.span, visiting)
             }
             TypeKind::Sig(members) => {
+                // Its own types: one that only the module knows can't be tested.
+                let mut env = env.clone();
+                for m in members {
+                    match &m.kind {
+                        SigMemberKind::TypeMember { name, ty } => {
+                            let tag = self.type_tag(ty, &env, visiting);
+                            env.insert(name.name.clone(), tag);
+                        }
+                        SigMemberKind::Value { name, .. } if name.name.starts_with(char::is_uppercase) => {
+                            env.insert(name.name.clone(), IrTypeTag::Any);
+                        }
+                        _ => {}
+                    }
+                }
+                let env = &env;
                 let mut fields = Vec::new();
                 for m in members {
                     if let SigMemberKind::Value { name, optional, ty } = &m.kind {
+                        if name.name.starts_with(char::is_uppercase) {
+                            continue;
+                        }
                         fields.push((name.name.clone(), *optional, self.type_tag(ty, env, visiting)));
                     }
                 }
@@ -1177,7 +1215,7 @@ impl Lowerer {
             span,
         )
         .with_label("not found in this scope");
-        if let Some(best) = closest_match(name, type_cands).map(str::to_string) {
+        if let Some(best) = suggest_name(name, type_cands).map(str::to_string) {
             diag = diag.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"));
         }
         self.emit_diag(diag);
@@ -1299,8 +1337,25 @@ impl Lowerer {
             }
             PatKind::Ctor { path, args } => {
                 let name_ident = path.last();
-                let name = name_ident.map(|i| i.name.as_str()).unwrap_or("");
+                let mut name = name_ident.map(|i| i.name.as_str()).unwrap_or("");
                 let name_span = name_ident.map(|i| i.span).unwrap_or(pat.span);
+                let fact = if path.len() > 1 { self.facts.paths.get(&path_span(path)).cloned() } else { None };
+                match &fact {
+                    Some(PathFact::Ctor(global)) => name = global,
+                    Some(PathFact::Type { .. }) => {
+                        let tag = Self::pat_as_type(pat).map_or(IrTypeTag::Any, |ty| self.lower_type_tag(&ty));
+                        return IrPat::TypeTest { pat: Box::new(IrPat::Wild), tag };
+                    }
+                    // The type checker finds out what it is, or reports that it's nothing.
+                    None if path.len() > 1 => {
+                        let mut or_reuse = or_reuse;
+                        for a in args {
+                            self.lower_pat(a, or_reuse.as_deref_mut());
+                        }
+                        return IrPat::Wild;
+                    }
+                    None => {}
+                }
                 if name == "True" || name == "False" {
                     if !args.is_empty() {
                         let diag = Diagnostic::error(

@@ -65,6 +65,7 @@ Constructs that the current slice doesn't type get the unknown type `?`. It is c
 | **3.5** | the `TypeTable` for the LSP and `std.milo`, `@expect_type` | modules (M4), implicits (M5) |
 | **4.1** | module literals, fields, spreads, signatures, exactness, `=` and `:=`, recursive types | type members, module patterns, names from other files, implicits (M5) |
 | **4.2** | module patterns, defaults, options left out of a call, patterns as definitions | type members, names from other files, implicits (M5) |
+| **4.3** | types and constructors in modules, type members, `:>`, packed modules, types that take types | names from other files, implicits (M5) |
 
 ## Differences and narrowing (slice 3.2)
 
@@ -236,7 +237,6 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 **`=` and `:=` are checked after the literal's type is known,** by whoever knows what it is for: the definition, or the call. That is the only place where the expected type of a literal is looked at. It never changes what is inferred.
 
 **Limits:**
-- Signatures with type members (`Item: Type`) are `?` until 4.3.
 - A private member is dropped from the type, so reading one is reported as a missing field.
 
 ## Module patterns (slice 4.2)
@@ -262,6 +262,48 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - The operator of a pattern as a module member isn't checked against the signature around it: `{ x; y } := p` always uses `:=`. The types are.
 - A declaration on its own (`a: Int`) can't be followed by a pattern that defines `a`.
 
+## Types in modules (slice 4.3)
+
+**`milo-syntax`'s `lift.rs` runs before anything else** and moves the types and constructors that modules and blocks declare to the top of the file. `geo := { Shape ::= Dot }` gives an item `geo.Shape ::= geo.Dot`, and every `Shape` that means it is renamed. So a name means one type everywhere, and neither the checker nor the VM has scopes of types. The literal keeps a `ModuleMember::Type`, which becomes a member of its type (`Record::types`).
+
+- **Names with a `~` are never shown whole:** `module.T~2` is the second `T` in a literal without a name, and `geo.Key~private` can't be reached by a path. `shown_name` cuts them.
+- **A constructor in a function is `$localConstructor`:** each call should make a new one, and there is only one after lifting.
+
+**A path has two ways to be resolved.** If the text shows that `geo` is a module literal, lifting does it. Otherwise `type_member` looks at the type of `geo`, and `Facts::paths` tells lowering what it found. Such a type is needed while other types are still being read, so `register_types` leaves what it can't answer yet as a *pending* type, which `settle_pending` fills in. The definitions are ordered by what their types mention as well (`TypeReads`).
+
+## Abstract types (slice 4.3)
+
+`packages.rs` and `infer/packages.rs`. `{ State: Type; state: State }` is `Exists([id], { State :: Abstract(id); state: Abstract(id) })`: a module that hides a type. An `Abstract` is equal only to itself.
+
+| Step | What happens |
+|---|---|
+| **Pack** | A module fits an `Exists` if it fits the body with its own types filled in (`instantiate_hidden`). |
+| **Seal** | `m :> S` gives `m` the type `S`, whatever is known about the module. `m: S` gives it `S` with the module's types filled in. |
+| **Open** | A name that gets a value of such a type (a definition, a parameter, a pattern) opens it: each hidden type becomes a new `Abstract`, shown as `m.State`. |
+
+**Opening happens at names,** because a type has to be the same one at every use. `m.State` in an annotation and `m.state` in an expression must agree. An expression without a name is opened at each use, so `(make ()).f (make ()).x` fails.
+
+**Levels keep a hidden type inside the function that opened it,** the same way they do for type variables. An `Abstract` has the level of that function's body, and the body is one level below the parameters. When a type is copied to a lower level, `extrude` looks at what would get out:
+
+- **A module that defines the type** is packed again. So `step w := { ..w; state := … }` returns a `Widget`.
+- **An output** becomes `Any`.
+- **An input** has nothing that could be given to it. It is recorded in `Packages::escaped`, and always reported (`$escapingType`).
+
+**Several modules with one signature** are one kind of module: `[make 1, make 2]` and `if b then make 1 else make 2` are packed into one `Exists` (`one_package`).
+
+**Lambdas are checked last.** In `map widgets (\w => w.render w.state)`, `w` has to be a `Widget` before the body is checked, or `w` is opened too late. So the other arguments go first, and `given_to` finds what the callee will pass (`infer_hinted_args`). The same is done for the members of a literal that has a signature (`infer_literal_as`): its types tell each member what its parameters are. A hint only adds a bound that the call would add anyway, so it changes the order and never the answer.
+
+**All of this is off unless a signature in the file hides a type** (`File::hides_types`, set by lifting). The levels, the hints and the extra looks cost nothing in other programs, and their inferred types stay as they were.
+
+**Types that take types.** `F: Type -> Type` is a member with parameters, and `Abstract` has arguments (`Queue 'T`). An alias with such a parameter is expanded with the constructor filled in (`with_constructors`), so `Functor List` never holds a type without its arguments. There are no variables for them: `'F` stays unknown until M5.
+
+**Run-time tests** need types that `milo-hir` can read without the checker. `Facts::tests` has them for targets with types of their own (`x is { T :: Int; v: T }`).
+
+**Limits:**
+- A type of one parameter can't be used by another (`f (w: Widget) (s: w.State)`). That needs dependent function types for modules, which come with implicits (M5).
+- The arguments of an abstract type are invariant, since nobody knows what it does with them.
+- A `::=` type can't have a parameter that takes types (`$unsupportedKind`).
+
 ## Recursive types
 
 `infer/recursive.rs`. Most `::` types are replaced by their right side. One that contains itself (`Tree :: { kids: List Tree }`) can't be, so it stays a name: a `Sum` with a `body` instead of variants. `Solver::unfold` gives the body, with the arguments filled in.
@@ -278,7 +320,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 |---|---|
 | `$typeMismatch` | `a <: b` fails. It reports the outer expected and found types, plus the innermost conflict when they differ. |
 | `$arityMismatch` | A function is called, or a type is written, with the wrong number of arguments. |
-| `$unknownType` | A type names something that doesn't exist. |
+| `$unknownType` | A type names something that doesn't exist, in the file or in a module. |
 | `$notAFunction` | A non-function value is called. |
 | `$nonExhaustiveMatch` | Something is left after every branch. It names the case (`Some None`). |
 | `$unreachableBranch` | A branch or clause meets nothing, or an `is` test is always false. |
@@ -289,10 +331,17 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | `$unclearFailure` | What `?` (or `?!`, `??`, `!!`) treats as a failure was decided before the type was known, and turned out different. |
 | `$unusedValue` | Lint `unused_value`, reported by `milo-hir` from `Facts`: a statement drops a value other than `()`. |
 | `$uselessTry` | Lint `useless_try`, likewise: the operand can't fail. |
-| `$missingField` | A module lacks a field that is read, or that its type needs. |
+| `$missingField` | A module lacks a field that is read, or a field or type that its signature needs. |
 | `$optionalField` | A field that may be absent is used as if it were there. |
 | `$hiddenField` | A module's type doesn't mention an optional field, so it could have one of another type. |
 | `$notAModule` | A field is read from something else. |
+| `$escapingType` | Something outside a function would have to be of a type that only the function knows. |
+| `$notASignature` | The right side of `:>` isn't the type of a module. |
+| `$notAKind` | What follows `T:` in a signature, or in a parameter, isn't `Type` or `Type -> Type`. |
+| `$optionalType` | A type member has `?:`. |
+| `$unsupportedKind` | A `::=` type has a parameter that takes types. |
+| `$localConstructor` | A constructor is declared in a function (reported by lifting). |
+| `$unboundConstructor` | A module has no such constructor, or it is private. |
 | `$defaultNeverUsed` | A pattern has a default, or `?:`, for a field that is always there. |
 | `$ambiguousField` | Two spreads copy the same field. |
 | `$unknownSpread` | Nothing says which fields a spread copies. |

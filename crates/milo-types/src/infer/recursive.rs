@@ -5,7 +5,7 @@
 use super::*;
 
 /// The types directly inside a type expression.
-fn type_parts(te: &TypeExpr) -> Vec<&TypeExpr> {
+pub(super) fn type_parts(te: &TypeExpr) -> Vec<&TypeExpr> {
     match &te.kind {
         TypeKind::Named { args, .. } | TypeKind::Var { args, .. } => args.iter().collect(),
         TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => xs.iter().collect(),
@@ -147,7 +147,14 @@ impl Checker {
                 f(id, args);
             }
         }
-        type_parts(te).into_iter().for_each(|x| self.each_alias(x, params, f));
+        // The types of a signature hide others with the same names.
+        let mut inner = params.to_vec();
+        if let TypeKind::Sig(members) = &te.kind {
+            inner.extend(members.iter().map(|m| match &m.kind {
+                SigMemberKind::Value { name, .. } | SigMemberKind::TypeMember { name, .. } => name.name.clone(),
+            }));
+        }
+        type_parts(te).into_iter().for_each(|x| self.each_alias(x, &inner, f));
     }
 
     /// The names that `te` is made of directly: not inside a module, constructor, tuple or

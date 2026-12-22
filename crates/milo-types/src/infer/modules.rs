@@ -37,39 +37,9 @@ impl MemberGroup<'_> {
 impl Checker {
     // ---- Signatures ----------------------------------------------------------------------
 
-    pub(super) fn sig_type(&mut self, members: &[SigMember], cx: &mut TvCtx, sp: Span) -> Ty {
-        let mut fields: Vec<Field> = Vec::new();
-        let mut first: HashMap<&str, Span> = HashMap::new();
-        for m in members {
-            let SigMemberKind::Value { name, optional, ty } = &m.kind else {
-                // Type members come with slice 4.3.
-                return unknown();
-            };
-            let ty = self.member_type(ty, cx);
-            if let Some(before) = first.insert(&name.name, name.span) {
-                self.duplicate_field(name, before);
-                continue;
-            }
-            fields.push(Field { name: Rc::from(name.name.as_str()), optional: *optional, ty });
-        }
-        mk(TyKind::Module(Record { fields, exact: false, declared: true }), sp)
-    }
-
-    fn duplicate_field(&mut self, name: &Ident, before: Span) {
-        // An alias is read once for each use.
-        if self.diags.iter().any(|d| d.span == name.span && d.code == "$duplicateDefinition") {
-            return;
-        }
-        self.diags.push(
-            Diagnostic::error("$duplicateDefinition", format!("the field `{}` is declared twice", name.name), name.span)
-                .with_label("declared again here")
-                .with_secondary(before, "first declared here"),
-        );
-    }
-
     /// The type of a signature member. In a named signature the type variables belong to the
     /// member: `map` in `Functor` works for any `'A`, whoever has the module.
-    fn member_type(&mut self, te: &TypeExpr, cx: &mut TvCtx) -> Ty {
+    pub(super) fn member_type(&mut self, te: &TypeExpr, cx: &mut TvCtx) -> Ty {
         if !cx.named {
             return self.ty_of(te, cx);
         }
@@ -93,23 +63,31 @@ impl Checker {
     pub(super) fn intersect_signatures(&mut self, xs: Vec<Ty>, sp: Span) -> Ty {
         let mut members = Vec::new();
         flatten_written(&xs, false, &mut members);
-        let mut merged: Option<Record> = None;
+        let mut merged: Option<Ty> = None;
         let mut rest = Vec::new();
         for x in members {
             // A signature that contains itself is one all the same.
             let x = self.s.unfold(&x).unwrap_or(x);
             match &x.kind {
-                TyKind::Module(r) => {
-                    merged = Some(match merged {
-                        Some(m) => self.intersect_records(&m, r),
-                        None => r.clone(),
-                    });
+                TyKind::Module(_) | TyKind::Exists(..) => {
+                    let all = match &merged {
+                        Some(m) => self.intersect_types(m, &x, sp).expect("both are modules"),
+                        None => x.clone(),
+                    };
+                    if matches!(all.kind, TyKind::Unknown) {
+                        return all;
+                    }
+                    merged = Some(all);
                 }
                 TyKind::Unknown => return unknown(),
                 _ => rest.push(x),
             }
         }
-        let module = mk(TyKind::Module(merged.expect("one is a signature")), sp);
+        let module = merged.expect("one is a signature");
+        let module = match &module.kind {
+            TyKind::Exists(ids, b) => mk(TyKind::Exists(ids.clone(), b.clone()), sp),
+            _ => mk(TyKind::Module(record(&module).expect("a module").clone()), sp),
+        };
         if rest.is_empty() {
             return module;
         }
@@ -134,12 +112,14 @@ impl Checker {
         self.diags.push(d);
     }
 
-    fn intersect_records(&mut self, a: &Record, b: &Record) -> Record {
+    pub(super) fn intersect_records(&mut self, a: &Record, b: &Record) -> Record {
         let mut merged = merge_records(a, b);
         for f in &mut merged.fields {
             let (Some(x), Some(y)) = (a.get(&f.name), b.get(&f.name)) else { continue };
             f.ty = match (&x.ty.kind, &y.ty.kind) {
-                (TyKind::Module(p), TyKind::Module(q)) => mk(TyKind::Module(self.intersect_records(p, q)), x.ty.prov),
+                _ if record(&x.ty).is_some() && record(&y.ty).is_some() => {
+                    self.intersect_types(&x.ty, &y.ty, x.ty.prov).expect("both are modules")
+                }
                 _ if is_open(&x.ty) || is_open(&y.ty) || self.s.untestable(&x.ty).is_some() || self.s.untestable(&y.ty).is_some() => continue,
                 _ => self.s.within(&x.ty, &y.ty),
             };
@@ -161,6 +141,7 @@ impl Checker {
     /// The type of `{ … }`. Its members see each other in any order, so they are inferred in
     /// groups, like the definitions of a file.
     pub(super) fn infer_module(&mut self, members: &[ModuleMember], sp: Span) -> Ty {
+        let wanted = self.wanted.take().and_then(|t| self.declared_module(&t, &mut Vec::new()));
         let puns: Vec<Option<Item>> = members.iter().map(pun_item).collect();
         let mut groups: Vec<MemberGroup<'_>> = Vec::new();
         let mut decls: HashMap<&str, &TypeExpr> = HashMap::new();
@@ -179,7 +160,7 @@ impl Checker {
                         g.clauses.push((item, def));
                     }
                     (DefLhs::Name(id), _) => {
-                        groups.push(MemberGroup::Named(Group { id, clauses: vec![(item, def)], declared: None }));
+                        groups.push(MemberGroup::Named(Group { id, clauses: vec![(item, def)], declared: None, given: None }));
                     }
                     (DefLhs::Pat(p), _) => groups.push(MemberGroup::Pattern(p, item, def)),
                     (DefLhs::Op(..), _) => {}
@@ -193,12 +174,15 @@ impl Checker {
             .iter()
             .enumerate()
             .map(|(i, g)| {
-                let reads: Vec<_> = match g {
-                    MemberGroup::Named(g) => g.clauses.iter().flat_map(|(_, d)| free_names_of_def(d)).collect(),
-                    MemberGroup::Pattern(_, _, def) => free_names_of_def(def),
+                let mut reads: Vec<String> = match g {
+                    MemberGroup::Named(g) => g.clauses.iter().flat_map(|(_, d)| self.type_reads.values(reads_of_def(d))).collect(),
+                    MemberGroup::Pattern(_, _, def) => self.type_reads.values(reads_of_def(def)),
                 };
+                if let MemberGroup::Named(g) = g {
+                    reads.extend(decls.get(g.id.name.as_str()).iter().flat_map(|te| self.type_reads.values(reads_of_types([**te]))));
+                }
                 // A value's own name is the outer one.
-                reads.iter().filter_map(|(n, _)| index.get(n).copied()).filter(|d| *d != i).collect()
+                reads.iter().filter_map(|n| index.get(n).copied()).filter(|d| *d != i).collect()
             })
             .collect();
         for g in &mut groups {
@@ -211,6 +195,21 @@ impl Checker {
         }
 
         self.push();
+        // The types come first, unless they come from the values of this module.
+        let late = members.iter().any(|m| match m {
+            ModuleMember::Type { global, .. } => self.type_reads.values_of(global).iter().any(|n| index.contains_key(n)),
+            _ => false,
+        });
+        let mut types = if late { Vec::new() } else { self.types_of_literal(members) };
+        if let Some(wanted) = wanted.filter(|_| !late) {
+            let known = Record { types: types.clone(), ..Record::default() };
+            let filled = self.s.instantiate_hidden(&wanted, &known).ok();
+            for g in &mut groups {
+                let MemberGroup::Named(g) = g else { continue };
+                let ty = filled.as_ref().and_then(record).and_then(|r| r.get(&g.id.name)).map(|f| f.ty.clone());
+                g.given = ty.map(|t| self.s.open(&t));
+            }
+        }
         let mut own: HashMap<String, Ty> = HashMap::new();
         for scc in strongly_connected(&deps) {
             if let MemberGroup::Pattern(p, item, def) = &groups[scc[0]] {
@@ -220,7 +219,7 @@ impl Checker {
                 continue;
             }
             let named = |i: &usize| match &groups[*i] {
-                MemberGroup::Named(g) => Some(Group { clauses: g.clauses.clone(), ..*g }),
+                MemberGroup::Named(g) => Some(Group { clauses: g.clauses.clone(), given: g.given.clone(), ..*g }),
                 // `milo-hir` rejects a value that needs itself.
                 MemberGroup::Pattern(..) => None,
             };
@@ -228,10 +227,20 @@ impl Checker {
             let types = self.infer_local_groups(&together);
             own.extend(together.iter().map(|g| g.id.name.clone()).zip(types));
         }
+        if late {
+            types = self.types_of_literal(members);
+        }
+        for m in members {
+            if let ModuleMember::Type { name, global, ctor: true, private: false } = m {
+                let value = self.ctor_value(global, name.span);
+                own.insert(name.name.clone(), value);
+            }
+        }
         let mut spreads = Vec::new();
         for m in members {
             if let ModuleMember::Spread(e, _) = m {
                 let t = self.infer(e);
+                let t = self.opened(&t);
                 spreads.push((e.span, self.spread_fields(e, &t)));
             }
         }
@@ -239,7 +248,12 @@ impl Checker {
         if spreads.iter().any(|(_, fields)| fields.is_none()) {
             return unknown();
         }
-        self.reject_ambiguous(&spreads, &own);
+        self.reject_ambiguous(&spreads, &own, &types);
+        for m in spreads.iter().flat_map(|(_, r)| r.iter().flat_map(|r| &r.types)) {
+            if !types.iter().any(|t| t.name == m.name) {
+                types.push(m.clone());
+            }
+        }
 
         // Fields keep the place where they first appear, so `{ ..p; x := 1 }` looks like `p`.
         let mut fields: Vec<Field> = Vec::new();
@@ -260,7 +274,7 @@ impl Checker {
         for (m, pun) in members.iter().zip(&puns) {
             match (m, pun) {
                 (ModuleMember::Spread(..), _) => {
-                    for f in spreads[next].1.iter().flatten() {
+                    for f in spreads[next].1.iter().flat_map(|r| &r.fields) {
                         match mine(&f.name) {
                             Some(own) => add(own, None),
                             None => add(f.clone(), Some(next)),
@@ -268,6 +282,7 @@ impl Checker {
                     }
                     next += 1;
                 }
+                (ModuleMember::Type { name, ctor: true, .. }, _) => mine(&name.name).into_iter().for_each(|f| add(f, None)),
                 (_, Some(item)) | (ModuleMember::Item(item), _) => {
                     for name in defined_names(item) {
                         mine(&name).into_iter().for_each(|f| add(f, None));
@@ -279,22 +294,45 @@ impl Checker {
         if !spreads.is_empty() {
             self.facts.modules.insert(sp, facts);
         }
-        mk(TyKind::Module(Record { fields, exact: true, declared: false }), sp)
+        mk(TyKind::Module(Record { fields, types, exact: true, declared: false }), sp)
     }
 
-    /// The fields that `{ ..e }` copies: the ones its type shows. `None` if its type isn't
+    /// The types that a module literal declares for others to see.
+    fn types_of_literal(&mut self, members: &[ModuleMember]) -> Vec<TypeMember> {
+        let mut types: Vec<TypeMember> = Vec::new();
+        for m in members {
+            let ModuleMember::Type { name, global, private: false, .. } = m else { continue };
+            // `Ticket ::= Ticket Int` is one type.
+            if !types.iter().any(|t| *t.name == *name.name) {
+                types.push(self.declared_type(name, global));
+            }
+        }
+        types
+    }
+
+    /// `infer_literal`, for a value whose type is written.
+    pub(super) fn infer_literal_as(&mut self, e: &Expr, wanted: Option<&Ty>) -> Ty {
+        self.wanted = wanted.filter(|_| matches!(unwrap_parens(e).kind, ExprKind::Module { .. })).cloned();
+        self.infer_literal(e)
+    }
+
+    /// The fields and types that `{ ..e }` copies: the ones its type shows. `None` if its type isn't
     /// known.
-    fn spread_fields(&mut self, e: &Expr, whole: &Ty) -> Option<Vec<Field>> {
+    fn spread_fields(&mut self, e: &Expr, whole: &Ty) -> Option<Record> {
         let sources = self.s.sources(whole);
-        let mut common: Option<Vec<Field>> = None;
+        let mut common: Option<Record> = None;
         for t in &sources {
             let open = self.s.unfold(t);
-            let fields = match &open.as_ref().unwrap_or(t).kind {
-                TyKind::Module(r) => r.fields.clone(),
+            let found = match &open.as_ref().unwrap_or(t).kind {
+                TyKind::Module(r) => r.clone(),
                 TyKind::Void => continue,
                 TyKind::Inter(xs) if xs.iter().any(|x| matches!(x.kind, TyKind::Module(_))) => {
-                    let of = |x: &Ty| if let TyKind::Module(r) = &x.kind { r.fields.clone() } else { Vec::new() };
-                    xs.iter().flat_map(of).collect()
+                    let mut all = Record::default();
+                    for r in xs.iter().filter_map(record) {
+                        all.fields.extend(r.fields.iter().cloned());
+                        all.types.extend(r.types.iter().cloned());
+                    }
+                    all
                 }
                 TyKind::Unknown => {
                     // Nothing says what it is, as opposed to something not covered yet.
@@ -314,19 +352,26 @@ impl Checker {
             };
             // Of several possible modules, only what they all have is in the type.
             common = Some(match common {
-                None => fields,
-                Some(before) => before
-                    .into_iter()
-                    .filter_map(|f| {
-                        let g = fields.iter().find(|g| g.name == f.name)?;
+                None => found,
+                Some(before) => {
+                    let both = |f: Field| {
+                        let g = found.get(&f.name)?;
                         let ty = if Rc::ptr_eq(&f.ty, &g.ty) {
                             f.ty.clone()
                         } else {
                             mk(TyKind::Union(vec![f.ty.clone(), g.ty.clone()]), f.ty.prov)
                         };
                         Some(Field { optional: f.optional || g.optional, ty, ..f })
-                    })
-                    .collect(),
+                    };
+                    let same = |m: &TypeMember| {
+                        found.get_type(&m.name).is_some_and(|n| self.s.is_sub(&m.ty, &n.ty) && self.s.is_sub(&n.ty, &m.ty))
+                    };
+                    Record {
+                        types: before.types.into_iter().filter(same).collect(),
+                        fields: before.fields.into_iter().filter_map(both).collect(),
+                        ..Record::default()
+                    }
+                }
             });
         }
         common
@@ -342,10 +387,28 @@ impl Checker {
         self.diags.push(d);
     }
 
-    fn reject_ambiguous(&mut self, spreads: &[(Span, Option<Vec<Field>>)], own: &HashMap<String, Ty>) {
+    fn reject_ambiguous(&mut self, spreads: &[(Span, Option<Record>)], own: &HashMap<String, Ty>, types: &[TypeMember]) {
+        let mut from: HashMap<Rc<str>, (Span, &TypeMember)> = HashMap::new();
+        for (span, r) in spreads {
+            for m in r.iter().flat_map(|r| &r.types).filter(|m| !types.iter().any(|t| t.name == m.name)) {
+                let Some((before, other)) = from.insert(m.name.clone(), (*span, m)) else { continue };
+                // A type of the same name that is the same type is no choice to make.
+                if self.s.is_sub(&m.ty, &other.ty) && self.s.is_sub(&other.ty, &m.ty) {
+                    continue;
+                }
+                self.diags.push(
+                    Diagnostic::error("$ambiguousField", format!("both of these modules have a type `{}`", m.name), *span)
+                        .with_label(format!("this has `{}`", m.name))
+                        .with_secondary(before, "and so does this")
+                        .with_help(format!("say which one to keep, as in `{0} :: first.{0}`", m.name)),
+                );
+            }
+        }
         let mut from: HashMap<Rc<str>, Span> = HashMap::new();
-        for (span, fields) in spreads {
-            for f in fields.iter().flatten().filter(|f| !own.contains_key(&*f.name)) {
+        for (span, r) in spreads {
+            // The type of a constructor says it already.
+            let fields = r.iter().flat_map(|r| &r.fields).filter(|f| !is_type_name(&f.name));
+            for f in fields.filter(|f| !own.contains_key(&*f.name)) {
                 let Some(before) = from.insert(f.name.clone(), *span) else { continue };
                 self.diags.push(
                     Diagnostic::error("$ambiguousField", format!("both of these modules have a field `{}`", f.name), *span)
@@ -361,16 +424,18 @@ impl Checker {
 
     pub(super) fn infer_field(&mut self, target: &Expr, field: &Ident) -> Ty {
         let t = self.infer(target);
+        let t = self.opened(&t);
         if let TyKind::Module(r) = &self.s.unfold(&t).as_ref().unwrap_or(&t).kind {
             if let Some(f) = r.get(&field.name).filter(|f| !f.optional) {
                 let ty = self.s.open(&f.ty);
+                let ty = self.opened(&ty);
                 self.note(field.span, &ty);
                 return ty;
             }
         }
         let result = self.fresh(field.span);
         let wanted = Field { name: Rc::from(field.name.as_str()), optional: false, ty: result.clone() };
-        let wanted = mk(TyKind::Module(Record { fields: vec![wanted], exact: false, declared: false }), field.span);
+        let wanted = mk(TyKind::Module(Record { fields: vec![wanted], exact: false, declared: false, ..Record::default() }), field.span);
         self.note(field.span, &result);
         match self.s.constrain(&t, &wanted) {
             Ok(()) => result,
@@ -381,10 +446,19 @@ impl Checker {
                         let mut d = Diagnostic::error("$notAModule", format!("`{part}` has no fields"), field.span)
                             .with_label(format!("`{}` is a field to read from a module", field.name))
                             .with_secondary(target.span, format!("this is `{whole}`"));
+                        if let Some(note) = self.abstract_note(&m.found) {
+                            d = d.with_note(note);
+                        }
                         if is_failure(&m.found) {
                             d = d.with_help("unwrap it first: `?` passes the failure on, and `?? default` replaces it");
                         }
                         d
+                    }
+                    MismatchKind::MissingField(_) if is_type_name(&field.name) => {
+                        let (whole, found) = (self.s.display(&t, true), self.s.unfold(&m.found).unwrap_or(m.found.clone()));
+                        let r = record(&found).cloned().unwrap_or_default();
+                        let at = super::packages::expr_path(target).unwrap_or(whole);
+                        self.no_such_ctor(&at, field, &r)
                     }
                     kind => {
                         let d = self.field_problem(&t, &m, field.span);
@@ -407,15 +481,12 @@ impl Checker {
         let (outer, found) = (self.s.display(whole, true), self.s.display(&m.found, true));
         let (has, wants) = (self.s.unfold(&m.found), self.s.unfold(&m.expected));
         let (has, wants) = (has.as_ref().unwrap_or(&m.found), wants.as_ref().unwrap_or(&m.expected));
-        let names: Vec<String> = match &has.kind {
-            TyKind::Module(r) => r.fields.iter().map(|f| f.name.to_string()).collect(),
+        let names: Vec<String> = match record(has) {
+            Some(r) => r.fields.iter().map(|f| f.name.to_string()).collect(),
             _ => Vec::new(),
         };
         // Where the field is asked for: a `.name`, or a written type.
-        let wanted = match &wants.kind {
-            TyKind::Module(r) => Some(r),
-            _ => None,
-        };
+        let wanted = record(wants);
         let needed = |name: &str| {
             let declared = wanted.filter(|r| r.declared).and_then(|r| r.get(name)).map(|f| f.ty.prov);
             declared.unwrap_or(m.expected.prov)
@@ -429,7 +500,7 @@ impl Checker {
                 } else {
                     d.with_label(format!("`{name}` is optional in `{found}`")).with_secondary(needed(name), "it is needed here")
                 };
-                if let TyKind::Module(r) = &has.kind {
+                if let Some(r) = record(has) {
                     if let Some(f) = r.get(name).filter(|f| f.ty.prov != DUMMY) {
                         d = d.with_secondary(f.ty.prov, format!("declared as `{name}?` here"));
                     }
@@ -454,6 +525,25 @@ impl Checker {
                     d = d.with_label(format!("`{}` is missing here", at(name))).with_secondary(needed(name), "it is needed here");
                 }
                 d
+            }
+            MismatchKind::MissingType(name) => {
+                let mut d = Diagnostic::error("$missingField", format!("`{found}` has no type `{name}`"), span)
+                    .with_label(format!("the type `{}` is missing here", at(name)));
+                if let Some(m) = wanted.and_then(|r| r.get_type(name)) {
+                    d = d.with_secondary(m.prov, "it is needed here");
+                }
+                d
+            }
+            MismatchKind::TypeMember(name) => {
+                let mut d = Diagnostic::error("$typeMismatch", format!("the type `{}` is `{found}`, not `{}`", at(name), self.s.display(&m.expected, true)), span)
+                    .with_label(format!("`{name}` is `{found}` in this module"));
+                if m.expected.prov != DUMMY {
+                    d = d.with_secondary(m.expected.prov, "a different type is needed here");
+                }
+                if let Some(note) = self.mismatch_note(&m.found, &m.expected) {
+                    d = d.with_note(note);
+                }
+                return d;
             }
             MismatchKind::Types | MismatchKind::Arity { .. } => unreachable!("not about a field"),
         };
@@ -488,7 +578,7 @@ impl Checker {
             binds.push((f.name.name.clone(), bound));
             accepted.push(Field { name: Rc::from(f.name.name.as_str()), optional: f.may_be_absent(), ty });
         }
-        let t = mk(TyKind::Module(Record { fields: accepted, exact: false, declared: true }), sp);
+        let t = mk(TyKind::Module(Record { fields: accepted, exact: false, declared: true, ..Record::default() }), sp);
         let untested: Vec<Rc<str>> = fields.iter().filter(|f| f.ty.is_none()).map(|f| Rc::from(f.name.name.as_str())).collect();
         if !untested.is_empty() {
             self.untested.push((t.clone(), untested));
@@ -628,7 +718,7 @@ impl Checker {
         };
         let at = field.name.span;
         // As if the pattern had read the field with `.name`.
-        let part = Record { fields: vec![Field { name: name.clone(), optional: false, ty: unknown() }], exact: false, declared: false };
+        let part = Record { fields: vec![Field { name: name.clone(), optional: false, ty: unknown() }], exact: false, declared: false, ..Record::default() };
         let part = Mismatch { expected: mk(TyKind::Module(part), at), ..m.clone() };
         let mut d = self.field_problem(s, &part, at);
         if matches!(m.kind, MismatchKind::OptionalField(_)) {
@@ -677,6 +767,7 @@ impl Checker {
             return self.collect_signature(&u, seen, sig);
         }
         match &t.kind {
+            TyKind::Exists(_, b) => self.collect_signature(b, seen, sig),
             TyKind::Module(r) if r.declared => {
                 sig.declared = true;
                 sig.fields.extend(r.fields.iter().cloned());
@@ -697,7 +788,8 @@ impl Checker {
                 sig.used.extend(maybe.fields.into_iter().map(|f| f.name).chain(maybe.used));
                 sig.unknown |= maybe.unknown;
             }
-            TyKind::Unknown => sig.unknown = true,
+            // A literal isn't one of those anyway.
+            TyKind::Unknown | TyKind::Abstract(..) => sig.unknown = true,
             _ => {}
         }
     }
@@ -814,6 +906,7 @@ impl Checker {
     pub(super) fn check_value(&mut self, e: &Expr, found: &Ty, expected: &Ty, ctx: Ctx<'_>) -> bool {
         if let (ExprKind::Module { members }, TyKind::Module(r)) = (&unwrap_parens(e).kind, &found.kind) {
             if let Some(wanted) = self.declared_module(expected, &mut Vec::new()) {
+                let Some(wanted) = self.check_types(e, members, r, &wanted) else { return false };
                 if !self.check_members(e, members, r, &wanted) {
                     return false;
                 }
@@ -833,12 +926,12 @@ impl Checker {
     }
 
     /// The one written module type that a value of type `t` has to have.
-    fn declared_module(&self, t: &Ty, seen: &mut Vec<VarId>) -> Option<Record> {
+    fn declared_module(&self, t: &Ty, seen: &mut Vec<VarId>) -> Option<Ty> {
         if let Some(u) = self.s.unfold(t) {
             return self.declared_module(&u, seen);
         }
         match &t.kind {
-            TyKind::Module(r) if r.declared => Some(r.clone()),
+            _ if record(t).is_some_and(|r| r.declared) => Some(t.clone()),
             TyKind::Var(v) if !seen.contains(v) => {
                 seen.push(*v);
                 self.s.vars[v.0 as usize].upper.iter().find_map(|u| self.declared_module(u, seen))
@@ -847,16 +940,71 @@ impl Checker {
         }
     }
 
+    /// Checks the types that a literal declares, and returns the signature with them.
+    fn check_types(&mut self, e: &Expr, members: &[ModuleMember], found: &Record, wanted: &Ty) -> Option<Record> {
+        let types = &record(wanted)?.types;
+        let place = |name: &str| {
+            let of = |m: &ModuleMember| match m {
+                ModuleMember::Type { name: id, private, .. } if id.name == name => Some((id.span, *private)),
+                _ => None,
+            };
+            members.iter().find_map(of)
+        };
+        let missing: Vec<&TypeMember> = types.iter().filter(|t| found.get_type(&t.name).is_none()).collect();
+        if let Some(first) = missing.first() {
+            let names: Vec<String> = missing.iter().map(|m| format!("`{}`", m.name)).collect();
+            let list = listed(&names);
+            let what = if names.len() == 1 { "type" } else { "types" };
+            let mut d = Diagnostic::error("$missingField", format!("this module lacks the {what} {list}"), e.span)
+                .with_label(format!("missing {list}"))
+                .with_secondary(first.prov, format!("`{}` is declared here", first.name));
+            match missing.iter().find_map(|m| place(&m.name)) {
+                Some((span, true)) => d = d.with_secondary(span, "this is `@private`, so it isn't in the module"),
+                _ => d = d.with_help(format!("say which type it is, as in `{} :: …`", first.name)),
+            }
+            self.diags.push(d);
+            return None;
+        }
+        for want in types {
+            let has = found.get_type(&want.name).expect("none is missing");
+            if has.params.len() != want.params.len() {
+                let (takes, gives) = (want.params.len(), has.params.len());
+                let plural = |n: usize| if n == 1 { "1 argument".to_string() } else { format!("{n} arguments") };
+                self.diags.push(
+                    Diagnostic::error(
+                        "$arityMismatch",
+                        format!("the type `{}` takes {} here, and {} in the signature", want.name, plural(gives), plural(takes)),
+                        place(&want.name).map_or(e.span, |(s, _)| s),
+                    )
+                    .with_label(format!("takes {}", plural(gives)))
+                    .with_secondary(want.prov, format!("declared with {} here", plural(takes))),
+                );
+                return None;
+            }
+        }
+        let filled = self.s.instantiate_hidden(wanted, found).ok()?;
+        let filled = record(&filled)?.clone();
+        for want in &filled.types {
+            let has = found.get_type(&want.name).expect("none is missing").clone();
+            if self.s.constrain_equal(&has, want).is_err() {
+                let (x, y) = (self.s.display(&has.ty, true), self.s.display(&want.ty, true));
+                self.diags.push(
+                    Diagnostic::error("$typeMismatch", format!("the type `{}` is `{x}`, not `{y}`", want.name), place(&want.name).map_or(e.span, |(s, _)| s))
+                        .with_label(format!("`{}` is `{x}` in this module", want.name))
+                        .with_secondary(want.prov, format!("the signature says that it is `{y}`")),
+                );
+                return None;
+            }
+        }
+        Some(filled)
+    }
+
     fn check_members(&mut self, e: &Expr, members: &[ModuleMember], found: &Record, wanted: &Record) -> bool {
         let missing: Vec<&Field> = wanted.fields.iter().filter(|f| !f.optional && found.get(&f.name).is_none()).collect();
         if let Some(first) = missing.first() {
             let private = private_names(members);
             let names: Vec<String> = missing.iter().map(|f| format!("`{}`", f.name)).collect();
-            let (what, list) = match &names[..] {
-                [one] => ("field", one.clone()),
-                [most @ .., last] => ("fields", format!("{} and {last}", most.join(", "))),
-                [] => unreachable!("one is missing"),
-            };
+            let (what, list) = (if names.len() == 1 { "field" } else { "fields" }, listed(&names));
             let mut d = Diagnostic::error("$missingField", format!("this module lacks the {what} {list}"), e.span)
                 .with_label(format!("missing {list}"))
                 .with_secondary(first.ty.prov, format!("`{}` is declared here", first.name));
@@ -877,7 +1025,6 @@ impl Checker {
     }
 }
 
-/// The members marked `@private`, and where they are defined.
 /// The names that a definition gives a value.
 fn defined_names(item: &Item) -> Vec<String> {
     match &item.kind {
@@ -887,6 +1034,16 @@ fn defined_names(item: &Item) -> Vec<String> {
     }
 }
 
+/// `a`, `a and b`, `a, b and c`.
+fn listed(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+    }
+}
+
+/// The members marked `@private`, and where they are defined.
 fn private_names(members: &[ModuleMember]) -> HashMap<String, Span> {
     let mut names = HashMap::new();
     for m in members {

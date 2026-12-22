@@ -59,6 +59,10 @@ pub fn is_open(t: &Ty) -> bool {
             let own: Vec<Ty> = ids.iter().map(|_| void()).collect();
             is_open(&replace_skolems(b, ids, &own))
         }
+        TyKind::Module(r) => {
+            r.fields.iter().any(|f| is_open(&f.ty))
+                || r.types.iter().any(|m| is_open(&m.apply(&m.params.iter().map(|_| void()).collect::<Vec<_>>())))
+        }
         _ => parts(t).into_iter().any(|(x, _)| is_open(x)),
     }
 }
@@ -87,6 +91,7 @@ pub fn as_pattern(t: &Ty, over: bool) -> Ty {
         | TyKind::Unknown
         | TyKind::Fn(..)
         | TyKind::Forall(..)
+        | TyKind::Abstract(..)
         | TyKind::Inter(_) => {
             if over { TyKind::Any } else { TyKind::Void }
         }
@@ -97,7 +102,8 @@ pub fn as_pattern(t: &Ty, over: bool) -> Ty {
         TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
         TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
         TyKind::Union(xs) => TyKind::Union(all(xs)),
-        TyKind::Module(r) => TyKind::Module(r.with_types(|x| as_pattern(x, over))),
+        TyKind::Module(r) => TyKind::Module(r.as_set(|x| as_pattern(x, over))),
+        TyKind::Exists(_, b) => return as_pattern(b, over),
         _ => return t.clone(),
     };
     mk(kind, t.prov)
@@ -111,7 +117,7 @@ impl Solver {
 
     fn untestable_in(&self, t: &Ty, inside: &mut Vec<Rc<str>>) -> Option<Ty> {
         match &t.kind {
-            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Forall(..) => {
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Forall(..) | TyKind::Abstract(..) => {
                 Some(t.clone())
             }
             TyKind::Inter(xs) | TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Union(xs) => {
@@ -129,7 +135,7 @@ impl Solver {
                 found
             }
             TyKind::Module(r) => r.fields.iter().find_map(|f| self.untestable_in(&f.ty, inside)),
-            TyKind::Filter(b, _) => self.untestable_in(b, inside),
+            TyKind::Filter(b, _) | TyKind::Exists(_, b) => self.untestable_in(b, inside),
             _ => None,
         }
     }
@@ -140,23 +146,24 @@ impl Solver {
         let all = |xs: &[Ty]| xs.iter().map(|x| self.testable(x)).collect::<Vec<_>>();
         let kind = match &t.kind {
             TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown => TyKind::Any,
-            TyKind::Fn(..) | TyKind::Forall(..) | TyKind::Inter(_) | TyKind::When(..) => TyKind::Any,
+            TyKind::Fn(..) | TyKind::Forall(..) | TyKind::Inter(_) | TyKind::When(..) | TyKind::Abstract(..) => TyKind::Any,
             // `'T & Number` still tests for a `Number`.
             TyKind::Filter(b, ops) => return self.filter_all(&self.testable(b), ops),
             TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
             TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
             // A test looks at the fields of a module, but not at the same type inside them.
             TyKind::Sum(n, _) if self.is_alias(n) && self.untestable(t).is_some() => {
-                match self.unfold(t).as_ref().map(|u| &u.kind) {
-                    Some(TyKind::Module(r)) => TyKind::Module(
-                        r.with_types(|x| if self.untestable(x).is_some() { any() } else { self.testable(x) }),
+                match self.unfold(t).as_ref().and_then(record) {
+                    Some(r) => TyKind::Module(
+                        r.as_set(|x| if self.untestable(x).is_some() { any() } else { self.testable(x) }),
                     ),
                     _ => TyKind::Any,
                 }
             }
             TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
             TyKind::Union(xs) => TyKind::Union(all(xs)),
-            TyKind::Module(r) => TyKind::Module(r.with_types(|x| self.testable(x))),
+            TyKind::Module(r) => TyKind::Module(r.as_set(|x| self.testable(x))),
+            TyKind::Exists(_, b) => return self.testable(b),
             _ => return t.clone(),
         };
         mk(kind, t.prov)
@@ -177,7 +184,7 @@ impl Solver {
             TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
             TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
             TyKind::Union(xs) => TyKind::Union(all(xs)),
-            TyKind::Module(r) => TyKind::Module(r.with_types(|x| self.coarsen(x, over))),
+            TyKind::Module(r) => TyKind::Module(r.as_set(|x| self.coarsen(x, over))),
             // Taking away less leaves more.
             TyKind::Filter(b, ops) => {
                 return ops.iter().fold(self.coarsen(b, over), |t, op| {
@@ -727,6 +734,14 @@ impl Solver {
                     mk(TyKind::Sum(n.clone(), args), t.prov)
                 }
             }
+            (TyKind::Exists(ids, b), _) if record(p).is_some() => {
+                let left = self.filter_concrete(b, p, op);
+                match &left.kind {
+                    _ if Rc::ptr_eq(&left, b) => t.clone(),
+                    TyKind::Module(_) => mk(TyKind::Exists(ids.clone(), left), t.prov),
+                    _ => left,
+                }
+            }
             (TyKind::Module(r), TyKind::Module(q)) => {
                 if self.is_sub(t, p) {
                     return inside();
@@ -870,13 +885,21 @@ impl Solver {
             (TyKind::AtomLit(_), TyKind::Prim(Prim::Atom)) => true,
             (TyKind::Skolem(_, x), TyKind::Skolem(_, y)) => x == y,
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y)),
+            (TyKind::Fn(ps, r), TyKind::Fn(qs, s)) => ps.len() == qs.len() && qs.iter().zip(ps).all(|(q, p)| go(q, p)) && go(r, s),
             (TyKind::Ctor(c, xs), TyKind::Ctor(d, ys)) => {
                 c == d && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y))
             }
-            (TyKind::Module(r), TyKind::Module(q)) => q.fields.iter().all(|g| match r.get(&g.name) {
-                Some(f) => (g.optional || !f.optional) && go(&f.ty, &g.ty),
-                None => g.optional && (r.exact || matches!(g.ty.kind, TyKind::Any)),
-            }),
+            (TyKind::Module(_) | TyKind::Exists(..), TyKind::Module(_) | TyKind::Exists(..)) => {
+                let r = record(a).expect("a module");
+                let Some(q) = self.sub_types(r, b, &go) else { return false };
+                q.fields.iter().all(|g| match r.get(&g.name) {
+                    Some(f) => (g.optional || !f.optional) && go(&f.ty, &g.ty),
+                    None => g.optional && (r.exact || matches!(g.ty.kind, TyKind::Any)),
+                })
+            }
+            (TyKind::Abstract(_, x, xs), TyKind::Abstract(_, y, ys)) => {
+                x == y && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y) && go(y, x))
+            }
             (_, TyKind::Forall(_, y)) => go(a, y),
             (TyKind::Ctor(c, xs), TyKind::Sum(n, args)) if self.owned_by(c, n) => {
                 xs.iter().zip(&self.ctors[c].payload).all(|(x, tmpl)| go(x, &subst(tmpl, args)))

@@ -1,0 +1,167 @@
+error[$notAModule]: `counter.Counter` has no fields
+  --> sealing.milo:4:8
+  |
+4 | a := c.count
+  |      - this is `counter.Counter`
+  |        ^^^^^ `count` is a field to read from a module
+  |
+  = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$typeMismatch]: mismatched types in argument 1 of `value`
+  --> sealing.milo:5:20
+  |
+1 | CounterSig :: { Counter: Type; new: Int -> Counter; value: Counter -> Int }
+  |                 ------- `counter.Counter` is expected because of this
+...
+5 | b := counter.value { count := 5 }
+  |                    ^^^^^^^^^^^^^^ expected `counter.Counter`, found `{ count: Int }`
+  |
+  = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$typeMismatch]: mismatched types in argument 1 of `value`
+  --> sealing.milo:6:20
+  |
+1 | CounterSig :: { Counter: Type; new: Int -> Counter; value: Counter -> Int }
+  |                 ------- `counter.Counter` is expected because of this
+...
+6 | d := counter.value 5
+  |                    ^ expected `counter.Counter`, found `Int`
+  |
+  = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `counter.Counter`
+  --> sealing.milo:7:6
+  |
+7 | e := c + 1
+  |      ^ this is `counter.Counter`
+  |
+  = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$typeMismatch]: mismatched types
+  --> sealing.milo:8:10
+  |
+8 | f: Int = counter.new 1
+  |    --- expected because of this annotation
+  |          ^^^^^^^^^^^^^ expected `Int`, found `counter.Counter`
+  |
+  = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$unknownType]: `counter` has no type `Couner`
+  --> sealing.milo:9:12
+  |
+9 | g: counter.Couner = c
+  |            ^^^^^^ not one of its types
+  |
+  = help: did you mean `Counter`?
+  |
+9 | g: counter.Counter = c
+  |            ~~~~~~~
+
+error[$missingField]: `{ Counter: Type; new: Int -> Counter; value: Counter -> Int }` has no field `helper`
+   --> sealing.milo:10:14
+   |
+10 | h := counter.helper 1
+   |              ^^^^^^ not one of its fields
+
+error[$notAFunction]: `counter.Counter` is not a function
+   --> sealing.milo:11:6
+   |
+11 | i := c 1
+   |      ^ this is `counter.Counter`, so it can't be called
+   |
+   = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$untestableType]: a type that only its module knows can't be tested at run time
+   --> sealing.milo:12:20
+   |
+12 | j (v: Any) := v is counter.Counter
+   |                    ^^^^^^^^^^^^^^^ not known at run time
+   |
+   = note: only types that values can be told apart by can be tested: primitives, atoms, constructors, tuples and lists
+
+error[$unreachableBranch]: this branch can never match
+   --> sealing.milo:13:18
+   |
+13 | k := case c of | { count } => count | _ => 0
+   |                  ^^^^^^^^^ the value here is `counter.Counter`
+   |
+   = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$typeMismatch]: mismatched types in argument 1 of `value`
+   --> sealing.milo:17:16
+   |
+ 1 | CounterSig :: { Counter: Type; new: Int -> Counter; value: Counter -> Int }
+   |                 ------- `one.Counter` is expected because of this
+...
+17 | l := one.value (two.new 1)
+   |                ^^^^^^^^^^^ expected `one.Counter`, found `two.Counter`
+   |
+   = note: each module has its own `Counter`, even if they were made the same way
+
+error[$notASignature]: `:>` seals a module with a signature, and `Int` isn't one
+   --> sealing.milo:18:6
+   |
+18 | m :> Int = 3
+   |      ^^^ not a signature
+   |
+   = help: use `:` to check a value against a type (`->` for the result of a function)
+
+error[$notASignature]: `:>` seals a module with a signature, and `Int` isn't one
+   --> sealing.milo:19:12
+   |
+19 | n := (3 :> Int)
+   |            ^^^ not a signature
+   |
+   = help: use `:` to check a value against a type (`->` for the result of a function)
+
+error[$missingField]: `{ Counter: Type; new: Int -> Counter; value: Counter -> Int }` has no field `reset`
+   --> sealing.milo:20:7
+   |
+20 | o := (counter :> { Counter: Type; reset: Counter })
+   |       ^^^^^^^ `reset` is missing here
+   |                    ------- it is needed here
+
+error[$unboundConstructor]: `stack` has no constructor `Empty`
+   --> sealing.milo:23:12
+   |
+23 | p := stack.Empty
+   |            ^^^^^ not one of its constructors
+   |
+   = note: the signature of `stack` decides what can be seen of it
+
+error[$unboundConstructor]: `stack` has no constructor `Push`
+   --> sealing.milo:24:10
+   |
+24 | q (stack.Push n _) := n
+   |          ^^^^ not one of its constructors
+   |
+   = note: the signature of `stack` decides what can be seen of it
+
+error[$typeMismatch]: mismatched types
+   --> sealing.milo:25:27
+   |
+25 | r: List counter.Counter = [1]
+   |    -------------------- expected because of this annotation
+   |                           ^^^ expected `List counter.Counter`, found `List Int`
+   |
+   = note: `Int` is not a `counter.Counter`
+   = note: `counter.Counter` is abstract: only its module knows what it is
+
+error[$typeMismatch]: mismatched types in argument 1 of `value`
+   --> sealing.milo:26:23
+   |
+ 1 | CounterSig :: { Counter: Type; new: Int -> Counter; value: Counter -> Int }
+   |                 ------- `Counter` is expected because of this
+...
+26 | s := (fresh ()).value ((fresh ()).new 1)
+   |                       ^^^^^^^^^^^^^^^^^^ expected `Counter`, found `Counter`
+   |
+   = note: each module has its own `Counter`, even if they were made the same way; name a module to use it twice, as in `m := …`
+
+error[$unboundConstructor]: `stack` has no constructor `Stack`
+   --> sealing.milo:27:12
+   |
+27 | t := stack.Stack 1
+   |            ^^^^^ this is a type, not a constructor
+   |
+   = note: the signature of `stack` decides what can be seen of it

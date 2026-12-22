@@ -579,7 +579,8 @@ fn with_expected_types(src: &str) -> (String, usize) {
         }
         seen.push(name.clone());
         let Some(b) = types.iter().find(|b| b.name == *name) else { continue };
-        if !b.ty.replace("?:", ":").contains(['?', '…']) {
+        // A private type has no name outside its module.
+        if !b.ty.replace("?:", ":").contains(['?', '…']) && !b.ty.contains("Secret") {
             lines.push((item.span.start as usize, format!("@expect_type = {}\n", b.ty)));
             added += 1;
         }
@@ -595,7 +596,7 @@ fn with_expected_types(src: &str) -> (String, usize) {
 fn printed_types_are_the_types() {
     let mut sources: Vec<(String, String)> = Vec::new();
     for dir in ["examples", "tests/programs"] {
-        for name in ["m1_showcase", "m2_patterns", "fizzbuzz", "vm_test", "coverage", "failures", "narrowing", "generics", "modules", "signatures", "recursive_types", "module_patterns"] {
+        for name in ["m1_showcase", "m2_patterns", "fizzbuzz", "vm_test", "coverage", "failures", "narrowing", "generics", "modules", "signatures", "recursive_types", "module_patterns", "module_types", "sealing"] {
             let path = repo_root().join(dir).join(format!("{name}.milo"));
             if let Ok(src) = fs::read_to_string(&path) {
                 sources.push((path.display().to_string(), src));

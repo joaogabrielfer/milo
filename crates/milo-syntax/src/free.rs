@@ -7,6 +7,11 @@ use crate::ast::*;
 use crate::span::Span;
 use std::collections::HashSet;
 
+/// All of `geo.Shape`.
+pub fn path_span(path: &[Ident]) -> Span {
+    path[0].span.merge(path[path.len() - 1].span)
+}
+
 /// A lowercase name and where it is read.
 pub type FreeName = (String, Span);
 
@@ -24,10 +29,35 @@ pub fn free_names_of_def(def: &Def) -> Vec<FreeName> {
     w.out
 }
 
+/// What the type of a definition depends on.
+#[derive(Default)]
+pub struct Reads {
+    /// Values, including the ones that types are read from (`geo` in `geo.Shape`).
+    pub values: Vec<FreeName>,
+    /// Types and constructors, by name.
+    pub types: Vec<String>,
+}
+
+/// Like `free_names_of_def`, with the names in its types.
+pub fn reads_of_def(def: &Def) -> Reads {
+    let mut w = Walk { types: Some(Vec::new()), ..Walk::default() };
+    w.def_body(def);
+    Reads { values: w.out, types: w.types.unwrap_or_default() }
+}
+
+/// What some types depend on.
+pub fn reads_of_types<'a>(types: impl IntoIterator<Item = &'a TypeExpr>) -> Reads {
+    let mut w = Walk { types: Some(Vec::new()), ..Walk::default() };
+    types.into_iter().for_each(|t| w.ty(t));
+    Reads { values: w.out, types: w.types.unwrap_or_default() }
+}
+
 #[derive(Default)]
 struct Walk {
     bound: Vec<HashSet<String>>,
     out: Vec<FreeName>,
+    /// The type names read, if anyone wants them. Evaluation doesn't depend on types.
+    types: Option<Vec<String>>,
 }
 
 /// The names a condition binds where it holds, and where it doesn't.
@@ -37,6 +67,55 @@ impl Walk {
     fn read(&mut self, name: &str, span: Span) {
         if !self.bound.iter().any(|s| s.contains(name)) {
             self.out.push((name.to_string(), span));
+        }
+    }
+
+    fn type_path(&mut self, path: &[Ident]) {
+        let Some(types) = &mut self.types else { return };
+        match path {
+            [id] => types.push(id.name.clone()),
+            [root, ..] => self.read(&root.name, root.span),
+            [] => {}
+        }
+    }
+
+    fn ty(&mut self, t: &TypeExpr) {
+        if self.types.is_none() {
+            return;
+        }
+        match &t.kind {
+            TypeKind::Named { path, args } => {
+                self.type_path(path);
+                args.iter().for_each(|a| self.ty(a));
+            }
+            TypeKind::Var { args: xs, .. } | TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => {
+                xs.iter().for_each(|x| self.ty(x));
+            }
+            TypeKind::Diff(a, b) => {
+                self.ty(a);
+                self.ty(b);
+            }
+            TypeKind::Fn { params, ret, .. } => params.iter().chain([&**ret]).for_each(|x| self.ty(x)),
+            TypeKind::Sig(members) => {
+                let before = self.types.as_ref().map_or(0, Vec::len);
+                let mut own: HashSet<&str> = HashSet::new();
+                for m in members {
+                    let (SigMemberKind::Value { name, ty, .. } | SigMemberKind::TypeMember { name, ty, .. }) = &m.kind;
+                    own.insert(&name.name);
+                    self.ty(ty);
+                }
+                // Its own types hide others.
+                if let Some(types) = &mut self.types {
+                    let inside = types.split_off(before);
+                    types.extend(inside.into_iter().filter(|n| !own.contains(n.as_str())));
+                }
+            }
+            TypeKind::Atom(_)
+            | TypeKind::IntLit(_)
+            | TypeKind::FloatLit(_)
+            | TypeKind::StringLit(_)
+            | TypeKind::Unit
+            | TypeKind::Error => {}
         }
     }
 
@@ -59,8 +138,15 @@ impl Walk {
                 self.expr(start);
                 self.expr(end);
             }
-            PatKind::Ctor { args: ps, .. } | PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|p| self.pat(p)),
-            PatKind::Typed { pat, .. } => self.pat(pat),
+            PatKind::Ctor { path, args } => {
+                self.type_path(path);
+                args.iter().for_each(|p| self.pat(p));
+            }
+            PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|p| self.pat(p)),
+            PatKind::Typed { pat, ty } => {
+                self.ty(ty);
+                self.pat(pat);
+            }
             PatKind::As { pat, name } => {
                 self.pat(pat);
                 self.bind(vec![name.name.clone()]);
@@ -71,6 +157,7 @@ impl Walk {
             }
             PatKind::Module(fields) => {
                 for f in fields {
+                    f.ty.iter().for_each(|t| self.ty(t));
                     f.default.iter().for_each(|d| self.expr(&d.value));
                     self.bind(vec![f.name.name.clone()]);
                 }
@@ -96,6 +183,7 @@ impl Walk {
         }
         self.scoped(own, |w| {
             def.params.iter().for_each(|p| w.pat(p));
+            def.ret.iter().for_each(|(_, t)| w.ty(t));
             w.expr(&def.body);
         });
     }
@@ -113,6 +201,7 @@ impl Walk {
             ItemKind::ModuleDef { value: e, .. } | ItemKind::ImplicitDef { body: e, .. } | ItemKind::ImplicitStmt(e) => {
                 self.expr(e);
             }
+            ItemKind::Decl { ty, .. } => self.ty(ty),
             _ => {}
         }
     }
@@ -138,7 +227,10 @@ impl Walk {
                         self.scoped([], |w| w.pat(p));
                         (bound_names(p), Vec::new())
                     }
-                    IsTarget::Type(_) => Default::default(),
+                    IsTarget::Type(t) => {
+                        self.ty(t);
+                        Default::default()
+                    }
                 }
             }
             _ => {
@@ -167,12 +259,14 @@ impl Walk {
             for m in members {
                 match m {
                     ModuleMember::Spread(e, _) => w.expr(e),
+                    ModuleMember::Type { global, .. } => w.types.iter_mut().for_each(|t| t.push(global.clone())),
                     ModuleMember::Pun(path, _) => {
                         w.outside(path.last().map(|id| id.name.clone()), |w| w.pun(path));
                     }
                     ModuleMember::Item(item) => match &item.kind {
                         ItemKind::Def(def) => match &def.lhs {
                             DefLhs::Name(id) if def.params.is_empty() => {
+                                def.ret.iter().for_each(|(_, t)| w.ty(t));
                                 w.outside([id.name.clone()], |w| w.expr(&def.body));
                             }
                             DefLhs::Pat(p) => w.outside(bound_names(p), |w| w.def_body(def)),
@@ -208,8 +302,11 @@ impl Walk {
                 }
             }
             ExprKind::Todo(x) => self.all(x.as_deref()),
+            ExprKind::Ascribe { expr, ty, .. } => {
+                self.expr(expr);
+                self.ty(ty);
+            }
             ExprKind::Paren(x)
-            | ExprKind::Ascribe { expr: x, .. }
             | ExprKind::Field { target: x, .. }
             | ExprKind::MetaRead { target: x, .. }
             | ExprKind::Unary { expr: x, .. }
@@ -245,8 +342,9 @@ impl Walk {
             ExprKind::Is { .. } => {
                 self.cond(e);
             }
-            ExprKind::Lambda { params, body, .. } => self.scoped([], |w| {
+            ExprKind::Lambda { params, ret, body, .. } => self.scoped([], |w| {
                 params.iter().for_each(|p| w.pat(p));
+                ret.iter().for_each(|t| w.ty(t));
                 w.expr(body);
             }),
             ExprKind::MultiLambda(branches) => branches.iter().for_each(|b| self.branch(b)),
@@ -270,11 +368,11 @@ impl Walk {
             | ExprKind::Float(_)
             | ExprKind::Atom(_)
             | ExprKind::Unit
-            | ExprKind::UpperIdent(_)
             | ExprKind::OpRef(_)
             | ExprKind::Hole
             | ExprKind::Import(_)
             | ExprKind::Error => {}
+            ExprKind::UpperIdent(n) => self.types.iter_mut().for_each(|t| t.push(n.clone())),
         }
     }
 }
@@ -284,7 +382,7 @@ pub fn member_names(members: &[ModuleMember]) -> Vec<String> {
     let mut out = Vec::new();
     for m in members {
         match m {
-            ModuleMember::Spread(..) => {}
+            ModuleMember::Spread(..) | ModuleMember::Type { .. } => {}
             ModuleMember::Pun(path, _) => out.extend(path.last().map(|id| id.name.clone())),
             ModuleMember::Item(item) => {
                 if let ItemKind::Def(def) = &item.kind {

@@ -570,4 +570,4 @@ wrong_body (ns: List Int) := for n in ns => println (n <> "!")
 
 ## Not Yet Checked
 
-Implicits (`.{S: Showable 'T}`), signatures with type members (`{ Item: Type }`) and names from other files have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.
+Implicits (`.{S: Showable 'T}`) and names from other files have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.

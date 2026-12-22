@@ -175,7 +175,10 @@
 (constructor_variant name: (upper_identifier) @constructor)
 (constructor_pattern constructor: (qualified_upper (upper_identifier) @constructor))
 
+(constructor_path (upper_identifier) @constructor)
+
 ; Module qualifiers: `geo.Circle`, `std.list.List`.
+(constructor_path (identifier) @module)
 (qualified_upper (identifier) @module)
 
 ; Built-in types are never constructors, so they read as types (the same

@@ -38,7 +38,7 @@ The compiler is written in Rust (edition 2024, no `unsafe`) and runs programs on
 | `milo-driver` | Pipeline, source database, test runner |
 | `milo-cli` | The `milo` binary |
 
-Milestones M0–M3 are implemented: functions, closures, guaranteed tail calls, pipes, constructors, lists, pattern matching, error operators, ranges and `for`, and a structural type checker with inference and no annotations required. Modules (M4) are in progress: literals, signatures, options with defaults and destructuring work, and `import` comes later. Implicits (M5) come next. See [`reference/README.md`](reference/README.md#implementation-status) for the full status.
+Milestones M0–M3 are implemented: functions, closures, guaranteed tail calls, pipes, constructors, lists, pattern matching, error operators, ranges and `for`, and a structural type checker with inference and no annotations required. Modules (M4) are in progress: literals, signatures, options with defaults, destructuring, abstract types and sealing work, and `import` comes later. Implicits (M5) come next. See [`reference/README.md`](reference/README.md#implementation-status) for the full status.
 
 ## Usage
 

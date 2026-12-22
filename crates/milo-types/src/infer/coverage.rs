@@ -11,7 +11,6 @@
 //!    whatever is left at the end has no branch.
 
 use super::*;
-use milo_syntax::closest_match;
 
 /// What kind of match is being checked, for rules and wording.
 #[derive(Clone)]
@@ -84,10 +83,9 @@ impl Checker {
             PatKind::Atom(a) => mk(TyKind::AtomLit(Rc::from(a.as_str())), sp),
             PatKind::Unit => prim(Prim::Unit, sp),
             PatKind::Ctor { path, args } => {
-                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
-                if self.s.ctors.contains_key(name) && path.len() == 1 {
+                if let Some(name) = self.pattern_ctor(path) {
                     let sub = args.iter().map(|a| self.exact_set(a, over, tv)).collect();
-                    return mk(TyKind::Ctor(Rc::from(name), sub), sp);
+                    return mk(TyKind::Ctor(name, sub), sp);
                 }
                 match pat_as_type(pat) {
                     Some(te) => self.type_set(&te, over, tv),
@@ -129,7 +127,7 @@ impl Checker {
                     let ty = f.ty.as_ref().map_or_else(any, |te| self.type_set(te, over, tv));
                     set.push(Field { name: Rc::from(f.name.name.as_str()), optional: f.may_be_absent(), ty });
                 }
-                mk(TyKind::Module(Record { fields: set, exact: false, declared: false }), sp)
+                mk(TyKind::Module(Record { fields: set, exact: false, declared: false, ..Record::default() }), sp)
             }
             PatKind::Error => any(),
         }
@@ -345,8 +343,32 @@ impl Checker {
 
     // ---- Checks --------------------------------------------------------------------------
 
+    /// Whether a path in `p` names nothing, or its constructor takes another number of
+    /// arguments.
+    pub(super) fn has_broken_path(&self, p: &Pat) -> bool {
+        let any = |ps: &[Pat]| ps.iter().any(|p| self.has_broken_path(p));
+        match &p.kind {
+            PatKind::Ctor { path, args } => {
+                let broken = || match self.paths.get(&milo_syntax::path_span(path)).map(|m| &m.ty.kind) {
+                    Some(TyKind::Ctor(_, payload)) => payload.len() != args.len(),
+                    Some(_) => false,
+                    None => true,
+                };
+                any(args) || path.len() > 1 && broken()
+            }
+            PatKind::Tuple(ps) | PatKind::Or(ps) => any(ps),
+            PatKind::Typed { pat, .. } | PatKind::As { pat, .. } => self.has_broken_path(pat),
+            PatKind::List { items, rest } => any(items) || rest.as_ref().is_some_and(|r| self.has_broken_path(r)),
+            _ => false,
+        }
+    }
+
     /// Queues a match for `check_matches`. Each row is a pattern and whether it has a guard.
     pub(super) fn add_match(&mut self, s: &Ty, rows: &[(Pat, bool)], accepts: Vec<Ty>, site: Site, span: Span) {
+        // It is reported already, or comes from another file.
+        if rows.iter().any(|(p, _)| self.has_broken_path(p)) {
+            return;
+        }
         let mut tv = TvCtx::flex(self.s.level);
         let mut out = Vec::new();
         for (pat, guarded) in rows {
@@ -399,6 +421,10 @@ impl Checker {
                 return;
             }
             self.check_tests(&row.pat, &rest);
+            if self.diags[errors..].iter().any(|d| d.code == "$untestableType") {
+                // Nothing says what it takes from the others.
+                return;
+            }
             if is_void(&self.s.within(&rest, &row.over)) {
                 self.report_unreachable(m, i, t);
             }
@@ -491,6 +517,9 @@ impl Checker {
         let (part, at) = self.never_part(pat, t);
         d.span = part.span;
         d = d.with_label(format!("the value here is {}", self.shown_value(&at)));
+        if let Some(note) = self.abstract_note(&at) {
+            d = d.with_note(note);
+        }
         let mut names = Vec::new();
         let mut members = Vec::new();
         self.s.alternatives(&at, &mut members);
@@ -507,12 +536,12 @@ impl Checker {
         let (written, span) = match &part.kind {
             PatKind::Atom(a) => (format!("${a}"), part.span),
             PatKind::Ctor { path, .. } => match path.last() {
-                Some(id) => (id.name.clone(), id.span),
+                Some(id) => (id.name.clone(), milo_syntax::path_span(path)),
                 None => return d,
             },
             _ => return d,
         };
-        match closest_match(&written, names.iter().map(String::as_str)) {
+        match milo_syntax::suggest_name(&written, names.iter().map(String::as_str)) {
             Some(best) if best != written => {
                 let best = best.to_string();
                 d.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"))
@@ -546,8 +575,8 @@ impl Checker {
         let any = |n: usize| vec![mk(TyKind::Any, pat.span); n];
         let head = match &pat.kind {
             PatKind::Ctor { path, args } if !args.is_empty() => {
-                let c = &self.s.ctors.get(path.last()?.name.as_str())?.name;
-                mk(TyKind::Ctor(c.clone(), any(args.len())), pat.span)
+                let c = self.pattern_ctor(path)?;
+                mk(TyKind::Ctor(c, any(args.len())), pat.span)
             }
             PatKind::Tuple(ps) => mk(TyKind::Tuple(any(ps.len())), pat.span),
             _ => return None,
@@ -656,8 +685,9 @@ impl Checker {
                 }
                 format!("[{}]", items.join(", "))
             }
-            TyKind::Ctor(c, xs) if xs.is_empty() => c.to_string(),
+            TyKind::Ctor(c, xs) if xs.is_empty() => milo_syntax::shown_name(c).to_string(),
             TyKind::Ctor(c, xs) => {
+                let c = milo_syntax::shown_name(c);
                 let args: Vec<String> = xs.iter().map(|x| self.example(x, 2)).collect();
                 paren(format!("{c} {}", args.join(" ")))
             }
@@ -665,7 +695,7 @@ impl Checker {
                 format!("({})", xs.iter().map(|x| self.example(x, 1)).collect::<Vec<_>>().join(", "))
             }
             TyKind::Union(xs) if !xs.is_empty() => self.example(&xs[0], prec),
-            TyKind::Prim(_) | TyKind::Sum(..) | TyKind::Fn(..) | TyKind::Module(_) if prec == 0 => self.s.display(t, true),
+            TyKind::Prim(_) | TyKind::Sum(..) | TyKind::Fn(..) | TyKind::Module(_) | TyKind::Exists(..) | TyKind::Abstract(..) if prec == 0 => self.s.display(t, true),
             _ => "_".into(),
         }
     }
@@ -682,12 +712,10 @@ impl Checker {
     fn check_tests(&mut self, pat: &Pat, t: &Ty) {
         match &pat.kind {
             PatKind::Typed { pat: inner, ty } => {
-                self.check_test(ty, t, is_irrefutable(inner));
+                self.check_test(ty, t, is_irrefutable(inner) || is_structural(inner));
                 self.check_tests(inner, t);
             }
-            PatKind::Ctor { path, .. }
-                if !path.last().is_some_and(|c| self.s.ctors.contains_key(c.name.as_str())) =>
-            {
+            PatKind::Ctor { path, .. } if self.pattern_ctor(path).is_none() => {
                 if let Some(te) = pat_as_type(pat) {
                     self.check_test(&te, t, false);
                 }
@@ -721,7 +749,7 @@ impl Checker {
 
     /// Checks the type tests of a module pattern, and that its defaults can be used.
     fn check_fields(&mut self, fields: &[ModulePatField], t: &Ty) {
-        let any_module = mk(TyKind::Module(Record { fields: Vec::new(), exact: false, declared: false }), t.prov);
+        let any_module = mk(TyKind::Module(Record { fields: Vec::new(), exact: false, declared: false, ..Record::default() }), t.prov);
         let mut members = Vec::new();
         self.s.alternatives(&self.s.within(t, &any_module), &mut members);
         members.retain(|m| !is_void(m));
@@ -729,10 +757,7 @@ impl Checker {
             // `None` where the type doesn't show the field, or not all of it is known.
             let found: Vec<Option<Field>> = members
                 .iter()
-                .map(|m| match &self.s.unfold(m).as_ref().unwrap_or(m).kind {
-                    TyKind::Module(r) => r.get(&f.name.name).cloned(),
-                    _ => None,
-                })
+                .map(|m| record(self.s.unfold(m).as_ref().unwrap_or(m)).and_then(|r| r.get(&f.name.name).cloned()))
                 .collect();
             if let Some(te) = &f.ty {
                 for g in found.iter().flatten() {
@@ -771,6 +796,11 @@ impl Checker {
     fn check_test(&mut self, te: &TypeExpr, t: &Ty, binder: bool) {
         let mut tv = TvCtx::flex(self.s.level);
         let target = self.ty_of(te, &mut tv);
+        if self.has_own_types(te, &mut Vec::new()) {
+            let literal = self.ty_of(te, &mut TvCtx { literals: true, ..TvCtx::flex(self.s.level) });
+            let test = self.test_expr(&literal, &[], DUMMY);
+            self.facts.tests.insert(te.span, test);
+        }
         if let (Some(part), false) = (self.s.untestable(&target), binder) {
             self.report_untestable(&part, te.span);
             return;
@@ -808,6 +838,7 @@ impl Checker {
     fn report_untestable(&mut self, part: &Ty, span: Span) {
         let what = match part.kind {
             TyKind::Fn(..) => "a function type",
+            TyKind::Abstract(..) => "a type that only its module knows",
             _ => "a type variable",
         };
         self.diags.push(
@@ -862,7 +893,7 @@ impl Checker {
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => pairs(xs, ys),
             (_, TyKind::Tuple(ys)) => ys.iter().find_map(|y| self.scans(&any, y, depth + 1)),
             (_, TyKind::Module(q)) => q.fields.iter().find_map(|g| {
-                let known = if let TyKind::Module(r) = &m.kind { r.get(&g.name).map(|f| &f.ty) } else { None };
+                let known = record(m).and_then(|r| r.get(&g.name)).map(|f| &f.ty);
                 self.scans(known.unwrap_or(&any), &g.ty, depth + 1)
             }),
             (TyKind::Ctor(_, xs), TyKind::Ctor(d, ys)) => payload(d, Some(xs), ys),
@@ -1056,7 +1087,7 @@ pub(super) fn has_unknown(t: &Ty) -> bool {
     match &t.kind {
         TyKind::Unknown => true,
         TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) => xs.iter().any(has_unknown),
-        TyKind::Module(r) => r.fields.iter().any(|f| has_unknown(&f.ty)),
+        TyKind::Module(_) | TyKind::Exists(..) => record(t).is_some_and(|r| r.fields.iter().any(|f| has_unknown(&f.ty))),
         TyKind::Filter(b, _) => has_unknown(b),
         _ => false,
     }

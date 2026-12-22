@@ -1,0 +1,31 @@
+error[$localConstructor]: the constructor `A` is declared inside a function
+  --> local_constructors.milo:1:16
+  |
+1 | f () := (S ::= A | B; A)
+  |                ^ each call would make a new constructor, which isn't supported yet
+  |
+  = help: declare it outside the function, at the top of the file or in a module there
+
+error[$localConstructor]: the constructor `C` is declared inside a function
+  --> local_constructors.milo:2:16
+  |
+2 | g x := { T ::= C Int; v := C x }
+  |                ^ each call would make a new constructor, which isn't supported yet
+  |
+  = help: declare it outside the function, at the top of the file or in a module there
+
+error[$duplicateDefinition]: the type `T` is defined twice
+  --> local_constructors.milo:3:18
+  |
+3 | p := { T :: Int; T :: String }
+  |        - first defined here
+  |                  ^ defined again here
+
+error[$duplicateConstructor]: constructor `q.B` is already declared (existing arity 0, new arity 1)
+  --> local_constructors.milo:4:17
+  |
+4 | q := { A ::= B; B Int }
+  |              - previous declaration of `q.B` here (arity 0)
+  |                 ^ redeclared here with arity 1
+  |
+  = help: each constructor has one name and one fixed arity; rename one of them or keep a single declaration

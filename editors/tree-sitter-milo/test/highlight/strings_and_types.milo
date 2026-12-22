@@ -48,3 +48,15 @@ show_twice .{S: Showable 'T} (x: 'T) := "$(S.show x)"
 //                    ^ type
 //                         ^ type.parameter
 same_type n := [n]
+
+sides (s: geo.Shape) := case s of
+//        ^ module
+//            ^ type
+    | geo.Dot => 0
+//    ^ module
+//        ^ constructor
+    | geo.Line _ => 1
+//    ^ module
+//        ^ constructor
+    | None => 2
+//    ^ constructor

@@ -108,7 +108,8 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
             known.is_none_or(|pair| pair == (x.as_str(), y.as_str()))
         }
         (TypeKind::Named { path: p, args: xs }, TypeKind::Named { path: q, args: ys }) => {
-            p.len() == q.len() && p.iter().zip(q).all(|(x, y)| x.name == y.name) && all(xs, ys)
+            // `geo.Shape` is one name in a file whose types are lifted, and two in a printed type.
+            packages::shown_path(p) == packages::shown_path(q) && all(xs, ys)
         }
         (TypeKind::Fn { implicits: i, params: xs, ret: r }, TypeKind::Fn { implicits: j, params: ys, ret: s }) => {
             i.is_empty() && j.is_empty() && all(xs, ys) && same_text(r, s, names)
@@ -120,12 +121,14 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
         (TypeKind::Sig(xs), TypeKind::Sig(ys)) => {
             xs.len() == ys.len()
                 && xs.iter().all(|x| {
-                    let SigMemberKind::Value { name, optional, ty } = &x.kind else { return false };
-                    ys.iter().any(|y| match &y.kind {
-                        SigMemberKind::Value { name: n, optional: o, ty: t } => {
+                    ys.iter().any(|y| match (&x.kind, &y.kind) {
+                        (SigMemberKind::Value { name, optional, ty }, SigMemberKind::Value { name: n, optional: o, ty: t }) => {
                             n.name == name.name && o == optional && same_text(ty, t, names)
                         }
-                        SigMemberKind::TypeMember { .. } => false,
+                        (SigMemberKind::TypeMember { name, ty }, SigMemberKind::TypeMember { name: n, ty: t }) => {
+                            n.name == name.name && same_text(ty, t, names)
+                        }
+                        _ => false,
                     })
                 })
         }

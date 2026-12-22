@@ -3608,8 +3608,13 @@
           "name": "identifier"
         },
         {
-          "type": "SYMBOL",
-          "name": "upper_identifier"
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "qualified_upper"
+          },
+          "named": true,
+          "value": "constructor_path"
         },
         {
           "type": "SYMBOL",
@@ -4819,10 +4824,6 @@
       "qualified_upper"
     ],
     [
-      "_atom_pattern",
-      "qualified_upper"
-    ],
-    [
       "_primary",
       "_type_atom"
     ],
@@ -4840,11 +4841,6 @@
     ],
     [
       "type_definition",
-      "_any_ident"
-    ],
-    [
-      "_atom_pattern",
-      "qualified_upper",
       "_any_ident"
     ],
     [
@@ -4867,11 +4863,6 @@
     [
       "_primary",
       "_atom_pattern",
-      "qualified_upper"
-    ],
-    [
-      "_primary",
-      "_atom_pattern",
       "_type_atom"
     ],
     [
@@ -4890,11 +4881,6 @@
     [
       "declaration",
       "signature_member"
-    ],
-    [
-      "_primary",
-      "_atom_pattern",
-      "_any_ident"
     ],
     [
       "definition",
@@ -4962,6 +4948,11 @@
       "constructor_head",
       "qualified_upper",
       "_primary"
+    ],
+    [
+      "_primary",
+      "qualified_upper",
+      "_any_ident"
     ]
   ],
   "precedences": [],

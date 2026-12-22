@@ -1,0 +1,13 @@
+make : Int -> { State: Type; state: State; step: State -> State; out: State -> Int }
+geo : { Shape :: geo.Shape; Pt :: { x: Int }; mk: 'A -> { x: 'A } }
+circle : geo.Circle Float
+r : geo.Shape -> Float
+c : { State: Type; state: State; step: State -> State; out: State -> Int }
+state : c.State
+stepped : { State: Type; state: State; step: State -> State; out: State -> Int } -> { State: Type; state: State; step: State -> State; out: State -> Int }
+leaked : { State: Type; state: State; step: State -> State; out: State -> Int } -> Any
+either : Bool -> { State: Type; state: State; step: State -> State; out: State -> Int }
+wrap : { State: Type; state: State; step: State -> State; out: State -> Int } -> { State: Type; first: State }
+q : { Queue: Type -> Type; empty: Queue 'T }
+known : { Queue :: List; empty: List 'T }
+again : { Mine :: q.Queue; e: q.Queue 'A }

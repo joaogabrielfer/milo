@@ -1,0 +1,172 @@
+// Types and constructors in modules, and types that take types (M4, slice 4.3).
+
+// ---- Paths --------------------------------------------------------------------------------
+
+geo := {
+    Shape ::= Circle Float | Rect Float Float
+    Pt :: { x: Int; y: Int }
+
+    @private
+    Secret ::= Hidden Int
+
+    area (s: Shape) -> Float = case s of
+        | Circle r => 3.0 * r * r
+        | Rect w h => w * h
+    wrap n := Hidden n
+    unwrap s := case s of | Hidden n => n
+    inner := { Deep ::= D Int | E; d := D 1 }
+}
+
+@expect = 12.0
+g1 := geo.area (geo.Circle 2.0)
+
+big (s: geo.Shape) -> Bool = case s of
+    | geo.Circle r => r > 1.0
+    | geo.Rect w h => w * h > 1.0
+
+@expect = [True, False]
+g2 := [big (geo.Rect 2.0 1.0), big (geo.Circle 0.5)]
+
+@expect = 3
+g3 := geo.unwrap (geo.wrap 3)
+
+p: geo.Pt = { x = 1; y = 2 }
+
+@expect = "[Circle 1.0, Rect 1.0 2.0]"
+g4 := show [geo.Circle 1.0, geo.Rect 1.0 2.0]
+
+@expect_type = geo.inner.Deep -> Int
+depth d := case d of | geo.inner.D n => n | geo.inner.E => 0
+@expect = 1
+g5 := depth geo.inner.d
+
+// A copy has the same types.
+other := { ..geo; z := 1 }
+radius (s: other.Shape) := case s of | geo.Circle r => r | other.Rect w _ => w
+@expect = 2.0
+g6 := radius (geo.Circle 2.0)
+
+kind (v: Any) := case v of | (s: geo.Shape) => 1 | (p: geo.Pt) => 2 | _ => 0
+@expect = [1, 2, 0]
+g7 := [kind (geo.Circle 1.0), kind { x := 1; y := 2 }, kind 3]
+
+@expect = [True, False]
+g8 := [any_circle is geo.Circle _, any_circle is geo.Rect _ _]
+any_circle: geo.Shape = geo.Circle 1.0
+
+// A constructor is a function, also through a path.
+@expect = [Some (geo.Circle 1.0)]
+g9 := [1.0 |> geo.Circle |> Some]
+
+// ---- Types in declarations ---------------------------------------------------------------
+
+Holds ::= Holds geo.Pt | Rec (List Holds)
+x_of (h: Holds) := case h of | Holds p => p.x | Rec _ => 0
+@expect = 1
+d1 := x_of (Holds { x = 1; y = 2 })
+
+Alias :: geo.Pt
+moved (p: Alias) -> Alias = { ..p; x = p.x + 1 }
+@expect = { x := 2; y := 2 }
+d2 := moved p
+
+stack := {
+    Stack T ::= Empty | Push T (Stack T)
+    size (s: Stack 'T) -> Int = case s of | Empty => 0 | Push _ r => 1 + size r
+    of_list xs := case xs of | [] => Empty | [x, ..r] => Push x (of_list r)
+}
+@expect = 2
+d3 := stack.size (stack.of_list ["a", "b"])
+top (s: stack.Stack 'T) := case s of | stack.Push x _ => Some x | stack.Empty => None
+@expect = Some 1
+d4 := top (stack.Push 1 stack.Empty)
+
+// A member can use a type that comes later, or itself.
+trees := {
+    leaf (n: Int) -> Tree = { v = n; kids = [] }
+    Tree :: { v: Int; kids: List Tree }
+}
+t: trees.Tree = trees.leaf 3
+@expect = []
+d5 := t.kids
+
+// Two modules with types of the same name.
+a := { T ::= T Int }
+b := { T ::= T String }
+@expect = (1, "s")
+d6 := (case a.T 1 of | a.T n => n, case b.T "s" of | b.T s => s)
+
+// A type inside a function or a block. Each has its own.
+in_function (n: Int) := { Id :: Int; id: Id = n }
+@expect = 4
+d7 := (in_function 4).id
+@expect = 3
+d8 := (Small :: Int; x: Small = 3; x)
+@expect = "s"
+d9 := (Small :: String; x: Small = "s"; x)
+
+// ---- Types of a signature -------------------------------------------------------------------
+
+Mul A B :: { R: Type; mul: (A, B) -> R }
+int_mul: Mul Int Int = { R :: Int; mul a b = a * b }
+
+// `:` keeps what `R` is.
+@expect = 7
+s1 := int_mul.mul 2 3 + 1
+@expect_type = Int
+s2: int_mul.R = 4
+
+Sequence S :: { Item: Type; uncons: S -> None | Some (Item * S) }
+ints: Sequence (List Int) = {
+    Item :: Int
+    uncons s = case s of | [] => None | [x, ..r] => Some (x, r)
+}
+sum_ints (q: Sequence 'S & { Item :: Int }) (src: 'S) -> Int = case q.uncons src of
+    | None => 0
+    | Some (x, rest) => x + sum_ints q rest
+@expect = 6
+s3 := sum_ints ints [1, 2, 3]
+
+// A signature's own type hides one with the same name.
+Counter :: { Counter: Type; new: Int -> Counter; value: Counter -> Int }
+@expect = 2
+s4 := (c :> Counter = { Counter :: Int; new n = n; value n = n }; c.value (c.new 2))
+
+// The declaration can stand on its own.
+declared: Counter
+declared = { Counter :: { count: Int }; new n = { count := n }; value c = c.count }
+@expect = 1
+s5 := (declared.new 1).count
+
+// ---- Types that take types ----------------------------------------------------------------
+
+Functor (F: Type -> Type) :: { map: (F 'A, 'A -> 'B) -> F 'B }
+lists: Functor List = { map xs f = case xs of | [] => [] | [x, ..r] => [f x, ..map r f] }
+options: Functor Option = { map o f = case o of | None => None | Some x => Some (f x) }
+@expect = ([2], Some 2)
+f1 := (lists.map [1] (_ + 1), options.map (Some 1) (_ + 1))
+
+Applicative (F: Type -> Type) :: Functor F & { pure: 'A -> F 'A }
+list_app: Applicative List = { ..lists; pure x = [x] }
+@expect = [2]
+f2 := list_app.map (list_app.pure 1) (_ + 1)
+
+// A type can stand for one that takes types.
+Stack :: List
+st: Stack Int = [1]
+@expect_type = List Int
+f3 := st
+
+names := { Q :: List; W :: stack.Stack; first (x: Q Int) := x; second (x: W Int) := x }
+@expect = [2]
+f4 := names.first [2]
+f5: names.W Int = names.second (stack.Push 1 stack.Empty)
+
+HasBox (F: Type -> Type) :: { v: F Int }
+has_box (x: Any) := x is HasBox Option
+@expect = [True, False, False]
+f6 := [has_box { v := Some 1 }, has_box { v := Some "s" }, has_box { v := 1 }]
+
+own_type (x: Any) := x is { T :: 1 | "a"; v: T }
+@expect = [True, True, False]
+f7 := [own_type { v := 1 }, own_type { v := "a" }, own_type { v := 2 }]

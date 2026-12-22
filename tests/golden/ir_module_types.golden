@@ -1,0 +1,11 @@
+ctor #11 Circle (arity=1)
+ctor #12 Dot (arity=0)
+global #0 geo = <value>
+global #1 named = <value>
+global #2 f = fn#0
+
+fn#0 f (arity=1, locals=3):
+  (case local#0 [(Circle local#1) => local#1 | (local#2: Module([("x", false, Int)])) => 1.0 | Dot => 0.0 | _ => 2.0])
+
+fn#1 mk (arity=1, locals=1):
+  ctor(Circle [local#0])

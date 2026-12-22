@@ -1,0 +1,89 @@
+error[$arityMismatch]: the parameter `F` takes no arguments, found 1
+  --> kinds.milo:2:13
+  |
+2 | A F :: { x: F Int }
+  |             ^^^^^ used as a type that takes types
+  |
+  = help: say so where it is declared: `(F: Type -> Type)`
+
+error[$notAKind]: the parameter `F` is a type, so a kind goes after the `:`
+  --> kinds.milo:3:7
+  |
+3 | B (F: Int) :: { x: Int }
+  |       ^^^ this is a type, not a kind
+  |
+  = help: write `F` for any type, or `(F: Type -> Type)` for one that takes a type, such as `List`
+
+error[$unsupportedKind]: a `::=` type can't have a parameter that takes types yet
+  --> kinds.milo:4:3
+  |
+4 | C (F: Type -> Type) ::= C (F Int)
+  |   ^^^^^^^^^^^^^^^^^ this takes types
+  |
+  = help: take the whole type instead: `T` for `F Int`
+
+error[$arityMismatch]: `Functor` needs a type that takes 1 type, and this one takes no types
+  --> kinds.milo:5:15
+  |
+5 | a (x: Functor Int) := x
+  |               ^^^ takes no types
+  |
+  = help: `F` is given its argument inside `Functor`: write `List`, not `List Int`
+
+error[$arityMismatch]: `Functor` needs a type that takes 1 type, and this one takes no types
+  --> kinds.milo:6:15
+  |
+6 | b (x: Functor (List Int)) := x
+  |               ^^^^^^^^^^ takes no types
+  |
+  = help: `F` is given its argument inside `Functor`: write `List`, not `List Int`
+
+error[$arityMismatch]: `Functor` needs a type that takes 1 type, and this one takes 2 types
+  --> kinds.milo:7:15
+  |
+7 | c (x: Functor Result) := x
+  |               ^^^^^^ takes 2 types
+
+error[$unknownType]: unknown type `Lits`
+  --> kinds.milo:8:15
+  |
+8 | d (x: Functor Lits) := x
+  |               ^^^^ not found in this scope
+  |
+  = help: did you mean `List`?
+  |
+8 | d (x: Functor List) := x
+  |               ~~~~
+
+error[$arityMismatch]: the type `Functor` takes 1 argument, found 2
+  --> kinds.milo:9:7
+  |
+9 | e (x: Functor List Int) := x
+  |       ^^^^^^^^^^^^^^^^ expected 1 type argument
+
+error[$arityMismatch]: the type `List` takes 1 argument, found 0
+   --> kinds.milo:10:7
+   |
+10 | f (x: List) := x
+   |       ^^^^ expected 1 type argument
+   |
+   = help: say what is inside, as in `List Int`, or accept any type with `List 'A`
+
+error[$arityMismatch]: the type `Stack` takes 1 argument, found 0
+   --> kinds.milo:12:7
+   |
+12 | g (x: Stack) := x
+   |       ^^^^^ expected 1 type argument
+   |
+   = help: say what is inside, as in `Stack Int`, or accept any type with `Stack 'A`
+
+error[$typeMismatch]: mismatched types in the field `map`
+   --> kinds.milo:13:21
+   |
+ 1 | Functor (F: Type -> Type) :: { map: (F 'A, 'A -> 'B) -> F 'B }
+   |                                                  -- `'B` is expected because of this
+...
+13 | h: Functor List = { map xs f = xs }
+   |                     ^^^ expected `(List 'A, 'A -> 'B) -> List 'B`, found `('A & List 'B, Any) -> 'A | List 'A`
+   |
+   = note: `'A` is not a `'B`

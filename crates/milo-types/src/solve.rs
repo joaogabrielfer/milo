@@ -2,8 +2,9 @@
 //! primitives, constructors, sums, unions and intersections).
 
 use crate::narrow::*;
+use crate::packages::{defines, Packages};
 use crate::types::*;
-use milo_syntax::Span;
+use milo_syntax::{shown_name, Span};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -49,6 +50,10 @@ pub enum MismatchKind {
     OptionalField(Rc<str>),
     /// A module whose type doesn't say whether it has an optional field.
     HiddenField(Rc<str>),
+    /// A module without a type that is needed.
+    MissingType(Rc<str>),
+    /// A type in a module that isn't the one that is needed.
+    TypeMember(Rc<str>),
 }
 
 /// A failed `found <: expected`, at the innermost point where it failed.
@@ -117,6 +122,9 @@ pub struct Solver {
     pub level: u32,
     /// Skolems that are never an `Err` (`'A` in `Fallible 'A 'E`).
     pub non_errors: HashSet<u32>,
+    pub packages: Packages,
+    /// The abstract types of the modules being displayed, which need no path.
+    shown_inside: RefCell<Vec<u32>>,
 }
 
 /// The coarse shape of a type, used to choose a union member.
@@ -129,6 +137,7 @@ enum Head {
     Tuple(usize),
     Fn(usize),
     Skolem(u32),
+    Abstract(u32),
     Module,
     Other,
 }
@@ -150,6 +159,8 @@ impl Solver {
             next_skolem: 0,
             level: 0,
             non_errors: HashSet::new(),
+            packages: Packages::default(),
+            shown_inside: RefCell::default(),
         }
     }
 
@@ -187,6 +198,10 @@ impl Solver {
     pub fn level_of(&self, t: &Ty) -> u32 {
         match &t.kind {
             TyKind::Var(v) => self.vars[v.0 as usize].level,
+            TyKind::Abstract(_, id, args) => {
+                let own = self.packages.levels.get(id).copied().unwrap_or(0);
+                args.iter().map(|x| self.level_of(x)).fold(own, u32::max)
+            }
             _ => parts(t).into_iter().map(|(x, _)| self.level_of(x)).max().unwrap_or(0),
         }
     }
@@ -200,7 +215,7 @@ impl Solver {
     }
 
     pub fn is_module(&self, t: &Ty) -> bool {
-        matches!(self.unfold(t).as_ref().unwrap_or(t).kind, TyKind::Module(_))
+        record(self.unfold(t).as_ref().unwrap_or(t)).is_some()
     }
 
     pub fn is_alias(&self, name: &str) -> bool {
@@ -256,6 +271,12 @@ impl Solver {
             .unwrap_or(Variance::Covariant)
     }
 
+    /// For when a type gets another meaning.
+    pub fn forget_expansions(&mut self) {
+        self.expansions.borrow_mut().clear();
+        self.cache.clear();
+    }
+
     /// `Option Int` as `Some Int | None`.
     pub fn expand_sum(&self, name: &Rc<str>, args: &[Ty], prov: Span) -> Option<Ty> {
         let key = (name.clone(), args.iter().map(|a| Rc::as_ptr(a) as usize).collect::<Vec<_>>());
@@ -294,7 +315,8 @@ impl Solver {
             TyKind::Tuple(xs) => Head::Tuple(xs.len()),
             TyKind::Fn(ps, _) => Head::Fn(ps.len()),
             TyKind::Skolem(_, id) => Head::Skolem(*id),
-            TyKind::Module(_) => Head::Module,
+            TyKind::Module(_) | TyKind::Exists(..) => Head::Module,
+            TyKind::Abstract(_, id, _) => Head::Abstract(*id),
             TyKind::Forall(_, b) => self.head(b),
             TyKind::Filter(b, _) => self.head(b),
             _ => Head::Other,
@@ -318,7 +340,8 @@ impl Solver {
             (Head::Tuple(a), TyKind::Tuple(b)) => *a == b.len(),
             (Head::Fn(a), TyKind::Fn(b, _)) => *a == b.len(),
             (Head::Skolem(a), TyKind::Skolem(_, b)) => a == b,
-            (Head::Module, TyKind::Module(_)) => true,
+            (Head::Module, TyKind::Module(_) | TyKind::Exists(..)) => true,
+            (Head::Abstract(a), TyKind::Abstract(_, b, _)) => a == b,
             _ => false,
         }
     }
@@ -390,7 +413,7 @@ impl Solver {
     }
 
     /// Why a module of type `a` can't be used as a `b`, going by the names of the fields.
-    fn field_problem(a: &Record, b: &Record) -> Option<MismatchKind> {
+    pub fn field_problem(a: &Record, b: &Record) -> Option<MismatchKind> {
         b.fields.iter().find_map(|want| match a.get(&want.name) {
             Some(has) if has.optional && !want.optional => Some(MismatchKind::OptionalField(want.name.clone())),
             Some(_) => None,
@@ -399,20 +422,6 @@ impl Solver {
             None if !a.exact && !matches!(want.ty.kind, TyKind::Any) => Some(MismatchKind::HiddenField(want.name.clone())),
             None => None,
         })
-    }
-
-    fn constrain_fields(&mut self, lhs: &Ty, a: &Record, rhs: &Ty, b: &Record) -> Result<(), Mismatch> {
-        if let Some(kind) = Self::field_problem(a, b) {
-            return Err(Self::failed(lhs, rhs, kind));
-        }
-        for want in &b.fields {
-            let Some(has) = a.get(&want.name) else { continue };
-            self.constrain(&has.ty, &want.ty).map_err(|mut e| {
-                e.path.insert(0, want.name.clone());
-                e
-            })?;
-        }
-        Ok(())
     }
 
     /// `lhs <: rhs` where one of them is a recursive `::` type. `None` if neither is, or if
@@ -659,10 +668,10 @@ impl Solver {
             (_, TyKind::Union(ms)) => {
                 let h = self.head(lhs);
                 let fitting: Vec<Ty> = ms.iter().filter(|m| self.head_fits(&h, m)).cloned().collect();
-                if let (TyKind::Module(a), true) = (&lhs.kind, fitting.len() > 1) {
+                if let (Some(a), true) = (record(lhs), fitting.len() > 1) {
                     let named: Vec<Ty> = fitting
                         .iter()
-                        .filter(|m| matches!(&m.kind, TyKind::Module(b) if Self::field_problem(a, b).is_none()))
+                        .filter(|m| record(m).is_some_and(|b| Self::field_problem(a, b).is_none()))
                         .cloned()
                         .collect();
                     return match &named[..] {
@@ -759,7 +768,15 @@ impl Solver {
                 }
                 Ok(())
             }
-            (TyKind::Module(a), TyKind::Module(b)) => self.constrain_fields(lhs, a, rhs, b),
+            (TyKind::Module(_) | TyKind::Exists(..), TyKind::Module(_) | TyKind::Exists(..)) => self.constrain_modules(lhs, rhs),
+            // Nothing says how its values use the arguments.
+            (TyKind::Abstract(_, a, xs), TyKind::Abstract(_, b, ys)) if a == b && xs.len() == ys.len() => {
+                for (x, y) in xs.iter().zip(ys) {
+                    self.constrain(x, y)?;
+                    self.constrain(y, x)?;
+                }
+                Ok(())
+            }
             (TyKind::Prim(p), TyKind::Prim(q))
                 if p == q || (matches!(p, Prim::Int | Prim::Float) && *q == Prim::Number) =>
             {
@@ -800,9 +817,12 @@ impl Solver {
 
     /// Copies the variables of `t` above `level` down to `level`, linking each copy to
     /// its original in the direction given by `positive` (Simple-sub's extrusion).
-    fn extrude(&mut self, t: &Ty, positive: bool, level: u32, seen: &mut HashMap<(VarId, bool), Ty>) -> Ty {
+    pub fn extrude(&mut self, t: &Ty, positive: bool, level: u32, seen: &mut HashMap<(VarId, bool), Ty>) -> Ty {
         if self.level_of(t) <= level {
             return t.clone();
+        }
+        if let Some(t) = self.extrude_abstract(t, positive, level, seen) {
+            return t;
         }
         match &t.kind {
             TyKind::Var(v) => {
@@ -975,6 +995,13 @@ impl Solver {
         self.linked(t, true)
     }
 
+    /// Variables that hold what the users of a value of type `t` give it.
+    pub fn input_vars(&self, t: &Ty) -> HashSet<VarId> {
+        let mut occ: HashMap<VarId, (bool, bool)> = HashMap::new();
+        self.occurrences(t, true, &mut occ, &mut HashSet::new(), &mut Vec::new());
+        occ.into_iter().filter(|(_, (_, n))| *n).map(|(v, _)| v).collect()
+    }
+
     fn linked(&self, t: &Ty, positive: bool) -> HashSet<VarId> {
         let mut occ: HashMap<VarId, (bool, bool)> = HashMap::new();
         self.occurrences(t, positive, &mut occ, &mut HashSet::new(), &mut Vec::new());
@@ -1079,6 +1106,13 @@ impl Solver {
                         }
                     }
                     self.occurrences(b, positive, occ, seen, seen_filters);
+                }
+            }
+            // `q.Queue 'A` is that type and no other, so it needs the name even on its own.
+            TyKind::Abstract(_, _, args) => {
+                for a in args {
+                    self.occurrences(a, true, occ, seen, seen_filters);
+                    self.occurrences(a, false, occ, seen, seen_filters);
                 }
             }
             TyKind::Filter(b, ops) => match (&b.kind, positive) {
@@ -1633,7 +1667,10 @@ impl Solver {
             TyKind::Any => "Any".into(),
             TyKind::Void => "Void".into(),
             TyKind::Unknown => "?".into(),
-            TyKind::Skolem(n, _) => format!("'{}", n.trim_start_matches('\'')),
+            TyKind::Skolem(n, _) => match n.strip_prefix('^') {
+                Some(param) => param.to_string(),
+                None => format!("'{}", n.trim_start_matches('\'')),
+            },
             TyKind::Param(i) => format!("'P{i}"),
             TyKind::Fn(ps, r) => {
                 let lhs = if ps.len() == 1 && !matches!(ps[0].kind, TyKind::Tuple(_) | TyKind::Fn(..)) {
@@ -1649,25 +1686,71 @@ impl Solver {
                 let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, visiting, 2)).collect();
                 wrap(parts.join(" * "), prec >= 1)
             }
-            TyKind::Module(r) if r.fields.is_empty() => "{}".into(),
+            TyKind::Exists(_, b) => self.show(b, positive, both, names, visiting, prec),
             TyKind::Module(r) => {
                 let field = |f: &Field| {
                     let ty = self.show(&f.ty, positive, both, names, visiting, 0);
                     format!("{}{}: {ty}", f.name, if f.optional { "?" } else { "" })
                 };
-                let fields: Vec<String> = r.fields.iter().map(field).collect();
-                format!("{{ {} }}", fields.join("; "))
+                let own: Vec<u32> = r.types.iter().filter(|t| shown_as_kind(t)).filter_map(defines).collect();
+                let n = self.shown_inside.borrow().len();
+                self.shown_inside.borrow_mut().extend(own);
+                // The types say what the constructors are.
+                let fields: Vec<String> = r.fields.iter().filter(|f| !is_type_name(&f.name)).map(field).collect();
+                let mut all: Vec<String> = r.types.iter().filter(|t| !self.is_listed_variant(t, r)).map(|t| self.show_type_member(t)).collect();
+                all.extend(fields);
+                self.shown_inside.borrow_mut().truncate(n);
+                if all.is_empty() { "{}".into() } else { format!("{{ {} }}", all.join("; ")) }
             }
             TyKind::Forall(_, b) => self.show(b, positive, both, names, visiting, prec),
-            TyKind::Ctor(c, xs) | TyKind::Sum(c, xs) => {
+            TyKind::Ctor(c, xs) | TyKind::Sum(c, xs) | TyKind::Abstract(c, _, xs) => {
+                let c = match &t.kind {
+                    TyKind::Abstract(_, id, _) if !self.shown_inside.borrow().contains(id) => self.abstract_name(*id, c),
+                    _ => shown_name(c).to_string(),
+                };
                 if xs.is_empty() {
-                    return c.to_string();
+                    return c;
                 }
                 let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, visiting, 2)).collect();
                 wrap(format!("{c} {}", parts.join(" ")), prec >= 2)
             }
         }
     }
+}
+
+impl Solver {
+    /// Whether `t` is a constructor of a sum that the module has too.
+    fn is_listed_variant(&self, t: &TypeMember, r: &Record) -> bool {
+        let TyKind::Ctor(c, _) = &t.ty.kind else { return false };
+        r.types.iter().any(|s| matches!(&s.ty.kind, TyKind::Sum(n, _) if self.owned_by(c, n)))
+    }
+
+    /// `Shape :: geo.Shape`, or `Shape: Type` if only the module knows what it is.
+    fn show_type_member(&self, t: &TypeMember) -> String {
+        if shown_as_kind(t) {
+            let kind = match t.params.len() {
+                0 => "Type".to_string(),
+                1 => "Type -> Type".to_string(),
+                n => format!("({}) -> Type", vec!["Type"; n].join(", ")),
+            };
+            return format!("{}: {kind}", t.name);
+        }
+        // `Queue :: List` rather than `Queue A :: List A`.
+        if let TyKind::Sum(_, args) | TyKind::Ctor(_, args) | TyKind::Abstract(_, _, args) = &t.ty.kind {
+            let own = |(a, p): (&Ty, &u32)| matches!(a.kind, TyKind::Skolem(_, id) if id == *p);
+            if !args.is_empty() && args.len() == t.params.len() && args.iter().zip(t.params.iter()).all(own) {
+                let shown = self.display(&t.ty, true);
+                return format!("{} :: {}", t.name, shown.split(' ').next().unwrap_or(&shown));
+            }
+        }
+        let params: Vec<String> = t.param_names().iter().map(|p| format!(" {p}")).collect();
+        format!("{}{} :: {}", t.name, params.concat(), self.display(&t.ty, true))
+    }
+}
+
+/// Whether a type member is an abstract type under its own name.
+fn shown_as_kind(t: &TypeMember) -> bool {
+    matches!(&t.ty.kind, TyKind::Abstract(n, ..) if **n == *t.name) && defines(t).is_some()
 }
 
 /// The next free letter, for a variable without a name.
@@ -1715,7 +1798,9 @@ pub fn merge_records(a: &Record, b: &Record) -> Record {
             None => fields.push(f.clone()),
         }
     }
-    Record { fields, exact: a.exact || b.exact, declared: a.declared || b.declared }
+    let mut types = a.types.clone();
+    types.extend(b.types.iter().filter(|t| a.get_type(&t.name).is_none()).cloned());
+    Record { fields, types, exact: a.exact || b.exact, declared: a.declared || b.declared }
 }
 
 /// Adds to `own` how `t` uses each parameter: `(as an output, as an input)`.
@@ -1736,6 +1821,12 @@ fn param_uses(t: &Ty, positive: bool, sums: &HashMap<Rc<str>, Vec<(bool, bool)>>
                     param_uses(a, !positive, sums, own);
                 }
             }
+        }
+        // Types are compared for equality there.
+        TyKind::Abstract(_, _, args) => args.iter().for_each(|a| [true, false].iter().for_each(|p| param_uses(a, *p, sums, own))),
+        TyKind::Module(r) => {
+            r.fields.iter().for_each(|f| param_uses(&f.ty, positive, sums, own));
+            r.types.iter().for_each(|m| [true, false].iter().for_each(|p| param_uses(&m.ty, *p, sums, own)));
         }
         _ => parts(t).into_iter().for_each(|(x, input)| param_uses(x, positive != input, sums, own)),
     }

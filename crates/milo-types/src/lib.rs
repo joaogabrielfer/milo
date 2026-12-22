@@ -2,12 +2,13 @@
 
 mod infer;
 mod narrow;
+mod packages;
 mod simplify;
 mod solve;
 mod table;
 mod types;
 
-use milo_syntax::ast::File;
+use milo_syntax::ast::{File, TypeExpr};
 use milo_syntax::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 
@@ -61,6 +62,18 @@ pub struct Facts {
     /// Calls that leave out the last argument, a module of options: the call and its callee,
     /// because both calls of `f >> g` have the same span.
     pub omitted: HashSet<(Span, Span)>,
+    /// What a path that starts at a value names (`counter.Counter`), by the span of the path.
+    pub paths: HashMap<Span, PathFact>,
+    /// Types to test for at run time that have types of their own (`{ T :: Int; x: T }`) or take
+    /// types that take types (`HasBox Option`), with those replaced by what they are.
+    pub tests: HashMap<Span, TypeExpr>,
+}
+
+/// A type or constructor in a module, in terms of what the file declares.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PathFact {
+    Ctor(String),
+    Type { params: Vec<String>, body: TypeExpr },
 }
 
 /// Where a field of a module literal comes from.

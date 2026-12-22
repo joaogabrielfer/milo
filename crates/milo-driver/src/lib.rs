@@ -1,7 +1,7 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
 use milo_ir::IrProgram;
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
-use milo_syntax::{lex, parse, Diagnostic, FileId, LexResult, ParseResult, Severity, Span};
+use milo_syntax::{lex, lift_types, parse, Diagnostic, FileId, LexResult, ParseResult, Severity, Span};
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::collections::HashMap;
 
@@ -160,6 +160,7 @@ fn split_expect_errors(file: &File) -> (File, Vec<ExpectErrorGroup>) {
             .filter(|(_, ex)| !**ex)
             .map(|(it, _)| it.clone())
             .collect(),
+        hides_types: file.hides_types,
         span: file.span,
     };
     (program, groups)
@@ -176,6 +177,7 @@ fn with_only(file: &File, groups: &[ExpectErrorGroup], group: &ExpectErrorGroup)
             .filter(|(idx, _)| group.items.contains(idx) || !groups.iter().any(|g| g.items.contains(idx)))
             .map(|(_, it)| it.clone())
             .collect(),
+        hides_types: file.hides_types,
         span: file.span,
     }
 }
@@ -232,16 +234,24 @@ pub fn parse_file(db: &dyn SourceDb, file: FileId) -> ParseResult {
     parse(file, db.source(file))
 }
 
+/// Moves the types in modules to the top (`lift.rs`) and resolves names.
+fn resolve(file: &File) -> (File, LowerResult) {
+    let lifted = lift_types(file);
+    let mut lowered = lower_file(&lifted.file);
+    lowered.diagnostics.splice(0..0, lifted.diagnostics);
+    (lifted.file, lowered)
+}
+
 /// Resolves names, checks types, and lowers. Each step runs only if the ones before it had
 /// no errors, so it can rely on them. The program can run only if there are none.
 fn analyze(file: &File) -> Analysis {
-    let mut lowered = lower_file(file);
+    let (file, mut lowered) = resolve(file);
     if has_errors(&lowered.diagnostics) {
         return Analysis { lowered, bindings: Vec::new(), expected_types: Vec::new() };
     }
-    let checked = milo_types::check_file(file);
+    let checked = milo_types::check_file(&file);
     if !has_errors(&checked.diagnostics) {
-        lowered = lower_checked(file, &checked.facts);
+        lowered = lower_checked(&file, &checked.facts);
     }
     lowered.diagnostics.extend(checked.diagnostics);
     Analysis { lowered, bindings: checked.bindings, expected_types: checked.expected_types }
@@ -282,7 +292,8 @@ pub fn type_at(db: &dyn SourceDb, file: FileId, offset: u32) -> Option<TypeAt> {
         Some(g) => with_only(&parsed.file, &groups, g),
         None => program_file,
     };
-    if has_errors(&lower_file(&checked).diagnostics) {
+    let (checked, named) = resolve(&checked);
+    if has_errors(&named.diagnostics) {
         return None;
     }
     milo_types::check_file(&checked).types.at(offset)
@@ -296,9 +307,9 @@ pub fn all_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<TypeAt>, Vec<Dia
         return Err(parsed.diagnostics);
     }
     let (program_file, _) = split_expect_errors(&parsed.file);
-    let named = lower_file(&program_file).diagnostics;
-    if has_errors(&named) {
-        return Err(named);
+    let (program_file, named) = resolve(&program_file);
+    if has_errors(&named.diagnostics) {
+        return Err(named.diagnostics);
     }
     let checked = milo_types::check_file(&program_file);
     if has_errors(&checked.diagnostics) {

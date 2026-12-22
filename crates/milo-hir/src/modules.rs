@@ -22,6 +22,8 @@ enum Kind<'a> {
     Fn(Vec<(&'a Def, Span)>),
     /// `=cfg.port`
     Pun(Expr),
+    /// A constructor that the module declares.
+    Ctor(Expr),
 }
 
 impl Member<'_> {
@@ -40,6 +42,7 @@ impl Member<'_> {
             Kind::Value(e) => milo_syntax::free_names(e),
             Kind::Pattern(_, def) => free_names_of_def(def),
             Kind::Pun(e) => milo_syntax::free_names(e),
+            Kind::Ctor(_) => Vec::new(),
             Kind::Fn(clauses) => clauses.iter().flat_map(|(d, _)| free_names_of_def(d)).collect(),
         };
         names.retain(|(n, _)| self.names.iter().all(|own| own.name != *n));
@@ -116,7 +119,7 @@ impl Lowerer {
             let m = &members[group[0]];
             let value = match &m.kind {
                 Kind::Value(e) => self.lower_expr(e, false),
-                Kind::Pun(e) => self.lower_expr(e, false),
+                Kind::Pun(e) | Kind::Ctor(e) => self.lower_expr(e, false),
                 Kind::Pattern(pat, def) => {
                     let value = self.lower_expr(&def.body, false);
                     let value = self.lower_destructured(pat, value, m.span);
@@ -184,6 +187,16 @@ impl Lowerer {
         for m in literal {
             let (names, span, private, kind) = match m {
                 ModuleMember::Spread(..) => continue,
+                // It matters only to the types.
+                ModuleMember::Type { ctor: false, .. } | ModuleMember::Type { private: true, .. } => continue,
+                ModuleMember::Type { name, global, .. } => {
+                    // Two of them are reported as duplicate constructors.
+                    if !members.iter().any(|m| m.names[0].name == name.name) {
+                        let value = Expr { kind: ExprKind::UpperIdent(global.clone()), span: name.span };
+                        members.push(Member { names: vec![name.clone()], span: name.span, private: false, kind: Kind::Ctor(value) });
+                    }
+                    continue;
+                }
                 ModuleMember::Pun(path, span) => {
                     let Some(name) = path.last() else { continue };
                     (vec![name.clone()], *span, false, Kind::Pun(pun_expr(path)))
@@ -221,7 +234,7 @@ impl Lowerer {
                     }
                     ItemKind::Decl { .. } => continue,
                     _ => {
-                        self.error("$unsupportedM2", "types and constructors in a module are not yet supported", item.span);
+                        self.error("$unsupportedM2", "this isn't supported in a module yet", item.span);
                         continue;
                     }
                 },

@@ -10,6 +10,9 @@ pub struct Ident {
 pub struct File {
     pub module_attrs: Vec<Attr>,
     pub items: Vec<Item>,
+    /// Whether a signature anywhere in it has a type that it doesn't say (`T: Type`). Known
+    /// once `lift_types` has walked the file.
+    pub hides_types: bool,
     pub span: Span,
 }
 
@@ -161,6 +164,9 @@ pub enum ModuleMember {
     Spread(Expr, Span),
     Pun(Vec<Ident>, Span),
     Item(Item),
+    /// A type or constructor of this module, which `lift_types` declared at the top of the file
+    /// as `global`. The parser never makes these.
+    Type { name: Ident, global: String, ctor: bool, private: bool },
 }
 
 #[derive(Debug, Clone, PartialEq)]

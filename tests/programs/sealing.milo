@@ -1,0 +1,194 @@
+// Sealing with `:>`, abstract types and packed modules (M4, slice 4.3).
+
+CounterSig :: {
+    Counter: Type
+    new: Int -> Counter
+    increment: Counter -> Counter
+    value: Counter -> Int
+}
+
+counter :> CounterSig = {
+    Counter :: { count: Int }
+
+    @private
+    clamp n := if n < 0 then 0 else n
+
+    new start = { count := clamp start }
+    increment c = { count := c.count + 1 }
+    value c = c.count
+}
+
+@expect_type = counter.Counter
+c := counter.new 5
+@expect = 6
+c1 := counter.value (counter.increment c)
+
+twice (c: counter.Counter) -> counter.Counter = counter.increment (counter.increment c)
+@expect_type = counter.Counter -> counter.Counter
+inferred_twice c := counter.increment (counter.increment c)
+@expect = (7, 7)
+c2 := (counter.value (twice c), counter.value (inferred_twice c))
+
+// Another name for the module is the same module.
+again := counter
+@expect = 5
+c3 := again.value c
+
+// The types of a sealed module in other types.
+Box ::= Box counter.Counter
+Maybe :: None | Some counter.Counter
+unbox (b: Box) := case b of | Box c => counter.value c
+m: Maybe = Some c
+@expect = (5, True)
+c4 := (unbox (Box c), m == Some (counter.new 5))
+
+// Sealing an expression, and a nested module.
+sealed := ({ T :: Int; v := 1; f (x: Int) := x + 1; extra := 2 } :> { T: Type; v: T; f: T -> Int })
+@expect = 2
+c5 := sealed.f sealed.v
+nested :> { inner: CounterSig; n: Int } = { inner = counter; n = 1 }
+@expect = 3
+c6 := nested.inner.value (nested.inner.new 3)
+
+// A copy shares the abstract type.
+extended := { ..counter; zero := counter.new 0 }
+@expect = (0, 0)
+c7 := (extended.value extended.zero, counter.value extended.zero)
+
+// ---- Types that take types ----------------------------------------------------------------
+
+QueueSig :: {
+    Queue: Type -> Type
+    empty: Queue 'T
+    push: (Queue 'T, 'T) -> Queue 'T
+    uncons: Queue 'T -> None | Some ('T * Queue 'T)
+}
+
+queue :> QueueSig = {
+    Queue T :: { front: List T; back: List T }
+    empty = { front := []; back := [] }
+    push q x = { ..q; back := [x, ..q.back] }
+    uncons q = case q.front of
+        | [x, ..rest] => Some (x, { ..q; front := rest })
+        | [] => case reverse q.back [] of
+            | [] => None
+            | [x, ..rest] => Some (x, { front := rest; back := [] })
+
+    @private
+    reverse xs acc := case xs of | [] => acc | [x, ..r] => reverse r [x, ..acc]
+}
+
+from_list xs := (
+    loop ys q := case ys of | [] => q | [y, ..r] => loop r (queue.push q y);
+    loop xs queue.empty)
+to_list (q: queue.Queue 'T) -> List 'T = case queue.uncons q of
+    | None => []
+    | Some (x, rest) => [x, ..to_list rest]
+@expect_type = List 'A -> queue.Queue 'A
+same_from_list := \xs => from_list xs
+@expect = [1, 2, 3]
+q1 := to_list (from_list [1, 2, 3])
+
+// Two faces of one implementation, with a shared type.
+WriteQueue :: { Queue: Type -> Type; push: (Queue 'T, 'T) -> Queue 'T }
+writer :> WriteQueue & { Queue :: queue.Queue } = queue
+@expect = [1]
+q2 := to_list (writer.push queue.empty 1)
+
+Pair :: { P: (Type, Type) -> Type; make: ('A, 'B) -> P 'A 'B; first: P 'A 'B -> 'A }
+pair :> Pair = { P A B :: A * B; make a b = (a, b); first p = case p of | (a, _) => a }
+@expect = 1
+q3 := pair.first (pair.make 1 "s")
+
+// ---- Packed modules -----------------------------------------------------------------------
+
+Event ::= Click | Key String
+
+Component :: {
+    State: Type
+    state: State
+    update: (State, Event) -> State
+    render: State -> String
+}
+
+make_counter (start: Int) :> Component = {
+    State :: Int
+    state = start
+    update s ev = case ev of
+        | Click => s + 1
+        | _ => s
+    render s = "Count: $(s)"
+}
+
+make_input (init: String) :> Component = {
+    State :: String
+    state = init
+    update s ev = case ev of
+        | Key c => s <> c
+        | _ => s
+    render s = s
+}
+
+map xs f := case xs of | [] => [] | [x, ..rest] => [f x, ..map rest f]
+fold xs acc f := case xs of | [] => acc | [x, ..r] => fold r (f acc x) f
+
+widgets: List Component = [make_counter 0, make_input ""]
+
+step_all (ws: List Component) (ev: Event) -> List Component =
+    ws |> map (\w => { ..w; state := w.update w.state ev })
+show_all (ws: List Component) := map ws (\w => w.render w.state)
+
+@expect = ["Count: 1", "a"]
+w1 := show_all (step_all (step_all widgets Click) (Key "a"))
+
+// Without an annotation, the elements still have one type.
+@expect = "Count: 1;x;"
+w2 := fold [make_counter 1, make_input "x"] "" (\acc w => "$(acc)$(w.render w.state);")
+
+// Every way to take one apart gives its type one name.
+show_param (w: Component) := w.render w.state
+show_fields ({ state; render }: Component) := render state
+show_case (w: Component) := case w of | { state; render } => render state
+show_list (ws: List Component) -> String = case ws of
+    | [] => ""
+    | [w, ..rest] => w.render w.state <> show_list rest
+show_option (o: Option Component) := case o of | Some w => w.render w.state | None => ""
+{ state; render } := make_input "top"
+@expect = ["a", "b", "c", "de", "f", "top"]
+w3 := [
+    show_param (make_input "a"),
+    show_fields (make_input "b"),
+    show_case (make_input "c"),
+    show_list [make_input "d", make_input "e"],
+    show_option (Some (make_input "f")),
+    render state,
+]
+
+@expect = "a1b2"
+w4 := fold [(make_input "a", 1), (make_input "b", 2)] "" (\acc (w, n) => "$(acc)$(w.render w.state)$(n)")
+
+// Two results of one function are one kind of module.
+choose (first: Bool) := if first then make_counter 1 else make_input "two"
+chosen := choose False
+@expect = "two"
+w5 := chosen.render chosen.state
+
+// A recursive function can carry the state of one module.
+clicks (w: Component) (n: Int) := (
+    go s n := if n == 0 then w.render s else go (w.update s Click) (n - 1);
+    go w.state n)
+@expect = "Count: 1000"
+w6 := clicks (make_counter 0) 1000
+
+// A function can return a new module with the type of another.
+wrap (w: Component) := { State :: w.State; first := w.state; show_it s := w.render s }
+wrapped := wrap (make_input "in")
+@expect = "in"
+w7 := wrapped.show_it wrapped.first
+
+local_type (n: Int) := (
+    c :> CounterSig = { Counter :: Int; new n = n; increment c = c + 1; value c = c };
+    x: c.Counter = c.new n;
+    c.value (c.increment x))
+@expect = 4
+w8 := local_type 3

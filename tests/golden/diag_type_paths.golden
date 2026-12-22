@@ -1,0 +1,196 @@
+error[$unknownType]: `geo` has no type `Shap`
+   --> type_paths.milo:14:8
+   |
+14 | a: geo.Shap = 1
+   |        ^^^^ not one of its types
+   |
+   = help: did you mean `Shape`?
+   |
+14 | a: geo.Shape = 1
+   |        ~~~~~
+
+error[$unknownType]: `geo` has no type `shape`
+   --> type_paths.milo:15:8
+   |
+15 | b: geo.shape = 1
+   |        ^^^^^ not one of its types
+   |
+   = help: did you mean `Shape`?
+   |
+15 | b: geo.Shape = 1
+   |        ~~~~~
+
+error[$unboundName]: unbound name `geoo`
+   --> type_paths.milo:16:4
+   |
+16 | c: geoo.Shape = 1
+   |    ^^^^ not found in this scope
+   |
+   = help: did you mean `geo`?
+   |
+16 | c: geo.Shape = 1
+   |    ~~~
+
+error[$missingField]: `{ Shape :: geo.Shape; Pt :: { x: Int }; inner: { Deep :: geo.inner.Deep } }` has no field `iner`
+   --> type_paths.milo:17:8
+   |
+17 | d: geo.iner.Deep = 1
+   |        ^^^^ not one of its fields
+   |
+   = help: did you mean `inner`?
+   |
+17 | d: geo.inner.Deep = 1
+   |        ~~~~~
+
+error[$unknownType]: `p` has no type `Pt`
+   --> type_paths.milo:18:6
+   |
+18 | e: p.Pt = 1
+   |      ^^ not one of its types
+   |
+   = note: the signature of `p` decides what can be seen of it
+
+error[$missingField]: `{ Shape :: geo.Shape; Pt :: { x: Int }; inner: { Deep :: geo.inner.Deep } }` has no field `mk`
+   --> type_paths.milo:19:8
+   |
+19 | f: geo.mk.T = 1
+   |        ^^ not one of its fields
+
+error[$unknownType]: the type `Hidden` is private to `geo`
+   --> type_paths.milo:20:8
+   |
+20 | g: geo.Hidden = 1
+   |        ^^^^^^ only the module itself can name it
+   |
+   = help: values of it can still be passed around; remove `@private` to name `geo.Hidden` here
+
+error[$unboundConstructor]: `geo` has no constructor `Circl`
+   --> type_paths.milo:21:8
+   |
+21 | h (geo.Circl n) := n
+   |        ^^^^^ not one of its constructors
+   |
+   = help: did you mean `Circle`?
+   |
+21 | h (geo.Circle n) := n
+   |        ~~~~~~
+
+error[$unboundName]: unbound name `geoo`
+   --> type_paths.milo:22:4
+   |
+22 | i (geoo.Circle n) := n
+   |    ^^^^ not found in this scope
+   |
+   = help: did you mean `geo`?
+   |
+22 | i (geo.Circle n) := n
+   |    ~~~
+
+error[$unboundConstructor]: `p` has no constructor `Circle`
+   --> type_paths.milo:23:6
+   |
+23 | j (p.Circle n) := n
+   |      ^^^^^^ not one of its constructors
+   |
+   = note: the signature of `p` decides what can be seen of it
+
+error[$unboundConstructor]: `geo` has no constructor `Squ`
+   --> type_paths.milo:24:10
+   |
+24 | k := geo.Squ 1.0
+   |          ^^^ not one of its constructors
+   |
+   = help: did you mean `Sq`?
+   |
+24 | k := geo.Sq 1.0
+   |          ~~
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `geo.Sq _`
+   --> type_paths.milo:25:11
+   |
+25 | l := case s of | geo.Circle _ => 1
+   |           ^ no branch for `geo.Sq _`
+   |
+   = help: add a branch for it, or a final `_ => …`
+
+error[$arityMismatch]: the type `geo.Shape` takes 0 arguments, found 1
+   --> type_paths.milo:26:4
+   |
+26 | n: geo.Shape Int = s
+   |    ^^^^^^^^^^^^^ expected 0 type arguments
+
+error[$notAModule]: `number` has no types
+   --> type_paths.milo:28:4
+   |
+28 | o: number.T = 1
+   |    ^^^^^^ this is `Int`
+
+error[$unknownType]: nothing says which types `x` has
+   --> type_paths.milo:29:9
+   |
+29 | q x (y: x.T) := y
+   |         ^ its type isn't known here
+   |
+   = help: annotate it with a signature, or define it before this
+
+error[$unreachableBranch]: this test is always false
+   --> type_paths.milo:30:11
+   |
+30 | r := s is geo.Pt
+   |           ^^^^^^ the value here is `geo.Shape`
+
+error[$unknownType]: the type `Secret` is private to `geo`
+   --> type_paths.milo:31:11
+   |
+31 | t (x: geo.Secret) := x
+   |           ^^^^^^ only the module itself can name it
+   |
+   = help: values of it can still be passed around; remove `@private` to name `geo.Secret` here
+
+error[$unboundConstructor]: the constructor `Key` is private to `geo`
+   --> type_paths.milo:32:8
+   |
+32 | u (geo.Key n) := n
+   |        ^^^ only the module itself can name it
+   |
+   = help: values of it can still be passed around; remove `@private` to name `geo.Key` here
+
+error[$unboundConstructor]: the constructor `Key` is private to `geo`
+   --> type_paths.milo:33:10
+   |
+33 | v := geo.Key 1
+   |          ^^^ only the module itself can name it
+   |
+   = help: values of it can still be passed around; remove `@private` to name `geo.Key` here
+
+error[$arityMismatch]: constructor `geo.Circle` expects 1 argument(s), got 0
+  --> path_arity.milo:4:33
+  |
+1 | geo := { Shape ::= Circle Float | Sq Float }
+  |                    ------ `geo.Circle` is declared here with 1 parameter(s)
+...
+4 | a (s: geo.Shape) := case s of | geo.Circle => 1 | _ => 2
+  |                                 ^^^^^^^^^^ expected 1 argument(s), found 0
+  |
+  = help: to match any `geo.Circle`, use `_` for its payload
+  |
+4 | a (s: geo.Shape) := case s of | geo.Circle _ => 1 | _ => 2
+  |                                 ~~~~~~~~~~~~
+  = note: a bare PascalCase pattern is a type test only when no constructor has that name
+
+error[$arityMismatch]: constructor `geo.Circle` expects 1 argument(s), got 2
+  --> through_signature.milo:4:33
+  |
+4 | a (s: geo.Shape) := case s of | other.Circle a b => 1 | _ => 2
+  |                                 ^^^^^^^^^^^^^^^^ expected 1 argument(s), found 2
+
+error[$arityMismatch]: constructor `geo.Circle` expects 1 argument(s), got 0
+  --> through_signature.milo:5:33
+  |
+5 | b (s: geo.Shape) := case s of | other.Circle => 1 | _ => 2
+  |                                 ^^^^^^^^^^^^ expected 1 argument(s), found 0
+  |
+  = help: to match any `geo.Circle`, use `_` for its payload
+  |
+5 | b (s: geo.Shape) := case s of | other.Circle _ => 1 | _ => 2
+  |                                 ~~~~~~~~~~~~~~

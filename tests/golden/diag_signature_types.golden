@@ -1,0 +1,144 @@
+error[$notAKind]: `T` is a type, so a kind goes after the `:`
+  --> signature_types.milo:1:11
+  |
+1 | A :: { T: Int }
+  |           ^^^ this is a type, not a kind
+  |
+  = help: write `T: Type` for a type that each module chooses, or `T :: …` to say which type it is
+  = note: a signature lists types and values; constructors stay inside the module, or are declared outside both
+
+error[$duplicateDefinition]: the type `T` is declared twice
+  --> signature_types.milo:2:17
+  |
+2 | B :: { T: Type; T: Type }
+  |        - first declared here
+  |                 ^ declared again here
+
+error[$cyclicType]: the type `D` is defined as itself
+  --> signature_types.milo:3:8
+  |
+3 | C :: { D :: E; E :: D }
+  |        ^ needs itself
+  |
+  = help: declare a type that contains itself outside the signature, and mention it here
+
+error[$cyclicType]: the type `E` is defined as itself
+  --> signature_types.milo:3:16
+  |
+3 | C :: { D :: E; E :: D }
+  |                ^ needs itself
+  |
+  = help: declare a type that contains itself outside the signature, and mention it here
+
+error[$optionalType]: the type `T` can't be optional
+  --> signature_types.milo:4:8
+  |
+4 | D :: { T?: Type }
+  |        ^ a type can't be tested for at run time
+  |
+  = help: require it
+  |
+4 | D :: { T: Type }
+  |         ~~
+
+error[$missingField]: this module lacks the type `F`
+  --> signature_types.milo:6:8
+  |
+5 | S :: { T: Type; F: Type -> Type; new: Int -> T; get: T -> Int }
+  |                 - `F` is declared here
+6 | a: S = { T :: Int; new n = n; get n = n }
+  |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `F`
+  |
+  = help: say which type it is, as in `F :: …`
+
+error[$typeMismatch]: mismatched types in the field `new`
+  --> signature_types.milo:7:31
+  |
+7 | b: S = { T :: Int; F :: List; new n = "s"; get n = n }
+  |               --- `Int` is expected because of this
+  |                               ^^^ expected `Int -> Int`, found `Any -> String`
+  |
+  = note: `String` is not an `Int`
+
+error[$arityMismatch]: the type `F` takes 0 arguments here, and 1 argument in the signature
+  --> signature_types.milo:8:20
+  |
+5 | S :: { T: Type; F: Type -> Type; new: Int -> T; get: T -> Int }
+  |                 - declared with 1 argument here
+...
+8 | c: S = { T :: Int; F :: Int; new n = n; get n = n }
+  |                    ^ takes 0 arguments
+
+error[$missingField]: this module lacks the type `T`
+   --> signature_types.milo:9:8
+   |
+ 5 | S :: { T: Type; F: Type -> Type; new: Int -> T; get: T -> Int }
+   |        - `T` is declared here
+...
+ 9 | d: S = {
+   |        ^ missing `T`
+10 |     @private
+11 |     T :: Int
+   |     - this is `@private`, so it isn't in the module
+
+error[$typeMismatch]: the type `T` is `Int`, not `String`
+   --> signature_types.milo:16:28
+   |
+16 | e: S & { T :: String } = { T :: Int; F :: List; new n = n; get n = n }
+   |          - the signature says that it is `String`
+   |                            ^ `T` is `Int` in this module
+
+error[$emptyIntersection]: the type `T` can't be both `String` and `Int`
+   --> signature_types.milo:17:4
+   |
+17 | f: S & { T :: String } & { T :: Int } = { T :: Int; F :: List; new n = n; get n = n }
+   |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no module has both types
+   |          - `T` is `String` here
+   |                            - and `Int` here
+
+error[$missingField]: this module lacks the type `T`
+   --> signature_types.milo:19:8
+   |
+18 | g (x: { T: Type; v: T }) := x
+   |         - `T` is declared here
+19 | h := g { v = 1 }
+   |        ^^^^^^^^^ missing `T`
+   |
+   = help: say which type it is, as in `T :: …`
+
+error[$typeMismatch]: mismatched types in the field `v`
+   --> signature_types.milo:20:27
+   |
+20 | i := g { T :: String; v = 1 }
+   |               ------ `String` is expected because of this
+   |                           ^ expected `String`, found `Int`
+
+error[$typeMismatch]: the type `T` is `Int`, not `String`
+   --> signature_types.milo:23:8
+   |
+22 | j (x: { T :: String }) := x
+   |              ------ a different type is needed here
+23 | k := j known
+   |        ^^^^^ `T` is `Int` in this module
+
+error[$missingField]: this module lacks the type `T`
+   --> signature_types.milo:24:8
+   |
+22 | j (x: { T :: String }) := x
+   |         - `T` is declared here
+23 | k := j known
+24 | l := j { v := 1 }
+   |        ^^^^^^^^^^ missing `T`
+   |
+   = help: say which type it is, as in `T :: …`
+
+error[$missingField]: this module lacks the type `T`
+   --> signature_types.milo:25:8
+   |
+22 | j (x: { T :: String }) := x
+   |         - `T` is declared here
+...
+25 | m := j { ..{ v := 1 } }
+   |        ^^^^^^^^^^^^^^^^ missing `T`
+   |
+   = help: say which type it is, as in `T :: …`

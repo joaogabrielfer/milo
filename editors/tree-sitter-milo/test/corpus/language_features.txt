@@ -260,3 +260,46 @@ Definitions with a pattern on the left
       (identifier)
       (string
         (string_content)))))
+
+==================
+Constructors and types through modules
+==================
+
+f s := case s of
+    | geo.Dot => 0
+    | geo.inner.Line n => n
+g (x: geo.Shape) := x is geo.Dot
+
+---
+
+(source_file
+  (definition
+    (identifier)
+    (identifier)
+    (case_expression
+      (identifier)
+      (branch
+        (constructor_path
+          (identifier)
+          (upper_identifier))
+        (integer))
+      (branch
+        (constructor_pattern
+          (qualified_upper
+            (identifier)
+            (identifier)
+            (upper_identifier))
+          (identifier))
+        (identifier))))
+  (definition
+    (identifier)
+    (typed_pattern
+      (identifier)
+      (qualified_upper
+        (identifier)
+        (upper_identifier)))
+    (is_expression
+      (identifier)
+      (constructor_path
+        (identifier)
+        (upper_identifier)))))

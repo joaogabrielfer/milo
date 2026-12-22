@@ -650,7 +650,8 @@ in_a_module := {
 }
 ```
 
+Modules can also hold types and hide them: see [Types in Modules and Sealing](./06-types-in-modules.md).
+
 ## Not Yet Implemented
 
-- Types and constructors as members (`geo.Shape`), and sealing with `:>`.
 - `import` and `use`.

@@ -87,6 +87,12 @@ pub enum TyKind {
     /// The type of a generic member of a named signature, such as `map` in `Functor`: its
     /// skolems (by id) stand for any type, chosen at each use.
     Forall(Rc<[u32]>, Ty),
+    /// The type of a module whose type members are hidden, such as a value of the signature
+    /// `{ State: Type; state: State }`: the abstract types (by id) are some types that it chose.
+    Exists(Rc<[u32]>, Ty),
+    /// A type that only its module knows: the name of the member, its id, and its arguments.
+    /// See `packages.rs`.
+    Abstract(Rc<str>, u32, Vec<Ty>),
     /// A rigid type variable from a checked declaration (`id: 'A -> 'A`).
     Skolem(Rc<str>, u32),
     /// A placeholder in a constructor payload or sum template, replaced on use.
@@ -101,10 +107,44 @@ pub struct Field {
     pub ty: Ty,
 }
 
+/// A type in a module: `Shape`, or `Queue T` with one parameter.
 #[derive(Debug, Clone)]
+pub struct TypeMember {
+    pub name: Rc<str>,
+    /// Its parameters, as the skolems (by id) that stand for them in `ty`.
+    pub params: Rc<[u32]>,
+    pub ty: Ty,
+    /// Where it is declared.
+    pub prov: Span,
+}
+
+impl TypeMember {
+    pub fn apply(&self, args: &[Ty]) -> Ty {
+        replace_skolems(&self.ty, &self.params, args)
+    }
+
+    /// The names of the parameters, as they were written.
+    pub fn param_names(&self) -> Vec<String> {
+        fn find(t: &Ty, id: u32) -> Option<String> {
+            match &t.kind {
+                TyKind::Skolem(n, i) if *i == id => Some(n.trim_start_matches('^').to_string()),
+                _ => parts(t).into_iter().find_map(|(x, _)| find(x, id)),
+            }
+        }
+        self.params.iter().enumerate().map(|(i, id)| find(&self.ty, *id).unwrap_or_else(|| param_letter(i))).collect()
+    }
+}
+
+/// The name of a parameter that was never written: `A`, `B`, …
+pub fn param_letter(i: usize) -> String {
+    char::from(b'A' + (i % 26) as u8).to_string()
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Record {
     /// In the order they were written.
     pub fields: Vec<Field>,
+    pub types: Vec<TypeMember>,
     /// Whether a module of this type has no other fields. Module literals are exact. A type
     /// that someone wrote never is, since a module can have more than it says.
     pub exact: bool,
@@ -117,10 +157,19 @@ impl Record {
         self.fields.iter().find(|f| &*f.name == name)
     }
 
+    pub fn get_type(&self, name: &str) -> Option<&TypeMember> {
+        self.types.iter().find(|t| &*t.name == name)
+    }
+
     /// The same fields with other types.
     pub fn with_types(&self, mut f: impl FnMut(&Ty) -> Ty) -> Record {
         let fields = self.fields.iter().map(|x| Field { ty: f(&x.ty), ..x.clone() }).collect();
-        Record { fields, ..*self }
+        Record { fields, types: self.types.clone(), ..*self }
+    }
+
+    /// `with_types` for a pattern set. A test can't see the types in a module.
+    pub fn as_set(&self, f: impl FnMut(&Ty) -> Ty) -> Record {
+        Record { types: Vec::new(), ..self.with_types(f) }
     }
 }
 
@@ -132,6 +181,20 @@ pub struct TyNode {
 }
 
 pub type Ty = Rc<TyNode>;
+
+/// Whether a member with this name is a type or a constructor.
+pub fn is_type_name(name: &str) -> bool {
+    name.starts_with(char::is_uppercase)
+}
+
+/// The fields and types of a module type, hidden types or not.
+pub fn record(t: &Ty) -> Option<&Record> {
+    match &t.kind {
+        TyKind::Module(r) => Some(r),
+        TyKind::Exists(_, b) => record(b),
+        _ => None,
+    }
+}
 
 pub fn mk(kind: TyKind, prov: Span) -> Ty {
     Rc::new(TyNode { kind, prov })
@@ -184,8 +247,9 @@ pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
         TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
             xs.iter().map(|x| (x, false)).collect()
         }
-        TyKind::Module(r) => r.fields.iter().map(|f| (&f.ty, false)).collect(),
-        TyKind::Forall(_, b) | TyKind::Filter(b, _) | TyKind::When(b, _) => vec![(b, false)],
+        TyKind::Module(r) => r.fields.iter().map(|f| &f.ty).chain(r.types.iter().map(|t| &t.ty)).map(|t| (t, false)).collect(),
+        TyKind::Abstract(_, _, xs) => xs.iter().map(|x| (x, false)).collect(),
+        TyKind::Exists(_, b) | TyKind::Forall(_, b) | TyKind::Filter(b, _) | TyKind::When(b, _) => vec![(b, false)],
         TyKind::Var(_)
         | TyKind::Prim(_)
         | TyKind::AtomLit(_)
@@ -209,7 +273,13 @@ pub fn map_parts(t: &Ty, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Ty {
         TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), xs.iter().map(|x| f(x, false)).collect()),
         TyKind::Union(xs) => TyKind::Union(xs.iter().map(|x| f(x, false)).collect()),
         TyKind::Inter(xs) => TyKind::Inter(xs.iter().map(|x| f(x, false)).collect()),
-        TyKind::Module(r) => TyKind::Module(r.with_types(|x| f(x, false))),
+        TyKind::Module(r) => {
+            let fields = r.with_types(|x| f(x, false));
+            let types = r.types.iter().map(|t| TypeMember { ty: f(&t.ty, false), ..t.clone() }).collect();
+            TyKind::Module(Record { types, ..fields })
+        }
+        TyKind::Abstract(n, id, xs) => TyKind::Abstract(n.clone(), *id, xs.iter().map(|x| f(x, false)).collect()),
+        TyKind::Exists(ids, b) => TyKind::Exists(ids.clone(), f(b, false)),
         TyKind::Forall(ids, b) => TyKind::Forall(ids.clone(), f(b, false)),
         _ => return t.clone(),
     };
@@ -228,6 +298,9 @@ pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
 
 /// Replaces the skolems `ids` of a generic member's type by `with`, in the same order.
 pub fn replace_skolems(t: &Ty, ids: &[u32], with: &[Ty]) -> Ty {
+    if ids.is_empty() {
+        return t.clone();
+    }
     match &t.kind {
         TyKind::Skolem(_, id) => match ids.iter().position(|i| i == id) {
             Some(i) => with[i].clone(),

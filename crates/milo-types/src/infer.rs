@@ -4,6 +4,7 @@ mod coverage;
 mod expect;
 mod failure;
 mod modules;
+mod packages;
 mod recursive;
 
 use crate::narrow::*;
@@ -14,8 +15,9 @@ use crate::{ExpectedType, Facts};
 use coverage::{Match, Site};
 use failure::{Failing, Loose};
 use modules::{has_inferred_default, is_structural, Signature};
+use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, bound_names, closest_match, free_names_of_def, strongly_connected, Diagnostic, Span};
+use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -49,20 +51,24 @@ struct TvCtx {
     named: bool,
     /// Read `'A | Err 'E` as a type is printed: `'A` is never an `Err`.
     printed: bool,
+    /// The types of the signature being read, which its other members can mention.
+    members: HashMap<String, TypeMember>,
+    /// Inside a type from the top of the file, which doesn't see local values.
+    global: bool,
 }
 
 impl TvCtx {
     fn flex(level: u32) -> Self {
-        Self { mode: TvMode::Flex(level), vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false }
+        Self { mode: TvMode::Flex(level), vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new(), global: false }
     }
     fn printed(self) -> Self {
         Self { printed: true, ..self }
     }
     fn rigid() -> Self {
-        Self { mode: TvMode::Rigid, vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false }
+        Self { mode: TvMode::Rigid, vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new(), global: false }
     }
     fn template(params: Vec<String>) -> Self {
-        Self { mode: TvMode::Template, vars: HashMap::new(), params, bound: HashMap::new(), literals: false, named: false, printed: false }
+        Self { mode: TvMode::Template, vars: HashMap::new(), params, bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new(), global: false }
     }
 }
 
@@ -100,6 +106,8 @@ struct Group<'a> {
     id: &'a Ident,
     clauses: Vec<(&'a Item, &'a Def)>,
     declared: Option<&'a TypeExpr>,
+    /// Its type in the signature that the module literal around it is written for.
+    given: Option<Ty>,
 }
 
 /// Where `?` and `?!` go inside the function being checked.
@@ -125,6 +133,9 @@ pub struct Checker {
     scopes: Vec<HashMap<String, Scheme>>,
     globals: HashMap<String, Scheme>,
     aliases: HashMap<String, (Vec<String>, TypeExpr)>,
+    /// What the parameters of `::` types take, for the ones with a parameter like
+    /// `F: Type -> Type`.
+    alias_kinds: HashMap<String, Vec<usize>>,
     /// Where the outermost alias being expanded is used.
     alias_use: Option<Span>,
     /// The aliases being expanded.
@@ -158,6 +169,23 @@ pub struct Checker {
     pub expected: Vec<ExpectedType>,
     /// Whether names can come from other files (`use`), which aren't read yet.
     has_imports: bool,
+    /// The level of the function body being checked, which the types that it opens get.
+    body_level: u32,
+    /// What each path to a type names, by its span.
+    paths: HashMap<Span, TypeMember>,
+    /// The paths that name nothing, which is reported once.
+    unknown_paths: HashSet<Span>,
+    /// Whether the value being checked is the result of a function, as seen from outside.
+    returning: bool,
+    /// Types that are read from values with no type yet.
+    pending: Vec<Pending>,
+    /// Whether the declarations of types are being read, before any value.
+    declaring: bool,
+    type_reads: Rc<TypeReads>,
+    /// What the function that a lambda goes to gives it, if that is known.
+    hints: Vec<Vec<Ty>>,
+    /// The type that is written for the module literal about to be inferred.
+    wanted: Option<Ty>,
 }
 
 /// The types that every file has and that take arguments in `ty_of`, with how many.
@@ -196,6 +224,7 @@ impl Checker {
             scopes: Vec::new(),
             globals: HashMap::new(),
             aliases: HashMap::new(),
+            alias_kinds: HashMap::new(),
             alias_use: None,
             rereading: Vec::new(),
             diags: Vec::new(),
@@ -216,6 +245,15 @@ impl Checker {
             locals: Vec::new(),
             expected: Vec::new(),
             has_imports: false,
+            body_level: 0,
+            paths: HashMap::new(),
+            unknown_paths: HashSet::new(),
+            returning: false,
+            pending: Vec::new(),
+            declaring: false,
+            type_reads: Rc::default(),
+            hints: Vec::new(),
+            wanted: None,
         };
         c.register_prelude();
         c
@@ -257,7 +295,7 @@ impl Checker {
         // `Range :: { first: Int; last: Int }`, which keeps its name.
         let field = |name: &str| Field { name: Rc::from(name), optional: false, ty: prim(Prim::Int, DUMMY) };
         let fields = vec![field("first"), field("last")];
-        let body = mk(TyKind::Module(Record { fields, exact: false, declared: true }), DUMMY);
+        let body = mk(TyKind::Module(Record { fields, exact: false, declared: true, ..Record::default() }), DUMMY);
         let range = Rc::from("Range");
         let info = SumInfo { name: Rc::clone(&range), n_params: 0, variants: vec![], body: Some(body), variance: vec![] };
         self.s.sums.insert(range, info);
@@ -269,6 +307,10 @@ impl Checker {
         for item in items {
             if let ItemKind::TypeDef { name, params, body } = &item.kind {
                 let ps = params.iter().map(|p| p.name.name.clone()).collect();
+                let kinds: Vec<usize> = params.iter().map(|p| self.param_arity(p)).collect();
+                if kinds.iter().any(|k| *k > 0) {
+                    self.alias_kinds.insert(name.name.clone(), kinds);
+                }
                 self.aliases.insert(name.name.clone(), (ps, body.clone()));
             }
         }
@@ -294,8 +336,21 @@ impl Checker {
                     }
                     let pnames: Vec<String> = params.iter().map(|p| p.name.name.clone()).collect();
                     let mut vs: Vec<(String, Vec<Ty>)> = Vec::new();
+                    let mut constructors: HashMap<String, TypeMember> = HashMap::new();
+                    for p in params {
+                        let arity = self.param_arity(p);
+                        if arity > 0 {
+                            self.diags.push(
+                                Diagnostic::error("$unsupportedKind", "a `::=` type can't have a parameter that takes types yet", p.span)
+                                    .with_label("this takes types")
+                                    .with_help("take the whole type instead: `T` for `F Int`"),
+                            );
+                            constructors.insert(p.name.name.clone(), self.unknown_constructor(&p.name, arity));
+                        }
+                    }
                     for v in variants {
                         let mut cx = TvCtx::template(pnames.clone());
+                        cx.members = constructors.clone();
                         let payload = self.ctor_payload(v, &mut cx);
                         vs.push((v.name.name.clone(), payload));
                     }
@@ -346,9 +401,25 @@ impl Checker {
         match &te.kind {
             TypeKind::Named { path, args } => {
                 if path.len() != 1 {
-                    return unknown();
+                    let targs: Vec<Ty> = args.iter().map(|a| self.ty_of(a, cx)).collect();
+                    if self.declaring {
+                        return self.pending_type(path, targs, sp);
+                    }
+                    let Some(m) = self.type_member(path, cx.global, false) else { return unknown() };
+                    if m.params.len() != targs.len() {
+                        let shown: Vec<&str> = path.iter().map(|id| id.name.as_str()).collect();
+                        return self.wrong_type_args(&shown.join("."), m.params.len(), targs.len(), sp);
+                    }
+                    return m.apply(&targs);
                 }
                 let name = path[0].name.as_str();
+                if let Some(m) = cx.members.get(name).cloned() {
+                    let targs: Vec<Ty> = args.iter().map(|a| self.ty_of(a, cx)).collect();
+                    if m.params.len() != targs.len() {
+                        return self.wrong_type_args(name, m.params.len(), targs.len(), sp);
+                    }
+                    return m.apply(&targs);
+                }
                 if args.is_empty() {
                     if let Some(t) = cx.bound.get(name) {
                         return t.clone();
@@ -359,9 +430,8 @@ impl Checker {
                         }
                     }
                 }
-                // `F 'A` with `F: Type -> Type`, until implicits (M5).
                 if cx.bound.contains_key(name) {
-                    return unknown();
+                    return self.not_a_constructor(name, args.len(), sp);
                 }
                 let planned = PLANNED_TYPES.contains(&name)
                     && !self.s.sums.contains_key(name)
@@ -369,6 +439,9 @@ impl Checker {
                     && !self.aliases.contains_key(name);
                 if planned {
                     return unknown();
+                }
+                if self.alias_kinds.contains_key(name) {
+                    return self.with_constructors(name, args, cx, sp);
                 }
                 let targs: Vec<Ty> = args.iter().map(|a| self.ty_of(a, cx)).collect();
                 let none = || mk(TyKind::Ctor(Rc::from("None"), vec![]), sp);
@@ -417,23 +490,19 @@ impl Checker {
                             return self.wrong_type_args(name, takes, targs.len(), sp);
                         }
                         if let Some((params, body)) = self.aliases.get(name).cloned() {
+                            // `Stack :: List`
+                            let takes = if params.is_empty() { self.constructor_arity(&body, cx).unwrap_or(0) } else { 0 };
+                            if takes > 0 {
+                                if takes != targs.len() {
+                                    return self.wrong_type_args(name, takes, targs.len(), sp);
+                                }
+                                let (names, body) = applied(&body, targs.len());
+                                return self.expand_alias(name, &body, names.into_iter().zip(targs).collect(), HashMap::new(), cx, sp);
+                            }
                             if params.len() != targs.len() {
                                 return self.wrong_type_args(name, params.len(), targs.len(), sp);
                             }
-                            let outermost = self.alias_use.is_none();
-                            self.alias_use.get_or_insert(sp);
-                            let saved = std::mem::take(&mut cx.bound);
-                            cx.bound = params.into_iter().zip(targs).collect();
-                            let named = std::mem::replace(&mut cx.named, true);
-                            self.rereading.push(name.to_string());
-                            let t = self.ty_of(&body, cx);
-                            self.rereading.pop();
-                            cx.named = named;
-                            cx.bound = saved;
-                            if outermost {
-                                self.alias_use = None;
-                            }
-                            return t;
+                            return self.expand_alias(name, &body, params.into_iter().zip(targs).collect(), HashMap::new(), cx, sp);
                         }
                         if let Some((_, takes)) = BUILTIN_TYPES.iter().find(|(n, _)| *n == name) {
                             return self.wrong_type_args(name, *takes, targs.len(), sp);
@@ -494,7 +563,7 @@ impl Checker {
             }
             TypeKind::Inter(xs) => {
                 let xs: Vec<Ty> = xs.iter().map(|x| self.ty_of(x, cx)).collect();
-                if xs.iter().any(|x| matches!(x.kind, TyKind::Module(_))) {
+                if xs.iter().any(|x| self.s.is_module(x)) {
                     return self.intersect_signatures(xs, sp);
                 }
                 let open: Vec<&Ty> = xs.iter().filter(|x| is_open(x) || matches!(x.kind, TyKind::Fn(..))).collect();
@@ -544,17 +613,48 @@ impl Checker {
         names.sort_unstable();
         let mut d = Diagnostic::error("$unknownType", format!("unknown type `{name}`"), span)
             .with_label("not found in this scope");
-        if let Some(best) = closest_match(name, names).map(str::to_string) {
+        if let Some(best) = milo_syntax::suggest_name(name, names).map(str::to_string) {
             d = d.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"));
         }
         self.diags.push(d);
         unknown()
     }
 
+    /// What the `::` type `name` stands for, with these parameters.
+    fn expand_alias(
+        &mut self,
+        name: &str,
+        body: &TypeExpr,
+        bound: HashMap<String, Ty>,
+        constructors: HashMap<String, TypeMember>,
+        cx: &mut TvCtx,
+        sp: Span,
+    ) -> Ty {
+        let outermost = self.alias_use.is_none();
+        self.alias_use.get_or_insert(sp);
+        let saved = std::mem::replace(&mut cx.bound, bound);
+        let named = std::mem::replace(&mut cx.named, true);
+        let members = std::mem::replace(&mut cx.members, constructors);
+        // One that was declared in a module can mention its values.
+        let global = std::mem::replace(&mut cx.global, !name.contains('.'));
+        self.rereading.push(name.to_string());
+        let t = self.ty_of(body, cx);
+        self.rereading.pop();
+        cx.global = global;
+        cx.members = members;
+        cx.named = named;
+        cx.bound = saved;
+        if outermost {
+            self.alias_use = None;
+        }
+        t
+    }
+
     fn wrong_type_args(&mut self, name: &str, takes: usize, found: usize, span: Span) -> Ty {
         if self.diags.iter().any(|d| d.span == span && d.code == "$arityMismatch") {
             return unknown();
         }
+        let name = milo_syntax::shown_name(name);
         let plural = if takes == 1 { "argument" } else { "arguments" };
         let mut d = Diagnostic::error("$arityMismatch", format!("the type `{name}` takes {takes} {plural}, found {found}"), span)
             .with_label(format!("expected {takes} type {plural}"));
@@ -575,12 +675,33 @@ impl Checker {
         for item in items {
             let ItemKind::TypeDef { params, body, .. } = &item.kind else { continue };
             let mut cx = TvCtx::flex(self.s.level);
-            cx.bound = params.iter().map(|p| (p.name.name.clone(), unknown())).collect();
             let start = self.diags.len();
+            for p in params {
+                match self.param_arity(p) {
+                    0 => drop(cx.bound.insert(p.name.name.clone(), unknown())),
+                    n => drop(cx.members.insert(p.name.name.clone(), self.unknown_constructor(&p.name, n))),
+                }
+            }
+            // `Stack :: List`
+            if params.is_empty() && self.constructor_arity(body, &cx).is_some_and(|n| n > 0) {
+                continue;
+            }
             self.ty_of(body, &mut cx);
             // The rest depends on the arguments, and is reported where the type is used.
             let found = self.diags.split_off(start);
-            self.diags.extend(found.into_iter().filter(|d| matches!(d.code.as_str(), "$unknownType" | "$arityMismatch")));
+            let codes = [
+                "$unknownType",
+                "$arityMismatch",
+                "$notAKind",
+                "$optionalType",
+                "$duplicateDefinition",
+                "$cyclicType",
+                "$notAModule",
+                "$unboundName",
+            ];
+            for d in found.into_iter().filter(|d| codes.contains(&d.code.as_str())) {
+                self.push_once(d);
+            }
         }
     }
 
@@ -636,6 +757,7 @@ impl Checker {
 
     fn bind_all(&mut self, binds: Vec<(String, Ty)>) {
         for (n, t) in binds {
+            let t = self.opened_as(&n, &t);
             self.bind(&n, Scheme::Mono(t));
         }
     }
@@ -686,7 +808,13 @@ impl Checker {
 
     /// Checks `found <: expected`, reporting a diagnostic at `span` if it fails.
     fn check(&mut self, found: &Ty, expected: &Ty, span: Span, ctx: Ctx<'_>) -> bool {
-        match self.s.constrain(found, expected) {
+        let escaped = self.s.packages.escaped.len();
+        let outcome = self.s.constrain(found, expected);
+        if self.s.packages.escaped.len() > escaped {
+            self.report_escaped(escaped, span);
+            return false;
+        }
+        match outcome {
             Ok(()) => true,
             Err(m) => {
                 self.report(found, expected, m, span, ctx);
@@ -717,7 +845,7 @@ impl Checker {
             });
             return;
         }
-        if matches!(m.kind, MismatchKind::MissingField(_) | MismatchKind::OptionalField(_) | MismatchKind::HiddenField(_)) {
+        if !matches!(m.kind, MismatchKind::Types) {
             let d = self.field_problem(found, &m, span);
             self.diags.push(d);
             return;
@@ -833,15 +961,21 @@ impl Checker {
             let at = if m.path.is_empty() { String::new() } else { format!("in the field `{}`, ", m.path.join(".")) };
             d = d.with_note(format!("{at}`{inner_f}` is not {} `{inner_e}`", article(&inner_e)));
         }
+        if let Some(note) = self.mismatch_note(&m.found, &m.expected) {
+            d = d.with_note(note);
+        }
         self.diags.push(d);
     }
 
     // ---- Files -------------------------------------------------------------------------
 
     pub fn check_file(&mut self, file: &File) {
+        self.s.packages.used = file.hides_types;
         self.has_imports = file.items.iter().any(|i| matches!(i.kind, ItemKind::Use(_)));
+        self.type_reads = Rc::new(TypeReads::new(&file.items));
+        self.declaring = true;
         self.register_types(&file.items);
-        self.check_type_definitions(&file.items);
+        self.declaring = false;
 
         let mut decls: HashMap<String, &TypeExpr> = HashMap::new();
         for item in &file.items {
@@ -886,9 +1020,12 @@ impl Checker {
         }
         let deps: Vec<Vec<usize>> = groups
             .iter()
-            .map(|(_, cl)| {
-                let refs = cl.iter().flat_map(|(_, d)| free_names_of_def(d));
-                let mut v: Vec<usize> = refs.filter_map(|(r, _)| index.get(r.as_str()).copied()).collect();
+            .map(|(name, cl)| {
+                let mut refs: Vec<String> = cl.iter().flat_map(|(_, d)| self.type_reads.values(reads_of_def(d))).collect();
+                if let Some(te) = decls.get(name) {
+                    refs.extend(self.type_reads.values(reads_of_types([*te])));
+                }
+                let mut v: Vec<usize> = refs.iter().filter_map(|r| index.get(r).copied()).collect();
                 v.sort_unstable();
                 v.dedup();
                 v
@@ -900,7 +1037,10 @@ impl Checker {
                 [(item, def @ Def { lhs: DefLhs::Pat(p), .. })] => self.infer_top_pattern(p, item, def),
                 _ => self.infer_scc(&scc, &groups, &decls),
             }
+            self.settle_pending(false);
         }
+        self.settle_pending(true);
+        self.check_type_definitions(&file.items);
 
         // `@expect = value`: type the expected value too, so errors in it are reported.
         for item in &file.items {
@@ -925,7 +1065,10 @@ impl Checker {
         let outer = self.s.level;
         self.s.level += 1;
         let start = self.notes.len();
-        let binds = self.pattern_def(p, item, def);
+        let mut binds = self.pattern_def(p, item, def);
+        for (name, t) in &mut binds {
+            *t = self.opened_as(name, t);
+        }
         self.decide_failures(outer + 1);
         self.check_matches();
         self.record_failures();
@@ -993,8 +1136,14 @@ impl Checker {
                     let te = decls[name];
                     let mut cx = TvCtx::rigid();
                     let rigid = self.ty_of(te, &mut cx);
-                    shown.push(rigid.clone());
                     self.check_declared(clauses, &t, &rigid, te.span);
+                    // A module with that signature has the types of its value.
+                    let known = self.ascribed_def(clauses, &t, &rigid);
+                    if let Some(known) = &known {
+                        let known = self.opened_as(name, known);
+                        self.globals.insert(name.clone(), Scheme::Poly { level: outer, ty: known });
+                    }
+                    shown.push(known.unwrap_or(rigid));
                 }
             }
         }
@@ -1041,11 +1190,22 @@ impl Checker {
     /// Infers one definition group (a value, or a function with one or more clauses).
     /// `signature` is its type if that is declared on its own (`f: Int -> Int`).
     fn infer_group(&mut self, clauses: &[(&Item, &Def)], signature: Option<&Ty>) -> Ty {
+        self.infer_group_given(clauses, signature, None)
+    }
+
+    /// `infer_group` for a member whose type comes from the signature of its module literal.
+    /// It is only used for what is known about parameters: the literal is checked as a whole.
+    fn infer_group_given(&mut self, clauses: &[(&Item, &Def)], signature: Option<&Ty>, member: Option<&Ty>) -> Ty {
         let def0 = clauses[0].1;
         let mut tv = TvCtx::flex(self.s.level);
+        let sealed = matches!(&def0.ret, Some((AscribeKind::Opaque, _)));
         let ret_ann = match &def0.ret {
             Some((AscribeKind::Transparent, te)) => Some((self.ty_of(te, &mut tv), te.span)),
-            Some((AscribeKind::Opaque, _)) => Some((unknown(), def0.body.span)),
+            Some((AscribeKind::Opaque, te)) => {
+                let t = self.ty_of(te, &mut tv);
+                self.require_signature(&t, te.span);
+                Some((t, te.span))
+            }
             None => None,
         };
         if def0.params.is_empty() {
@@ -1056,17 +1216,22 @@ impl Checker {
                 let ret = self.fresh(def0.body.span);
                 self.exits.push(FnExits { ret, declared: None, ret_used: false, blocks: Vec::new() });
             }
-            let body = self.infer_literal(&def0.body);
+            let wanted = ret_ann.as_ref().map(|(t, _)| t).or(signature).or(member);
+            let body = self.infer_literal_as(&def0.body, wanted);
             self.check_definition_ops(&def0.body, ret_ann.as_ref().map(|(t, _)| t).or(signature));
             if top {
                 self.exits.pop();
             }
-            return match ret_ann {
+            let t = match ret_ann {
                 Some((t, s)) => {
                     self.check_value(&def0.body, &body, &t, Ctx::Annotation(s));
-                    t
+                    if sealed { t } else { self.ascribed(&body, &t) }
                 }
                 None => body,
+            };
+            return match &def0.lhs {
+                DefLhs::Name(id) => self.opened_as(&id.name, &t),
+                _ => self.opened(&t),
             };
         }
         let n = def0.params.len();
@@ -1088,12 +1253,14 @@ impl Checker {
         // With no clause that takes anything, the clauses say what the parameters are.
         let covers_all = clauses.iter().any(|(_, d)| d.params.iter().all(is_irrefutable));
         let mut accepts: Vec<Vec<Option<Ty>>> = vec![Vec::new(); n];
+        let param_level = self.s.level;
+        let body_level = if self.s.packages.used { param_level + 1 } else { param_level };
         // What earlier clauses already handled, per parameter.
         let mut rest: Vec<Ty> = ps.clone();
         // A module parameter has the fields that the declaration says.
         let mut given_modules: Vec<usize> = Vec::new();
         let mut misfit = false;
-        let given = signature.map(|t| self.s.instantiate(t, self.s.level - 1, self.s.level, clauses[0].0.span));
+        let given = signature.or(member).map(|t| self.s.instantiate(t, self.s.level - 1, self.s.level, clauses[0].0.span));
         if let Some(TyKind::Fn(given, _)) = given.as_ref().map(|t| &t.kind) {
             for (i, g) in given.iter().enumerate().take(n).filter(|(_, g)| self.s.is_module(g)).map(|(i, g)| (i, g.clone())).collect::<Vec<_>>() {
                 let _ = self.s.constrain(&ps[i], &g);
@@ -1101,13 +1268,24 @@ impl Checker {
                 given_modules.push(i);
             }
         }
+        // The result, if its signature leaves types open that the value has.
+        let mut result: Option<Ty> = None;
         for (_, def) in clauses {
             self.push();
+            let scope = self.enter_body();
             for (i, pat) in def.params.iter().enumerate().take(n) {
                 let mut binds = Vec::new();
-                let acc = self.pat_ty(pat, Some(&rest[i]), &mut binds, &mut tv);
+                self.s.level = param_level;
+                let mut seen = rest[i].clone();
+                if given_modules.contains(&i) {
+                    if let Some((open, level)) = self.opened_scrutinee(&seen) {
+                        seen = open;
+                        self.s.level = level;
+                    }
+                }
+                let acc = self.pat_ty(pat, Some(&seen), &mut binds, &mut tv);
                 if let (true, Some(a)) = (given_modules.contains(&i), &acc) {
-                    let g = rest[i].clone();
+                    let g = seen;
                     if clauses.len() == 1 && is_structural(pat) {
                         misfit |= !self.check_structure(&g, a, pat);
                     } else {
@@ -1118,6 +1296,7 @@ impl Checker {
                     self.flow_into_pattern(&ps[i], &rest[i], a, pat, &mut tv);
                 }
                 accepts[i].push(acc);
+                self.s.level = body_level;
                 self.bind_all(binds);
             }
             // A clause removes its pattern from later ones only if nothing else could
@@ -1129,19 +1308,27 @@ impl Checker {
                     rest[i] = self.s.without(&rest[i], &matched);
                 }
             }
-            let body = self.infer_literal(&def.body);
             let declared = match signature.map(|t| &t.kind) {
                 Some(TyKind::Fn(_, r)) => Some(r),
                 _ => None,
             };
+            let body = self.infer_literal_as(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             self.check_definition_ops(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             let ctx = match &ret_ann {
                 Some((_, s)) => Ctx::Annotation(*s),
                 None => Ctx::Plain,
             };
+            self.returning = true;
             self.check_value(&def.body, &body, &r, ctx);
+            self.returning = false;
+            let known = if ret_ann.is_some() && !sealed { self.ascribed(&body, &r) } else { r.clone() };
+            self.leave_body(scope, def.body.span);
+            if clauses.len() == 1 && !Rc::ptr_eq(&known, &r) {
+                result = Some(self.leaving(known, def.body.span));
+            }
             self.pop();
         }
+        let r = result.unwrap_or(r);
         self.exits.pop();
         if let (true, Some(TyKind::Fn(given, _))) = (misfit, given.as_ref().map(|t| &t.kind)) {
             // Reported at the pattern, so not again for the whole function.
@@ -1205,6 +1392,14 @@ impl Checker {
 
     /// Gives one pattern that must match all of `s` its type, and binds its names.
     fn destructure(&mut self, s: &Ty, pat: &Pat, tv: &mut TvCtx) -> Vec<(String, Ty)> {
+        let Some((open, level)) = self.opened_scrutinee(s) else { return self.destructure_as(s, pat, tv) };
+        let outer = std::mem::replace(&mut self.s.level, level);
+        let binds = self.destructure_as(&open, pat, tv);
+        self.s.level = outer;
+        binds
+    }
+
+    fn destructure_as(&mut self, s: &Ty, pat: &Pat, tv: &mut TvCtx) -> Vec<(String, Ty)> {
         let mut binds = Vec::new();
         let Some(acc) = self.pat_ty(pat, Some(s), &mut binds, tv) else { return binds };
         if is_structural(pat) && !self.needs_shape(s) {
@@ -1257,10 +1452,15 @@ impl Checker {
             PatKind::Atom(a) => Some(mk(TyKind::AtomLit(Rc::from(a.as_str())), sp)),
             PatKind::Unit => Some(prim(Prim::Unit, sp)),
             PatKind::Ctor { path, args } => {
-                let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
-                if self.s.ctors.contains_key(name) && path.len() == 1 {
+                self.check_path_pattern(path, args.len(), sp);
+                if let Some(name) = self.pattern_ctor(path) {
                     let sub: Vec<Ty> = args.iter().map(|a| self.pat_ty(a, None, binds, tv).unwrap_or_else(unknown)).collect();
-                    return Some(mk(TyKind::Ctor(Rc::from(name), sub), sp));
+                    return Some(mk(TyKind::Ctor(name, sub), sp));
+                }
+                if path.len() > 1 && !self.paths.contains_key(&milo_syntax::path_span(path)) {
+                    // Reported. Its names are still bound.
+                    args.iter().for_each(|a| drop(self.pat_ty(a, None, binds, tv)));
+                    return Some(unknown());
                 }
                 // A plain type used as a pattern: `| Int =>`, `| List Int =>`.
                 let t = pat_as_type(pat).map_or_else(unknown, |te| self.ty_of(&te, tv));
@@ -1270,9 +1470,18 @@ impl Checker {
             PatKind::Typed { pat: inner, ty } => {
                 let t = self.ty_of(ty, tv);
                 let mut inner_binds = Vec::new();
-                if let Some(acc) = self.pat_ty(inner, Some(&t), &mut inner_binds, tv) {
-                    self.check(&t, &acc, inner.span, Ctx::Pattern);
+                let outer = self.s.level;
+                let open = match self.opened_scrutinee(&t) {
+                    Some((open, level)) if !is_irrefutable(inner) => {
+                        self.s.level = level;
+                        open
+                    }
+                    _ => t.clone(),
+                };
+                if let Some(acc) = self.pat_ty(inner, Some(&open), &mut inner_binds, tv) {
+                    self.check(&open, &acc, inner.span, Ctx::Pattern);
                 }
+                self.s.level = outer;
                 binds.extend(inner_binds);
                 self.written.push(t.clone());
                 Some(t)
@@ -1356,6 +1565,10 @@ impl Checker {
     fn flow_into_pattern(&mut self, s: &Ty, rest: &Ty, acc: &Ty, pat: &Pat, tv: &mut TvCtx) {
         let checked = has_inferred_default(pat) || self.s.untestable(acc).is_some_and(|t| !matches!(t.kind, TyKind::Var(_)));
         if !is_open(acc) && !checked {
+            return;
+        }
+        // A bare type has no binder to enforce the rest: `coverage.rs` reports it.
+        if pat_as_type(pat).is_some() && self.s.untestable(acc).is_some_and(|t| !matches!(t.kind, TyKind::Var(_))) {
             return;
         }
         let set = self.pattern_set(pat, true, tv);
@@ -1468,9 +1681,15 @@ impl Checker {
                         let mut cx = TvCtx::flex(self.s.level);
                         let a = self.ty_of(ty, &mut cx);
                         self.check_value(expr, &t, &a, Ctx::Annotation(ty.span));
-                        a
+                        let a = self.ascribed(&t, &a);
+                        self.opened(&a)
                     }
-                    AscribeKind::Opaque => unknown(),
+                    AscribeKind::Opaque => {
+                        let a = self.ty_of(ty, &mut TvCtx::flex(self.s.level));
+                        self.require_signature(&a, ty.span);
+                        self.check_value(expr, &t, &a, Ctx::Annotation(ty.span));
+                        self.opened(&a)
+                    }
                 }
             }
             ExprKind::Field { target, field } => self.infer_field(target, field),
@@ -1542,9 +1761,15 @@ impl Checker {
             ExprKind::Lambda { params, ret, body, .. } => self.infer_lambda(params, ret.as_ref(), body, sp),
             ExprKind::MultiLambda(branches) => {
                 let p = self.lambda_param(sp);
+                for given in std::mem::take(&mut self.hints).iter().filter_map(|h| h.first()) {
+                    let _ = self.s.constrain(given, &p);
+                }
                 let ret = self.fresh(sp);
                 self.exits.push(FnExits { ret: ret.clone(), declared: None, ret_used: false, blocks: Vec::new() });
-                let mut r = self.infer_branches(&p, branches, sp, true);
+                let scope = self.enter_body();
+                let r = self.infer_branches(&p, branches, sp, true);
+                self.leave_body(scope, sp);
+                let mut r = self.leaving(r, sp);
                 if self.exits.pop().is_some_and(|ex| ex.ret_used) {
                     self.check(&r, &ret, sp, Ctx::Plain);
                     r = ret;
@@ -1566,8 +1791,11 @@ impl Checker {
                 self.push();
                 let mut tv = TvCtx::flex(self.s.level);
                 let binds = self.destructure(&elem, pat, &mut tv);
+                let scope = self.enter_body();
                 self.bind_all(binds);
                 let value = self.infer(body);
+                self.leave_body(scope, body.span);
+                let value = self.leaving(value, body.span);
                 self.pop();
                 // The first error stops the loop and becomes its value.
                 let unit = prim(Prim::Unit, sp);
@@ -1596,6 +1824,42 @@ impl Checker {
     }
 
     fn infer_app(&mut self, callee: &Expr, args: &[Expr], sp: Span) -> Ty {
+        let t = self.infer_call(callee, args, sp);
+        self.opened(&t)
+    }
+
+    /// Checks the arguments of a call with a lambda among them, which learns from the others
+    /// what it is given. Only a parameter that may be a module with hidden types needs that.
+    fn infer_hinted_args(&mut self, ps: &[Ty], args: &[Expr], name: Option<&str>) {
+        let (lambdas, others): (Vec<usize>, Vec<usize>) = (0..args.len()).partition(|&i| is_lambda(&args[i]));
+        for i in others.into_iter().chain(lambdas) {
+            if is_lambda(&args[i]) {
+                self.hints = self.s.given_to(&ps[i]);
+            }
+            let t = self.infer_literal(&args[i]);
+            self.hints.clear();
+            self.check_literal_ops(&args[i], &ps[i]);
+            self.check_value(&args[i], &t, &ps[i], Ctx::Arg(name, i));
+        }
+    }
+
+    fn infer_call(&mut self, callee: &Expr, args: &[Expr], sp: Span) -> Ty {
+        let name = match &callee.kind {
+            ExprKind::Ident(n) => Some(n.as_str()),
+            ExprKind::Field { field, .. } => Some(field.name.as_str()),
+            _ => None,
+        };
+        let mut callee_ty = None;
+        if self.s.packages.used && !matches!(callee.kind, ExprKind::UpperIdent(_)) && args.iter().any(is_lambda) {
+            let f = self.infer(callee);
+            if let TyKind::Fn(ps, r) = &f.kind {
+                if ps.len() == args.len() {
+                    self.infer_hinted_args(ps, args, name);
+                    return r.clone();
+                }
+            }
+            callee_ty = Some(f);
+        }
         let arg_tys: Vec<Ty> = args.iter().map(|a| self.infer_literal(a)).collect();
         // A constructor applied to its payload.
         if let ExprKind::UpperIdent(name) = &callee.kind {
@@ -1623,11 +1887,9 @@ impl Checker {
                 return unknown();
             }
         }
-        let f = self.infer(callee);
-        let name = match &callee.kind {
-            ExprKind::Ident(n) => Some(n.as_str()),
-            ExprKind::Field { field, .. } => Some(field.name.as_str()),
-            _ => None,
+        let f = match callee_ty {
+            Some(f) => f,
+            None => self.infer(callee),
         };
         // When the callee is visibly a function, check each argument on its own so the
         // diagnostic points at the right one.
@@ -1635,7 +1897,7 @@ impl Checker {
             let omitted = !args.is_empty() && ps.len() == args.len() + 1 && self.takes_options(&ps[args.len()]);
             if omitted {
                 // `connect "foo"` is `connect "foo" {}`.
-                let none = mk(TyKind::Module(Record { fields: Vec::new(), exact: true, declared: false }), sp);
+                let none = mk(TyKind::Module(Record { fields: Vec::new(), exact: true, declared: false, ..Record::default() }), sp);
                 self.check(&none, &ps[args.len()], sp, Ctx::Arg(name, args.len()));
                 self.facts.omitted.insert((sp, callee.span));
             } else if ps.len() != args.len() {
@@ -1656,12 +1918,14 @@ impl Checker {
         }
         let open = self.s.unfold(&f);
         let kind = &open.as_ref().unwrap_or(&f).kind;
-        if let TyKind::Prim(_) | TyKind::Tuple(_) | TyKind::Ctor(..) | TyKind::AtomLit(_) | TyKind::Module(_) = kind {
+        if let TyKind::Prim(_) | TyKind::Tuple(_) | TyKind::Ctor(..) | TyKind::AtomLit(_) | TyKind::Module(_) | TyKind::Abstract(..) = kind {
             let shown = self.s.display(&f, true);
-            self.diags.push(
-                Diagnostic::error("$notAFunction", format!("`{shown}` is not a function"), callee.span)
-                    .with_label(format!("this is `{shown}`, so it can't be called")),
-            );
+            let mut d = Diagnostic::error("$notAFunction", format!("`{shown}` is not a function"), callee.span)
+                .with_label(format!("this is `{shown}`, so it can't be called"));
+            if let Some(note) = self.abstract_note(&f) {
+                d = d.with_note(note);
+            }
+            self.diags.push(d);
             return unknown();
         }
         let r = self.fresh(sp);
@@ -1797,13 +2061,24 @@ impl Checker {
         // A default in a parameter runs inside the function, so its `?` leaves it.
         self.exits.push(FnExits { ret: target.clone(), declared: span, ret_used: false, blocks: Vec::new() });
         let mut ps = Vec::new();
-        for p in params {
+        let param_level = self.s.level;
+        let scope = self.enter_body();
+        let body_level = self.s.level;
+        let hints = std::mem::take(&mut self.hints);
+        for (i, p) in params.iter().enumerate() {
+            self.s.level = param_level;
             let v = self.lambda_param(p.span);
+            for given in hints.iter().filter_map(|h| h.get(i)) {
+                let _ = self.s.constrain(given, &v);
+            }
             let binds = self.destructure(&v, p, &mut tv);
+            self.s.level = body_level;
             self.bind_all(binds);
             ps.push(v);
         }
         let b = self.infer(body);
+        self.leave_body(scope, body.span);
+        let b = self.leaving(b, body.span);
         let used = self.exits.pop().is_some_and(|ex| ex.ret_used);
         let r = match declared {
             Some((t, s)) => {
@@ -2047,7 +2322,7 @@ impl Checker {
             DefLhs::Name(id) => {
                 let declared = decls.get(&id.name);
                 self.check_ops(clauses, declared.map(|te| te.span));
-                self.infer_local_groups(&[Group { id, clauses: clauses.to_vec(), declared }]);
+                self.infer_local_groups(&[Group { id, clauses: clauses.to_vec(), declared, given: None }]);
             }
             DefLhs::Pat(p) => {
                 let binds = self.pattern_def(p, clauses[0].0, def);
@@ -2088,16 +2363,23 @@ impl Checker {
         }
         let mut types = Vec::new();
         for ((g, declared), var) in groups.iter().zip(declared).zip(vars) {
-            let (notes, locals) = (self.notes.len(), self.locals.len());
-            let t = self.infer_group(&g.clauses, declared.as_ref());
+            let (notes, locals, at) = (self.notes.len(), self.locals.len(), types.len());
+            let t = self.infer_group_given(&g.clauses, declared.as_ref(), g.given.as_ref());
             if var.is_some() && declared.is_none() {
                 self.name_local(&t, notes, locals);
             }
             let mut shown = t.clone();
             if let Some(te) = g.declared {
                 let rigid = self.ty_of(te, &mut TvCtx::rigid());
-                shown = rigid.clone();
                 self.check_declared(&g.clauses, &t, &rigid, te.span);
+                let known = self.ascribed_def(&g.clauses, &t, &rigid);
+                if let Some(known) = &known {
+                    let known = self.opened_as(&g.id.name, known);
+                    types.push(known.clone());
+                    shown = known;
+                } else {
+                    shown = rigid;
+                }
             } else if let Some(v) = &var {
                 self.check(&t, v, g.id.span, Ctx::Plain);
             }
@@ -2106,7 +2388,9 @@ impl Checker {
                     self.note(span, &shown);
                 }
             }
-            types.push(declared.unwrap_or(t));
+            if types.len() == at {
+                types.push(declared.unwrap_or(t));
+            }
         }
         self.decide_failures(outer + 1);
         self.s.level = outer;
@@ -2162,6 +2446,14 @@ impl Checker {
             }
             self.diags.push(d);
         }
+    }
+}
+
+fn is_lambda(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(e) => is_lambda(e),
+        ExprKind::Lambda { .. } | ExprKind::MultiLambda(_) => true,
+        _ => false,
     }
 }
 

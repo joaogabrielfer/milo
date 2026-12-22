@@ -178,6 +178,7 @@ impl Parser {
         File {
             module_attrs,
             items,
+            hides_types: false,
             span: start.merge(end),
         }
     }
@@ -728,6 +729,10 @@ impl Parser {
                         let ty = self.parse_type_atom();
                         params.push(CtorParam::Type(ty));
                     }
+                }
+                // `Holds geo.Point`
+                TokenKind::Ident(_) if self.peek_at(1) == &TokenKind::Dot => {
+                    params.push(CtorParam::Type(self.parse_type_atom()));
                 }
                 TokenKind::Ident(_) => {
                     let id = self.parse_lower_ident().unwrap();
@@ -1326,7 +1331,7 @@ impl Parser {
             | TokenKind::LBracket => IsTarget::Pat(self.parse_pat()),
             TokenKind::LBrace => {
                 // `{ field: Type }` -> Type (signature), `{ x; y }` -> Pattern
-                if matches!(self.peek_at(2), TokenKind::Colon | TokenKind::QuestionColon) {
+                if matches!(self.peek_at(2), TokenKind::Colon | TokenKind::QuestionColon | TokenKind::ColonColon) {
                     IsTarget::Type(self.parse_type())
                 } else {
                     IsTarget::Pat(self.parse_pat())

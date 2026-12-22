@@ -1,7 +1,7 @@
 // Signatures: generic members, `&`, private members (M4, slice 4.1).
 
 Showable T :: { show: T -> String }
-Functor F :: { map: (F 'A, 'A -> 'B) -> F 'B }
+Functor (F: Type -> Type) :: { map: (F 'A, 'A -> 'B) -> F 'B }
 Named :: { name: String }
 Aged :: { age: Int }
 Person :: Named & Aged
