@@ -1,10 +1,12 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
 use milo_ir::IrProgram;
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
-use milo_syntax::{lex, lift_types, parse, Diagnostic, FileId, LexResult, ParseResult, Severity, Span};
+use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, ParseResult, Severity, Span};
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::collections::HashMap;
 
+mod load;
+pub use load::imported_files;
 pub use milo_types::TypeAt;
 use milo_types::TypeMatch;
 
@@ -13,12 +15,15 @@ use milo_types::TypeMatch;
 pub trait SourceDb {
     fn file_name(&self, id: FileId) -> &str;
     fn source(&self, id: FileId) -> &str;
+    /// The file with this path, as `import` finds it.
+    fn find(&self, path: &str) -> Option<FileId>;
 }
 
 #[derive(Default)]
 pub struct InMemoryDb {
     files: Vec<(String, String)>,
-    by_name: HashMap<String, FileId>,
+    /// By the path without `.` and `..`, so that each file is there once.
+    by_path: HashMap<String, FileId>,
 }
 
 impl InMemoryDb {
@@ -29,12 +34,13 @@ impl InMemoryDb {
     pub fn add_file(&mut self, name: impl Into<String>, src: impl Into<String>) -> FileId {
         let name = name.into();
         let src = src.into();
-        if let Some(&id) = self.by_name.get(&name) {
+        let path = load::normal(&name);
+        if let Some(&id) = self.by_path.get(&path) {
             self.files[id.0 as usize].1 = src;
             return id;
         }
         let id = FileId(self.files.len() as u32);
-        self.by_name.insert(name.clone(), id);
+        self.by_path.insert(path, id);
         self.files.push((name, src));
         id
     }
@@ -47,6 +53,10 @@ impl SourceDb for InMemoryDb {
 
     fn source(&self, id: FileId) -> &str {
         &self.files[id.0 as usize].1
+    }
+
+    fn find(&self, path: &str) -> Option<FileId> {
+        self.by_path.get(&load::normal(path)).copied()
     }
 }
 
@@ -151,41 +161,39 @@ fn split_expect_errors(file: &File) -> (File, Vec<ExpectErrorGroup>) {
         }
         groups.push(group);
     }
-    let program = File {
-        module_attrs: file.module_attrs.clone(),
-        items: file
-            .items
-            .iter()
-            .zip(&excluded)
-            .filter(|(_, ex)| !**ex)
-            .map(|(it, _)| it.clone())
-            .collect(),
-        hides_types: file.hides_types,
-        span: file.span,
-    };
+    let program = keep_items(file, |i| !excluded[i]);
     (program, groups)
+}
+
+/// `file` with some of its items, and what they import.
+fn keep_items(file: &File, keep: impl Fn(usize) -> bool) -> File {
+    let (kept, left): (Vec<_>, Vec<_>) = file.items.iter().enumerate().partition(|(i, _)| keep(*i));
+    let is_left = |span: &Span| left.iter().any(|(_, item)| item.span.start <= span.start && span.end <= item.span.end);
+    File {
+        module_attrs: file.module_attrs.clone(),
+        items: kept.into_iter().map(|(_, item)| item.clone()).collect(),
+        hides_types: file.hides_types,
+        imports: file.imports.iter().filter(|(_, span)| !is_left(span)).cloned().collect(),
+        names: file.names.clone(),
+        span: file.span,
+    }
+}
+
+/// `file` without its `@expect_error` bindings.
+pub(crate) fn without_expect_errors(file: &File) -> File {
+    split_expect_errors(file).0
 }
 
 /// `file` without the `@expect_error` bindings other than `group`.
 fn with_only(file: &File, groups: &[ExpectErrorGroup], group: &ExpectErrorGroup) -> File {
-    File {
-        module_attrs: file.module_attrs.clone(),
-        items: file
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| group.items.contains(idx) || !groups.iter().any(|g| g.items.contains(idx)))
-            .map(|(_, it)| it.clone())
-            .collect(),
-        hides_types: file.hides_types,
-        span: file.span,
-    }
+    keep_items(file, |i| group.items.contains(&i) || !groups.iter().any(|g| g.items.contains(&i)))
 }
 
 /// Compiles `file` with only `group` added back, and checks that it fails with the
 /// expected code. Errors are attributed to the binding when their primary span lies
 /// inside it.
 fn check_expect_error(
+    db: &dyn SourceDb,
     file: &File,
     groups: &[ExpectErrorGroup],
     group: &ExpectErrorGroup,
@@ -198,7 +206,7 @@ fn check_expect_error(
             detail: Some("`@expect_error` needs a diagnostic code, as in `@expect_error = $unboundName`".into()),
         };
     };
-    let diagnostics = analyze(&with_only(file, groups, group)).lowered.diagnostics;
+    let diagnostics = analyze(db, with_only(file, groups, group)).diagnostics;
     let inside = |d: &&Diagnostic| {
         d.severity == Severity::Error
             && d.span.file == group.span.file
@@ -234,31 +242,66 @@ pub fn parse_file(db: &dyn SourceDb, file: FileId) -> ParseResult {
     parse(file, db.source(file))
 }
 
-/// Moves the types in modules to the top (`lift.rs`) and resolves names.
-fn resolve(file: &File) -> (File, LowerResult) {
-    let lifted = lift_types(file);
-    let mut lowered = lower_file(&lifted.file);
-    lowered.diagnostics.splice(0..0, lifted.diagnostics);
-    (lifted.file, lowered)
+/// A program whose names all mean something, unless there are errors.
+struct Resolved {
+    /// All of its files as one.
+    file: File,
+    /// `None` if some of it is missing: that would be reported again wherever it is used.
+    program: Option<IrProgram>,
+    /// What loading and linking say, then what lowering says.
+    before: Vec<Diagnostic>,
+    lowering: Vec<Diagnostic>,
+}
+
+impl Resolved {
+    fn diagnostics(self) -> Vec<Diagnostic> {
+        [self.before, self.lowering].concat()
+    }
+
+    fn failed(&self) -> bool {
+        self.program.is_none() || has_errors(&self.before) || has_errors(&self.lowering)
+    }
+}
+
+/// Loads the files that `root` imports, makes one file of all of them, and resolves names.
+fn resolve(db: &dyn SourceDb, root: File) -> Resolved {
+    let loaded = load::load(db, root);
+    let mut before = loaded.diagnostics;
+    if has_errors(&before) {
+        let file = loaded.sources.into_iter().next_back().expect("the root is always loaded").file;
+        return Resolved { file, program: None, before, lowering: Vec::new() };
+    }
+    let linked = link(loaded.sources);
+    before.extend(linked.diagnostics);
+    if linked.broken {
+        return Resolved { file: linked.file, program: None, before, lowering: Vec::new() };
+    }
+    let lowered = lower_file(&linked.file);
+    Resolved { file: linked.file, program: Some(lowered.program), before, lowering: lowered.diagnostics }
 }
 
 /// Resolves names, checks types, and lowers. Each step runs only if the ones before it had
 /// no errors, so it can rely on them. The program can run only if there are none.
-fn analyze(file: &File) -> Analysis {
-    let (file, mut lowered) = resolve(file);
-    if has_errors(&lowered.diagnostics) {
-        return Analysis { lowered, bindings: Vec::new(), expected_types: Vec::new() };
+fn analyze(db: &dyn SourceDb, root: File) -> Analysis {
+    let mut resolved = resolve(db, root);
+    if resolved.failed() {
+        return Analysis { program: None, diagnostics: resolved.diagnostics(), bindings: Vec::new(), expected_types: Vec::new() };
     }
-    let checked = milo_types::check_file(&file);
+    let checked = milo_types::check_file(&resolved.file);
     if !has_errors(&checked.diagnostics) {
-        lowered = lower_checked(&file, &checked.facts);
+        // Its diagnostics include those of the first time.
+        let LowerResult { program, diagnostics } = lower_checked(&resolved.file, &checked.facts);
+        (resolved.program, resolved.lowering) = (Some(program), diagnostics);
     }
-    lowered.diagnostics.extend(checked.diagnostics);
-    Analysis { lowered, bindings: checked.bindings, expected_types: checked.expected_types }
+    let program = resolved.program.take();
+    let mut diagnostics = resolved.diagnostics();
+    diagnostics.extend(checked.diagnostics);
+    Analysis { program, diagnostics, bindings: checked.bindings, expected_types: checked.expected_types }
 }
 
 struct Analysis {
-    lowered: LowerResult,
+    program: Option<IrProgram>,
+    diagnostics: Vec<Diagnostic>,
     bindings: Vec<milo_types::BindingType>,
     expected_types: Vec<milo_types::ExpectedType>,
 }
@@ -270,10 +313,10 @@ pub fn infer_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<milo_types::Bi
     if has_errors(&parsed.diagnostics) {
         return Err(parsed.diagnostics);
     }
-    let (program_file, _) = split_expect_errors(&parsed.file);
-    let analysis = analyze(&program_file);
-    if has_errors(&analysis.lowered.diagnostics) {
-        return Err(analysis.lowered.diagnostics);
+    let program_file = without_expect_errors(&parsed.file);
+    let analysis = analyze(db, program_file);
+    if has_errors(&analysis.diagnostics) {
+        return Err(analysis.diagnostics);
     }
     Ok(analysis.bindings)
 }
@@ -292,11 +335,11 @@ pub fn type_at(db: &dyn SourceDb, file: FileId, offset: u32) -> Option<TypeAt> {
         Some(g) => with_only(&parsed.file, &groups, g),
         None => program_file,
     };
-    let (checked, named) = resolve(&checked);
-    if has_errors(&named.diagnostics) {
+    let resolved = resolve(db, checked);
+    if resolved.failed() {
         return None;
     }
-    milo_types::check_file(&checked).types.at(offset)
+    milo_types::check_file(&resolved.file).types.at(file, offset)
 }
 
 /// The type of every expression and name of `file`, in source order. Like `infer_types`, it
@@ -306,16 +349,16 @@ pub fn all_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<TypeAt>, Vec<Dia
     if has_errors(&parsed.diagnostics) {
         return Err(parsed.diagnostics);
     }
-    let (program_file, _) = split_expect_errors(&parsed.file);
-    let (program_file, named) = resolve(&program_file);
-    if has_errors(&named.diagnostics) {
-        return Err(named.diagnostics);
+    let program_file = without_expect_errors(&parsed.file);
+    let resolved = resolve(db, program_file);
+    if resolved.failed() {
+        return Err(resolved.diagnostics());
     }
-    let checked = milo_types::check_file(&program_file);
+    let checked = milo_types::check_file(&resolved.file);
     if has_errors(&checked.diagnostics) {
         return Err(checked.diagnostics);
     }
-    Ok(checked.types.all())
+    Ok(checked.types.all(file))
 }
 
 /// Parses and lowers `file`. `@expect_error` bindings are excluded from the program;
@@ -332,14 +375,10 @@ fn compile(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<milo_types::E
         return (CompileOutput { program: None, diagnostics }, Vec::new());
     }
 
-    let (program_file, _) = split_expect_errors(&parsed.file);
-    let analysis = analyze(&program_file);
-    diagnostics.extend(analysis.lowered.diagnostics);
-    let program = if has_errors(&diagnostics) {
-        None
-    } else {
-        Some(analysis.lowered.program)
-    };
+    let program_file = without_expect_errors(&parsed.file);
+    let analysis = analyze(db, program_file);
+    diagnostics.extend(analysis.diagnostics);
+    let program = analysis.program.filter(|_| !has_errors(&diagnostics));
     (CompileOutput { program, diagnostics }, analysis.expected_types)
 }
 
@@ -427,7 +466,7 @@ pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
     let (_, groups) = split_expect_errors(&parsed.file);
     let mut results: Vec<TestCaseResult> = groups
         .iter()
-        .map(|g| check_expect_error(&parsed.file, &groups, g))
+        .map(|g| check_expect_error(db, &parsed.file, &groups, g))
         .collect();
     // A binding that must fail has no type to compare.
     let failing = groups.iter().filter(|g| parsed.file.items[g.items[0]].attrs.iter().any(|a| a.is("expect_type")));

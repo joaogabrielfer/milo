@@ -197,8 +197,7 @@ impl Lowerer {
                     }
                     continue;
                 }
-                ModuleMember::Pun(path, span) => {
-                    let Some(name) = path.last() else { continue };
+                ModuleMember::Pun { name, path, span } => {
                     (vec![name.clone()], *span, false, Kind::Pun(pun_expr(path)))
                 }
                 ModuleMember::Item(item) => match &item.kind {

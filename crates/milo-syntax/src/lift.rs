@@ -1,100 +1,133 @@
-//! Moves the types and constructors that are declared inside modules to the top of the file.
+//! Gives every name of a program one meaning, so that nothing after this has scopes of types or
+//! of files.
 //!
-//! `geo := { Shape ::= Circle Float | Dot; … }` becomes the item `geo.Shape ::= geo.Circle Float
-//! | geo.Dot`, and every `Shape` that means it is renamed. After this, one name means one type
-//! everywhere, so nothing else has to know about scopes of types. The literal keeps a
-//! `ModuleMember::Type` for each, since they are still its members.
+//! - **Types and constructors that modules declare move to the top.** `geo := { Shape ::= Circle
+//!   Float | Dot; … }` becomes the item `geo.Shape ::= geo.Circle Float | geo.Dot`, and every
+//!   `Shape` that means it is renamed. The literal keeps a `ModuleMember::Type` for each, since
+//!   they are still its members.
+//! - **What other files define is renamed after its file,** and `use` and `import` are replaced
+//!   by what they mean (`link.rs`).
 //!
 //! `geo.Shape` from outside is resolved here too when `geo` is plainly a module literal. Other
 //! paths (`counter.Counter`, where `counter` is sealed) take the type checker.
 
 use crate::ast::*;
-use crate::diag::{closest_match, Diagnostic};
-use crate::free::bound_names;
-use crate::span::Span;
-use std::collections::{HashMap, HashSet};
+use crate::diag::Diagnostic;
+use crate::free::{bound_names, pun_expr};
+use crate::link::defined;
+use crate::names::{shown_name, Names, PRELUDE_TYPES, PRELUDE_VALUES, TOP, UNBOUND};
+use crate::span::{FileId, Span};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-pub struct LiftResult {
-    pub file: File,
-    pub diagnostics: Vec<Diagnostic>,
+/// What a type or constructor name stands for.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Target {
+    /// A name of the whole program.
+    Name(String),
+    /// A type that only the type checker can find: `counter.Counter`. Empty for one in a module
+    /// that has no name at the top of a file.
+    Path(Vec<String>),
 }
 
-/// How a type or constructor is shown: `geo.Shape`. The compiler's own additions, which tell
-/// apart two that are written the same, are left out.
-pub fn shown_name(name: &str) -> &str {
-    let name = name.split('~').next().unwrap_or(name);
-    name.strip_prefix("module.").or_else(|| name.strip_prefix("block.")).unwrap_or(name)
+/// What two wildcards bring in under one name, as `first.name` and `second.name`.
+type Clash = (String, String);
+
+#[derive(Clone, Default)]
+pub(crate) struct TypeName {
+    /// `None` keeps the name as it is: a type parameter, or a member of a signature.
+    pub target: Option<Target>,
+    pub clash: Option<Clash>,
+    /// It comes from a `use m.*`.
+    pub wild: bool,
+    /// The `m` of the `use` that it comes from.
+    pub from: String,
 }
 
-/// Its name where it is declared: `Shape`.
-pub fn declared_name(name: &str) -> &str {
-    let name = shown_name(name);
-    name.rsplit('.').next().unwrap_or(name)
+#[derive(Clone, Default)]
+pub(crate) struct Value {
+    /// An optional field, which may not be there.
+    pub optional: bool,
+    /// The name in the whole program, for the ones at the top of a file.
+    pub global: Option<String>,
+    /// The module that it is known to be.
+    pub module: Option<Rc<Module>>,
+    pub clash: Option<Clash>,
+    pub wild: bool,
+    pub from: String,
 }
 
-/// The name (or path) that someone who wrote `wanted` may have meant.
-pub fn suggest_name<'a>(wanted: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let hidden = |n: &str| n.starts_with("module.") || n.starts_with("block.") || n.contains('~');
-    let mut names: Vec<&str> = names.into_iter().filter(|n| !hidden(n)).collect();
-    names.sort_unstable();
-    if let Some(path) = names.iter().find(|n| n.contains('.') && declared_name(n) == wanted) {
-        return Some(path);
-    }
-    let best = closest_match(wanted, names.iter().map(|n| declared_name(n)))?;
-    // The one that needs no path first.
-    names.iter().find(|n| **n == best).or_else(|| names.iter().find(|n| declared_name(n) == best)).copied()
+/// Where the names of a module come from, which says how much is known about them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Origin {
+    /// Nothing else is in it.
+    File(usize),
+    #[default]
+    Literal,
+    /// The signature that it is checked with.
+    Signature,
 }
 
-pub fn lift_types(file: &File) -> LiftResult {
-    let mut file = file.clone();
-    let mut l = Lift::default();
-    for item in &file.items {
-        l.used.extend(declared(item).into_iter().map(|(id, _)| id.name.clone()));
-    }
-    let mut names: HashMap<String, Option<Rc<Module>>> = HashMap::new();
-    for item in &file.items {
-        for (name, module) in l.values_of(item, "") {
-            names.insert(name, module);
-        }
-    }
-    l.values.push(names);
-    l.reject_duplicates(file.items.iter());
-    for item in &mut file.items {
-        l.item(item, "");
-    }
-    file.items.append(&mut l.lifted);
-    file.hides_types = l.hides_types;
-    LiftResult { file, diagnostics: l.diagnostics }
-}
-
-/// What a module literal declares, as far as its text says.
+/// What a module has, as far as the text says.
 #[derive(Default)]
-struct Module {
-    /// Each type and constructor: its name in the whole file, and whether it is private.
-    types: HashMap<String, (String, bool)>,
-    modules: HashMap<String, Rc<Module>>,
+pub(crate) struct Module {
+    pub origin: Origin,
+    /// Its types and constructors, and whether each is private.
+    pub types: BTreeMap<String, (Target, bool)>,
+    /// The values that others can read.
+    pub values: BTreeMap<String, Value>,
+    /// The modules in it that only it can read.
+    pub private: HashMap<String, Rc<Module>>,
+    /// Where its private names are defined.
+    pub hidden: HashMap<String, Span>,
+    /// It copies another module, so it has more than this.
+    pub open: bool,
 }
 
 #[derive(Default)]
-struct Lift {
-    lifted: Vec<Item>,
-    /// Names that are taken in the whole file.
-    used: HashSet<String>,
-    /// What a type name means, innermost scope last. `None` is a type parameter or a member of a
-    /// signature, which keeps its name.
-    types: Vec<HashMap<String, Option<String>>>,
-    /// The modules that values are known to be; `None` for any other value.
-    values: Vec<HashMap<String, Option<Rc<Module>>>>,
+pub(crate) struct Lift {
+    pub lifted: Vec<Item>,
+    /// Names that are taken in the whole program.
+    pub used: HashSet<String>,
+    /// What a type name means, innermost scope last. The first is the file's.
+    pub types: Vec<HashMap<String, TypeName>>,
+    /// The same for values.
+    pub values: Vec<HashMap<String, Value>>,
+    /// The module that the next literal is, if it is known already. Its types have their names.
+    pub literal: Option<Rc<Module>>,
     /// Inside a function (or a loop), which can run more than once.
     repeats: bool,
     /// See `File::hides_types`.
-    hides_types: bool,
-    diagnostics: Vec<Diagnostic>,
+    pub hides_types: bool,
+    pub diagnostics: Vec<Diagnostic>,
+    /// See `LinkResult::broken`.
+    pub broken: bool,
+    pub names: Names,
+    /// The types and the constructors among the names of the program.
+    pub type_names: HashSet<String>,
+    pub ctor_names: HashSet<String>,
+
+    // ---- The file being linked ---------------------------------------------------------
+    pub file: FileId,
+    /// What its names start with (`geometry~`). Empty for the file that is run.
+    pub prefix: String,
+    /// The same, for the names of any file that hide one of the prelude.
+    pub stem: String,
+    pub several: bool,
+    /// The files that its import paths lead to.
+    pub imports: HashMap<String, usize>,
+
+    // ---- The files before it -----------------------------------------------------------
+    pub exports: Vec<Rc<Module>>,
+    /// What the names of each file start with.
+    pub stems: Vec<String>,
+    pub scopes: Vec<(HashMap<String, TypeName>, HashMap<String, Value>)>,
+    /// Each `::` type at the top of a file: the file, and what it stands for.
+    pub aliases: HashMap<String, (usize, TypeExpr)>,
 }
 
 /// The types and constructors that an item declares. The flag is for constructors.
-fn declared(item: &Item) -> Vec<(&Ident, bool)> {
+pub(crate) fn declared(item: &Item) -> Vec<(&Ident, bool)> {
     match &item.kind {
         ItemKind::TypeDef { name, .. } => vec![(name, false)],
         ItemKind::QuickEnum { name, variants, .. } => {
@@ -105,37 +138,83 @@ fn declared(item: &Item) -> Vec<(&Ident, bool)> {
     }
 }
 
-fn is_private(item: &Item) -> bool {
+pub(crate) fn is_private(item: &Item) -> bool {
     item.attrs.iter().any(|a| a.is("private"))
 }
 
-fn module_literal(e: &Expr) -> Option<&Vec<ModuleMember>> {
-    match &e.kind {
-        ExprKind::Module { members } => Some(members),
-        ExprKind::Paren(inner) => module_literal(inner),
-        _ => None,
-    }
+pub(crate) fn is_upper(name: &str) -> bool {
+    name.starts_with(char::is_uppercase)
 }
 
-fn join(path: &str, name: &str) -> String {
+pub(crate) fn join(path: &str, name: &str) -> String {
     if path.is_empty() { name.to_string() } else { format!("{path}.{name}") }
 }
 
+/// What an uppercase name should be, where it is.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Kind {
+    Type,
+    Ctor,
+    TypeOrCtor,
+}
+
+/// What a definition says about the module that it defines.
+pub(crate) enum Known {
+    Module(Rc<Module>),
+    /// It is another name for what this path leads to.
+    Alias(Vec<Ident>),
+    /// It has this type, which doesn't say what it is yet.
+    Typed(TypeExpr),
+    Unknown,
+}
+
+/// The names a condition binds where it holds, and where it doesn't.
+type CondNames = (Vec<String>, Vec<String>);
+
 impl Lift {
+    /// Whether this is a file that another one loads.
+    pub fn is_imported(&self) -> bool {
+        !self.prefix.is_empty()
+    }
+
     // ---- What modules declare ------------------------------------------------------------
 
+    /// What is known about the value of `def`. `path` is its name, and `base` how a type in it
+    /// is found from anywhere, if it can be.
+    pub fn known(&mut self, def: &Def, declared: Option<&TypeExpr>, path: &str, base: &[String]) -> Known {
+        if !def.params.is_empty() {
+            return Known::Unknown;
+        }
+        // A signature decides what the outside sees.
+        if let Some(ty) = def.ret.as_ref().map(|(_, ty)| ty).or(declared) {
+            return self.signature(ty, base).map_or_else(|| Known::Typed(ty.clone()), |m| Known::Module(Rc::new(m)));
+        }
+        let mut body = &def.body;
+        while let ExprKind::Paren(inner) = &body.kind {
+            body = inner;
+        }
+        match &body.kind {
+            ExprKind::Module { members } => Known::Module(Rc::new(self.declare(members, path))),
+            ExprKind::Import(file) => {
+                self.imports.get(file).map_or(Known::Unknown, |i| Known::Module(self.exports[*i].clone()))
+            }
+            _ => value_path(body).map_or(Known::Unknown, Known::Alias),
+        }
+    }
+
     /// The values an item defines, and which modules they are.
-    fn values_of(&mut self, item: &Item, path: &str) -> Vec<(String, Option<Rc<Module>>)> {
+    fn values_of(&mut self, item: &Item, path: &str) -> Vec<(String, Value)> {
         let ItemKind::Def(def) = &item.kind else { return Vec::new() };
         match &def.lhs {
             DefLhs::Name(id) => {
-                // A signature decides what the outside sees of the others.
-                let plain = def.params.is_empty() && def.ret.is_none();
-                let module = module_literal(&def.body).filter(|_| plain);
-                let module = module.map(|members| Rc::new(self.declare(members, &join(path, &id.name))));
-                vec![(id.name.clone(), module)]
+                let module = match self.known(def, None, &join(path, &id.name), &[]) {
+                    Known::Module(m) => Some(m),
+                    Known::Alias(to) => self.module_at(&to),
+                    Known::Typed(_) | Known::Unknown => None,
+                };
+                vec![(id.name.clone(), Value { module, ..Value::default() })]
             }
-            DefLhs::Pat(p) => bound_names(p).into_iter().map(|n| (n, None)).collect(),
+            DefLhs::Pat(p) => bound_names(p).into_iter().map(|n| (n, Value::default())).collect(),
             DefLhs::Op(..) => Vec::new(),
         }
     }
@@ -144,37 +223,59 @@ impl Lift {
     fn declare(&mut self, members: &[ModuleMember], path: &str) -> Module {
         let mut module = Module::default();
         for m in members {
-            let ModuleMember::Item(item) = m else { continue };
-            self.name_types(item, path, &mut module);
-            for (name, inner) in self.values_of(item, path) {
-                module.modules.extend(inner.map(|m| (name, m)));
+            match m {
+                ModuleMember::Spread(..) => module.open = true,
+                ModuleMember::Pun { name, .. } => drop(module.values.insert(name.name.clone(), Value::default())),
+                ModuleMember::Type { .. } => {}
+                ModuleMember::Item(item) => {
+                    self.name_types(item, if path.is_empty() { "module" } else { path }, &mut module);
+                    for (name, value) in self.values_of(item, path) {
+                        if is_private(item) {
+                            module.hidden.insert(name.clone(), item.span);
+                            module.private.extend(value.module.map(|m| (name, m)));
+                        } else {
+                            module.values.insert(name, value);
+                        }
+                    }
+                }
             }
         }
         module
     }
 
-    fn name_types(&mut self, item: &Item, path: &str, module: &mut Module) {
-        for (id, _) in declared(item) {
+    /// A name that nothing else in the program has.
+    pub fn unique(&mut self, base: &str) -> String {
+        let mut name = base.to_string();
+        let mut n = 2;
+        while !self.used.insert(name.clone()) {
+            name = format!("{base}~{n}");
+            n += 1;
+        }
+        name
+    }
+
+    pub fn name_types(&mut self, item: &Item, path: &str, module: &mut Module) {
+        for (id, ctor) in declared(item) {
+            let known = if ctor { &mut self.ctor_names } else { &mut self.type_names };
             // `Ticket ::= Ticket Int` has a type and a constructor with one name.
-            if module.types.contains_key(&id.name) {
+            if let Some((Target::Name(name), _)) = module.types.get(&id.name) {
+                known.insert(name.clone());
                 continue;
             }
-            let mut base = join(if path.is_empty() { "module" } else { path }, &id.name);
+            let mut base = join(path, &id.name);
             if is_private(item) {
                 base.push_str("~private");
+                module.hidden.entry(id.name.clone()).or_insert(id.span);
             }
-            let mut name = base.clone();
-            let mut n = 2;
-            while !self.used.insert(name.clone()) {
-                name = format!("{base}~{n}");
-                n += 1;
-            }
-            module.types.insert(id.name.clone(), (name, is_private(item)));
+            let name = self.unique(&base);
+            let known = if ctor { &mut self.ctor_names } else { &mut self.type_names };
+            known.insert(name.clone());
+            module.types.insert(id.name.clone(), (Target::Name(name), is_private(item)));
         }
     }
 
     /// Reports two types, or two constructors, with one name.
-    fn reject_duplicates<'a>(&mut self, items: impl Iterator<Item = &'a Item>) {
+    pub fn reject_duplicates<'a>(&mut self, items: impl Iterator<Item = &'a Item>) {
         let mut seen: HashMap<&str, Span> = HashMap::new();
         for (id, ctor) in items.flat_map(declared) {
             // `milo-hir` reports constructors, with their arities.
@@ -206,45 +307,186 @@ impl Lift {
 
     // ---- Names ---------------------------------------------------------------------------
 
+    pub fn value(&self, name: &str) -> Option<&Value> {
+        self.values.iter().rev().find_map(|s| s.get(name))
+    }
+
+    pub fn type_name(&self, name: &str) -> Option<&TypeName> {
+        self.types.iter().rev().find_map(|s| s.get(name))
+    }
+
+    fn report_clash(&mut self, name: &str, (a, b): Clash, span: Span) {
+        self.broken = true;
+        self.diagnostics.push(
+            Diagnostic::error("$ambiguousName", format!("`{name}` can be `{a}` or `{b}`"), span)
+                .with_label("more than one `use` with `.*` brings it in")
+                .with_help(format!("say which one, as in `{a}`, or leave one out with `except {{ {name} }}`")),
+        );
+    }
+
+    /// A value that is read, by its name in the whole program.
+    fn read(&mut self, id: &mut Ident) {
+        match self.value(&id.name) {
+            Some(Value { clash: Some(clash), .. }) => {
+                let clash = clash.clone();
+                self.report_clash(&id.name, clash, id.span);
+            }
+            Some(Value { global: Some(global), .. }) => id.name = global.clone(),
+            Some(_) => {}
+            // The file that is run could have such a name, which isn't meant.
+            None if self.is_imported() && !PRELUDE_VALUES.contains(&id.name.as_str()) => id.name.push_str(UNBOUND),
+            None => {}
+        }
+    }
+
+    /// The path that a type or constructor name stands for.
+    fn read_type(&mut self, id: &Ident) -> Vec<Ident> {
+        let here = |name: String| vec![Ident { name, span: id.span }];
+        match self.type_name(&id.name) {
+            Some(TypeName { clash: Some(clash), .. }) => {
+                let clash = clash.clone();
+                self.report_clash(&id.name, clash, id.span);
+                vec![id.clone()]
+            }
+            Some(TypeName { target: Some(Target::Name(name)), .. }) => here(name.clone()),
+            Some(TypeName { target: Some(Target::Path(path)), .. }) => {
+                path.iter().map(|n| Ident { name: n.clone(), span: id.span }).collect()
+            }
+            Some(_) => vec![id.clone()],
+            None if self.is_imported() && !PRELUDE_TYPES.contains(&id.name.as_str()) => here(format!("{}{UNBOUND}", id.name)),
+            None => vec![id.clone()],
+        }
+    }
+
+    /// The new name of a type that is declared here.
     fn rename(&self, id: &mut Ident) {
-        if let Some(Some(name)) = self.types.iter().rev().find_map(|s| s.get(&id.name)) {
+        if let Some(TypeName { target: Some(Target::Name(name)), .. }) = self.type_name(&id.name) {
             id.name = name.clone();
         }
     }
 
-    /// Resolves `geo.Shape` if the text says what it is.
-    fn resolve(&self, path: &[Ident]) -> Option<String> {
-        let [first, inner @ .., last] = path else { return None };
-        let mut module = self.values.iter().rev().find_map(|s| s.get(&first.name))?.clone()?;
-        for id in inner {
-            let next = module.modules.get(&id.name)?.clone();
+    /// The module that a path leads to.
+    pub fn module_at(&self, path: &[Ident]) -> Option<Rc<Module>> {
+        let (first, rest) = path.split_first()?;
+        let mut module = self.value(&first.name)?.module.clone()?;
+        for id in rest {
+            let next = module.values.get(&id.name)?.module.clone()?;
             module = next;
         }
-        module.types.get(&last.name).filter(|(_, private)| !private).map(|(name, _)| name.clone())
+        Some(module)
     }
 
-    fn path(&self, path: &mut Vec<Ident>) {
-        if let [id] = &mut path[..] {
-            return self.rename(id);
+    /// Resolves `geo.Shape`, or `geo.area`, as far as the text says what it is. The rest is left
+    /// to the type checker. `None` if it is reported.
+    fn resolve(&mut self, path: &[Ident], kind: Kind) -> Option<Vec<Ident>> {
+        let (last, inner) = path.split_last().expect("a path has names");
+        let (root, inner) = inner.split_first().expect("a path has a module");
+        let mut out = vec![root.clone()];
+        let mut module = self.value(&root.name).and_then(|v| v.module.clone());
+        self.read(&mut out[0]);
+        for (i, id) in inner.iter().enumerate() {
+            let found = module.as_ref().and_then(|m| m.values.get(&id.name)).cloned();
+            if let (None, Some(m)) = (&found, module.as_ref().filter(|m| matches!(m.origin, Origin::File(_)))) {
+                self.missing(&m.clone(), &path[..=i], id, Kind::Ctor);
+                return None;
+            }
+            match found {
+                Some(Value { global: Some(global), module: next, .. }) => {
+                    let span = root.span.merge(id.span);
+                    out = vec![Ident { name: global, span }];
+                    module = next;
+                }
+                found => {
+                    out.push(id.clone());
+                    module = found.and_then(|v| v.module);
+                }
+            }
         }
-        if let Some(name) = self.resolve(path) {
-            let span = path[0].span.merge(path[path.len() - 1].span);
-            *path = vec![Ident { name, span }];
+        let before = root.span.merge(inner.last().map_or(root.span, |id| id.span));
+        let whole = before.merge(last.span);
+        let Some(m) = module else {
+            out.push(last.clone());
+            return Some(out);
+        };
+        if is_upper(&last.name) {
+            match m.types.get(&last.name) {
+                Some((Target::Name(name), false)) => return Some(vec![Ident { name: name.clone(), span: whole }]),
+                // The names in it are those of `out`, unless it comes from another file.
+                Some((Target::Path(to), false)) if m.origin != Origin::Signature => {
+                    out = to.iter().map(|n| Ident { name: n.clone(), span: before }).collect();
+                    out.last_mut().expect("a path has names").span = last.span;
+                    return Some(out);
+                }
+                _ => {}
+            }
+        } else if let Some(Value { global: Some(name), .. }) = m.values.get(&last.name) {
+            return Some(vec![Ident { name: name.clone(), span: whole }]);
         }
+        if matches!(m.origin, Origin::File(_)) && !m.values.contains_key(&last.name) {
+            self.missing(&m, &path[..path.len() - 1], last, kind);
+            return None;
+        }
+        out.push(last.clone());
+        Some(out)
+    }
+
+    /// Reports a name that the file at `path` doesn't have.
+    pub fn missing(&mut self, m: &Module, path: &[Ident], id: &Ident, kind: Kind) {
+        let shown = path.iter().map(|p| shown_name(&p.name)).collect::<Vec<_>>().join(".");
+        let (code, what) = match (is_upper(&id.name), kind) {
+            (true, Kind::Type) => ("$unknownType", "type"),
+            (true, Kind::TypeOrCtor) => ("$unknownType", "type or constructor"),
+            (true, Kind::Ctor) => ("$unboundConstructor", "constructor"),
+            (false, _) => ("$missingField", "definition"),
+        };
+        let mut d = Diagnostic::error(code, format!("`{shown}` has no {what} `{}`", id.name), id.span);
+        if let Some(at) = m.hidden.get(&id.name) {
+            d = d.with_label("private to its file").with_secondary(*at, "it is `@private` here");
+        } else {
+            d = d.with_label("not defined there");
+            let public = m.types.iter().filter(|(_, (_, private))| !private).map(|(n, _)| n).chain(m.values.keys());
+            let same_case = public.map(String::as_str).filter(|n| is_upper(n) == is_upper(&id.name));
+            if let Some(best) = crate::closest_match(&id.name, same_case) {
+                d = d.with_suggestion(id.span, best, format!("did you mean `{best}`?"));
+            }
+        }
+        self.diagnostics.push(d);
+    }
+
+    fn type_path(&mut self, path: &mut Vec<Ident>, kind: Kind) {
+        *path = match &path[..] {
+            [] => return,
+            [id] => self.read_type(id),
+            // Another definition of the root may hide it where this is read again.
+            [root, ..] if self.value(&root.name).is_some_and(|v| v.global.is_some()) => {
+                let mut to = self.resolve(path, kind).unwrap_or_else(|| path.clone());
+                if to.len() > 1 && !to[0].name.starts_with(TOP) {
+                    to[0].name.insert(0, TOP);
+                }
+                to
+            }
+            // What is reported here stops the compiler before anything else looks at it.
+            _ => self.resolve(path, kind).unwrap_or_else(|| path.clone()),
+        };
     }
 
     /// Names that keep their spelling in `f`.
     fn with_own_types(&mut self, names: impl Iterator<Item = String>, f: impl FnOnce(&mut Self)) {
-        self.types.push(names.map(|n| (n, None)).collect());
+        self.types.push(names.map(|n| (n, TypeName::default())).collect());
         f(self);
         self.types.pop();
     }
 
-    /// Runs `f` in a scope of values that aren't known modules.
-    fn with_values(&mut self, names: Vec<String>, f: impl FnOnce(&mut Self)) {
-        self.values.push(names.into_iter().map(|n| (n, None)).collect());
-        f(self);
+    /// Runs `f` in a scope of its own, with these names in it.
+    fn scoped<R>(&mut self, names: impl IntoIterator<Item = String>, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.values.push(names.into_iter().map(|n| (n, Value::default())).collect());
+        let r = f(self);
         self.values.pop();
+        r
+    }
+
+    fn bind(&mut self, name: String) {
+        self.values.last_mut().expect("inside a scope").insert(name, Value::default());
     }
 
     fn repeated(&mut self, f: impl FnOnce(&mut Self)) {
@@ -255,11 +497,47 @@ impl Lift {
 
     // ---- The walk ------------------------------------------------------------------------
 
-    fn item(&mut self, item: &mut Item, path: &str) {
-        for a in &mut item.attrs {
+    fn attrs(&mut self, attrs: &mut [Attr]) {
+        for a in attrs {
             a.value.iter_mut().for_each(|e| self.expr(e, ""));
             a.ty.iter_mut().for_each(|t| self.ty(t));
         }
+    }
+
+    /// An item at the top of a file, with its new name.
+    pub fn top_item(&mut self, item: &mut Item) {
+        let literal = match &item.kind {
+            ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => self.values[0].get(&id.name).and_then(|v| v.module.clone()),
+            _ => None,
+        };
+        let prefix = self.prefix.clone();
+        self.with_literal(literal, |l| l.item(item, &prefix));
+        let global = |l: &Self, id: &mut Ident| {
+            if let Some(Value { global: Some(name), .. }) = l.values[0].get(&id.name) {
+                id.name = name.clone();
+            }
+        };
+        match &mut item.kind {
+            ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) | ItemKind::Decl { name: id, .. } => global(self, id),
+            ItemKind::Def(Def { lhs: DefLhs::Pat(p), .. }) => rename_binders(p, &mut |id| global(self, id)),
+            _ => self.rename_declared(item),
+        }
+    }
+
+    fn rename_declared(&mut self, item: &mut Item) {
+        match &mut item.kind {
+            ItemKind::TypeDef { name, .. } => self.rename(name),
+            ItemKind::QuickEnum { name, variants, .. } => {
+                self.rename(name);
+                variants.iter_mut().for_each(|v| self.rename(&mut v.name));
+            }
+            ItemKind::CtorHead(decl) => self.rename(&mut decl.name),
+            _ => {}
+        }
+    }
+
+    fn item(&mut self, item: &mut Item, path: &str) {
+        self.attrs(&mut item.attrs);
         match &mut item.kind {
             ItemKind::Use(_) => {}
             ItemKind::ModuleDef { ascription, value, .. } => {
@@ -296,41 +574,52 @@ impl Lift {
 
     fn def(&mut self, def: &mut Def, path: &str) {
         self.sig(&mut def.implicits);
-        let mut names = Vec::new();
-        for p in &mut def.params {
-            self.pat(p);
-            names.extend(bound_names(p));
-        }
         if let DefLhs::Pat(p) = &mut def.lhs {
-            self.pat(p);
+            self.scoped([], |l| l.pat(p));
         }
-        let path = match &def.lhs {
-            DefLhs::Name(id) => join(path, &id.name),
-            _ => String::new(),
+        let (path, own) = match &def.lhs {
+            DefLhs::Name(id) => (join(path, &id.name), Some(id.name.clone())),
+            _ => (String::new(), None),
         };
-        let is_fn = !def.params.is_empty();
-        self.with_values(names, |l| {
+        // A function at the top of a file is found there, by its new name.
+        let own = own.filter(|_| !def.params.is_empty() && self.values.len() > 1);
+        self.scoped(own, |l| {
+            def.params.iter_mut().for_each(|p| l.pat(p));
             def.ret.iter_mut().for_each(|(_, t)| l.ty(t));
-            if is_fn {
-                l.repeated(|l| l.expr(&mut def.body, &path));
-            } else {
+            if def.params.is_empty() {
                 l.expr(&mut def.body, &path);
+            } else {
+                l.repeated(|l| l.expr(&mut def.body, &path));
             }
         });
     }
 
+    fn with_literal(&mut self, m: Option<Rc<Module>>, f: impl FnOnce(&mut Self)) {
+        self.literal = m.filter(|m| m.origin == Origin::Literal);
+        f(self);
+        self.literal = None;
+    }
+
+    /// Runs `f` where these names of the innermost scope mean the outer ones.
+    fn outside(&mut self, own: impl IntoIterator<Item = String>, f: impl FnOnce(&mut Self)) {
+        let scope = self.values.last_mut().expect("inside the module");
+        let hidden: Vec<(String, Value)> = own.into_iter().filter_map(|n| scope.remove_entry(&n)).collect();
+        f(self);
+        self.values.last_mut().expect("still inside").extend(hidden);
+    }
+
     /// Takes the types out of a module literal, and walks the rest with them in scope.
     fn members(&mut self, members: &mut Vec<ModuleMember>, path: &str) {
-        let name = path.rsplit('.').next().unwrap_or_default();
-        let found = self.values.iter().rev().find_map(|s| s.get(name)).cloned().flatten();
-        let module = match found {
-            // The same literal: its names start with its path.
-            Some(m) if self.named_for(&m, members, path) => m,
-            _ => Rc::new(self.declare(members, path)),
-        };
+        // A literal without a path is inside something else.
+        let known = if path.is_empty() { None } else { self.literal.take() };
+        let module = known.unwrap_or_else(|| Rc::new(self.declare(members, path)));
         let mut own: Vec<Item> = Vec::new();
+        let mut uses: Vec<UseStmt> = Vec::new();
         for m in members.iter_mut() {
             let ModuleMember::Item(item) = m else { continue };
+            if let ItemKind::Use(u) = &item.kind {
+                uses.push(u.clone());
+            }
             if declared(item).is_empty() {
                 continue;
             }
@@ -338,38 +627,39 @@ impl Lift {
             own.push(item.clone());
         }
         self.reject_duplicates(own.iter());
-        self.types.push(module.types.iter().map(|(n, (full, _))| (n.clone(), Some(full.clone()))).collect());
-        let mut names: HashMap<String, Option<Rc<Module>>> = HashMap::new();
-        for m in members.iter() {
-            match m {
-                ModuleMember::Item(Item { kind: ItemKind::Def(def), .. }) => match &def.lhs {
-                    DefLhs::Name(id) => {
-                        names.insert(id.name.clone(), module.modules.get(&id.name).cloned());
-                    }
-                    DefLhs::Pat(p) => names.extend(bound_names(p).into_iter().map(|n| (n, None))),
-                    DefLhs::Op(..) => {}
-                },
-                ModuleMember::Pun(path, _) => {
-                    names.extend(path.last().map(|id| (id.name.clone(), None)));
-                }
-                _ => {}
-            }
-        }
-        self.values.push(names);
+        let types = module.types.iter().map(|(n, (t, _))| (n.clone(), TypeName { target: Some(t.clone()), ..TypeName::default() }));
+        self.types.push(types.collect());
+        let known = |n: &String| module.values.get(n).and_then(|v| v.module.clone()).or_else(|| module.private.get(n).cloned());
+        let names = crate::member_names(members);
+        self.values.push(names.into_iter().map(|n| (n.clone(), Value { module: known(&n), ..Value::default() })).collect());
+        let mut own = defined(members.iter().filter_map(|m| if let ModuleMember::Item(item) = m { Some(item) } else { None }));
+        own.extend(members.iter().filter_map(|m| if let ModuleMember::Pun { name, .. } = m { Some((name.name.clone(), name.span)) } else { None }));
+        members.extend(self.bring_in(&uses, &own).into_iter().map(ModuleMember::Item));
         let mut out: Vec<ModuleMember> = Vec::new();
         for m in members.drain(..) {
             match m {
+                ModuleMember::Item(Item { kind: ItemKind::Use(_), .. }) => {}
                 ModuleMember::Item(item) if !declared(&item).is_empty() => {
                     let private = is_private(&item);
                     for (id, ctor) in declared(&item) {
-                        let global = module.types[&id.name].0.clone();
-                        out.push(ModuleMember::Type { name: id.clone(), global, ctor, private });
+                        let (Target::Name(global), _) = &module.types[&id.name] else { unreachable!("a literal names its types") };
+                        out.push(ModuleMember::Type { name: id.clone(), global: global.clone(), ctor, private });
                     }
                     self.lift(item);
                 }
                 ModuleMember::Item(mut item) => {
-                    self.item(&mut item, path);
+                    let own = match &item.kind {
+                        ItemKind::Def(Def { lhs: DefLhs::Name(id), params, .. }) if params.is_empty() => vec![id.name.clone()],
+                        ItemKind::Def(Def { lhs: DefLhs::Pat(p), .. }) => bound_names(p),
+                        _ => Vec::new(),
+                    };
+                    let literal = own.first().and_then(|n| self.value(n)).and_then(|v| v.module.clone());
+                    self.outside(own, |l| l.with_literal(literal, |l| l.item(&mut item, path)));
                     out.push(ModuleMember::Item(item));
+                }
+                ModuleMember::Pun { name, mut path, span } => {
+                    self.outside([name.name.clone()], |l| l.pun(&mut path));
+                    out.push(ModuleMember::Pun { name, path, span });
                 }
                 ModuleMember::Spread(mut e, sp) => {
                     self.expr(&mut e, "");
@@ -383,28 +673,18 @@ impl Lift {
         self.types.pop();
     }
 
-    /// Whether `m` was made by `declare` for this literal.
-    fn named_for(&self, m: &Module, members: &[ModuleMember], path: &str) -> bool {
-        members.iter().all(|member| match member {
-            ModuleMember::Item(item) => declared(item).iter().all(|(id, _)| {
-                m.types.get(&id.name).is_some_and(|(full, _)| full.split('~').next() == Some(&join(path, &id.name)))
-            }),
-            _ => true,
-        })
+    fn pun(&mut self, path: &mut Vec<Ident>) {
+        match &mut path[..] {
+            [] => {}
+            [id] => self.read(id),
+            _ => *path = self.resolve(path, Kind::Ctor).unwrap_or_else(|| path.clone()),
+        }
     }
 
-    /// Moves a type declaration to the top of the file, under its full name.
+    /// Moves a type declaration to the top of the program, under its full name.
     fn lift(&mut self, mut item: Item) {
         self.item(&mut item, "");
-        match &mut item.kind {
-            ItemKind::TypeDef { name, .. } => self.rename(name),
-            ItemKind::QuickEnum { name, variants, .. } => {
-                self.rename(name);
-                variants.iter_mut().for_each(|v| self.rename(&mut v.name));
-            }
-            ItemKind::CtorHead(decl) => self.rename(&mut decl.name),
-            _ => unreachable!("only types are lifted"),
-        }
+        self.rename_declared(&mut item);
         self.lifted.push(item);
     }
 
@@ -420,21 +700,30 @@ impl Lift {
             }
         }
         self.reject_duplicates(own.iter());
-        self.types.push(module.types.into_iter().map(|(n, (full, _))| (n, Some(full))).collect());
+        let types = module.types.into_iter().map(|(n, (t, _))| (n, TypeName { target: Some(t), ..TypeName::default() }));
+        self.types.push(types.collect());
         self.values.push(HashMap::new());
         for mut s in std::mem::take(stmts) {
             match &mut s {
                 Stmt::Expr(e) => self.expr(e, ""),
+                Stmt::Item(Item { kind: ItemKind::Use(u), .. }) => {
+                    let found = self.find_use(u);
+                    for mut def in found.defs() {
+                        self.item(&mut def, "");
+                        stmts.push(Stmt::Item(def));
+                    }
+                    // From here on.
+                    self.insert_all(found);
+                    continue;
+                }
                 Stmt::Item(item) if !declared(item).is_empty() => {
                     self.lift(item.clone());
                     continue;
                 }
                 Stmt::Item(item) => {
                     let names = self.values_of(item, "");
-                    // A value's own name means the outer one.
-                    self.values.push(names.iter().filter(|(_, m)| m.is_some()).cloned().collect());
-                    self.item(item, "");
-                    self.values.pop();
+                    let literal = names.first().and_then(|(_, v)| v.module.clone());
+                    self.with_literal(literal, |l| l.item(item, ""));
                     self.values.last_mut().expect("inside the block").extend(names);
                 }
             }
@@ -446,7 +735,7 @@ impl Lift {
 
     fn sig(&mut self, members: &mut [SigMember]) {
         self.hides_types |= members.iter().any(|m| match &m.kind {
-            SigMemberKind::Value { name, .. } => name.name.starts_with(char::is_uppercase),
+            SigMemberKind::Value { name, .. } => is_upper(&name.name),
             SigMemberKind::TypeMember { .. } => false,
         });
         let own: Vec<String> = members
@@ -454,7 +743,7 @@ impl Lift {
             .map(|m| match &m.kind {
                 SigMemberKind::Value { name, .. } | SigMemberKind::TypeMember { name, .. } => name.name.clone(),
             })
-            .filter(|n| n.starts_with(char::is_uppercase))
+            .filter(|n| is_upper(n))
             .collect();
         self.with_own_types(own.into_iter(), |l| {
             for m in members {
@@ -467,7 +756,7 @@ impl Lift {
     fn ty(&mut self, t: &mut TypeExpr) {
         match &mut t.kind {
             TypeKind::Named { path, args } => {
-                self.path(path);
+                self.type_path(path, Kind::Type);
                 args.iter_mut().for_each(|a| self.ty(a));
             }
             TypeKind::Var { args: xs, .. } | TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => {
@@ -492,15 +781,21 @@ impl Lift {
         }
     }
 
+    /// Walks a pattern and binds its names, left to right: a default sees the names before it.
     fn pat(&mut self, p: &mut Pat) {
         match &mut p.kind {
+            PatKind::Bind(n) => self.bind(n.clone()),
             PatKind::Ctor { path, args } => {
-                self.path(path);
+                self.type_path(path, Kind::Ctor);
                 args.iter_mut().for_each(|a| self.pat(a));
             }
             PatKind::Typed { pat, ty } => {
-                self.pat(pat);
+                let module = self.signature(ty, &[]).map(Rc::new);
                 self.ty(ty);
+                self.pat(pat);
+                if let PatKind::Bind(n) = &pat.kind {
+                    self.values.last_mut().expect("inside a scope").insert(n.clone(), Value { module, ..Value::default() });
+                }
             }
             PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter_mut().for_each(|p| self.pat(p)),
             PatKind::List { items, rest } => {
@@ -511,15 +806,18 @@ impl Lift {
                 for f in fields {
                     f.ty.iter_mut().for_each(|t| self.ty(t));
                     f.default.iter_mut().for_each(|d| self.expr(&mut d.value, ""));
+                    self.bind(f.bind.name.clone());
                 }
             }
             PatKind::Range { start, end, .. } => {
                 self.expr(start, "");
                 self.expr(end, "");
             }
-            PatKind::As { pat, .. } => self.pat(pat),
+            PatKind::As { pat, name } => {
+                self.pat(pat);
+                self.bind(name.name.clone());
+            }
             PatKind::Wild
-            | PatKind::Bind(_)
             | PatKind::Int(_)
             | PatKind::Float(_)
             | PatKind::String(_)
@@ -531,29 +829,70 @@ impl Lift {
 
     fn branches(&mut self, branches: &mut [Branch]) {
         for b in branches {
-            let mut names: Vec<String> = b.as_name.iter().map(|n| n.name.clone()).collect();
-            for p in &mut b.patterns {
-                self.pat(p);
-                names.extend(bound_names(p));
-            }
-            self.with_values(names, |l| {
+            self.scoped(b.as_name.iter().map(|n| n.name.clone()), |l| {
+                b.patterns.iter_mut().for_each(|p| l.pat(p));
                 b.guard.iter_mut().for_each(|g| l.expr(g, ""));
                 l.expr(&mut b.body, "");
             });
         }
     }
 
+    fn cond(&mut self, e: &mut Expr) -> CondNames {
+        match &mut e.kind {
+            ExprKind::Paren(inner) => self.cond(inner),
+            ExprKind::Unary { op: UnaryOp::Not, expr } => {
+                let (then, otherwise) = self.cond(expr);
+                (otherwise, then)
+            }
+            ExprKind::Binary { op: BinOp::And, lhs, rhs } => {
+                let (mut then, _) = self.cond(lhs);
+                let more = self.scoped(then.clone(), |l| l.cond(rhs).0);
+                then.extend(more);
+                (then, Vec::new())
+            }
+            ExprKind::Is { expr, target } => {
+                self.expr(expr, "");
+                match target {
+                    IsTarget::Pat(p) => {
+                        self.scoped([], |l| l.pat(p));
+                        (bound_names(p), Vec::new())
+                    }
+                    IsTarget::Type(t) => {
+                        self.ty(t);
+                        CondNames::default()
+                    }
+                }
+            }
+            _ => {
+                self.expr(e, "");
+                CondNames::default()
+            }
+        }
+    }
+
     /// `path` is the name of the definition that `e` is the value of.
-    fn expr(&mut self, e: &mut Expr, path: &str) {
+    pub fn expr(&mut self, e: &mut Expr, path: &str) {
         match &mut e.kind {
             ExprKind::UpperIdent(name) => {
+                let to = self.read_type(&Ident { name: name.clone(), span: e.span });
+                *e = path_expr(&to, e.span);
+            }
+            ExprKind::Ident(name) => {
                 let mut id = Ident { name: std::mem::take(name), span: e.span };
-                self.rename(&mut id);
+                self.read(&mut id);
                 *name = id.name;
             }
+            ExprKind::Import(file) => {
+                e.kind = match self.imports.get(file) {
+                    Some(i) => ExprKind::Ident(file_value(&self.stems[*i])),
+                    // Reported when the files were loaded.
+                    None => ExprKind::Error,
+                };
+            }
             ExprKind::Field { .. } => {
-                if let Some(name) = field_path(e).and_then(|p| self.resolve(&p)) {
-                    e.kind = ExprKind::UpperIdent(name);
+                if let Some(path) = value_path(e) {
+                    let to = self.resolve(&path, Kind::Ctor);
+                    *e = to.map_or(Expr { kind: ExprKind::Error, span: e.span }, |to| path_expr(&to, e.span));
                 } else if let ExprKind::Field { target, .. } = &mut e.kind {
                     self.expr(target, "");
                 }
@@ -584,8 +923,9 @@ impl Lift {
             ExprKind::ImplicitApp { target, args } => {
                 self.expr(target, "");
                 for a in args {
-                    if let ImplicitArg::Positional(x) | ImplicitArg::Named { value: x, .. } = a {
-                        self.expr(x, "");
+                    match a {
+                        ImplicitArg::Positional(x) | ImplicitArg::Named { value: x, .. } => self.expr(x, ""),
+                        ImplicitArg::Pun(..) => {}
                     }
                 }
             }
@@ -597,21 +937,13 @@ impl Lift {
                 self.expr(a, "");
                 self.expr(b, "");
             }
-            ExprKind::Is { expr, target } => {
-                self.expr(expr, "");
-                match target {
-                    IsTarget::Pat(p) => self.pat(p),
-                    IsTarget::Type(t) => self.ty(t),
-                }
+            ExprKind::Is { .. } => {
+                self.cond(e);
             }
             ExprKind::Lambda { implicits, params, ret, body } => {
                 self.sig(implicits);
-                let mut names = Vec::new();
-                for p in params {
-                    self.pat(p);
-                    names.extend(bound_names(p));
-                }
-                self.with_values(names, |l| {
+                self.scoped([], |l| {
+                    params.iter_mut().for_each(|p| l.pat(p));
                     ret.iter_mut().for_each(|t| l.ty(t));
                     l.repeated(|l| l.expr(body, ""));
                 });
@@ -622,79 +954,88 @@ impl Lift {
                 self.branches(branches);
             }
             ExprKind::If { cond, then_branch, else_branch } => {
-                // What `is` binds isn't a known module. Hiding it in all of the `if` is safe:
-                // such a path just goes to the type checker.
-                let mut names = Vec::new();
-                tested_names(cond, &mut names);
-                self.with_values(names, |l| {
-                    l.expr(cond, "");
-                    l.expr(then_branch, "");
-                    else_branch.iter_mut().for_each(|x| l.expr(x, ""));
-                });
+                let (then, otherwise) = self.cond(cond);
+                self.scoped(then, |l| l.expr(then_branch, ""));
+                self.scoped(otherwise, |l| else_branch.iter_mut().for_each(|x| l.expr(x, "")));
             }
             ExprKind::For { pat, source, body } => {
                 self.expr(source, "");
-                self.pat(pat);
-                let names = bound_names(pat);
-                self.with_values(names, |l| l.repeated(|l| l.expr(body, "")));
+                self.scoped([], |l| {
+                    l.pat(pat);
+                    l.repeated(|l| l.expr(body, ""));
+                });
             }
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Atom(_)
             | ExprKind::Unit
-            | ExprKind::Ident(_)
             | ExprKind::OpRef(_)
             | ExprKind::Hole
-            | ExprKind::Import(_)
             | ExprKind::Error => {}
         }
     }
 }
 
-/// The names that the `is` tests of a condition bind.
-fn tested_names(e: &Expr, out: &mut Vec<String>) {
+/// The value of a whole file.
+pub(crate) fn file_value(stem: &str) -> String {
+    join(stem, "~file")
+}
+
+/// `geo.area` or `geo.Circle` as a path, if `e` is written as one.
+pub(crate) fn value_path(e: &Expr) -> Option<Vec<Ident>> {
     match &e.kind {
-        ExprKind::Paren(x) | ExprKind::Unary { expr: x, .. } => tested_names(x, out),
-        ExprKind::Binary { lhs, rhs, .. } => {
-            tested_names(lhs, out);
-            tested_names(rhs, out);
+        ExprKind::Ident(n) => Some(vec![Ident { name: n.clone(), span: e.span }]),
+        ExprKind::Field { target, field } => {
+            let mut path = value_path(target)?;
+            path.push(field.clone());
+            Some(path)
         }
-        ExprKind::Is { target: IsTarget::Pat(p), .. } => out.extend(bound_names(p)),
-        _ => {}
+        _ => None,
     }
 }
 
-/// `geo.inner.Circle` as a path, if it names a constructor.
-fn field_path(e: &Expr) -> Option<Vec<Ident>> {
-    fn go(e: &Expr, out: &mut Vec<Ident>) -> bool {
-        match &e.kind {
-            ExprKind::Ident(n) => {
-                out.push(Ident { name: n.clone(), span: e.span });
-                true
-            }
-            ExprKind::Field { target, field } => {
-                let ok = go(target, out);
-                out.push(field.clone());
-                ok
-            }
-            _ => false,
-        }
+fn path_expr(path: &[Ident], span: Span) -> Expr {
+    let mut path = path.to_vec();
+    path[0].name = path[0].name.trim_start_matches(TOP).to_string();
+    match &path[..] {
+        [id] if is_upper(crate::names::declared_name(&id.name)) => Expr { kind: ExprKind::UpperIdent(id.name.clone()), span },
+        _ => Expr { span, ..pun_expr(&path) },
     }
-    let mut path = Vec::new();
-    let ok = go(e, &mut path) && path.last().is_some_and(|id| id.name.starts_with(char::is_uppercase));
-    ok.then_some(path)
+}
+
+fn rename_binders(p: &mut Pat, rename: &mut dyn FnMut(&mut Ident)) {
+    let span = p.span;
+    match &mut p.kind {
+        PatKind::Bind(n) => {
+            let mut id = Ident { name: std::mem::take(n), span };
+            rename(&mut id);
+            *n = id.name;
+        }
+        PatKind::Ctor { args: ps, .. } | PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter_mut().for_each(|p| rename_binders(p, rename)),
+        PatKind::Typed { pat, .. } => rename_binders(pat, rename),
+        PatKind::As { pat, name } => {
+            rename_binders(pat, rename);
+            rename(name);
+        }
+        PatKind::List { items, rest } => {
+            items.iter_mut().for_each(|p| rename_binders(p, rename));
+            rest.iter_mut().for_each(|p| rename_binders(p, rename));
+        }
+        PatKind::Module(fields) => fields.iter_mut().for_each(|f| rename(&mut f.bind)),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::{link, LinkResult, Source};
     use crate::parser::parse;
-    use crate::span::FileId;
 
-    fn lifted(src: &str) -> LiftResult {
+    fn lifted(src: &str) -> LinkResult {
         let parsed = parse(FileId(0), src);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        lift_types(&parsed.file)
+        link(vec![Source::alone(parsed.file)])
     }
 
     /// The types and constructors at the top of the file, once lifted.
@@ -733,9 +1074,6 @@ mod tests {
     fn two_with_one_name_stay_apart() {
         assert_eq!(names("x := f { T :: Int } { T :: String }"), ["module.T", "module.T~2"]);
         assert_eq!(names("T :: Int\na := { T :: String }"), ["T", "a.T"]);
-        assert_eq!(shown_name("module.T~2"), "T");
-        assert_eq!(shown_name("a.b.T~private"), "a.b.T");
-        assert_eq!(declared_name("a.b.T~private"), "T");
     }
 
     #[test]
@@ -775,12 +1113,5 @@ mod tests {
         assert!(lifted("S :: { T: Type }").file.hides_types);
         assert!(lifted("f () := (x :> { T: Type; v: T } = a; x)").file.hides_types);
         assert!(!lifted("S :: { T :: Int; v: T }").file.hides_types);
-    }
-
-    #[test]
-    fn suggests_a_path_or_a_close_name() {
-        assert_eq!(suggest_name("Circle", ["geo.Circle", "Cicle"]), Some("geo.Circle"));
-        assert_eq!(suggest_name("Circel", ["geo.Circle", "Circle"]), Some("Circle"));
-        assert_eq!(suggest_name("Circle", ["module.Circle", "a.Circle~2"]), None);
     }
 }

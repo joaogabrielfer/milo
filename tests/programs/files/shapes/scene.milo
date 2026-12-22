@@ -1,0 +1,14 @@
+// A path starts at the directory of the file that has it.
+use "./geometry.milo" { self, Shape, area as size }
+
+total (xs: List Shape) := sum xs 0.0
+
+@private
+sum xs acc := case xs of
+    | [] => acc
+    | [x, ..rest] => sum rest (acc + size x)
+
+unit_square := geometry.Square 1.0
+
+// `import` instead of `use` is public.
+geo := import "./geometry.milo"

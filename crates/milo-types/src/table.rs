@@ -7,7 +7,7 @@
 use crate::narrow::*;
 use crate::solve::{Naming, Solver};
 use crate::types::*;
-use milo_syntax::Span;
+use milo_syntax::{FileId, Names, Span};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -58,15 +58,16 @@ pub struct TypeTable {
     pub(crate) owners: Vec<Owner>,
     pub(crate) locals: Vec<Local>,
     pub(crate) globals: HashMap<String, Ty>,
+    pub(crate) names: Names,
 }
 
 impl TypeTable {
-    /// The type of the smallest place that contains the byte `offset`.
-    pub fn at(&self, offset: u32) -> Option<TypeAt> {
+    /// The type of the smallest place in `file` that contains the byte `offset`.
+    pub fn at(&self, file: FileId, offset: u32) -> Option<TypeAt> {
         let mut best: Option<&(Span, Noted)> = None;
         for note in &self.notes {
             let (span, _) = note;
-            if span.start <= offset && offset < span.end {
+            if span.file == file && span.start <= offset && offset < span.end {
                 // Later notes win a tie: a pipe is noted after the call it stands for.
                 let smaller = best.is_none_or(|(b, _)| span.end - span.start <= b.end - b.start);
                 if smaller {
@@ -74,20 +75,20 @@ impl TypeTable {
                 }
             }
         }
-        best.map(|(span, noted)| TypeAt { span: *span, ty: self.read(noted) })
+        best.map(|(span, noted)| TypeAt { span: *span, ty: self.names.show(&self.read(noted), span.file) })
     }
 
-    /// Every place, in source order, the outer ones first.
-    pub fn all(&self) -> Vec<TypeAt> {
+    /// Every place in `file`, in source order, the outer ones first.
+    pub fn all(&self, file: FileId) -> Vec<TypeAt> {
         let mut last: HashMap<Span, &Noted> = HashMap::new();
         for (span, noted) in &self.notes {
-            if span.start < span.end {
+            if span.file == file && span.start < span.end {
                 last.insert(*span, noted);
             }
         }
         let mut places: Vec<(Span, &Noted)> = last.into_iter().collect();
         places.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
-        places.into_iter().map(|(span, noted)| TypeAt { span, ty: self.read(noted) }).collect()
+        places.into_iter().map(|(span, noted)| TypeAt { span, ty: self.names.show(&self.read(noted), span.file) }).collect()
     }
 
     fn read(&self, noted: &Noted) -> String {

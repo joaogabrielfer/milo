@@ -650,8 +650,4 @@ in_a_module := {
 }
 ```
 
-Modules can also hold types and hide them: see [Types in Modules and Sealing](./06-types-in-modules.md).
-
-## Not Yet Implemented
-
-- `import` and `use`.
+Modules can also hold types and hide them: see [Types in Modules and Sealing](./06-types-in-modules.md). A file is a module too: see [Programs of Several Files](./07-files.md).

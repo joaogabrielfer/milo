@@ -1,0 +1,10 @@
+// `module: S` checks, and hides nothing.
+Options :: { width?: Int; fill?: String }
+
+module: { line: String -> String; Style: Type; plain: Style } = {
+    Style ::= Plain | Bold
+    line s = "$(s)!"
+    plain = Plain
+}
+
+pad s { width: Int = 3; fill := "." } := if width <= 0 then s else pad "$(fill)$(s)" { width = width - 1; =fill }

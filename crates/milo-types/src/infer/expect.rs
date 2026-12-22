@@ -47,7 +47,7 @@ impl Checker {
         let before = self.diags.len();
         let instance = self.s.instantiate(&ty, level, at, te.span);
         let fits = self.s.constrain(&instance, &rigid).is_ok();
-        let found = if shows_unknown(printed) || printed.contains('…') { None } else { parse_type(printed) };
+        let found = if shows_unknown(printed) || printed.contains('…') { None } else { self.parse_type(printed) };
         let outcome = match (fits, found) {
             _ if matches!(rigid.kind, TyKind::Unknown) => TypeMatch::Unknown,
             (_, None) => TypeMatch::Unknown,
@@ -62,6 +62,72 @@ impl Checker {
         self.diags.truncate(before);
         self.s.level -= 1;
         outcome
+    }
+
+    /// Parses a type printed by the solver, whose names can be ones that nobody can write.
+    fn parse_type(&self, text: &str) -> Option<TypeExpr> {
+        let mut names: Vec<String> = Vec::new();
+        let text = milo_syntax::replace_names(text, &mut |name| {
+            let is_type = milo_syntax::declared_name(name).starts_with(char::is_uppercase);
+            (is_type && name.contains(['~', '.', TOP])).then(|| {
+                names.push(name.to_string());
+                format!("Name{}", names.len() - 1)
+            })
+        });
+        let parsed = parse(PRINTED, &format!("printed: {text}\n"));
+        if !parsed.diagnostics.is_empty() {
+            return None;
+        }
+        let ItemKind::Decl { mut ty, .. } = parsed.file.items.into_iter().next()?.kind else { return None };
+        self.restore_names(&mut ty, &names);
+        Some(ty)
+    }
+
+    fn restore_names(&self, te: &mut TypeExpr, names: &[String]) {
+        let all = |xs: &mut [TypeExpr]| xs.iter_mut().for_each(|x| self.restore_names(x, names));
+        match &mut te.kind {
+            TypeKind::Named { path, args } => {
+                all(args);
+                let stands_for = path[0].name.strip_prefix("Name").and_then(|i| names.get(i.parse::<usize>().ok()?));
+                if let Some(name) = stands_for {
+                    let span = path[0].span;
+                    *path = self.path_of(name).into_iter().map(|name| Ident { name, span }).collect();
+                }
+            }
+            TypeKind::Var { args: xs, .. } | TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => all(xs),
+            TypeKind::Diff(a, b) => {
+                self.restore_names(a, names);
+                self.restore_names(b, names);
+            }
+            TypeKind::Fn { params, ret, .. } => {
+                all(params);
+                self.restore_names(ret, names);
+            }
+            TypeKind::Sig(members) => {
+                for m in members {
+                    let (SigMemberKind::Value { ty, .. } | SigMemberKind::TypeMember { ty, .. }) = &mut m.kind;
+                    self.restore_names(ty, names);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A declared type has one name, and an abstract one is a path from a value. What it is
+    /// inside its module can be declared with the same name.
+    fn path_of(&self, name: &str) -> Vec<String> {
+        let is_abstract = self.s.packages.names.values().any(|n| n == name);
+        let name = name.trim_start_matches(TOP);
+        if !is_abstract && (self.s.sums.contains_key(name) || self.s.ctors.contains_key(name)) {
+            return vec![name.to_string()];
+        }
+        let mut root = name;
+        while !self.globals.contains_key(root) {
+            let Some((shorter, _)) = root.rsplit_once('.') else { return name.split('.').map(str::to_string).collect() };
+            root = shorter;
+        }
+        let inner = name[root.len()..].split('.').filter(|n| !n.is_empty()).map(str::to_string);
+        std::iter::once(format!("{TOP}{root}")).chain(inner).collect()
     }
 }
 
@@ -90,6 +156,10 @@ fn item_name(item: &Item) -> Option<&Ident> {
     }
 }
 
+fn path_text(path: &[Ident]) -> String {
+    packages::shown_path(path).trim_start_matches(TOP).to_string()
+}
+
 /// Whether two types are written the same way, up to the names of type variables. It is the
 /// answer for a type copied from the compiler, however involved.
 fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a str)>) -> bool {
@@ -109,7 +179,7 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
         }
         (TypeKind::Named { path: p, args: xs }, TypeKind::Named { path: q, args: ys }) => {
             // `geo.Shape` is one name in a file whose types are lifted, and two in a printed type.
-            packages::shown_path(p) == packages::shown_path(q) && all(xs, ys)
+            path_text(p) == path_text(q) && all(xs, ys)
         }
         (TypeKind::Fn { implicits: i, params: xs, ret: r }, TypeKind::Fn { implicits: j, params: ys, ret: s }) => {
             i.is_empty() && j.is_empty() && all(xs, ys) && same_text(r, s, names)
@@ -138,17 +208,5 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
         (TypeKind::StringLit(x), TypeKind::StringLit(y)) => x == y,
         (TypeKind::Unit, TypeKind::Unit) => true,
         _ => false,
-    }
-}
-
-/// Parses a type printed by the solver.
-fn parse_type(text: &str) -> Option<TypeExpr> {
-    let parsed = parse(PRINTED, &format!("printed: {text}\n"));
-    if !parsed.diagnostics.is_empty() {
-        return None;
-    }
-    match parsed.file.items.into_iter().next()?.kind {
-        ItemKind::Decl { ty, .. } => Some(ty),
-        _ => None,
     }
 }

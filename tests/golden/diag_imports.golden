@@ -1,0 +1,135 @@
+==== a file that isn't there ====
+error[$fileNotFound]: there is no file `nope.milo`
+  --> main.milo:1:5
+  |
+1 | use "./nope.milo"
+  |     ^^^^^^^^^^^^^ not found
+
+error[$fileNotFound]: there is no file `../lib/nope.milo`
+  --> main.milo:2:14
+  |
+2 | x := (import "../lib/nope.milo").x
+  |              ^^^^^^^^^^^^^^^^^^ not found
+
+==== no ending ====
+error[$fileNotFound]: there is no file `geo`
+  --> main.milo:1:5
+  |
+1 | use "./geo"
+  |     ^^^^^^^ not found
+  |
+  = help: a path has the file's ending
+  |
+1 | use "./geo.milo"
+  |      ~~~~~~~~~~
+
+==== not relative ====
+error[$invalidImportPath]: a path to a file starts with `./` or `../`
+  --> main.milo:1:13
+  |
+1 | a := import "geo.milo"
+  |             ^^^^^^^^^^ relative to what?
+  |
+  = help: for a file in the same directory
+  |
+1 | a := import "./geo.milo"
+  |              ~~~~~~~~~~
+  = note: paths start at the directory of the file that has the `import`
+
+error[$invalidImportPath]: a path to a file starts with `./` or `../`
+  --> main.milo:2:13
+  |
+2 | b := import "/geo.milo"
+  |             ^^^^^^^^^^^ relative to what?
+  |
+  = note: paths start at the directory of the file that has the `import`
+
+error[$invalidImportPath]: a path to a file starts with `./` or `../`
+  --> main.milo:3:13
+  |
+3 | c := import ""
+  |             ^^ relative to what?
+  |
+  = note: paths start at the directory of the file that has the `import`
+
+==== a circle ====
+error[$cyclicImport]: `a.milo` imports itself
+  --> b.milo:1:5
+  |
+1 | use "./a.milo"
+  |     ^^^^^^^^^^ this file is still being loaded
+  |
+  = help: move what both need to a file that imports neither
+  = note: each of these imports the next: `a.milo`, `b.milo`, `a.milo`
+
+==== itself ====
+error[$cyclicImport]: `main.milo` imports itself
+  --> main.milo:1:5
+  |
+1 | use "./main.milo"
+  |     ^^^^^^^^^^^^^ this is the same file
+
+==== syntax errors ====
+error[$syntaxError]: expected expression, found `)`
+  --> a.milo:1:6
+  |
+1 | y := )
+  |      ^
+
+==== not a name ====
+error[$invalidModuleName]: `my-file` can't be the name of a module
+  --> main.milo:1:5
+  |
+1 | use "./my-file.milo"
+  |     ^^^^^^^^^^^^^^^^ a `use` of a file binds it to the file's name
+  |
+  = help: give it a name
+  |
+1 | use "./my-file.milo" as my_file
+  |                     ~~~~~~~~~~~
+
+error[$invalidModuleName]: `2d` can't be the name of a module
+  --> main.milo:2:5
+  |
+2 | use "./2d.milo" { self }
+  |     ^^^^^^^^^^^ a `use` of a file binds it to the file's name
+  |
+  = help: write `file_2d := import "./2d.milo"`
+
+error[$invalidModuleName]: `case` can't be the name of a module
+  --> main.milo:3:5
+  |
+3 | use "./case.milo"
+  |     ^^^^^^^^^^^^^ a `use` of a file binds it to the file's name
+  |
+  = help: give it a name
+  |
+3 | use "./case.milo" as case_file
+  |                  ~~~~~~~~~~~~~
+
+==== std ====
+error[$unboundName]: unbound name `std`
+  --> main.milo:1:5
+  |
+1 | use std.list
+  |     ^^^ not found in this scope
+  |
+  = note: the standard library isn't part of the compiler yet
+
+==== std as a value ====
+error[$unboundName]: unbound name `std`
+  --> main.milo:1:6
+  |
+1 | x := std.list.map
+  |      ^^^ not found in this scope
+  |
+  = note: the standard library isn't part of the compiler yet
+
+==== module as a value ====
+error[$unboundName]: unbound name `module`
+  --> main.milo:2:6
+  |
+2 | x := module
+  |      ^^^^^^ not found in this scope
+  |
+  = note: `module` only says what a file is, as in `module :> S = …`; it isn't a value

@@ -1,0 +1,21 @@
+// A file that is an abstract type with its operations.
+
+QueueSig :: {
+    Queue: Type -> Type
+    empty: Queue 'T
+    push: (Queue 'T, 'T) -> Queue 'T
+    pop: Queue 'T -> Option ('T * Queue 'T)
+}
+
+module :> QueueSig = import "./two_lists.milo"
+
+from_list xs := add empty xs
+
+@private
+add q xs := case xs of
+    | [] => q
+    | [x, ..rest] => add (push q x) rest
+
+to_list (q: Queue 'T) -> List 'T = case pop q of
+    | Some (x, rest) => [x, ..to_list rest]
+    | None => []

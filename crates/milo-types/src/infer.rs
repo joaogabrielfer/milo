@@ -17,7 +17,7 @@ use failure::{Failing, Loose};
 use modules::{has_inferred_default, is_structural, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Diagnostic, Span};
+use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Diagnostic, Names, Span, TOP};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -53,22 +53,20 @@ struct TvCtx {
     printed: bool,
     /// The types of the signature being read, which its other members can mention.
     members: HashMap<String, TypeMember>,
-    /// Inside a type from the top of the file, which doesn't see local values.
-    global: bool,
 }
 
 impl TvCtx {
     fn flex(level: u32) -> Self {
-        Self { mode: TvMode::Flex(level), vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new(), global: false }
+        Self { mode: TvMode::Flex(level), vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new() }
     }
     fn printed(self) -> Self {
         Self { printed: true, ..self }
     }
     fn rigid() -> Self {
-        Self { mode: TvMode::Rigid, vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new(), global: false }
+        Self { mode: TvMode::Rigid, vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new() }
     }
     fn template(params: Vec<String>) -> Self {
-        Self { mode: TvMode::Template, vars: HashMap::new(), params, bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new(), global: false }
+        Self { mode: TvMode::Template, vars: HashMap::new(), params, bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new() }
     }
 }
 
@@ -167,8 +165,8 @@ pub struct Checker {
     pub owners: Vec<Owner>,
     pub locals: Vec<Local>,
     pub expected: Vec<ExpectedType>,
-    /// Whether names can come from other files (`use`), which aren't read yet.
-    has_imports: bool,
+    /// How files write names.
+    names: Names,
     /// The level of the function body being checked, which the types that it opens get.
     body_level: u32,
     /// What each path to a type names, by its span.
@@ -244,7 +242,7 @@ impl Checker {
             owners: Vec::new(),
             locals: Vec::new(),
             expected: Vec::new(),
-            has_imports: false,
+            names: Names::default(),
             body_level: 0,
             paths: HashMap::new(),
             unknown_paths: HashSet::new(),
@@ -405,7 +403,7 @@ impl Checker {
                     if self.declaring {
                         return self.pending_type(path, targs, sp);
                     }
-                    let Some(m) = self.type_member(path, cx.global, false) else { return unknown() };
+                    let Some(m) = self.type_member(path, false) else { return unknown() };
                     if m.params.len() != targs.len() {
                         let shown: Vec<&str> = path.iter().map(|id| id.name.as_str()).collect();
                         return self.wrong_type_args(&shown.join("."), m.params.len(), targs.len(), sp);
@@ -603,7 +601,7 @@ impl Checker {
     /// A type name that nothing defines. Without this, a typo in an annotation would turn
     /// checking off.
     fn unknown_type(&mut self, name: &str, span: Span) -> Ty {
-        if self.has_imports || self.diags.iter().any(|d| d.span == span && d.code == "$unknownType") {
+        if self.diags.iter().any(|d| d.span == span && d.code == "$unknownType") {
             return unknown();
         }
         let mut names: Vec<&str> = BUILTIN_TYPES.iter().map(|(n, _)| *n).collect();
@@ -613,7 +611,7 @@ impl Checker {
         names.sort_unstable();
         let mut d = Diagnostic::error("$unknownType", format!("unknown type `{name}`"), span)
             .with_label("not found in this scope");
-        if let Some(best) = milo_syntax::suggest_name(name, names).map(str::to_string) {
+        if let Some(best) = self.names.suggest(name, span, names).map(str::to_string) {
             d = d.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"));
         }
         self.diags.push(d);
@@ -635,12 +633,9 @@ impl Checker {
         let saved = std::mem::replace(&mut cx.bound, bound);
         let named = std::mem::replace(&mut cx.named, true);
         let members = std::mem::replace(&mut cx.members, constructors);
-        // One that was declared in a module can mention its values.
-        let global = std::mem::replace(&mut cx.global, !name.contains('.'));
         self.rereading.push(name.to_string());
         let t = self.ty_of(body, cx);
         self.rereading.pop();
-        cx.global = global;
         cx.members = members;
         cx.named = named;
         cx.bound = saved;
@@ -654,7 +649,6 @@ impl Checker {
         if self.diags.iter().any(|d| d.span == span && d.code == "$arityMismatch") {
             return unknown();
         }
-        let name = milo_syntax::shown_name(name);
         let plural = if takes == 1 { "argument" } else { "arguments" };
         let mut d = Diagnostic::error("$arityMismatch", format!("the type `{name}` takes {takes} {plural}, found {found}"), span)
             .with_label(format!("expected {takes} type {plural}"));
@@ -971,7 +965,7 @@ impl Checker {
 
     pub fn check_file(&mut self, file: &File) {
         self.s.packages.used = file.hides_types;
-        self.has_imports = file.items.iter().any(|i| matches!(i.kind, ItemKind::Use(_)));
+        self.names = file.names.clone();
         self.type_reads = Rc::new(TypeReads::new(&file.items));
         self.declaring = true;
         self.register_types(&file.items);
@@ -2571,5 +2565,19 @@ fn pat_as_type(pat: &Pat) -> Option<TypeExpr> {
         }
         PatKind::Unit => Some(TypeExpr { kind: TypeKind::Unit, span: pat.span }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `link` leaves the names of the prelude alone, and marks the others that a file doesn't know.
+    #[test]
+    fn the_linker_knows_the_prelude() {
+        let known = BUILTIN_TYPES.iter().map(|(n, _)| *n).chain(PLANNED_TYPES.iter().copied());
+        for name in known.chain(["True", "False", "Cons", "Nil", "Some", "None", "Ok", "Err", "Continue", "Break", "Less", "Equal", "Greater"]) {
+            assert!(milo_syntax::PRELUDE_TYPES.contains(&name), "{name}");
+        }
     }
 }

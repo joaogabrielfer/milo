@@ -127,16 +127,23 @@ pub fn check_file(file: &File) -> CheckResult {
     let bindings = c
         .top
         .iter()
-        .map(|b| BindingType { name: b.name.clone(), span: b.span, ty: c.s.display(&b.shown, true) })
+        // The names that `link` makes up have a `~`, and those of other files too.
+        .filter(|b| b.span.file == file.span.file && !b.name.contains('~'))
+        .map(|b| BindingType { name: b.name.clone(), span: b.span, ty: file.names.show(&c.s.display(&b.shown, true), b.span.file) })
         .collect();
     let globals = c.top.iter().map(|b| (b.name.clone(), b.shown.clone())).collect();
     let mut diagnostics = c.diags;
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
+    diagnostics.iter_mut().for_each(|d| file.names.show_in(d));
+    for e in &mut c.expected {
+        e.name = file.names.show(&e.name, e.span.file);
+        e.outcome.iter_mut().for_each(|(_, ty)| *ty = file.names.show(ty, e.span.file));
+    }
     CheckResult {
         diagnostics,
         bindings,
         facts: c.facts,
         expected_types: c.expected,
-        types: TypeTable { solver: c.s, notes: c.notes, owners: c.owners, locals: c.locals, globals },
+        types: TypeTable { solver: c.s, notes: c.notes, owners: c.owners, locals: c.locals, globals, names: file.names.clone() },
     }
 }

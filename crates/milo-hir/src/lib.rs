@@ -8,7 +8,7 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, closest_match, declared_name, path_span, shown_name, suggest_name, Diagnostic, Severity, Span};
+use milo_syntax::{bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span, PRELUDE_VALUES};
 use milo_types::{Facts, PathFact, TryRow};
 use std::collections::{HashMap, HashSet};
 
@@ -53,12 +53,18 @@ pub fn lower_checked(file: &File, facts: &Facts) -> LowerResult {
 }
 
 fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
-    let mut lowerer = Lowerer::new(facts.cloned().unwrap_or_default());
+    let mut lowerer = Lowerer::new(facts.cloned().unwrap_or_default(), file.names.clone());
     lowerer.lower_file(file);
     let (init_order, cycles) = init_order::init_order(&lowerer.globals, &lowerer.functions);
     for diag in cycles {
         lowerer.emit_diag(diag);
     }
+    let mut diagnostics = lowerer.diagnostics;
+    diagnostics.iter_mut().for_each(|d| file.names.show_in(d));
+    lowerer.functions.iter_mut().for_each(|f| f.name = shown_name(&f.name));
+    lowerer.globals.iter_mut().for_each(|g| g.name = shown_name(&g.name));
+    lowerer.tests.iter_mut().for_each(|t| t.name = shown_name(&t.name));
+    lowerer.expects.iter_mut().for_each(|e| e.name = shown_name(&e.name));
     LowerResult {
         program: IrProgram {
             constructors: Lowerer::shown_ctors(lowerer.constructors),
@@ -69,7 +75,7 @@ fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
             tests: lowerer.tests,
             expects: lowerer.expects,
         },
-        diagnostics: lowerer.diagnostics,
+        diagnostics,
     }
 }
 
@@ -219,12 +225,13 @@ struct Lowerer {
     next_block_id: u32,
     next_synth_id: u32,
     diagnostics: Vec<Diagnostic>,
-    /// Levels from `@module.lints.<name>`.
-    module_lints: HashMap<String, LintLevel>,
+    /// Levels from the `@module.lints.<name>` of each file.
+    module_lints: HashMap<(FileId, String), LintLevel>,
     /// Levels from `@lints.<name>` on the top-level declaration being lowered.
     item_lints: HashMap<String, LintLevel>,
     /// What the type checker decided; empty on the first run.
     facts: Facts,
+    names: Names,
 }
 
 impl Lowerer {
@@ -233,7 +240,7 @@ impl Lowerer {
         ctors.into_iter().map(|c| IrCtor { name: declared_name(&c.name).to_string(), ..c }).collect()
     }
 
-    fn new(facts: Facts) -> Self {
+    fn new(facts: Facts, names: Names) -> Self {
         let constructors = prelude_ctors();
         let mut ctor_names = HashMap::new();
         for c in &constructors {
@@ -303,6 +310,7 @@ impl Lowerer {
             module_lints: HashMap::new(),
             item_lints: HashMap::new(),
             facts,
+            names,
         }
     }
 
@@ -365,7 +373,7 @@ impl Lowerer {
             .find(|(n, _)| *n == name)
             .map(|(_, l)| *l)
             .unwrap_or(LintLevel::Warn);
-        let explicit = self.item_lints.get(name).or(self.module_lints.get(name)).copied();
+        let explicit = self.item_lints.get(name).or(self.module_lints.get(&(diag.span.file, name.to_string()))).copied();
         let level = explicit.unwrap_or(default);
         diag.severity = match level {
             LintLevel::Allow => return,
@@ -489,7 +497,7 @@ impl Lowerer {
             candidates.extend(self.type_tags.keys().map(String::as_str));
             candidates.extend(self.type_aliases.keys().map(String::as_str));
         }
-        let suggestion = suggest_name(name, candidates).map(str::to_string);
+        let suggestion = self.names.suggest(name, name_span, candidates).map(str::to_string);
 
         let headline = if in_pattern {
             format!("unknown constructor `{name}` in pattern")
@@ -535,7 +543,6 @@ impl Lowerer {
         span: Span,
         in_expr: bool,
     ) {
-        let name = shown_name(name);
         let mut diag = Diagnostic::error(
             "$arityMismatch",
             format!("constructor `{name}` expects {expected} argument(s), got {got}"),
@@ -581,12 +588,14 @@ impl Lowerer {
             }
         }
         candidates.extend(self.global_names.keys().cloned());
-        candidates.extend(["println", "eprintln", "panic", "show"].into_iter().map(str::to_string));
+        candidates.extend(PRELUDE_VALUES.iter().map(|n| n.to_string()));
 
         let mut diag = Diagnostic::error("$unboundName", format!("unbound name `{name}`"), span)
             .with_label("not found in this scope");
 
-        if let Some(best) = closest_match(name, candidates.iter().map(String::as_str)).map(str::to_string) {
+        if let Some(note) = unbound_note(&shown_name(name)) {
+            diag = diag.with_note(note);
+        } else if let Some(best) = self.names.suggest(name, span, candidates.iter().map(String::as_str)).map(str::to_string) {
             if let Some(&gspan) = self.global_spans.get(&best) {
                 diag = diag.with_secondary(gspan, format!("similarly named `{best}` is defined here"));
             }
@@ -596,7 +605,7 @@ impl Lowerer {
             let mut ctor_cands: Vec<&str> = self.ctor_names.keys().map(String::as_str).collect();
             ctor_cands.push("True");
             ctor_cands.push("False");
-            if let Some(best_ctor) = closest_match(name, ctor_cands).map(str::to_string) {
+            if let Some(best_ctor) = self.names.suggest(name, span, ctor_cands).map(str::to_string) {
                 if let Some(&cid) = self.ctor_names.get(&best_ctor) {
                     if let Some(&cspan) = self.ctor_spans.get(&cid) {
                         diag = diag.with_secondary(cspan, format!("constructor `{best_ctor}` is declared here"));
@@ -631,7 +640,6 @@ impl Lowerer {
             }
             return CTOR_NIL; // sentinel; True/False lower as Bool
         }
-        let shown = shown_name(name);
         if let Some(&existing_id) = self.ctor_names.get(name) {
             let existing = &self.constructors[existing_id.0 as usize];
             if existing.is_prelude && existing.arity == arity {
@@ -641,7 +649,7 @@ impl Lowerer {
             let mut diag = Diagnostic::error(
                 "$duplicateConstructor",
                 format!(
-                    "constructor `{shown}` is already declared (existing arity {existing_arity}, new arity {arity})"
+                    "constructor `{name}` is already declared (existing arity {existing_arity}, new arity {arity})"
                 ),
                 decl.name.span,
             )
@@ -649,7 +657,7 @@ impl Lowerer {
             if let Some(&prev_span) = self.ctor_spans.get(&existing_id) {
                 diag = diag.with_secondary(
                     prev_span,
-                    format!("previous declaration of `{shown}` here (arity {existing_arity})"),
+                    format!("previous declaration of `{name}` here (arity {existing_arity})"),
                 );
             }
             diag = diag.with_help(
@@ -722,13 +730,10 @@ impl Lowerer {
     }
 
     fn lower_file(&mut self, file: &File) {
-        let module_attrs: Vec<(&[Ident], &Attr)> = file
-            .module_attrs
-            .iter()
-            .filter(|a| a.path.first().is_some_and(|p| p.name == "module"))
-            .map(|a| (&a.path[1..], a))
-            .collect();
-        self.module_lints = self.read_lint_attrs(module_attrs.into_iter());
+        for a in file.module_attrs.iter().filter(|a| a.path.first().is_some_and(|p| p.name == "module")) {
+            let levels = self.read_lint_attrs([(&a.path[1..], a)].into_iter());
+            self.module_lints.extend(levels.into_iter().map(|(name, level)| ((a.span.file, name), level)));
+        }
 
         // Pass 0: register all top-level constructors & type definitions
         for item in &file.items {
@@ -1215,7 +1220,7 @@ impl Lowerer {
             span,
         )
         .with_label("not found in this scope");
-        if let Some(best) = suggest_name(name, type_cands).map(str::to_string) {
+        if let Some(best) = self.names.suggest(name, span, type_cands).map(str::to_string) {
             diag = diag.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"));
         }
         self.emit_diag(diag);
@@ -1553,7 +1558,7 @@ impl Lowerer {
                 None if f.optional => IrPatFieldKind::Optional,
                 None => IrPatFieldKind::Required,
             };
-            let slot = self.bind_pat_var(&f.name.name, f.name.span, or_reuse.as_deref_mut());
+            let slot = self.bind_pat_var(&f.bind.name, f.name.span, or_reuse.as_deref_mut());
             out.push(IrPatField { name: f.name.name.clone(), slot, tag, kind });
         }
         IrPat::Module(out)
@@ -2003,10 +2008,12 @@ impl Lowerer {
                     span: expr.span,
                 }
             }
+            // Something was reported there.
+            ExprKind::Error => IrExpr { kind: IrExprKind::Unit, span: expr.span },
             _ => {
                 self.error(
                     "$unsupportedM2",
-                    "this expression form is parsed cleanly, and execution arrives in M3–M5",
+                    "this expression form is parsed cleanly, and execution arrives in M5",
                     expr.span,
                 );
                 IrExpr {

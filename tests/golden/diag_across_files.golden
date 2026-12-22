@@ -1,0 +1,166 @@
+==== types from outside ====
+error[$typeMismatch]: mismatched types in argument 1 of `g.area`
+  --> main.milo:3:13
+  |
+3 | a := g.area 1
+  |             ^ expected `g.Shape`, found `Int`
+  ::: lib/geo.milo:4:10
+  |
+4 | area (s: Shape) := s
+  |          ----- `g.Shape` is expected because of this
+
+error[$typeMismatch]: mismatched types in the field `x`
+  --> main.milo:4:17
+  |
+4 | b := g.pt { x = "" }
+  |                 ^^ expected `Int`, found `String`
+  ::: lib/geo.milo:2:12
+  |
+2 | Pt :: { x: Int }
+  |            --- `Int` is expected because of this
+
+error[$typeMismatch]: mismatched types in argument 1 of `g.area`
+  --> main.milo:5:21
+  |
+5 | c (p: Pt) := g.area p
+  |                     ^ expected `g.Shape`, found `{ x: Int }`
+  ::: lib/geo.milo:4:10
+  |
+4 | area (s: Shape) := s
+  |          ----- `g.Shape` is expected because of this
+
+error[$typeMismatch]: mismatched types in argument 1 of `g.area`
+  --> main.milo:6:13
+  |
+6 | d := g.area (Box 1.0)
+  |             ^^^^^^^^^ expected `g.Shape`, found `Box Float`
+  ::: lib/geo.milo:4:10
+  |
+4 | area (s: Shape) := s
+  |          ----- `g.Shape` is expected because of this
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `g.Square _`
+  --> main.milo:7:24
+  |
+7 | e (s: g.Shape) := case s of
+  |                        ^ no branch for `g.Square _`
+  |
+  = help: add a branch for it, or a final `_ => …`
+
+==== inside the other file ====
+error[$typeMismatch]: mismatched types in argument 1 of `a.f`
+  --> main.milo:2:10
+  |
+2 | x := a.f 1
+  |          ^ expected `a.Shape`, found `Int`
+  ::: a.milo:2:7
+  |
+2 | f (x: Shape) := x
+  |       ----- `a.Shape` is expected because of this
+
+error[$typeMismatch]: mismatched types in argument 1 of `f`
+  --> a.milo:3:8
+  |
+2 | f (x: Shape) := x
+  |       ----- `Shape` is expected because of this
+3 | y := f 2
+  |        ^ expected `Shape`, found `Int`
+
+error[$unknownType]: unknown type `Shap`
+  --> a.milo:4:7
+  |
+4 | z (s: Shap) := s
+  |       ^^^^ not found in this scope
+  |
+  = help: did you mean `Shape`?
+  |
+4 | z (s: Shape) := s
+  |       ~~~~~
+
+==== names of the file that is run ====
+error[$unboundName]: unbound name `helper`
+  --> a.milo:1:12
+  |
+1 | f x := x + helper
+  |            ^^^^^^ not found in this scope
+
+error[$unboundConstructor]: unknown constructor `Root`
+  --> a.milo:2:9
+  |
+2 | g () := Root
+  |         ^^^^ not found in this scope
+
+==== two files with one name ====
+error[$typeMismatch]: mismatched types in argument 1 of `f`
+  --> main.milo:4:8
+  |
+3 | f (l: a.Len) := l
+  |       ----- `a.Len` is expected because of this
+4 | x := f (b.Feet 1)
+  |        ^^^^^^^^^^ expected `a.Len`, found `b.Feet Int`
+
+==== a file nobody named ====
+error[$typeMismatch]: mismatched types
+  --> main.milo:2:10
+  |
+2 | x: Int = deep
+  |    --- expected because of this annotation
+  |          ^^^^ expected `Int`, found `b.B`
+
+==== a sealed file ====
+error[$unknownType]: `q` has no type `Quue`
+  --> main.milo:4:9
+  |
+4 | z (a: q.Quue Int) := a
+  |         ^^^^ not defined there
+  |
+  = help: did you mean `Queue`?
+  |
+4 | z (a: q.Queue Int) := a
+  |         ~~~~~
+
+==== a sealed file, types only ====
+error[$typeMismatch]: mismatched types
+  --> main.milo:2:18
+  |
+2 | x: q.Queue Int = [1]
+  |    ----------- expected because of this annotation
+  |                  ^^^ expected `q.Queue Int`, found `List Int`
+  |
+  = note: `Nil` is not a `q.Queue Int`
+  = note: `q.Queue Int` is abstract: only its module knows what it is
+
+error[$typeMismatch]: mismatched types in argument 1 of `q.size`
+  --> main.milo:3:13
+  |
+3 | y := q.size 1
+  |             ^ expected `q.Queue 'A`, found `Int`
+  ::: q.milo:1:13
+  |
+1 | module :> { Queue: Type -> Type; size: Queue 'T -> Int } = {
+  |             ----- `q.Queue 'A` is expected because of this
+  |
+  = note: `q.Queue 'A` is abstract: only its module knows what it is
+
+==== the names of the prelude ====
+error[$typeMismatch]: mismatched types in argument 1 of `a.f`
+  --> main.milo:3:10
+  |
+3 | x := a.f Some
+  |          ^^^^ expected `Option Int`, found `Some`
+  ::: a.milo:1:7
+  |
+1 | f (x: Option Int) := x
+  |       ---------- `Option Int` is expected because of this
+
+==== values that need each other ====
+error[$cyclicValue]: the value of `x` depends on itself
+  --> a.milo:1:6
+  |
+1 | x := y + 1
+  |      ^ `x` needs `y`
+2 | y := x + 1
+  |      - `y` needs `x`
+  |
+  = help: make one of them a function (`name () := …`), or compute both from a third value
+  = note: top-level values are evaluated once, each after the values it needs

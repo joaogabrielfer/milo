@@ -1,0 +1,15 @@
+// The second list is the back of the queue, last one first.
+Queue T :: List T * List T
+
+empty := ([], [])
+
+push (front, back) x := (front, [x, ..back])
+
+pop q := case q of
+    | ([x, ..front], back) => Some (x, (front, back))
+    | ([], []) => None
+    | ([], back) => pop (reverse back [], [])
+
+reverse xs done := case xs of
+    | [] => done
+    | [x, ..rest] => reverse rest [x, ..done]

@@ -541,7 +541,7 @@ impl Checker {
             },
             _ => return d,
         };
-        match milo_syntax::suggest_name(&written, names.iter().map(String::as_str)) {
+        match self.names.suggest(&written, span, names.iter().map(String::as_str)) {
             Some(best) if best != written => {
                 let best = best.to_string();
                 d.with_suggestion(span, best.clone(), format!("did you mean `{best}`?"))
@@ -685,9 +685,8 @@ impl Checker {
                 }
                 format!("[{}]", items.join(", "))
             }
-            TyKind::Ctor(c, xs) if xs.is_empty() => milo_syntax::shown_name(c).to_string(),
+            TyKind::Ctor(c, xs) if xs.is_empty() => c.to_string(),
             TyKind::Ctor(c, xs) => {
-                let c = milo_syntax::shown_name(c);
                 let args: Vec<String> = xs.iter().map(|x| self.example(x, 2)).collect();
                 paren(format!("{c} {}", args.join(" ")))
             }

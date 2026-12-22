@@ -4,7 +4,7 @@
 use crate::narrow::*;
 use crate::packages::{defines, Packages};
 use crate::types::*;
-use milo_syntax::{shown_name, Span};
+use milo_syntax::Span;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -1706,7 +1706,7 @@ impl Solver {
             TyKind::Ctor(c, xs) | TyKind::Sum(c, xs) | TyKind::Abstract(c, _, xs) => {
                 let c = match &t.kind {
                     TyKind::Abstract(_, id, _) if !self.shown_inside.borrow().contains(id) => self.abstract_name(*id, c),
-                    _ => shown_name(c).to_string(),
+                    _ => c.to_string(),
                 };
                 if xs.is_empty() {
                     return c;

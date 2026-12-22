@@ -1,0 +1,7 @@
+// `module := e` needs no signature for a file or a literal.
+module := import "./shapes/scene.milo"
+
+added := size_of [unit_square]
+
+@private
+size_of xs := total xs

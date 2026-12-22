@@ -185,8 +185,6 @@ any_option (x: Option 'A) := x
 no_value := any_option None
 ```
 
-A file with a `use` doesn't report unknown types yet, because the name may come from the imported module (M4).
-
 ## Checking a Type: `@expect_type`
 
 `@expect_type = Type` is a test for a type, as `@expect` is for a value. `milo test` compares `Type` with the type the compiler inferred. The binding itself isn't annotated, so the test can't change what is inferred:
@@ -570,4 +568,4 @@ wrong_body (ns: List Int) := for n in ns => println (n <> "!")
 
 ## Not Yet Checked
 
-Implicits (`.{S: Showable 'T}`) and names from other files have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.
+Implicits (`.{S: Showable 'T}`) have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.

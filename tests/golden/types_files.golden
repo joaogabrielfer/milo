@@ -1,0 +1,39 @@
+geometry : { Point :: { x: Float; y: Float }; Shape :: Shape; pi: Float; area: Shape -> Float; unit: geometry.Unit Float; origin: { x: Float; y: Float }; width: Int; height: Int; solids: { Solid :: Body; volume: Body -> Float }; not_tested: Int; never_run: () -> Void }
+volume : Body -> Float
+sized : Shape -> Float
+round : Float
+through_the_module : Float
+describe : Shape -> String
+described : List String
+from_a_pattern : Int
+of_solids : Body -> Float
+ball : Float
+at : { x: Float; y: Float } -> Float
+origin : Float
+total : Float
+the_same_type : Float
+of_a_base : Float
+base_of_a_base : Float
+letter : String
+next : Queue Int -> Int
+first : Int
+in_order : List Int
+padded : String
+padded_with : String
+a_style : Style
+in_a_block : Float -> Float
+from_a_block : Float
+in_a_module : { double: Body -> Float }
+doubled : Float
+hidden : { area: Int } -> Int
+from_the_parameter : Int
+apart : { T: Type; v: T; count: T -> Int } -> Int
+taken_apart : Int
+own_show : String
+their_show : String
+their_result : Int
+measure : { pi: Float; area: Shape -> Float } -> Float
+passed : Float
+imported_in_place : Float
+read_in_place : Float
+main : () -> () | Err ?

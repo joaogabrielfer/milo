@@ -575,7 +575,7 @@ impl Checker {
                 ty.clone()
             };
             self.note(at, &bound);
-            binds.push((f.name.name.clone(), bound));
+            binds.push((f.bind.name.clone(), bound));
             accepted.push(Field { name: Rc::from(f.name.name.as_str()), optional: f.may_be_absent(), ty });
         }
         let t = mk(TyKind::Module(Record { fields: accepted, exact: false, declared: true, ..Record::default() }), sp);
@@ -812,7 +812,7 @@ impl Checker {
                     DefLhs::Name(id) => (id, Some(def)),
                     _ => continue,
                 },
-                ModuleMember::Pun(path, _) => (path.last().expect("a pun has a name"), None),
+                ModuleMember::Pun { name, .. } => (name, None),
                 _ => continue,
             };
             // Its own annotation decides, and is checked with the definition.
@@ -1072,10 +1072,9 @@ fn unwrap_parens(mut e: &Expr) -> &Expr {
 
 /// `{ =cfg.port }` as the definition of `port` it stands for.
 fn pun_item(m: &ModuleMember) -> Option<Item> {
-    let ModuleMember::Pun(path, span) = m else { return None };
-    let name = path.last()?.clone();
+    let ModuleMember::Pun { name, path, span } = m else { return None };
     let def = Def {
-        lhs: DefLhs::Name(name),
+        lhs: DefLhs::Name(name.clone()),
         implicits: Vec::new(),
         params: Vec::new(),
         ret: None,
@@ -1094,7 +1093,7 @@ fn member_span(members: &[ModuleMember], name: &str) -> Option<Span> {
             DefLhs::Pat(p) => bound_idents(p).into_iter().find(|id| id.name == name).map(|id| id.span),
             _ => None,
         },
-        ModuleMember::Pun(path, _) => path.last().filter(|id| id.name == name).map(|id| id.span),
+        ModuleMember::Pun { name: id, .. } if id.name == name => Some(id.span),
         _ => None,
     })
 }

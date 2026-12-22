@@ -37,7 +37,14 @@ fn extract_milo_blocks(md: &str) -> Vec<(usize, String)> {
     blocks
 }
 
+/// `geometry.milo`, for a block that starts with the comment `// geometry.milo`.
+fn file_name(code: &str) -> Option<&str> {
+    let name = code.lines().next()?.strip_prefix("// ")?;
+    (name.ends_with(".milo") && !name.contains(' ')).then_some(name)
+}
+
 /// Every ```milo block in `reference/*.md` is compiled, tested (`@expect`/`@test`), and executed!
+/// One that starts with the name of a file is that file, for the rest of the chapter.
 #[test]
 fn reference_doctests_pass() {
     let ref_dir = repo_root().join("reference");
@@ -59,10 +66,19 @@ fn reference_doctests_pass() {
             .display()
             .to_string();
 
+        let dir = file_label.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let mut files: Vec<(String, String)> = Vec::new();
         for (line_no, code) in extract_milo_blocks(&md) {
             total_blocks += 1;
+            if let Some(name) = file_name(&code) {
+                files.push((format!("{dir}/{name}"), code));
+                continue;
+            }
             let name = format!("{file_label}:{line_no}");
             let mut db = InMemoryDb::new();
+            for (name, code) in &files {
+                db.add_file(name, code);
+            }
             let id = db.add_file(&name, code);
 
             let report = test_file(&db, id);

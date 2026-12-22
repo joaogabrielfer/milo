@@ -1,0 +1,8 @@
+// The prelude's `show`, `Ok` and `Result`, whatever the file that is run calls them.
+label x := "<$(show x)>"
+
+positive x := if x > 0 then Ok x else Err $negative
+
+or_zero (x: Result Int Any) := case x of
+    | Ok n => n
+    | Err _ => 0

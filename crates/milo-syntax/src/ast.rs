@@ -1,3 +1,4 @@
+use crate::names::Names;
 use crate::span::Span;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -11,8 +12,12 @@ pub struct File {
     pub module_attrs: Vec<Attr>,
     pub items: Vec<Item>,
     /// Whether a signature anywhere in it has a type that it doesn't say (`T: Type`). Known
-    /// once `lift_types` has walked the file.
+    /// once `link` has walked the file.
     pub hides_types: bool,
+    /// The files that it imports, with `import` or `use`, and where.
+    pub imports: Vec<(String, Span)>,
+    /// What each file calls the names of the program.
+    pub names: Names,
     pub span: Span,
 }
 
@@ -162,9 +167,10 @@ pub enum StrPart {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModuleMember {
     Spread(Expr, Span),
-    Pun(Vec<Ident>, Span),
+    /// `=cfg.port`, with the name of the member it makes.
+    Pun { name: Ident, path: Vec<Ident>, span: Span },
     Item(Item),
-    /// A type or constructor of this module, which `lift_types` declared at the top of the file
+    /// A type or constructor of this module, which `link` declared at the top of the file
     /// as `global`. The parser never makes these.
     Type { name: Ident, global: String, ctor: bool, private: bool },
 }
@@ -381,6 +387,8 @@ pub enum PatKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModulePatField {
     pub name: Ident,
+    /// What the pattern calls it: `name`, except where `link` renames a top-level binding.
+    pub bind: Ident,
     pub optional: bool,
     pub ty: Option<TypeExpr>,
     pub default: Option<FieldDefault>,

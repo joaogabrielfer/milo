@@ -4,6 +4,7 @@
 //! ones each member uses: to infer their types and to evaluate them in the right order.
 
 use crate::ast::*;
+use crate::names::TOP;
 use crate::span::Span;
 use std::collections::HashSet;
 
@@ -74,7 +75,10 @@ impl Walk {
         let Some(types) = &mut self.types else { return };
         match path {
             [id] => types.push(id.name.clone()),
-            [root, ..] => self.read(&root.name, root.span),
+            [root, ..] => match root.name.strip_prefix(TOP) {
+                Some(top) => self.out.push((top.to_string(), root.span)),
+                None => self.read(&root.name, root.span),
+            },
             [] => {}
         }
     }
@@ -159,7 +163,7 @@ impl Walk {
                 for f in fields {
                     f.ty.iter().for_each(|t| self.ty(t));
                     f.default.iter().for_each(|d| self.expr(&d.value));
-                    self.bind(vec![f.name.name.clone()]);
+                    self.bind(vec![f.bind.name.clone()]);
                 }
             }
             PatKind::Wild
@@ -260,8 +264,8 @@ impl Walk {
                 match m {
                     ModuleMember::Spread(e, _) => w.expr(e),
                     ModuleMember::Type { global, .. } => w.types.iter_mut().for_each(|t| t.push(global.clone())),
-                    ModuleMember::Pun(path, _) => {
-                        w.outside(path.last().map(|id| id.name.clone()), |w| w.pun(path));
+                    ModuleMember::Pun { name, path, .. } => {
+                        w.outside([name.name.clone()], |w| w.pun(path));
                     }
                     ModuleMember::Item(item) => match &item.kind {
                         ItemKind::Def(def) => match &def.lhs {
@@ -383,7 +387,7 @@ pub fn member_names(members: &[ModuleMember]) -> Vec<String> {
     for m in members {
         match m {
             ModuleMember::Spread(..) | ModuleMember::Type { .. } => {}
-            ModuleMember::Pun(path, _) => out.extend(path.last().map(|id| id.name.clone())),
+            ModuleMember::Pun { name, .. } => out.push(name.name.clone()),
             ModuleMember::Item(item) => {
                 if let ItemKind::Def(def) = &item.kind {
                     match &def.lhs {
@@ -435,7 +439,7 @@ pub fn bound_idents(p: &Pat) -> Vec<Ident> {
                 items.iter().for_each(|p| go(p, out));
                 rest.iter().for_each(|p| go(p, out));
             }
-            PatKind::Module(fields) => fields.iter().for_each(|f| add(f.name.clone())),
+            PatKind::Module(fields) => fields.iter().for_each(|f| add(f.bind.clone())),
             _ => {}
         }
     }

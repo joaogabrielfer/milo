@@ -1,0 +1,21 @@
+ctor #11 Circle (arity=1)
+ctor #12 Dot (arity=0)
+global #0 geo.pi = <value>
+global #1 geo.area = fn#0
+global #2 geo = <value>
+global #3 queue = <value>
+global #4 queue.empty = <value>
+global #5 queue.push = <value>
+global #6 one = <value>
+global #7 two = <value>
+global #8 whole = <value>
+global #9 main = fn#1
+
+fn#0 geo.area (arity=1, locals=2):
+  (case local#0 [(Circle local#1) => ((global#0 Mul local#1) Mul local#1) | Dot => 0.0])
+
+fn#1 main (arity=1, locals=1):
+  (tail_call builtin:println [(call builtin:show [(call builtin:show [global#6])])])
+
+fn#2 push (arity=2, locals=2):
+  ctor(Cons [local#1, local#0])

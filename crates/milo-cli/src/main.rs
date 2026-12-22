@@ -1,5 +1,5 @@
 use milo_driver::{
-    all_types, compile_file, exit_status, has_errors, infer_types, lex_file, parse_file, render_diagnostics_with, run_program,
+    all_types, compile_file, exit_status, has_errors, imported_files, infer_types, lex_file, parse_file, render_diagnostics_with, run_program,
     test_file, type_at, InMemoryDb, RunFailure, SourceDb, TypeAt,
 };
 use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
@@ -240,6 +240,7 @@ fn require_path(args: &[String], idx: usize) -> String {
     }
 }
 
+/// Reads a file, and the ones that it leads to.
 fn load_file(path: &str) -> (InMemoryDb, FileId) {
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
@@ -250,11 +251,24 @@ fn load_file(path: &str) -> (InMemoryDb, FileId) {
     };
     let mut db = InMemoryDb::new();
     let id = db.add_file(path, src);
+    let mut waiting = vec![id];
+    while let Some(file) = waiting.pop() {
+        for name in imported_files(&db, file) {
+            // One that isn't there is reported where it is imported. It may lack its ending.
+            for name in [name.clone(), format!("{name}.milo")] {
+                if db.find(&name).is_none() {
+                    if let Ok(src) = fs::read_to_string(&name) {
+                        waiting.push(db.add_file(name, src));
+                    }
+                }
+            }
+        }
+    }
     (db, id)
 }
 
 fn print_usage() {
-    eprintln!("Milo compiler & VM (Core v0, M3)");
+    eprintln!("Milo compiler & VM (Core v0, M4)");
     eprintln!("Usage:");
     eprintln!("  milo parse <file>                  Parse a file with full Core v0 grammar");
     eprintln!("  milo check <file>                  Report errors and warnings");

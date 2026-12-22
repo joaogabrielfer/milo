@@ -1,0 +1,74 @@
+==== a clash ====
+error[$duplicateDefinition]: `module` already defines `x`
+  --> main.milo:2:1
+  |
+1 | module := { x := 1; T :: Int; y := 2 }
+  |           ---------------------------- this has `x`
+2 | x := 2
+  | ^ defined again here
+  |
+  = help: give it another name, or leave it out of `module`
+
+error[$duplicateDefinition]: `module` already defines `T`
+  --> main.milo:3:1
+  |
+1 | module := { x := 1; T :: Int; y := 2 }
+  |           ---------------------------- this has `T`
+2 | x := 2
+3 | T :: Int
+  | ^ defined again here
+  |
+  = help: give it another name, or leave it out of `module`
+
+error[$duplicateDefinition]: `module` already defines `y`
+  --> main.milo:5:1
+  |
+1 | module := { x := 1; T :: Int; y := 2 }
+  |           ---------------------------- this has `y`
+...
+5 | y := 3
+  | ^ defined again here
+  |
+  = help: give it another name, or leave it out of `module`
+
+==== two of them ====
+error[$duplicateDefinition]: a file has one `module`
+  --> main.milo:2:1
+  |
+1 | module := { x := 1 }
+  | -------------------- first defined here
+2 | module := { y := 1 }
+  | ^^^^^^^^^^^^^^^^^^^^ defined again here
+
+==== nobody knows its names ====
+error[$unknownMembers]: nothing says which names this `module` has
+  --> main.milo:2:11
+  |
+2 | module := f { y := 1 }
+  |           ^^^^^^^^^^^^ its type isn't known here
+  |
+  = help: say what it is, as in `module: S = …`
+
+==== not a signature ====
+error[$unknownMembers]: nothing says which names this `module` has
+  --> main.milo:2:9
+  |
+2 | module: S = 1
+  |         ^ not a signature that is written out
+  |
+  = help: name the members in a signature: `{ first: Int; … }`
+
+==== missing members ====
+error[$missingField]: `{ x: Int }` has no field `y`
+  --> main.milo:1:32
+  |
+1 | module :> { x: Int; y: Int } = import "./a.milo"
+  |                        --- it is needed here
+  |                                ^^^^^^^^^^^^^^^^^ `y` is missing here
+
+==== a name that nobody else sees ====
+error[$missingField]: `a` has no definition `hidden`
+  --> main.milo:2:8
+  |
+2 | x := a.hidden
+  |        ^^^^^^ not defined there

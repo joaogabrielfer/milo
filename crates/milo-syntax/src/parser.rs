@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::lexer::lex;
+use crate::names::Names;
 use crate::span::{FileId, Span};
 use crate::token::{Token, TokenKind};
 
@@ -118,6 +119,24 @@ impl Parser {
 
     // ---- File -----------------------------------------------------------------
 
+    /// Every path after an `import` or a `use`.
+    fn imports(&self) -> Vec<(String, Span)> {
+        let before = |i: usize| i.checked_sub(1).map(|i| &self.tokens[i].kind);
+        let mut found = Vec::new();
+        for (i, tok) in self.tokens.iter().enumerate() {
+            let TokenKind::String(path) = &tok.kind else { continue };
+            let is_path = match before(i) {
+                Some(TokenKind::Import | TokenKind::Use) => true,
+                Some(TokenKind::Implicit) => before(i - 1) == Some(&TokenKind::Use),
+                _ => false,
+            };
+            if is_path {
+                found.push((path.clone(), tok.span));
+            }
+        }
+        found
+    }
+
     fn parse_file(&mut self) -> File {
         let start = self.cur().span;
         let mut module_attrs = Vec::new();
@@ -179,6 +198,8 @@ impl Parser {
             module_attrs,
             items,
             hides_types: false,
+            imports: self.imports(),
+            names: Names::default(),
             span: start.merge(end),
         }
     }
@@ -2060,8 +2081,10 @@ impl Parser {
                             }
                         }
                     }
-                    let end = path.last().map(|i| i.span).unwrap_or(s);
-                    members.push(ModuleMember::Pun(path, s.merge(end)));
+                    if let Some(name) = path.last().cloned() {
+                        let span = s.merge(name.span);
+                        members.push(ModuleMember::Pun { name, path, span });
+                    }
                 } else {
                     let before = p.pos;
                     if let Some(item) = p.parse_item() {
@@ -2568,6 +2591,7 @@ impl Parser {
 
                     let span = name.span.merge(end);
                     fields.push(ModulePatField {
+                        bind: name.clone(),
                         name,
                         optional,
                         ty,

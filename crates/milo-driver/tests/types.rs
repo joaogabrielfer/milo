@@ -769,8 +769,8 @@ unused_alias := 1
 fn type_names_that_are_not_ready_stay_unknown() {
     // From the prelude signature, but not implemented yet.
     assert_eq!(error_codes("f (x: IoError) := x\n"), Vec::<String>::new());
-    // It may come from the imported module.
-    assert_eq!(error_codes("use std.http\nf (x: Request) := x\n"), Vec::<String>::new());
+    // `std` isn't there, so nothing is said about what it would have.
+    assert_eq!(error_codes("use std.http { Request }\nf (x: Request) := x\n"), ["$unboundName"]);
 }
 
 #[test]

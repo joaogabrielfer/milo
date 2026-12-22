@@ -3,6 +3,8 @@ pub mod diag;
 pub mod free;
 pub mod lexer;
 pub mod lift;
+pub mod link;
+pub mod names;
 pub mod parser;
 pub mod span;
 pub mod token;
@@ -16,7 +18,8 @@ pub use free::{
     strongly_connected, FreeName, Reads,
 };
 pub use lexer::{lex, LexResult};
-pub use lift::{declared_name, lift_types, shown_name, suggest_name, LiftResult};
+pub use link::{is_name, link, stem_of, LinkResult, Source};
+pub use names::{declared_name, replace_names, shown_name, suggest_name, unbound_note, FileNames, Names, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
 pub use parser::{parse, ParseResult};
 pub use span::{FileId, LineCol, LineIndex, Span, Utf16Pos, Utf16Range};
 pub use token::{Token, TokenKind};

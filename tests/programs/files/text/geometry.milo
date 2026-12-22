@@ -1,0 +1,4 @@
+// Another file with this name.
+Shape ::= Letter String
+
+area (Letter s) := s

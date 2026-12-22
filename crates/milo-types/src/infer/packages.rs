@@ -313,7 +313,7 @@ impl Checker {
             if self.declaring {
                 return None;
             }
-            return self.type_member(path, cx.global, false).map(|m| m.params.len());
+            return self.type_member(path, false).map(|m| m.params.len());
         };
         let name = id.name.as_str();
         if let Some(m) = cx.members.get(name) {
@@ -331,7 +331,7 @@ impl Checker {
         if let Some((params, body)) = self.aliases.get(name).cloned() {
             if params.is_empty() && !self.rereading.iter().any(|n| n == name) {
                 self.rereading.push(name.to_string());
-                let n = self.constructor_arity(&body, &TvCtx { global: !name.contains('.'), ..TvCtx::rigid() });
+                let n = self.constructor_arity(&body, &TvCtx::rigid());
                 self.rereading.pop();
                 return Some(n.unwrap_or(0));
             }
@@ -343,7 +343,7 @@ impl Checker {
     /// The type that `te` names, as a function of its arguments.
     pub(super) fn constructor(&mut self, te: &TypeExpr, label: &Ident, arity: usize, cx: &TvCtx) -> TypeMember {
         let (names, body) = applied(te, arity);
-        let mut inner = TvCtx { bound: cx.bound.clone(), members: cx.members.clone(), global: cx.global, ..TvCtx::rigid() };
+        let mut inner = TvCtx { bound: cx.bound.clone(), members: cx.members.clone(), ..TvCtx::rigid() };
         let mut ids = Vec::new();
         for (i, n) in names.into_iter().enumerate() {
             let t = self.s.skolem(&format!("^{}", param_letter(i)), label.span);
@@ -397,7 +397,6 @@ impl Checker {
             1 => "1 type".to_string(),
             n => format!("{n} types"),
         };
-        let name = milo_syntax::shown_name(name);
         let mut d = Diagnostic::error("$arityMismatch", format!("`{name}` needs a type that takes {}, and this one takes {}", what(takes), what(found)), span)
             .with_label(format!("takes {}", what(found)));
         if takes == 1 && found == 0 {
@@ -505,39 +504,39 @@ impl Checker {
     }
 
     /// What `counter.Counter` names. `ctor`: a constructor would do too.
-    pub(super) fn type_member(&mut self, path: &[Ident], global: bool, ctor: bool) -> Option<TypeMember> {
+    pub(super) fn type_member(&mut self, path: &[Ident], ctor: bool) -> Option<TypeMember> {
         // A type is read more than once, and its names may be out of scope later.
         if self.unknown_paths.contains(&path_span(path)) {
             return None;
         }
-        let found = self.find_member(path, global, ctor);
+        let found = self.find_member(path, ctor);
         if found.is_none() {
             self.unknown_paths.insert(path_span(path));
         }
         found
     }
 
-    fn find_member(&mut self, path: &[Ident], global: bool, ctor: bool) -> Option<TypeMember> {
+    fn find_member(&mut self, path: &[Ident], ctor: bool) -> Option<TypeMember> {
         let span = path_span(path);
         let [root, inner @ .., last] = path else { return None };
-        let scoped = self.scopes.iter().rev().find_map(|s| s.get(&root.name)).filter(|_| !global);
+        // One at the top of a file is meant wherever this is read again, whatever hides it there.
+        let (name, global) = root.name.strip_prefix(TOP).map_or((root.name.as_str(), false), |top| (top, true));
+        let scoped = self.scopes.iter().rev().find_map(|s| s.get(name)).filter(|_| !global);
         // A pattern is looked at again when its names are out of scope.
         if let (None, false, Some(m)) = (scoped, global, self.paths.get(&span)) {
             return Some(m.clone());
         }
-        if scoped.is_none() && !self.globals.contains_key(&root.name) {
-            if !self.has_imports {
-                self.unbound_root(root);
-            }
+        if scoped.is_none() && !self.globals.contains_key(name) {
+            self.unbound_root(root);
             return None;
         }
         let mut t = if global {
             let scopes = std::mem::take(&mut self.scopes);
-            let t = self.lookup(&root.name, root.span);
+            let t = self.lookup(name, root.span);
             self.scopes = scopes;
             t
         } else {
-            self.lookup(&root.name, root.span)
+            self.lookup(name, root.span)
         };
         let mut at: Vec<Ident> = vec![root.clone()];
         for id in inner {
@@ -604,10 +603,9 @@ impl Checker {
     }
 
     fn unbound_root(&mut self, root: &Ident) {
-        let mut names: Vec<&str> = self.scopes.iter().flat_map(|s| s.keys()).chain(self.globals.keys()).map(String::as_str).collect();
-        names.sort_unstable();
+        let names = self.scopes.iter().flat_map(|s| s.keys()).chain(self.globals.keys()).map(String::as_str);
         let mut d = Diagnostic::error("$unboundName", format!("unbound name `{}`", root.name), root.span).with_label("not found in this scope");
-        if let Some(best) = closest_match(&root.name, names).map(str::to_string) {
+        if let Some(best) = self.names.suggest(&root.name, root.span, names).map(str::to_string) {
             d = d.with_suggestion(root.span, best.clone(), format!("did you mean `{best}`?"));
         }
         self.push_once(d);
@@ -629,7 +627,7 @@ impl Checker {
 
     /// Whether the module at `shown` has a `@private` type or constructor with this name.
     fn is_private_at(&self, shown: &str, last: &Ident) -> bool {
-        let name = format!("{shown}.{}~private", last.name);
+        let name = format!("{}.{}~private", shown.trim_start_matches(TOP), last.name);
         self.aliases.contains_key(&name) || self.s.sums.contains_key(name.as_str()) || self.s.ctors.contains_key(name.as_str())
     }
 
@@ -663,16 +661,15 @@ impl Checker {
         if path.len() < 2 {
             return;
         }
-        let Some(m) = self.type_member(path, false, true) else { return };
+        let Some(m) = self.type_member(path, true) else { return };
         let TyKind::Ctor(c, payload) = &m.ty.kind else { return };
         if payload.len() != args {
             let takes = payload.len();
-            let name = milo_syntax::shown_name(c);
-            let mut d = Diagnostic::error("$arityMismatch", format!("constructor `{name}` expects {takes} argument(s), got {args}"), span)
+            let mut d = Diagnostic::error("$arityMismatch", format!("constructor `{c}` expects {takes} argument(s), got {args}"), span)
                 .with_label(format!("expected {takes} argument(s), found {args}"));
             if args == 0 {
                 let holes = vec!["_"; takes].join(" ");
-                d = d.with_suggestion(span, format!("{} {holes}", shown_path(path)), format!("to match any `{name}`, use `_` for its payload"));
+                d = d.with_suggestion(span, format!("{} {holes}", shown_path(path)), format!("to match any `{c}`, use `_` for its payload"));
             }
             self.push_once(d);
         }
@@ -768,14 +765,14 @@ impl Checker {
 
     /// Gives a meaning to the pending types whose modules have a type now, or to all of them.
     pub(super) fn settle_pending(&mut self, all: bool) {
-        let ready = |c: &Self, p: &Pending| all || c.globals.contains_key(&p.path[0].name);
+        let ready = |c: &Self, p: &Pending| all || c.globals.contains_key(p.path[0].name.trim_start_matches(TOP));
         let (now, later): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.pending).into_iter().partition(|p| ready(self, p));
         self.pending = later;
         if now.is_empty() {
             return;
         }
         for p in now {
-            let Some(m) = self.type_member(&p.path, true, false) else { continue };
+            let Some(m) = self.type_member(&p.path, false) else { continue };
             if m.params.len() != p.args {
                 self.wrong_type_args(&p.name, m.params.len(), p.args, path_span(&p.path));
                 continue;

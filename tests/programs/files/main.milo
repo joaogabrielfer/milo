@@ -1,0 +1,161 @@
+// A program of several files (slice 4.4).
+
+use "./shapes/geometry.milo" { self, Shape, Circle, area as size, Point }
+use "./shapes/scene.milo" as scene
+use "./text/geometry.milo" as letters
+use "./queue.milo" { self, Queue }
+use "./options.milo".* except { line }
+use "./text/show.milo" as text
+use "./base.milo"
+use geometry.solids { Ball, volume, Solid as Body }
+use implicit "./queue.milo"
+
+// ---- Names from files ------------------------------------------------------------------
+
+@expect_type = Shape -> Float
+sized := size
+
+@expect = 12.0
+round := size (Circle 2.0)
+
+@expect = 1.0
+through_the_module := geometry.area (geometry.Square 1.0)
+
+describe (s: geometry.Shape) := case s of
+    | Circle _ => "circle"
+    | geometry.Square _ => "square"
+    | geometry.Dot => "dot"
+
+@expect = ["circle", "square", "dot"]
+described := [describe (Circle 1.0), describe scene.unit_square, describe geometry.Dot]
+
+@expect = 7
+from_a_pattern := geometry.width + geometry.height
+
+@expect_type = Body -> Float
+of_solids := volume
+
+@expect = 24.0
+ball := volume (Ball 2.0)
+
+at (p: Point) := p.x + p.y
+
+@expect = 0.0
+origin := at geometry.origin
+
+// ---- One file, many ways to it ------------------------------------------------------------
+
+@expect = 4.0
+total := scene.total [Circle 1.0, geometry.Square 1.0]
+
+@expect = 3.0
+the_same_type := size (scene.geo.Circle 1.0)
+
+@expect = 1.0
+of_a_base := base.added
+
+@expect = 0.0
+base_of_a_base := base.total []
+
+// ---- Two files with one name ---------------------------------------------------------------
+
+@expect = "a"
+letter := letters.area (letters.Letter "a")
+
+@expect_error = $typeMismatch
+other_shape := size (letters.Letter "a")
+
+// ---- `module` ---------------------------------------------------------------------------------
+
+next (q: Queue Int) -> Int = case queue.pop q of
+    | Some (x, _) => x
+    | None => 0
+
+@expect = 1
+first := next (queue.from_list [1, 2, 3])
+
+@expect = [1, 2, 3]
+in_order := queue.to_list (queue.push (queue.from_list [1, 2]) 3)
+
+@expect_error = $typeMismatch
+abstract_outside := next ([1], [])
+
+@expect_error = $missingField
+not_in_the_signature := queue.reverse [1] []
+
+@expect_error = $missingField
+private_helper := queue.add queue.empty [1]
+
+@expect = "...a"
+padded := pad "a"
+
+@expect = "-a"
+padded_with := pad "a" { width = 1; fill = "-" }
+
+@expect_type = Style
+a_style := plain
+
+// ---- Scopes -------------------------------------------------------------------------------------
+
+in_a_block (r: Float) := (
+    size := "hidden by the next one";
+    use geometry { area as size };
+    size (Circle r)
+)
+
+@expect = 3.0
+from_a_block := in_a_block 1.0
+
+in_a_module := {
+    use geometry.solids.*
+    double s := 2.0 * volume s
+}
+
+@expect = 2.0
+doubled := in_a_module.double (geometry.solids.Cube 1.0)
+
+@expect_error = $missingField
+use_is_private := in_a_module.volume
+
+// A parameter hides the module of a file.
+hidden (geometry: { area: Int }) := geometry.area
+
+@expect = 5
+from_the_parameter := hidden { area = 5 }
+
+apart (c: { T: Type; v: T; count: T -> Int }) := (use c { T, count }; count_it (x: T) := count x; count_it c.v)
+
+@expect = 3
+taken_apart := apart { T :: String; v = "abc"; count s = 3 }
+
+// ---- The prelude of each file ---------------------------------------------------------------------
+
+show x := "mine"
+Result ::= Ok | Other
+
+@expect = "mine"
+own_show := show 1
+
+@expect = "<1>"
+their_show := text.label 1
+
+@expect = 4
+their_result := text.or_zero (text.positive 4)
+
+@expect_error = $typeMismatch
+not_their_result := text.or_zero Ok
+
+// ---- A file is a value -----------------------------------------------------------------------------
+
+measure (m: { pi: Float; area: Shape -> Float }) := m.area (Circle 1.0) + m.pi
+
+@expect = 6.0
+passed := measure geometry
+
+@expect = 6.0
+imported_in_place := measure (import "./shapes/geometry.milo")
+
+@expect = 3.0
+read_in_place := (import "./shapes/geometry.milo").pi
+
+main () := println "$(text.label round) $(queue.to_list (queue.from_list [1, 2]))"

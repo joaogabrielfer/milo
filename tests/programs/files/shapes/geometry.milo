@@ -1,0 +1,43 @@
+// Plain definitions, with types, private names and a module inside.
+
+Shape ::= Circle Float | Square Float | Dot
+
+Point :: { x: Float; y: Float }
+
+pi := 3.0
+
+area: Shape -> Float
+area s = case s of
+    | Circle r => pi * square r
+    | Square a => square a
+    | Dot => 0.0
+
+@private
+square x := x * x
+
+@private
+Unit ::= Unit Float
+
+unit := Unit 1.0
+
+origin: Point = { x = 0.0; y = 0.0 }
+
+(width, height) := (4, 3)
+
+solids := {
+    Solid ::= Ball Float | Cube Float
+
+    volume s := case s of
+        | Ball r => pi * square r * r
+        | Cube a => square a * a
+}
+
+// Only the file that is run is tested.
+@expect = 1
+not_tested := 2
+
+@test
+never_run () := panic "a test of an imported file"
+
+@expect_error = $unboundName
+broken := nothing_has_this_name

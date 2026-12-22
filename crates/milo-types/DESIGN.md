@@ -66,6 +66,7 @@ Constructs that the current slice doesn't type get the unknown type `?`. It is c
 | **4.1** | module literals, fields, spreads, signatures, exactness, `=` and `:=`, recursive types | type members, module patterns, names from other files, implicits (M5) |
 | **4.2** | module patterns, defaults, options left out of a call, patterns as definitions | type members, names from other files, implicits (M5) |
 | **4.3** | types and constructors in modules, type members, `:>`, packed modules, types that take types | names from other files, implicits (M5) |
+| **4.4** | programs of several files: `import`, `use`, `module` | implicits (M5) |
 
 ## Differences and narrowing (slice 3.2)
 
@@ -208,10 +209,7 @@ If only the first holds, the result is `Narrower` ("fits it but says more"). If 
 
 ## Names in types
 
-A name that doesn't resolve in a type is `$unknownType`, and a wrong number of type arguments is `$arityMismatch`. Before slice 3.5 both silently became `?`, so a typo in an annotation turned checking off. Two groups still become `?` without an error:
-
-- **Names of the prelude signature that aren't implemented yet** (`PLANNED_TYPES`, such as `IoError`).
-- **Any unknown name in a file with a `use`,** which may come from the imported module. M4 removes this one.
+A name that doesn't resolve in a type is `$unknownType`, and a wrong number of type arguments is `$arityMismatch`. Before slice 3.5 both silently became `?`, so a typo in an annotation turned checking off. One group still becomes `?` without an error: names of the prelude signature that aren't implemented yet (`PLANNED_TYPES`, such as `IoError`).
 
 ## Modules (slice 4.1)
 
@@ -266,7 +264,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **`milo-syntax`'s `lift.rs` runs before anything else** and moves the types and constructors that modules and blocks declare to the top of the file. `geo := { Shape ::= Dot }` gives an item `geo.Shape ::= geo.Dot`, and every `Shape` that means it is renamed. So a name means one type everywhere, and neither the checker nor the VM has scopes of types. The literal keeps a `ModuleMember::Type`, which becomes a member of its type (`Record::types`).
 
-- **Names with a `~` are never shown whole:** `module.T~2` is the second `T` in a literal without a name, and `geo.Key~private` can't be reached by a path. `shown_name` cuts them.
+- **Names with a `~` are never shown whole:** `module.T~2` is the second `T` in a literal without a name, and `geo.Key~private` can't be reached by a path. `Names::show` cuts them (see [Several files](#several-files-slice-44)).
 - **A constructor in a function is `$localConstructor`:** each call should make a new one, and there is only one after lifting.
 
 **A path has two ways to be resolved.** If the text shows that `geo` is a module literal, lifting does it. Otherwise `type_member` looks at the type of `geo`, and `Facts::paths` tells lowering what it found. Such a type is needed while other types are still being read, so `register_types` leaves what it can't answer yet as a *pending* type, which `settle_pending` fills in. The definitions are ordered by what their types mention as well (`TypeReads`).
@@ -303,6 +301,25 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - A type of one parameter can't be used by another (`f (w: Widget) (s: w.State)`). That needs dependent function types for modules, which come with implicits (M5).
 - The arguments of an abstract type are invariant, since nobody knows what it does with them.
 - A `::=` type can't have a parameter that takes types (`$unsupportedKind`).
+
+## Several files (slice 4.4)
+
+**The checker sees one file.** The driver (`load.rs`) finds the files of a program, and `milo-syntax`'s `link.rs` makes one `File` of them before anything is resolved. Each definition gets the name of its file (`geometry~.area`), and each name that means it is replaced. So a call to another file is an ordinary call, types are the same type wherever they are used, and neither the checker, the lowering nor the VM knows about files.
+
+| Written | Linked |
+|---|---|
+| `geo.area` after `use "./geometry.milo" as geo` | `geometry~.area` |
+| `use geo { area as size }` | nothing: `size` stands for `geometry~.area` |
+| `geo` on its own, or `import "./geometry.milo"` | a module literal with all that is public there |
+| `use counter { new, Counter }`, for a value | `new := counter.new`, and `Counter` stands for `counter.Counter` |
+| `module :> S = e` | a hidden definition, and one for each member: `push := ~module.push` |
+
+- **`use` needs no types.** What it brings in has to be known from the text: a file, a literal, or a signature. That is why `use m.*` can be `$unknownMembers`.
+- **Definitions keep their file** in their spans. Lint levels, what `milo dump types` lists and the order of initialization depend on it.
+- **`^geo.Shape` starts at the top,** even where something else is called `geo`. A type is read in more places than the one that has it, so its first name can't depend on the scope.
+- **`area~unbound`** is a name that means nothing in its file. Without the mark it could find a definition of the file that is run.
+
+**Names are shown once, at the end.** Messages and types are made with the linked names. Then `Names::show` turns each into what the file of the diagnostic calls it: `geo.Shape`, or `Shape` after `use geo { Shape }`, or `Shape` inside `geometry.milo`. Nobody can write a `~`, so nothing from the source is taken for such a name. A message must never cut a name by itself, or the rest can't be translated.
 
 ## Recursive types
 

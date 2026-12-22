@@ -12,7 +12,7 @@
 //! after what it mentions, unless that contradicts what is needed.
 
 use milo_ir::{FnId, IrExpr, IrExprKind, IrFn, IrGlobal};
-use milo_syntax::{Diagnostic, Span};
+use milo_syntax::{Diagnostic, FileId, Span};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,8 +57,16 @@ pub fn init_order(globals: &[IrGlobal], functions: &[IrFn]) -> (Vec<u16>, Vec<Di
     // Both sets are transitive, so counting is enough to sort: a value that mentions another
     // one mentions everything that one does, and itself. Ties are values that mention each
     // other (ordered by what they need) or have nothing to do with each other (file order).
+    // A file only mentions the ones before it, and all of its values come after theirs.
+    let mut files: Vec<FileId> = Vec::new();
+    for g in globals {
+        if !files.contains(&g.span.file) {
+            files.push(g.span.file);
+        }
+    }
+    let file = |v: &u16| files.iter().position(|f| *f == globals[*v as usize].span.file);
     let mut order = values;
-    order.sort_by_key(|v| (mentioned[v].len(), needed[v].len()));
+    order.sort_by_key(|v| (file(v), mentioned[v].len(), needed[v].len()));
     (order, diagnostics)
 }
 

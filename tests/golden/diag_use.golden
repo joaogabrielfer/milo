@@ -1,0 +1,330 @@
+==== names that a file lacks ====
+error[$missingField]: `geo` has no definition `aera`
+  --> main.milo:2:10
+  |
+2 | a := geo.aera 1
+  |          ^^^^ not defined there
+  |
+  = help: did you mean `area`?
+  |
+2 | a := geo.area 1
+  |          ~~~~
+
+error[$unknownType]: `geo` has no type `Shap`
+  --> main.milo:3:11
+  |
+3 | b (x: geo.Shap) := x
+  |           ^^^^ not defined there
+  |
+  = help: did you mean `Shape`?
+  |
+3 | b (x: geo.Shape) := x
+  |           ~~~~~
+
+error[$unboundConstructor]: `geo` has no constructor `Crcle`
+  --> main.milo:4:10
+  |
+4 | c := geo.Crcle
+  |          ^^^^^ not defined there
+  |
+  = help: did you mean `Circle`?
+  |
+4 | c := geo.Circle
+  |          ~~~~~~
+
+error[$missingField]: `geo` has no definition `helper`
+  --> main.milo:5:10
+  |
+5 | d := geo.helper
+  |          ^^^^^^ private to its file
+  ::: geo.milo:5:1
+  |
+5 | helper x := x
+  | ------ it is `@private` here
+
+error[$unknownType]: `geo` has no type `Hidden`
+  --> main.milo:6:11
+  |
+6 | e (x: geo.Hidden) := x
+  |           ^^^^^^ private to its file
+  ::: geo.milo:7:1
+  |
+7 | Hidden ::= Hidden
+  | ------ it is `@private` here
+
+error[$unboundConstructor]: `geo` has no constructor `Dt`
+  --> main.milo:7:24
+  |
+7 | f x := case x of | geo.Dt => 1
+  |                        ^^ not defined there
+  |
+  = help: did you mean `Dot`?
+  |
+7 | f x := case x of | geo.Dot => 1
+  |                        ~~~
+
+error[$missingField]: `geo` has no definition `nothing`
+  --> main.milo:9:10
+  |
+9 | h := geo.nothing.like.it
+  |          ^^^^^^^ not defined there
+
+==== names to pick ====
+error[$missingField]: `geo` has no definition `aera`
+  --> main.milo:1:20
+  |
+1 | use "./geo.milo" { aera, Crcle, helper, pi as Pi, Dot as dot }
+  |                    ^^^^ not defined there
+  |
+  = help: did you mean `area`?
+  |
+1 | use "./geo.milo" { area, Crcle, helper, pi as Pi, Dot as dot }
+  |                    ~~~~
+
+error[$unknownType]: `geo` has no type or constructor `Crcle`
+  --> main.milo:1:26
+  |
+1 | use "./geo.milo" { aera, Crcle, helper, pi as Pi, Dot as dot }
+  |                          ^^^^^ not defined there
+  |
+  = help: did you mean `Circle`?
+  |
+1 | use "./geo.milo" { aera, Circle, helper, pi as Pi, Dot as dot }
+  |                          ~~~~~~
+
+error[$missingField]: `geo` has no definition `helper`
+  --> main.milo:1:33
+  |
+1 | use "./geo.milo" { aera, Crcle, helper, pi as Pi, Dot as dot }
+  |                                 ^^^^^^ private to its file
+  ::: geo.milo:5:1
+  |
+5 | helper x := x
+  | ------ it is `@private` here
+
+error[$syntaxError]: `pi` is a value, so its name starts with a lowercase letter
+  --> main.milo:1:47
+  |
+1 | use "./geo.milo" { aera, Crcle, helper, pi as Pi, Dot as dot }
+  |                                               ^^ this name is for something else
+
+error[$syntaxError]: `Dot` is a type or constructor, so its name starts with an uppercase letter
+  --> main.milo:1:58
+  |
+1 | use "./geo.milo" { aera, Crcle, helper, pi as Pi, Dot as dot }
+  |                                                          ^^^ this name is for something else
+
+error[$missingField]: `geo` has no definition `pie`
+  --> main.milo:2:29
+  |
+2 | use "./geo.milo".* except { pie, Shap }
+  |                             ^^^ not defined there
+  |
+  = help: did you mean `pi`?
+  |
+2 | use "./geo.milo".* except { pi, Shap }
+  |                             ~~
+
+error[$unknownType]: `geo` has no type or constructor `Shap`
+  --> main.milo:2:34
+  |
+2 | use "./geo.milo".* except { pie, Shap }
+  |                                  ^^^^ not defined there
+  |
+  = help: did you mean `Shape`?
+  |
+2 | use "./geo.milo".* except { pie, Shape }
+  |                                  ~~~~~
+
+==== names that need the module ====
+error[$unboundName]: unbound name `aera`
+  --> main.milo:2:6
+  |
+2 | a := aera 1
+  |      ^^^^ not found in this scope
+  ::: geo.milo:2:1
+  |
+2 | area x := x
+  | ---- similarly named `geo.area` is defined here
+  |
+  = help: did you mean `geo.area`?
+  |
+2 | a := geo.area 1
+  |      ~~~~~~~~
+
+error[$unboundConstructor]: unknown constructor `Circle`
+  --> main.milo:3:6
+  |
+3 | b := Circle 1.0
+  |      ^^^^^^ not found in this scope
+  ::: geo.milo:1:11
+  |
+1 | Shape ::= Circle Float | Dot
+  |           ------ a constructor with a similar name (`geo.Circle`) is declared here
+  |
+  = help: did you mean `geo.Circle`?
+  |
+3 | b := geo.Circle 1.0
+  |      ~~~~~~~~~~
+
+error[$unboundName]: unbound name `helper`
+  --> main.milo:5:6
+  |
+5 | d := helper 1
+  |      ^^^^^^ not found in this scope
+
+==== brought in twice ====
+error[$duplicateDefinition]: `area` is brought in twice
+  --> main.milo:2:11
+  |
+1 | use "./geo.milo" { area, Shape }
+  |                    ---- first brought in here
+2 | use geo { area }
+  |           ^^^^ brought in again here
+  |
+  = help: give one of them another name, as in `area as other`
+
+error[$duplicateDefinition]: `area` is brought in twice
+  --> main.milo:3:26
+  |
+1 | use "./geo.milo" { area, Shape }
+  |                    ---- first brought in here
+2 | use geo { area }
+3 | use "./geo.milo" { self, area, Shape }
+  |                          ^^^^ brought in again here
+  |
+  = help: give one of them another name, as in `area as other`
+
+error[$duplicateDefinition]: `Shape` is brought in twice
+  --> main.milo:3:32
+  |
+1 | use "./geo.milo" { area, Shape }
+  |                          ----- first brought in here
+2 | use geo { area }
+3 | use "./geo.milo" { self, area, Shape }
+  |                                ^^^^^ brought in again here
+  |
+  = help: give one of them another name, as in `Shape as Other`
+
+==== defined here too ====
+error[$duplicateDefinition]: this `use` and a definition are both named `geo`
+  --> main.milo:1:5
+  |
+1 | use "./geo.milo"
+  |     ^^^^^^^^^^^^ brought in here
+2 | use "./geo.milo" { area, Shape }
+3 | geo := 1
+  | --- defined here
+  |
+  = help: give one of them another name, as in `geo as other`
+
+error[$duplicateDefinition]: this `use` and a definition are both named `area`
+  --> main.milo:2:20
+  |
+2 | use "./geo.milo" { area, Shape }
+  |                    ^^^^ brought in here
+3 | geo := 1
+4 | area := 2
+  | ---- defined here
+  |
+  = help: give one of them another name, as in `area as other`
+
+error[$duplicateDefinition]: this `use` and a definition are both named `Shape`
+  --> main.milo:2:26
+  |
+2 | use "./geo.milo" { area, Shape }
+  |                          ^^^^^ brought in here
+...
+5 | Shape :: Int
+  | ----- defined here
+  |
+  = help: give one of them another name, as in `Shape as Other`
+
+error[$duplicateDefinition]: this `use` and a definition are both named `pi`
+  --> main.milo:6:18
+  |
+6 | m := { use geo { pi }; pi := 1 }
+  |                  ^^ brought in here
+  |                        -- defined here
+  |
+  = help: give one of them another name, as in `pi as other`
+
+==== two with `.*` ====
+error[$ambiguousName]: `unit` can be `a.unit` or `b.unit`
+  --> main.milo:3:6
+  |
+3 | x := unit
+  |      ^^^^ more than one `use` with `.*` brings it in
+  |
+  = help: say which one, as in `a.unit`, or leave one out with `except { unit }`
+
+error[$ambiguousName]: `Length` can be `a.Length` or `b.Length`
+  --> main.milo:4:7
+  |
+4 | y (l: Length) := l
+  |       ^^^^^^ more than one `use` with `.*` brings it in
+  |
+  = help: say which one, as in `a.Length`, or leave one out with `except { Length }`
+
+error[$ambiguousName]: `unit` can be `a.unit` or `b.unit`
+  --> main.milo:5:43
+  |
+5 | z := (use "./a.milo".*; use "./b.milo".*; unit)
+  |                                           ^^^^ more than one `use` with `.*` brings it in
+  |
+  = help: say which one, as in `a.unit`, or leave one out with `except { unit }`
+
+==== nobody knows its names ====
+error[$unknownMembers]: nothing says which names `m` has
+  --> main.milo:1:13
+  |
+1 | f m := (use m.*; x)
+  |             ^ `.*` needs a file, a module written out in braces, or a signature
+  |
+  = help: list the names that you use, as in `use m { first, second }`, or give the module a signature
+
+error[$unknownMembers]: nothing says which names `w` has
+  --> main.milo:4:5
+  |
+4 | use w.*
+  |     ^ `.*` needs a file, a module written out in braces, or a signature
+  |
+  = help: list the names that you use, as in `use w { first, second }`, or give the module a signature
+
+==== nothing to use ====
+error[$unboundName]: unbound name `shape`
+  --> main.milo:1:5
+  |
+1 | use shape.round
+  |     ^^^^^ not found in this scope
+  |
+  = help: did you mean `shapes`?
+  |
+1 | use shapes.round
+  |     ~~~~~~
+
+==== a typo in a parameter's signature ====
+error[$missingField]: `m` has no definition `nam`
+  --> main.milo:1:37
+  |
+1 | f (m: { name: String }) := (use m { nam }; nam)
+  |                                     ^^^ not defined there
+  |
+  = help: did you mean `name`?
+  |
+1 | f (m: { name: String }) := (use m { name }; nam)
+  |                                     ~~~~
+
+==== not a module ====
+error[$notAModule]: `Int` has no fields
+  --> main.milo:2:9
+  |
+2 | use n { x, T }
+  |     - this is `Int`
+  |         ^ `x` is a field to read from a module
+
+error[$notAModule]: `n` has no types
+  --> main.milo:4:7
+  |
+4 | f (t: T) := t
+  |       ^ this is `Int`
