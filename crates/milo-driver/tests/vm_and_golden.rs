@@ -726,3 +726,32 @@ both := nested ()
     assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
     assert!(report.results.iter().all(|r| r.passed), "{:?}", report.results.iter().map(|r| &r.detail).collect::<Vec<_>>());
 }
+
+/// What a parameter pattern takes out of one argument must not land on the next one.
+#[test]
+fn tuple_parameters_come_with_others() {
+    let src = r#"
+first (a, b) x := (a, b, x)
+last x (a, (b, _)) y := (a, b, x, y)
+typed ((a, b): Int * Int) (c, d) := a + b * c + d
+
+@expect = (1, 2, 3)
+one := first (1, 2) 3
+@expect = (1, 2, 0, 9)
+two := last 0 (1, (2, 5)) 9
+@expect = 14
+three := typed (4, 2) (3, 4)
+@expect = [(1, 10), (2, 20)]
+lambda := (each := \(a, b) k => (a, b * k); [each (1, 1) 10, each (2, 2) 10])
+@test
+local () := (sub (a, b) c := a - b - c; sub (9, 2) 3 == 4)
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("tuples.milo", src);
+    let report = test_file(&db, id);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), 5);
+    for r in &report.results {
+        assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
+    }
+}

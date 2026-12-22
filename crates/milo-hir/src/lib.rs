@@ -3036,44 +3036,21 @@ impl Lowerer {
         {
             self.fn_stack.push(FnCtx::new(siblings, captures));
             let mut prelude_stmts = Vec::new();
+            // The arguments arrive in the first slots, so what is taken out of them comes after.
+            let mut tuples = Vec::new();
             for pat in clauses[0].0 {
-                match &pat.kind {
-                    PatKind::Bind(n) => {
-                        self.fn_stack.last_mut().unwrap().alloc_local(Some(n.clone()));
-                    }
-                    PatKind::Wild | PatKind::Unit => {
-                        self.fn_stack.last_mut().unwrap().alloc_local(None);
-                    }
-                    PatKind::Typed { pat: inner, .. } => match &inner.kind {
-                        PatKind::Bind(n) => {
-                            self.fn_stack.last_mut().unwrap().alloc_local(Some(n.clone()));
-                        }
-                        PatKind::Tuple(elems) => {
-                            let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-                            self.emit_tuple_destructure(
-                                tup_slot,
-                                elems,
-                                pat.span,
-                                &mut prelude_stmts,
-                            );
-                        }
-                        _ => {
-                            self.fn_stack.last_mut().unwrap().alloc_local(None);
-                        }
-                    },
-                    PatKind::Tuple(elems) => {
-                        let tup_slot = self.fn_stack.last_mut().unwrap().alloc_local(None);
-                        self.emit_tuple_destructure(
-                            tup_slot,
-                            elems,
-                            pat.span,
-                            &mut prelude_stmts,
-                        );
-                    }
-                    _ => {
-                        self.fn_stack.last_mut().unwrap().alloc_local(None);
-                    }
+                let mut inner = pat;
+                while let PatKind::Typed { pat, .. } = &inner.kind {
+                    inner = pat;
                 }
+                let name = if let PatKind::Bind(n) = &inner.kind { Some(n.clone()) } else { None };
+                let slot = self.fn_stack.last_mut().unwrap().alloc_local(name);
+                if let PatKind::Tuple(elems) = &inner.kind {
+                    tuples.push((slot, elems, pat.span));
+                }
+            }
+            for (slot, elems, span) in tuples {
+                self.emit_tuple_destructure(slot, elems, span, &mut prelude_stmts);
             }
             let lowered_body = self.lower_expr(clauses[0].1, true);
             let ctx = self.fn_stack.pop().unwrap();
