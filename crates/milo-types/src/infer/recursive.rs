@@ -11,12 +11,7 @@ pub(super) fn type_parts(te: &TypeExpr) -> Vec<&TypeExpr> {
         TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => xs.iter().collect(),
         TypeKind::Diff(a, b) => vec![a, b],
         TypeKind::Fn { params, ret, .. } => params.iter().chain([&**ret]).collect(),
-        TypeKind::Sig(members) => members
-            .iter()
-            .map(|m| match &m.kind {
-                SigMemberKind::Value { ty, .. } | SigMemberKind::TypeMember { ty, .. } => ty,
-            })
-            .collect(),
+        TypeKind::Sig(members) => members.iter().map(member_type).collect(),
         TypeKind::Atom(_)
         | TypeKind::IntLit(_)
         | TypeKind::FloatLit(_)
@@ -36,7 +31,39 @@ fn named(te: &TypeExpr) -> Option<(&Ident, &[TypeExpr])> {
 
 fn mentions(te: &TypeExpr, params: &[String]) -> bool {
     named(te).is_some_and(|(id, args)| args.is_empty() && params.contains(&id.name))
-        || type_parts(te).into_iter().any(|x| mentions(x, params))
+        || scoped_parts(te, params).into_iter().any(|(x, params)| mentions(x, &params))
+}
+
+/// The types directly inside `te`, each with what is left of `names`: the types of a signature
+/// and the parameters of its members hide others with the same names.
+fn scoped_parts<'a>(te: &'a TypeExpr, names: &[String]) -> Vec<(&'a TypeExpr, Vec<String>)> {
+    let TypeKind::Sig(members) = &te.kind else {
+        return type_parts(te).into_iter().map(|x| (x, names.to_vec())).collect();
+    };
+    let own = own_names(members);
+    let left = |hidden: &[String]| names.iter().filter(|n| !own.contains(n) && !hidden.contains(n)).cloned().collect();
+    members.iter().map(|m| (member_type(m), left(&param_names(m)))).collect()
+}
+
+fn own_names(members: &[SigMember]) -> Vec<String> {
+    let name = |m: &SigMember| match &m.kind {
+        SigMemberKind::Value { name, .. } | SigMemberKind::TypeMember { name, .. } => name.name.clone(),
+    };
+    members.iter().map(name).collect()
+}
+
+fn member_type(m: &SigMember) -> &TypeExpr {
+    match &m.kind {
+        SigMemberKind::Value { ty, .. } | SigMemberKind::TypeMember { ty, .. } => ty,
+    }
+}
+
+/// `T` in `Queue T :: List T`.
+fn param_names(m: &SigMember) -> Vec<String> {
+    match &m.kind {
+        SigMemberKind::Value { .. } => Vec::new(),
+        SigMemberKind::TypeMember { params, .. } => params.iter().map(|p| p.name.name.clone()).collect(),
+    }
 }
 
 impl Checker {
@@ -148,13 +175,14 @@ impl Checker {
             }
         }
         // The types of a signature hide others with the same names.
-        let mut inner = params.to_vec();
-        if let TypeKind::Sig(members) = &te.kind {
-            inner.extend(members.iter().map(|m| match &m.kind {
-                SigMemberKind::Value { name, .. } | SigMemberKind::TypeMember { name, .. } => name.name.clone(),
-            }));
+        let TypeKind::Sig(members) = &te.kind else {
+            return type_parts(te).into_iter().for_each(|x| self.each_alias(x, params, f));
+        };
+        let own = own_names(members);
+        for m in members {
+            let inner = [params, &own, &param_names(m)].concat();
+            self.each_alias(member_type(m), &inner, f);
         }
-        type_parts(te).into_iter().for_each(|x| self.each_alias(x, &inner, f));
     }
 
     /// The names that `te` is made of directly: not inside a module, constructor, tuple or

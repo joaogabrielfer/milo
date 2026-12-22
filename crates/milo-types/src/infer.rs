@@ -303,6 +303,9 @@ impl Checker {
     fn register_types(&mut self, items: &[Item]) {
         // Aliases first, so constructor payloads can mention them.
         for item in items {
+            if let ItemKind::TypeDef { params, .. } | ItemKind::QuickEnum { params, .. } = &item.kind {
+                self.reject_repeated(params);
+            }
             if let ItemKind::TypeDef { name, params, body } = &item.kind {
                 let ps = params.iter().map(|p| p.name.name.clone()).collect();
                 let kinds: Vec<usize> = params.iter().map(|p| self.param_arity(p)).collect();
@@ -688,6 +691,7 @@ impl Checker {
                 "$arityMismatch",
                 "$notAKind",
                 "$optionalType",
+                "$unsupportedKind",
                 "$duplicateDefinition",
                 "$cyclicType",
                 "$notAModule",

@@ -11,3 +11,4 @@ wrap : { State: Type; state: State; step: State -> State; out: State -> Int } ->
 q : { Queue: Type -> Type; empty: Queue 'T }
 known : { Queue :: List; empty: List 'T }
 again : { Mine :: q.Queue; e: q.Queue 'A }
+exact : { Pair A B :: B * A; Queue :: List; one: String * Int }

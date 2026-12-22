@@ -81,6 +81,7 @@ module.exports = grammar({
     [$._primary, $.constructor_head, $.qualified_upper],
     [$.type_definition, $.quick_enum_definition, $.constructor_head, $.qualified_upper, $._primary],
     [$._primary, $.qualified_upper, $._any_ident],
+    [$.type_definition, $.quick_enum_definition, $.constructor_head, $.qualified_upper, $._any_ident],
   ],
 
   rules: {
@@ -697,7 +698,7 @@ module.exports = grammar({
         repeat($.attribute),
         field("name", $._any_ident),
         choice(
-          seq("::", field("type", $._type)),
+          seq(repeat($.type_param), "::", field("type", $._type)),
           seq(choice(":", "?:"), field("type", $._type))
         )
       ),

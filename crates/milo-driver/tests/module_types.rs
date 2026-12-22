@@ -54,7 +54,7 @@ make (n: Int) :> Component = { State :: Int; state = n; step s = s + n; out s = 
 
 #[test]
 fn module_type_programs_check_and_run() {
-    assert_program_passes("tests/programs/module_types.milo", 30);
+    assert_program_passes("tests/programs/module_types.milo", 39);
 }
 
 #[test]
@@ -86,6 +86,7 @@ Q :: { Queue: Type -> Type; empty: Queue 'T }
 q :> Q = { Queue :: List; empty = [] }
 known: Q = { Queue :: List; empty = [] }
 again := { Mine :: q.Queue; e := q.empty }
+exact: { Pair A B :: B * A; Queue T :: List T; one: Pair Int String } = { Pair A B :: B * A; Queue :: List; one = (\"a\", 1) }
 "
     );
     let mut db = InMemoryDb::new();
@@ -232,6 +233,33 @@ l := j { v := 1 }
 m := j { ..{ v := 1 } }
 ";
     assert_golden("diag_signature_types.golden", &diagnostics("signature_types.milo", src));
+}
+
+#[test]
+fn golden_signature_type_parameter_diagnostics() {
+    let syntax = "A :: { Queue T: Type }
+B :: { Map K V?: Type }
+C :: { Queue T ::= Empty | Full T; x: Int }
+D :: {
+    Shape ::= Circle Float
+        | Dot
+    x: Int
+}
+";
+    let src = "A :: { Queue T T :: List T }
+B :: { Queue T :: List T; a: Queue; b: Queue Int Int }
+C :: { Queue T :: Queue T; a: Queue Int }
+D :: { Ap (F: Type -> Type) :: F Int }
+E :: { Queue T :: List U }
+S :: { Queue T :: List T; empty: Queue 'T }
+a: S = { Queue T :: Option T; empty = None }
+b: S = { Queue :: Int; empty = [] }
+c: S = { empty = [] }
+Pair A A :: A * A
+Or A A ::= Left A
+";
+    let all = [diagnostics("syntax.milo", syntax), diagnostics("type_parameters.milo", src)];
+    assert_golden("diag_signature_type_parameters.golden", &all.join("\n"));
 }
 
 #[test]

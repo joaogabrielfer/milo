@@ -747,8 +747,13 @@ impl Lift {
             .collect();
         self.with_own_types(own.into_iter(), |l| {
             for m in members {
-                let (SigMemberKind::Value { ty, .. } | SigMemberKind::TypeMember { ty, .. }) = &mut m.kind;
-                l.ty(ty);
+                match &mut m.kind {
+                    SigMemberKind::Value { ty, .. } => l.ty(ty),
+                    SigMemberKind::TypeMember { params, ty, .. } => {
+                        let params: Vec<String> = params.iter().map(|p| p.name.name.clone()).collect();
+                        l.with_own_types(params.into_iter(), |l| l.ty(ty));
+                    }
+                }
             }
         });
     }

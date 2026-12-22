@@ -106,7 +106,12 @@ impl Walk {
                 for m in members {
                     let (SigMemberKind::Value { name, ty, .. } | SigMemberKind::TypeMember { name, ty, .. }) = &m.kind;
                     own.insert(&name.name);
+                    let start = self.types.as_ref().map_or(0, Vec::len);
                     self.ty(ty);
+                    if let (SigMemberKind::TypeMember { params, .. }, Some(types)) = (&m.kind, &mut self.types) {
+                        let inside = types.split_off(start);
+                        types.extend(inside.into_iter().filter(|n| !params.iter().any(|p| p.name.name == *n)));
+                    }
                 }
                 // Its own types hide others.
                 if let Some(types) = &mut self.types {

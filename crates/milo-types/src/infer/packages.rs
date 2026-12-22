@@ -123,6 +123,9 @@ pub(super) struct Pending {
     args: usize,
 }
 
+/// A type member that says which type it is: its name, parameters and right side.
+type Manifest<'a> = (&'a Ident, &'a [TypeParam], &'a TypeExpr);
+
 /// The abstract types that were opened belong to this body.
 pub(super) struct Body {
     outer: u32,
@@ -136,7 +139,7 @@ impl Checker {
         let mut first: HashMap<&str, Span> = HashMap::new();
         let mut hidden: Vec<u32> = Vec::new();
         let mut types: Vec<TypeMember> = Vec::new();
-        let mut manifest: Vec<(&Ident, &TypeExpr)> = Vec::new();
+        let mut manifest: Vec<Manifest> = Vec::new();
         for m in members {
             let (name, abstract_kind) = match &m.kind {
                 SigMemberKind::Value { name, optional, ty } if is_type_name(&name.name) => (name, Some((*optional, ty))),
@@ -156,7 +159,7 @@ impl Checker {
                     cx.members.insert(name.name.clone(), member.clone());
                     types.push(member);
                 }
-                (None, SigMemberKind::TypeMember { ty, .. }) => manifest.push((name, ty)),
+                (None, SigMemberKind::TypeMember { params, ty, .. }) => manifest.push((name, params, ty)),
                 _ => {}
             }
         }
@@ -221,18 +224,25 @@ impl Checker {
     }
 
     /// The types that a signature gives (`R :: Int`), each after the ones it mentions.
-    fn read_manifest(&mut self, manifest: &[(&Ident, &TypeExpr)], cx: &mut TvCtx, types: &mut Vec<TypeMember>) {
+    fn read_manifest(&mut self, manifest: &[Manifest], cx: &mut TvCtx, types: &mut Vec<TypeMember>) {
         let deps: Vec<Vec<usize>> = manifest
             .iter()
-            .map(|(_, te)| {
+            .map(|(_, params, te)| {
                 let reads = reads_of_types([*te]).types;
-                reads.iter().filter_map(|n| manifest.iter().position(|(id, _)| id.name == *n)).collect()
+                let others = reads.iter().filter(|n| !params.iter().any(|p| p.name.name == **n));
+                others.filter_map(|n| manifest.iter().position(|(id, ..)| id.name == *n)).collect()
             })
             .collect();
         for group in strongly_connected(&deps) {
             let cyclic = group.len() > 1 || deps[group[0]].contains(&group[0]);
             for i in group {
-                let (name, te) = manifest[i];
+                let (name, params, te) = manifest[i];
+                if !params.is_empty() && !cyclic {
+                    let member = self.with_params(name, params, te, cx);
+                    cx.members.insert(name.name.clone(), member.clone());
+                    types.push(member);
+                    continue;
+                }
                 let arity = if cyclic { None } else { self.constructor_arity(te, cx).filter(|n| *n > 0) };
                 if let Some(arity) = arity {
                     // `Queue :: List`
@@ -250,10 +260,49 @@ impl Checker {
                 } else {
                     self.ty_of(te, cx)
                 };
-                let member = TypeMember { name: Rc::from(name.name.as_str()), params: Rc::default(), ty, prov: name.span };
+                let member = TypeMember { ty, ..self.unknown_constructor(name, params.len()) };
                 cx.members.insert(name.name.clone(), member.clone());
                 types.push(member);
             }
+        }
+    }
+
+    /// `Queue T :: List T`
+    fn with_params(&mut self, name: &Ident, params: &[TypeParam], te: &TypeExpr, cx: &mut TvCtx) -> TypeMember {
+        self.reject_repeated(params);
+        let (bound, members) = (cx.bound.clone(), cx.members.clone());
+        let mut ids = Vec::new();
+        for p in params {
+            let own = &p.name.name;
+            let t = self.s.skolem(&format!("^{own}"), p.span);
+            if let TyKind::Skolem(_, id) = t.kind {
+                ids.push(id);
+            }
+            // The parameters hide the signature's own types.
+            cx.members.remove(own);
+            cx.bound.insert(own.clone(), t);
+            let arity = self.param_arity(p);
+            if arity > 0 {
+                let d = Diagnostic::error("$unsupportedKind", "a type in a signature can't have a parameter that takes types yet", p.span)
+                    .with_label("this takes types")
+                    .with_help(format!("take the whole type instead: `{own}` for `{own} Int`"));
+                self.push_once(d);
+                cx.members.insert(own.clone(), self.unknown_constructor(&p.name, arity));
+            }
+        }
+        let ty = self.ty_of(te, cx);
+        (cx.bound, cx.members) = (bound, members);
+        TypeMember { name: Rc::from(name.name.as_str()), params: ids.into(), ty, prov: name.span }
+    }
+
+    /// Reports `Pair A A`.
+    pub(super) fn reject_repeated(&mut self, params: &[TypeParam]) {
+        for (i, p) in params.iter().enumerate() {
+            let Some(before) = params[..i].iter().find(|q| q.name.name == p.name.name) else { continue };
+            let d = Diagnostic::error("$duplicateDefinition", format!("the parameter `{}` is declared twice", p.name.name), p.name.span)
+                .with_label("declared again here")
+                .with_secondary(before.name.span, "first declared here");
+            self.push_once(d);
         }
     }
 
@@ -292,10 +341,7 @@ impl Checker {
     }
 
     pub(super) fn not_a_constructor(&mut self, name: &str, found: usize, sp: Span) -> Ty {
-        let kind = match found {
-            1 => "Type -> Type".to_string(),
-            n => format!("({}) -> Type", vec!["Type"; n].join(", ")),
-        };
+        let kind = milo_syntax::ast::kind_of(found);
         let d = Diagnostic::error("$arityMismatch", format!("the parameter `{name}` takes no arguments, found {found}"), sp)
             .with_label("used as a type that takes types")
             .with_help(format!("say so where it is declared: `({name}: {kind})`"));

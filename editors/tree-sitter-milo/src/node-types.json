@@ -6947,6 +6947,10 @@
         {
           "type": "attribute",
           "named": true
+        },
+        {
+          "type": "type_param",
+          "named": true
         }
       ]
     }

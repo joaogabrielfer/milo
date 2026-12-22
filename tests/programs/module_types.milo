@@ -170,3 +170,53 @@ f6 := [has_box { v := Some 1 }, has_box { v := Some "s" }, has_box { v := 1 }]
 own_type (x: Any) := x is { T :: 1 | "a"; v: T }
 @expect = [True, True, False]
 f7 := [own_type { v := 1 }, own_type { v := "a" }, own_type { v := 2 }]
+
+// ---- Signatures that say which type it is ------------------------------------------------
+
+QueueSig :: { Queue T :: List T; empty: Queue 'T; push: (Queue 'T, 'T) -> Queue 'T }
+exact: QueueSig = { Queue :: List; empty = []; push s x = [x, ..s] }
+sealed_exact :> QueueSig = { Queue A :: List A; empty = []; push s x = [x, ..s] }
+@expect = [2, 1]
+k1 := exact.push (exact.push [] 1) 2
+@expect = [3]
+k2: sealed_exact.Queue Int = sealed_exact.push sealed_exact.empty 3
+@expect_type = { Queue T :: List T; empty: List 'T; push: (List 'T, 'T) -> List 'T }
+k3 := exact
+
+// The parameters hide other types, and belong to one member.
+A :: String
+Item :: String
+Pairs :: { Item: Type; Both A :: A * Item; Swap A B :: B * A; label: A; make: Item -> Both Int; swap: Both 'X -> Swap 'X Item }
+pairs :> Pairs = {
+    Item :: Bool
+    Both T :: T * Bool
+    Swap X Y :: Y * X
+    label = "p"
+    make i = (1, i)
+    swap (x, i) = (i, x)
+}
+@expect = "p"
+k4 := pairs.label
+Shadow :: { T: Type; Box T :: { v: T }; one: Box Int; t: T }
+shadow: Shadow = { T :: String; Box T :: { v: T }; one = { v := 1 }; t = "s" }
+@expect = (1, "s")
+k5 := (shadow.one.v, shadow.t)
+
+// A refinement says what an abstract one is.
+Abstract :: { Queue: Type -> Type; empty: Queue 'T; push: (Queue 'T, 'T) -> Queue 'T }
+known (m: Abstract & { Queue T :: List T }) -> List Int = m.push m.empty 1
+@expect = [1]
+k6 := known exact
+hidden :> Abstract = exact
+@expect_error = $typeMismatch
+k7 := known hidden
+
+Parsers :: { Parser A :: String -> A * String; run: Parser 'A -> 'A }
+parsers :> Parsers = { Parser A :: String -> A * String; run p = case p "x" of | (a, _) => a }
+@expect = 3
+k8 := parsers.run (\s => (3, s))
+
+BoxSig :: { Box T :: T; v: Box Int }
+boxed (x: Any) := x is BoxSig
+@expect = [True, False]
+k9 := [boxed { v := 1 }, boxed { v := "1" }]

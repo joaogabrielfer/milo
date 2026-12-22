@@ -60,3 +60,9 @@ sides (s: geo.Shape) := case s of
 //        ^ constructor
     | None => 2
 //    ^ constructor
+
+Exact :: { Queue T :: List T; first: Queue 'T -> 'T }
+//         ^ type
+//               ^ type.parameter
+//                    ^ type
+//                            ^ function

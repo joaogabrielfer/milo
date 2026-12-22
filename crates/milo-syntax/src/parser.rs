@@ -615,40 +615,7 @@ impl Parser {
         // Check if followed by type params then `::` or `::=`
         let saved_pos = self.pos;
         let saved_diags = self.diagnostics.len();
-        let mut type_params = Vec::new();
-        while !self.at_layout_break()
-            && !matches!(
-                self.peek(),
-                TokenKind::ColonColon | TokenKind::ColonColonEq | TokenKind::Eof | TokenKind::Semi | TokenKind::RBrace
-            )
-        {
-            if matches!(self.peek(), TokenKind::UpperIdent(_)) {
-                let p = self.parse_upper_ident().unwrap();
-                let pspan = p.span;
-                type_params.push(TypeParam {
-                    name: p,
-                    kind: None,
-                    span: pspan,
-                });
-            } else if self.at(&TokenKind::LParen) {
-                let l = self.bump().span;
-                if let Some(p) = self.parse_upper_ident() {
-                    if self.eat(&TokenKind::Colon).is_some() {
-                        let k = self.parse_type();
-                        let r = self.expect(&TokenKind::RParen).map(|t| t.span).unwrap_or(k.span);
-                        type_params.push(TypeParam {
-                            name: p,
-                            kind: Some(k),
-                            span: l.merge(r),
-                        });
-                        continue;
-                    }
-                }
-                break;
-            } else {
-                break;
-            }
-        }
+        let type_params = self.parse_type_params();
 
         if self.eat(&TokenKind::ColonColon).is_some() {
             let body = self.parse_type();
@@ -2893,6 +2860,45 @@ impl Parser {
         }
     }
 
+    /// `A` and `(F: Type -> Type)`, up to the `::` or `::=`.
+    fn parse_type_params(&mut self) -> Vec<TypeParam> {
+        let mut type_params = Vec::new();
+        while !self.at_layout_break()
+            && !matches!(
+                self.peek(),
+                TokenKind::ColonColon | TokenKind::ColonColonEq | TokenKind::Eof | TokenKind::Semi | TokenKind::RBrace
+            )
+        {
+            if matches!(self.peek(), TokenKind::UpperIdent(_)) {
+                let p = self.parse_upper_ident().unwrap();
+                let pspan = p.span;
+                type_params.push(TypeParam {
+                    name: p,
+                    kind: None,
+                    span: pspan,
+                });
+            } else if self.at(&TokenKind::LParen) {
+                let l = self.bump().span;
+                if let Some(p) = self.parse_upper_ident() {
+                    if self.eat(&TokenKind::Colon).is_some() {
+                        let k = self.parse_type();
+                        let r = self.expect(&TokenKind::RParen).map(|t| t.span).unwrap_or(k.span);
+                        type_params.push(TypeParam {
+                            name: p,
+                            kind: Some(k),
+                            span: l.merge(r),
+                        });
+                        continue;
+                    }
+                }
+                break;
+            } else {
+                break;
+            }
+        }
+        type_params
+    }
+
     fn parse_sig_members_until_rbrace(&mut self) -> Vec<SigMember> {
         let mut members = Vec::new();
         let col = if self.at(&TokenKind::RBrace) {
@@ -2913,12 +2919,41 @@ impl Parser {
                     .unwrap_or_else(|| p.cur().span);
 
                 if let Some(name) = p.parse_any_ident() {
-                    if p.eat(&TokenKind::ColonColon).is_some() {
+                    let takes_types = name.name.starts_with(char::is_uppercase);
+                    let params = if takes_types { p.parse_type_params() } else { Vec::new() };
+                    if let (Some(first), TokenKind::Colon | TokenKind::QuestionColon) = (params.first(), p.peek()) {
+                        let span = params.iter().fold(first.span, |s, q| s.merge(q.span));
+                        p.diagnostics.push(
+                            Diagnostic::error("$syntaxError", format!("`{}` can't have parameters before a `:`", name.name), span)
+                                .with_label("only `::` takes parameters")
+                                .with_help(format!(
+                                    "write `{0}: {1}` for a type that each module chooses, or `{0} {2} :: …` to say which type it is",
+                                    name.name,
+                                    kind_of(params.len()),
+                                    params.iter().map(|q| q.name.name.as_str()).collect::<Vec<_>>().join(" ")
+                                )),
+                        );
+                    }
+                    if p.at(&TokenKind::ColonColonEq) {
+                        let sign = p.cur().span;
+                        p.diagnostics.push(
+                            Diagnostic::error("$syntaxError", "a signature can't declare constructors", name.span.merge(sign))
+                                .with_label("`::=` declares constructors")
+                                .with_help(format!(
+                                    "write `{}: {}` here, and declare the constructors in the module",
+                                    name.name,
+                                    kind_of(params.len())
+                                )),
+                        );
+                        while !p.at_layout_break() && !matches!(p.peek(), TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof) {
+                            p.bump();
+                        }
+                    } else if p.eat(&TokenKind::ColonColon).is_some() {
                         let ty = p.parse_type();
                         let span = start.merge(ty.span);
                         members.push(SigMember {
                             attrs,
-                            kind: SigMemberKind::TypeMember { name, ty },
+                            kind: SigMemberKind::TypeMember { name, params, ty },
                             span,
                         });
                     } else if p.eat(&TokenKind::QuestionColon).is_some() {

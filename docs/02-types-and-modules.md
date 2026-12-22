@@ -209,7 +209,17 @@ When both sides declare the same field, `&` intersects the field types:
 
 - Use **signature parameters** (`Showable T`, `Mul A B`) for types used to select an implementation.
 - Use **associated types** (`R: Type`, `Item: Type`) for types supplied *by* an implementation.
-- Associated types use `::` both in definitions and in `&` refinements:
+- Associated types use `::` both in definitions and in `&` refinements.
+- In a signature, `:` gives only a type member's kind, and `::` says which type it is. Both work for types that take types:
+
+| Member | Meaning |
+|---|---|
+| `Item: Type` | Some type; the implementation chooses it. |
+| `Item :: Int` | Exactly `Int`. |
+| `Queue: Type -> Type` | Some type that takes a type, such as `List`. |
+| `Queue T :: List T` | Exactly `List`, so `Queue Int` is `List Int`. |
+
+`Sequence` leaves its item type open, and a refinement fixes it:
 
 ```text
 Sequence S :: {
@@ -230,10 +240,10 @@ sum_ints .{Q: Sequence 'Src & { Item :: Int }} (src: 'Src) -> Int = (
 
 ### Transparent Checking (`:`) vs. Opaque Sealing (`:>`)
 
-| Form | Checks against `Sig`? | Preserves associated-type equalities? | Hides extra fields & creates abstract types? |
+| Form | Checks against `Sig`? | Hides members `Sig` doesn't mention? | Preserves associated-type equalities? |
 |---|---|---|---|
-| `M: Sig = { ... }` | Yes | **Yes** (`int_mul.R == Int`) | No |
-| `M :> Sig = { ... }` | Yes | **No** (`counter.Counter` is fresh & abstract) | **Yes** |
+| `M: Sig = { ... }` | Yes | Yes | **Yes** (`int_mul.R == Int`) |
+| `M :> Sig = { ... }` | Yes | Yes | **No** (`counter.Counter` is fresh & abstract) |
 
 ```text
 // Transparent checking (`:`): callers see `int_mul.R == Int`
@@ -374,7 +384,7 @@ from_list xs := std.list.fold xs empty push
 
 ### `import` and `use`
 
-- `import "./file.milo"` is an expression that loads a source file as a module value **without** activating its implicit exports: `utils := import "./utils.milo"`. File paths are resolved statically and each file is loaded once per program (cyclic file imports are rejected initially).
+- `import "./file.milo"` is an expression that loads a source file as a module value **without** activating its implicit exports: `utils := import "./utils.milo"`. File paths are resolved statically and each file is loaded once per program (cyclic file imports are rejected initially). A path starts with `./` or `../` and is relative to the importing file.
 - `use` introduces private lexical bindings and, by default, activates the module's public implicit exports.
 
 | Form | Effect |
@@ -396,7 +406,11 @@ from_list xs := std.list.fold xs empty push
 - **Invalid identifier filenames:** `use "./my-file.milo"` (without `as` or a `{ … }` pick list) is a compile error whose diagnostic suggests an `import` binding (`my_file := import "./my-file.milo"`) or `as` renaming.
 - **No `except` shorthand:** `use foo.bar except { f }` is rejected; always write `use foo.bar.* except { f }` so excluding members cannot be misread as excluding the module.
 - **Implicits and shadowing:** nested modules manage their own implicit exports (`use foo.bar` activates `bar`'s exports, not `foo`'s), and `use` does not automatically re-export implicits. Shadowing a module name introduced by `use` does **not** deactivate the implicits it activated ([§3](./03-implicits.md#resolution-rules)).
-- **Conflicts:** duplicate names from conflicting wildcard uses are rejected as ambiguous.
+- **What `.*` accepts:** a file, a module literal, or a value with a signature. Anything else is an error (`$unknownMembers`), because nothing says which names it brings in. Optional members (`port?: Int`) are left out, since they may be missing.
+- **Name clashes in one scope:**
+  - Your own definitions and names you pick explicitly win over names from `.*`.
+  - A name you pick explicitly that clashes with a definition or another pick is an error (`$duplicateDefinition`).
+  - A name that two `.*` bring in is an error only where it is used (`$ambiguousName`). A library that adds a name therefore doesn't break files that never use it.
 
 ### Module Initialization
 

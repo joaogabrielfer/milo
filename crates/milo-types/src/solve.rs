@@ -1728,12 +1728,7 @@ impl Solver {
     /// `Shape :: geo.Shape`, or `Shape: Type` if only the module knows what it is.
     fn show_type_member(&self, t: &TypeMember) -> String {
         if shown_as_kind(t) {
-            let kind = match t.params.len() {
-                0 => "Type".to_string(),
-                1 => "Type -> Type".to_string(),
-                n => format!("({}) -> Type", vec!["Type"; n].join(", ")),
-            };
-            return format!("{}: {kind}", t.name);
+            return format!("{}: {}", t.name, milo_syntax::ast::kind_of(t.params.len()));
         }
         // `Queue :: List` rather than `Queue A :: List A`.
         if let TyKind::Sum(_, args) | TyKind::Ctor(_, args) | TyKind::Abstract(_, _, args) = &t.ty.kind {

@@ -279,6 +279,8 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **Seal** | `m :> S` gives `m` the type `S`, whatever is known about the module. `m: S` gives it `S` with the module's types filled in. |
 | **Open** | A name that gets a value of such a type (a definition, a parameter, a pattern) opens it: each hidden type becomes a new `Abstract`, shown as `m.State`. |
 
+**A signature can say which type it is** (`R :: Int`, `Queue T :: List T`). Such a member hides nothing: `read_manifest` reads it after the ones it mentions, as a `TypeMember` whose `params` are skolems. A module's own `Queue` is compared with it for those parameters (`constrain_equal`).
+
 **Opening happens at names,** because a type has to be the same one at every use. `m.State` in an annotation and `m.state` in an expression must agree. An expression without a name is opened at each use, so `(make ()).f (make ()).x` fails.
 
 **Levels keep a hidden type inside the function that opened it,** the same way they do for type variables. An `Abstract` has the level of that function's body, and the body is one level below the parameters. When a type is copied to a lower level, `extrude` looks at what would get out:

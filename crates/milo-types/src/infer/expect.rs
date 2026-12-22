@@ -195,8 +195,9 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
                         (SigMemberKind::Value { name, optional, ty }, SigMemberKind::Value { name: n, optional: o, ty: t }) => {
                             n.name == name.name && o == optional && same_text(ty, t, names)
                         }
-                        (SigMemberKind::TypeMember { name, ty }, SigMemberKind::TypeMember { name: n, ty: t }) => {
-                            n.name == name.name && same_text(ty, t, names)
+                        (SigMemberKind::TypeMember { name, params: p, ty }, SigMemberKind::TypeMember { name: n, params: q, ty: t }) => {
+                            let same = p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p.name.name == q.name.name);
+                            n.name == name.name && same && same_text(ty, t, names)
                         }
                         _ => false,
                     })

@@ -84,6 +84,15 @@ pub struct TypeParam {
     pub span: Span,
 }
 
+/// The kind of a type that takes this many types: `Type -> Type`.
+pub fn kind_of(takes: usize) -> String {
+    match takes {
+        0 => "Type".to_string(),
+        1 => "Type -> Type".to_string(),
+        n => format!("({}) -> Type", vec!["Type"; n].join(", ")),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CtorDecl {
     pub name: Ident,
@@ -458,8 +467,10 @@ pub enum SigMemberKind {
         optional: bool,
         ty: TypeExpr,
     },
+    /// `Item :: Int`, or `Queue T :: List T`.
     TypeMember {
         name: Ident,
+        params: Vec<TypeParam>,
         ty: TypeExpr,
     },
 }

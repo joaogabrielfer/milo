@@ -18,6 +18,8 @@ letter : String
 next : Queue Int -> Int
 first : Int
 in_order : List Int
+exact : { Queue A :: (List A) * (List A); empty: (List 'T) * (List 'T); push: ((List 'T) * (List 'T), 'T) -> (List 'T) * (List 'T); pop: ((List 'T) * (List 'T)) -> Option ('T * ((List 'T) * (List 'T))) }
+known_inside : (List Int) * (List Int)
 padded : String
 padded_with : String
 a_style : Style

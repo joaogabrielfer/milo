@@ -133,7 +133,7 @@ type          = type_term { ( "|" | "&" | "\" | "*" ) type_term } | type "->" ty
               | "(" type { "," type } ")" "->" type | implicits "->" type ;
 type_term     = Name { type_arg } | "'" Name { type_arg } | atom
               | literal | "{" [ sig_member { sep sig_member } ] "}" | "(" type ")" ;
-sig_member    = name ( ":" | "?:" ) type | Name "::" type ;
+sig_member    = name ( ":" | "?:" ) type | Name { param } "::" type ;
 sep           = ";" | newline ;
 ```
 

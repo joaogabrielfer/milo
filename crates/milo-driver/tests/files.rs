@@ -96,7 +96,7 @@ fn a_program_of_several_files_checks_and_runs() {
     let (db, main) = sample();
     let report = test_file(&db, main);
     assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
-    assert_eq!(report.results.len(), 34);
+    assert_eq!(report.results.len(), 35);
     for r in &report.results {
         assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
     }

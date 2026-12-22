@@ -1,0 +1,116 @@
+error[$syntaxError]: `Queue` can't have parameters before a `:`
+  --> syntax.milo:1:14
+  |
+1 | A :: { Queue T: Type }
+  |              ^ only `::` takes parameters
+  |
+  = help: write `Queue: Type -> Type` for a type that each module chooses, or `Queue T :: …` to say which type it is
+
+error[$syntaxError]: `Map` can't have parameters before a `:`
+  --> syntax.milo:2:12
+  |
+2 | B :: { Map K V?: Type }
+  |            ^^^ only `::` takes parameters
+  |
+  = help: write `Map: (Type, Type) -> Type` for a type that each module chooses, or `Map K V :: …` to say which type it is
+
+error[$syntaxError]: a signature can't declare constructors
+  --> syntax.milo:3:8
+  |
+3 | C :: { Queue T ::= Empty | Full T; x: Int }
+  |        ^^^^^^^^^^^ `::=` declares constructors
+  |
+  = help: write `Queue: Type -> Type` here, and declare the constructors in the module
+
+error[$syntaxError]: a signature can't declare constructors
+  --> syntax.milo:5:5
+  |
+5 |     Shape ::= Circle Float
+  |     ^^^^^^^^^ `::=` declares constructors
+  |
+  = help: write `Shape: Type` here, and declare the constructors in the module
+
+error[$duplicateDefinition]: the parameter `T` is declared twice
+  --> type_parameters.milo:1:16
+  |
+1 | A :: { Queue T T :: List T }
+  |              - first declared here
+  |                ^ declared again here
+
+error[$arityMismatch]: the type `Queue` takes 1 argument, found 0
+  --> type_parameters.milo:2:30
+  |
+2 | B :: { Queue T :: List T; a: Queue; b: Queue Int Int }
+  |                              ^^^^^ expected 1 type argument
+  |
+  = help: say what is inside, as in `Queue Int`, or accept any type with `Queue 'A`
+
+error[$arityMismatch]: the type `Queue` takes 1 argument, found 2
+  --> type_parameters.milo:2:40
+  |
+2 | B :: { Queue T :: List T; a: Queue; b: Queue Int Int }
+  |                                        ^^^^^^^^^^^^^ expected 1 type argument
+
+error[$cyclicType]: the type `Queue` is defined as itself
+  --> type_parameters.milo:3:8
+  |
+3 | C :: { Queue T :: Queue T; a: Queue Int }
+  |        ^^^^^ needs itself
+  |
+  = help: declare a type that contains itself outside the signature, and mention it here
+
+error[$unsupportedKind]: a type in a signature can't have a parameter that takes types yet
+  --> type_parameters.milo:4:11
+  |
+4 | D :: { Ap (F: Type -> Type) :: F Int }
+  |           ^^^^^^^^^^^^^^^^^ this takes types
+  |
+  = help: take the whole type instead: `F` for `F Int`
+
+error[$unknownType]: unknown type `U`
+  --> type_parameters.milo:5:24
+  |
+5 | E :: { Queue T :: List U }
+  |                        ^ not found in this scope
+
+error[$typeMismatch]: the type `Queue` is `Option T`, not `List T`
+  --> type_parameters.milo:7:10
+  |
+6 | S :: { Queue T :: List T; empty: Queue 'T }
+  |        ----- the signature says that it is `List T`
+7 | a: S = { Queue T :: Option T; empty = None }
+  |          ^^^^^ `Queue` is `Option T` in this module
+
+error[$arityMismatch]: the type `Queue` takes 0 arguments here, and 1 argument in the signature
+  --> type_parameters.milo:8:10
+  |
+6 | S :: { Queue T :: List T; empty: Queue 'T }
+  |        ----- declared with 1 argument here
+7 | a: S = { Queue T :: Option T; empty = None }
+8 | b: S = { Queue :: Int; empty = [] }
+  |          ^^^^^ takes 0 arguments
+
+error[$missingField]: this module lacks the type `Queue`
+  --> type_parameters.milo:9:8
+  |
+6 | S :: { Queue T :: List T; empty: Queue 'T }
+  |        ----- `Queue` is declared here
+...
+9 | c: S = { empty = [] }
+  |        ^^^^^^^^^^^^^^ missing `Queue`
+  |
+  = help: say which type it is, as in `Queue :: …`
+
+error[$duplicateDefinition]: the parameter `A` is declared twice
+   --> type_parameters.milo:10:8
+   |
+10 | Pair A A :: A * A
+   |      - first declared here
+   |        ^ declared again here
+
+error[$duplicateDefinition]: the parameter `A` is declared twice
+   --> type_parameters.milo:11:6
+   |
+11 | Or A A ::= Left A
+   |    - first declared here
+   |      ^ declared again here

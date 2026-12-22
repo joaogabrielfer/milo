@@ -4426,6 +4426,13 @@
               "type": "SEQ",
               "members": [
                 {
+                  "type": "REPEAT",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "type_param"
+                  }
+                },
+                {
                   "type": "STRING",
                   "value": "::"
                 },
@@ -4951,6 +4958,13 @@
     ],
     [
       "_primary",
+      "qualified_upper",
+      "_any_ident"
+    ],
+    [
+      "type_definition",
+      "quick_enum_definition",
+      "constructor_head",
       "qualified_upper",
       "_any_ident"
     ]

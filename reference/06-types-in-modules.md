@@ -98,6 +98,7 @@ A signature can ask for a type:
 | `Item: Type` | The module says which type `Item` is. |
 | `Item :: Int` | `Item` is `Int`, in every module with this signature. |
 | `F: Type -> Type` | The module gives a [type that takes a type](#types-that-take-types), such as `List`. |
+| `F T :: List T` | `F` is `List`, in every module with this signature. |
 
 The other members can use it:
 
@@ -377,6 +378,34 @@ last := top (stack.push (stack.push stack.empty "a") "b")
 - **In the module,** `Stack :: List` and `Stack T :: List T` mean the same. A new `::=` type works too.
 - **More than one argument:** `Map: (Type, Type) -> Type`.
 
+With `::`, a signature says which type it is, so everyone can use it as that type, even when the module is sealed:
+
+```milo
+StackSig :: {
+    Stack T :: List T
+    push: (Stack 'T, 'T) -> Stack 'T
+}
+
+stack :> StackSig = { Stack :: List; push s x = [x, ..s] }
+
+// A plain list is a `Stack`.
+@expect = [2, 1]
+pushed := stack.push [1] 2
+
+// Asks for a module whose `Stack` is `List`, among those that could have any.
+AnyStack :: { Stack: Type -> Type; push: (Stack 'T, 'T) -> Stack 'T }
+push_one (m: AnyStack & { Stack T :: List T }) -> List Int = m.push [] 1
+
+@expect = [1]
+one := push_one stack
+
+@expect_error = $typeMismatch
+wrong: StackSig = { Stack T :: Option T; push s x = Some x }
+```
+
+- **`:` and `::` say different things.** `Stack: Type -> Type` lets each module choose, and `Stack T :: List T` chooses for all of them.
+- **A parameter belongs to its own member,** and hides other types with that name there.
+
 A signature can take one as a parameter:
 
 ```milo
@@ -431,7 +460,17 @@ Loop :: { A :: B; B :: A }
 
 @expect_error = $notASignature
 three :> Int = 3
+
+@expect_error = $duplicateDefinition
+Same :: { Pair A A :: A * A }
 ```
+
+These don't parse, so there is nothing to run:
+
+| Written | Write instead |
+|---|---|
+| `Stack T: Type` | `Stack: Type -> Type`, or `Stack T :: List T` |
+| `Shape ::= Circle \| Dot` | `Shape: Type`, with the constructors in the module |
 
 ## Surprising Cases
 

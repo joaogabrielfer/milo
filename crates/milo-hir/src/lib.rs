@@ -1132,8 +1132,10 @@ impl Lowerer {
                 let mut env = env.clone();
                 for m in members {
                     match &m.kind {
-                        SigMemberKind::TypeMember { name, ty } => {
-                            let tag = self.type_tag(ty, &env, visiting);
+                        SigMemberKind::TypeMember { name, params, ty } => {
+                            let mut inner = env.clone();
+                            inner.extend(params.iter().map(|p| (p.name.name.clone(), IrTypeTag::Any)));
+                            let tag = self.type_tag(ty, &inner, visiting);
                             env.insert(name.name.clone(), tag);
                         }
                         SigMemberKind::Value { name, .. } if name.name.starts_with(char::is_uppercase) => {
