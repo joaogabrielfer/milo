@@ -422,8 +422,8 @@ where
         return None;
     }
     let max_dist = match needle.len() {
-        0..=2 => 1,
-        3..=5 => 2,
+        0..=3 => 1,
+        4..=5 => 2,
         _ => 3,
     };
 

@@ -1,0 +1,98 @@
+error[$unknownType]: unknown type `Strng`
+  --> unknown.milo:3:10
+  |
+3 | typo (n: Strng) := n
+  |          ^^^^^ not found in this scope
+  |
+  = help: did you mean `String`?
+  |
+3 | typo (n: String) := n
+  |          ~~~~~~
+
+error[$unknownType]: unknown type `Shpe`
+  --> unknown.milo:4:36
+  |
+4 | in_result (n: Int) -> Fallible Int Shpe = n
+  |                                    ^^^^ not found in this scope
+  |
+  = help: did you mean `Shape`?
+  |
+4 | in_result (n: Int) -> Fallible Int Shape = n
+  |                                    ~~~~~
+
+error[$unknownType]: unknown type `Zzzzzz`
+  --> unknown.milo:5:18
+  |
+5 | far_from_all (n: Zzzzzz) := n
+  |                  ^^^^^^ not found in this scope
+
+error[$unknownType]: unknown type `Foo`
+  --> unknown.milo:6:19
+  |
+6 | three_letters (n: Foo) := n
+  |                   ^^^ not found in this scope
+
+error[$arityMismatch]: the type `Option` takes 1 argument, found 0
+  --> unknown.milo:8:22
+  |
+8 | missing_argument (x: Option) := x
+  |                      ^^^^^^ expected 1 type argument
+  |
+  = help: say what is inside, as in `Option Int`, or accept any type with `Option 'A`
+
+error[$arityMismatch]: the type `Fallible` takes 2 arguments, found 0
+  --> unknown.milo:9:14
+  |
+9 | missing_two: Fallible -> Int
+  |              ^^^^^^^^ expected 2 type arguments
+  |
+  = help: write all of them; `Fallible 'A 'B` accepts any types
+
+error[$arityMismatch]: the type `Int` takes 0 arguments, found 1
+   --> unknown.milo:11:20
+   |
+11 | extra_argument (x: Int String) := x
+   |                    ^^^^^^^^^^ expected 0 type arguments
+
+error[$arityMismatch]: the type `Some` takes 1 argument, found 0
+   --> unknown.milo:12:21
+   |
+12 | constructor_too (x: Some) := x
+   |                     ^^^^ expected 1 type argument
+   |
+   = help: say what is inside, as in `Some Int`, or accept any type with `Some 'A`
+
+error[$unknownType]: unknown type `Nowhere`
+   --> unknown.milo:14:18
+   |
+14 | InAlias T :: T | Nowhere
+   |                  ^^^^^^^ not found in this scope
+
+error[$unknownType]: unknown type `Nowhere`
+   --> unknown.milo:15:17
+   |
+15 | InSum ::= Holds Nowhere
+   |                 ^^^^^^^ not found in this scope
+
+error[$unknownType]: unknown type `Strng`
+  --> attribute.milo:1:23
+  |
+1 | @expect_type = Int -> Strng
+  |                       ^^^^^ not found in this scope
+  |
+  = help: did you mean `String`?
+  |
+1 | @expect_type = Int -> String
+  |                       ~~~~~~
+
+error[$syntaxError]: expected a type after `=`
+  --> attribute.milo:1:14
+  |
+1 | @expect_type =
+  |              ^
+
+error[$syntaxError]: expected type expression, found `:=`
+  --> attribute.milo:1:16
+  |
+1 | @expect_type = := 2
+  |                ^^

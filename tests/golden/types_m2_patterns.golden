@@ -1,7 +1,7 @@
 area : Shape -> Float
 rect_area : Float
 map : (List 'A, 'A -> 'B) -> List 'B
-fold : (List 'A, 'B & 'C, ('B, 'A) -> 'B & 'C) -> 'C
+fold : (List 'A, 'B, ('B, 'A) -> 'B) -> 'B
 reverse : List 'A -> List 'A
 wrapped : List (Some Int)
 scaled_areas : List Float

@@ -1,0 +1,15 @@
+PASS @expect_error must_fail
+FAIL @expect_type must_fail: a binding with `@expect_error` has no type
+FAIL @expect_type local: `@expect_type` only works on a top-level value or function
+PASS @expect_type same
+PASS @expect_type order_and_names
+FAIL @expect_type different: expected the type `String`, got `Int`
+FAIL @expect_type says_more: expected the type `Int -> Int`, got `'A -> 'A`, which fits it but says more
+FAIL @expect_type says_much_more: expected the type `Any`, got `Int`, which fits it but says more
+FAIL @expect_type says_less: expected the type `Int`, got `Int | String`
+FAIL @expect_type unknown_part: expected the type `() -> ()`, got `() -> () | Err ?`, where `?` is what the compiler doesn't know yet
+FAIL @expect_type no_type: `@expect_type` needs a type, as in `@expect_type = Int -> String`
+FAIL @expect_type Foo: `@expect_type` only works on a top-level value or function
+FAIL @expect_type Alias: `@expect_type` only works on a top-level value or function
+FAIL @expect_type value_and_type: expected the type `String`, got `Int`
+PASS @expect value_and_type

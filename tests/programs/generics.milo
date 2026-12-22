@@ -1,0 +1,117 @@
+// Inferred signatures of generic functions, and `@expect_type` (slice 3.5).
+
+@expect_type = ('A * 'B) -> 'B * 'A
+swap (a, b) := (b, a)
+
+@expect_type = ('A -> 'B, 'B -> 'C, 'A) -> 'C
+compose f g x := g (f x)
+
+@expect_type = ('A, Any) -> 'A
+const a b := a
+
+// The names of type variables don't matter, and neither does the order of a union.
+@expect_type = 'X -> Int | ('X \ None)
+zero x := x with None => 0
+
+// One name for the accumulator, what `f` returns and the result.
+@expect_type = (List 'A, 'B, ('B, 'A) -> 'B) -> 'B
+fold xs acc f := case xs of
+    | [] => acc
+    | [x, ..rest] => fold rest (f acc x) f
+
+@expect_type = (List 'A, 'A -> 'B) -> List 'B
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => Cons (f x) (map rest f)
+
+@expect_type = (List 'A, 'A -> Bool) -> List 'A
+filter xs p := case xs of
+    | [] => []
+    | [x, ..rest] => if p x then Cons x (filter rest p) else filter rest p
+
+// `f` is used at two types, so it has both.
+@expect_type = (('A -> 'B) & ('B -> 'C), 'A) -> 'C
+twice f x := f (f x)
+
+@expect_type = (('A, 'B) -> 'C, 'A -> 'B, 'A) -> 'C
+both f g x := f x (g x)
+
+Tree T ::= Leaf | Node (Tree T) T (Tree T)
+
+@expect_type = Tree ('A & Number) -> 'A | Int
+sum t := case t of
+    | Leaf => 0
+    | Node l v r => sum l + v + sum r
+
+@expect_type = (Bool, 'A, 'A) -> 'A
+pick c a b := if c then a else b
+
+@expect_type = ('A & (Int | Float | String), 'A & (Int | Float | String)) -> 'A
+max a b := if a > b then a else b
+
+// An alias is the type it stands for.
+Parsed T :: Fallible T $badInput
+
+@expect_type = Int -> Parsed Int
+parse (n: Int) := if n < 0 then Err $badInput else n
+
+@expect_type = Int -> Nullable Int
+half (n: Int) := if n % 2 == 0 then n / 2 else None
+
+@expect_type = Int -> Fallible Int $a | Err $b
+fails (n: Int) := if n == 0 then Err $a else if n == 1 then Err $b else n
+
+@expect_type = (Fallible 'A 'E, 'E -> 'F) -> Fallible 'A 'F
+map_err: (Fallible 'A 'E, 'E -> 'F) -> Fallible 'A 'F
+map_err x f = x with Err e => Err (f e)
+
+@expect_type = ((Int, Int) -> Int) * List (Int | String)
+mixed := (add, [1, "two"])
+
+add (a: Int) (b: Int) := a + b
+
+// A local function may be declared first, and is generic.
+@expect_type = Int -> Int * String
+@expect = (1, "a")
+local (n: Int) := (
+    same: 'T -> 'T;
+    same x = x;
+    (same n, same "a")
+)
+
+// `Less` stays `Less`: a nullary constructor never widens.
+@expect_type = Less
+least := Less
+
+@expect_type = Ordering
+any_order: Ordering = Less
+
+@expect_type = ControlFlow String Int -> Int
+steps (c: ControlFlow String Int) := case c of
+    | Continue n => n
+    | Break _ => 0
+
+@expect_type = Int
+@expect = 6
+total := fold [1, 2, 3] 0 (\a b => a + b)
+
+@expect = [2, 4]
+doubled := map [1, 2] (_ * 2)
+
+// These signatures can be declared too, and the definitions fit them.
+largest: ('A & (Int | Float | String), 'A & (Int | Float | String)) -> 'A
+largest a b = if a > b then a else b
+
+@expect = "b"
+last_word := largest "a" "b"
+
+again: (('A -> 'B) & ('B -> 'C), 'A) -> 'C
+again f x = f (f x)
+
+@expect = 3
+three := again (_ + 1) 1
+
+report (n: Int) -> Fallible Int $a | Err $b = if n == 0 then Err $a else if n == 1 then Err $b else n
+
+@expect = [Err $a, Err $b, 2]
+reports := map [0, 1, 2] report

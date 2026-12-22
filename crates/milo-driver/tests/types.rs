@@ -1,6 +1,8 @@
-//! The M3 type checker (`milo-types`), slices 3.1 to 3.4.
+//! The M3 type checker (`milo-types`), slices 3.1 to 3.5.
 
-use milo_driver::{compile_file, infer_types, render_diagnostics, test_file, InMemoryDb};
+use milo_driver::{all_types, compile_file, infer_types, render_diagnostics, test_file, type_at, InMemoryDb};
+use milo_syntax::ast::{Def, DefLhs, ItemKind};
+use milo_syntax::LineIndex;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -77,8 +79,8 @@ lengths := map ["a", "bb"] (\s => s <> "!")
 "#;
     assert_eq!(type_of(src, "area"), "Shape -> Float");
     // Only `n - 1` and `n == 0` constrain `n`: any number type works.
-    assert_eq!(type_of(src, "is_even"), "('A & Number) -> Bool");
-    assert_eq!(type_of(src, "is_odd"), "('A & Number) -> Bool");
+    assert_eq!(type_of(src, "is_even"), "Number -> Bool");
+    assert_eq!(type_of(src, "is_odd"), "Number -> Bool");
     assert_eq!(type_of(src, "map"), "(List 'A, 'A -> 'B) -> List 'B");
     assert_eq!(type_of(src, "swap"), "('A * 'B) -> 'B * 'A");
     assert_eq!(type_of(src, "lengths"), "List String");
@@ -301,7 +303,7 @@ fn values_of_unbounded_types_terminate() {
     let src = r#"grow x := Some (grow x)
 nat n := if n == 0 then None else Some (nat (n - 1))
 "#;
-    assert_types(src, &[("grow", "Any -> Some (Some …)"), ("nat", "('A & Number) -> Option (Option …)")]);
+    assert_types(src, &[("grow", "Any -> Some (Some …)"), ("nat", "Number -> Option (Option …)")]);
 }
 
 fn assert_program_passes(rel: &str, expected: usize) {
@@ -497,6 +499,10 @@ undeclared (n: Int) -> Int = (
     n
 )
 late n := if n == 0 then Some 1 else late (n - 1) ?
+late_loose n := (
+    if n == 0 then () else late_loose (n - 1);
+    if n == 1 then Err $odd else ()
+)
 any_success (x: Fallible Any $e) := x
 nested (x: Fallible (Fallible Int $a) $b) := x
 Parsed T :: Fallible T $badInput
@@ -552,4 +558,288 @@ fn main_result_sets_the_exit_status() {
     assert_eq!(status("Err $timeout"), (1, Some("error: $timeout".into())));
     assert_eq!(status("Err (NotFound \"a\")"), (1, Some("error: NotFound a".into())));
     assert_eq!(status("(Err $stop; println \"never\")"), (1, Some("error: $stop".into())));
+}
+
+/// Adds `@expect_type` with the inferred type to every top-level binding of `src`.
+fn with_expected_types(src: &str) -> (String, usize) {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("t.milo", src);
+    let types = infer_types(&db, id).unwrap_or_else(|d| panic!("{}", render_diagnostics(&db, &d)));
+    let mut out = src.to_string();
+    let mut added = 0;
+    let mut seen: Vec<String> = Vec::new();
+    let mut lines: Vec<(usize, String)> = Vec::new();
+    for item in &milo_driver::parse_file(&db, id).file.items {
+        let name = match &item.kind {
+            ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) | ItemKind::Decl { name: id, .. } => &id.name,
+            _ => continue,
+        };
+        if seen.contains(name) || item.attrs.iter().any(|a| a.is("expect_error") || a.is("expect_type")) {
+            continue;
+        }
+        seen.push(name.clone());
+        let Some(b) = types.iter().find(|b| b.name == *name) else { continue };
+        if !b.ty.contains(['?', '…']) {
+            lines.push((item.span.start as usize, format!("@expect_type = {}\n", b.ty)));
+            added += 1;
+        }
+    }
+    for (at, line) in lines.into_iter().rev() {
+        out.insert_str(at, &line);
+    }
+    (out, added)
+}
+
+/// A type copied from `milo dump types` or an editor is always accepted by `@expect_type`.
+#[test]
+fn printed_types_are_the_types() {
+    let mut sources: Vec<(String, String)> = Vec::new();
+    for dir in ["examples", "tests/programs"] {
+        for name in ["m1_showcase", "m2_patterns", "fizzbuzz", "vm_test", "coverage", "failures", "narrowing", "generics"] {
+            let path = repo_root().join(dir).join(format!("{name}.milo"));
+            if let Ok(src) = fs::read_to_string(&path) {
+                sources.push((path.display().to_string(), src));
+            }
+        }
+    }
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    for (path, src) in sources {
+        let (src, added) = with_expected_types(&src);
+        let mut db = InMemoryDb::new();
+        let id = db.add_file(&path, src);
+        let report = test_file(&db, id);
+        assert!(!milo_driver::has_errors(&report.diagnostics), "{}", render_diagnostics(&db, &report.diagnostics));
+        let results: Vec<_> = report.results.iter().filter(|r| r.name.starts_with("@expect_type ")).collect();
+        assert!(results.len() >= added, "{path}");
+        checked += added;
+        failures.extend(results.iter().filter(|r| !r.passed).map(|r| format!("{path} {}: {}", r.name, r.detail.clone().unwrap_or_default())));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(checked >= 150, "only {checked} types compared");
+}
+
+/// The type at the first `needle` of `src`, as an editor would ask for it.
+fn hover(src: &str, needle: &str) -> Option<String> {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("t.milo", src);
+    let offset = src.find(needle).unwrap_or_else(|| panic!("no `{needle}` in:\n{src}"));
+    type_at(&db, id, offset as u32).map(|t| t.ty)
+}
+
+fn test_results(src: &str) -> String {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("t.milo", src);
+    let report = test_file(&db, id);
+    let mut out = render_diagnostics(&db, &report.diagnostics);
+    for r in report.results {
+        let detail = r.detail.map(|d| format!(": {d}")).unwrap_or_default();
+        out += &format!("{} {}{detail}\n", if r.passed { "PASS" } else { "FAIL" }, r.name);
+    }
+    out
+}
+
+#[test]
+fn golden_type_table() {
+    let src = r#"swap (a, b) := (b, a)
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => Cons (f x) (map rest f)
+zero x := x with None => 0
+gen x := if x is Int then x + 1 else x
+add x y := x + y
+half (n: Int) -> Nullable Int = if n % 2 == 0 then n / 2 else None
+quarter n := half (half n ?) ?? 0
+max a b := if a > b then a else b
+piped := [1, 2] |> map show |> map (\s => s <> "!")
+bigger := map [1, 2] (_ * 2)
+Tree T ::= Leaf | Node (Tree T) T (Tree T)
+sum t := case t of
+    | Leaf => 0
+    | Node l v r => sum l + v + sum r
+outer xs := (
+    first a b := (
+        keep c := (c, a, xs);
+        keep b
+    );
+    twice g v := g (g v);
+    same: 'T -> 'T;
+    same x = x;
+    (first 1 "x", twice (_ + 1) 3, same 1)
+)
+loop ns := for n in ns => println "$(n)"
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("table.milo", src);
+    let types = all_types(&db, id).unwrap_or_else(|d| panic!("{}", render_diagnostics(&db, &d)));
+    let index = LineIndex::new(src);
+    let mut out = String::new();
+    for t in types {
+        let text = src[t.span.start as usize..t.span.end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
+        out += &format!("{} {text} : {}\n", index.line_col(t.span.start), t.ty);
+    }
+    assert_golden("types_table.golden", &out);
+}
+
+#[test]
+fn golden_expect_type_results() {
+    let src = r#"@expect_type = Int -> Int
+same (x: Int) := x + 1
+
+@expect_type = 'Item -> Err $b | 'Item | Err $a
+order_and_names x := (
+    if True then Err $a else ();
+    if True then Err $b else ();
+    x
+)
+
+@expect_type = String
+different := 1
+
+@expect_type = Int -> Int
+says_more x := x
+
+@expect_type = Any
+says_much_more := 1
+
+@expect_type = Int
+says_less: Int | String = 1
+
+@expect_type = () -> ()
+unknown_part () := println "x"
+
+@expect_type
+no_type := 1
+
+@expect_type = Int
+Foo ::= A | B
+
+@expect_type = Int
+Alias :: Int
+
+@expect_error = $typeMismatch
+@expect_type = Int
+must_fail := 1 + "a"
+
+outer () := (
+    @expect_type = Int
+    local := 3;
+    local
+)
+
+// Both attributes are checked, each with its own result.
+@expect = 2
+@expect_type = String
+value_and_type := 2
+"#;
+    assert_golden("expect_type_results.golden", &test_results(src));
+}
+
+#[test]
+fn golden_unknown_types() {
+    let src = r#"Shape ::= Circle Float
+
+typo (n: Strng) := n
+in_result (n: Int) -> Fallible Int Shpe = n
+far_from_all (n: Zzzzzz) := n
+three_letters (n: Foo) := n
+
+missing_argument (x: Option) := x
+missing_two: Fallible -> Int
+missing_two x = 1
+extra_argument (x: Int String) := x
+constructor_too (x: Some) := x
+
+InAlias T :: T | Nowhere
+InSum ::= Holds Nowhere
+unused_alias := 1
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("unknown.milo", src);
+    let mut text = render_diagnostics(&db, &compile_file(&db, id).diagnostics);
+    for src in ["@expect_type = Int -> Strng\nx := show\n", "@expect_type =\nx := 1\n", "@expect_type = := 2\nx := 1\n"] {
+        let id = db.add_file("attribute.milo", src);
+        text += &format!("\n{}", render_diagnostics(&db, &test_file(&db, id).diagnostics));
+    }
+    assert_golden("diag_unknown_types.golden", &text);
+}
+
+#[test]
+fn type_names_that_are_not_ready_stay_unknown() {
+    // From the prelude signature, but not implemented yet.
+    assert_eq!(error_codes("f (x: IoError) := x\n"), Vec::<String>::new());
+    // It may come from the imported module.
+    assert_eq!(error_codes("use std.http\nf (x: Request) := x\n"), Vec::<String>::new());
+}
+
+#[test]
+fn hovering_shows_types_in_context() {
+    let src = "area r := 3.14 * r * r\nx := area 2.5\nadd a b := a + b\nlist := [1] |> show\n";
+    assert_eq!(hover(src, "area").as_deref(), Some("('A & Number) -> 'A | Float"));
+    assert_eq!(hover(src, "* r").as_deref(), Some("'A | Float"));
+    assert_eq!(hover(src, " 2.5").as_deref(), Some("Float"));
+    assert_eq!(hover(src, "2.5").as_deref(), Some("Float"));
+    assert_eq!(hover(src, "a b").as_deref(), Some("'A & Number"));
+    // A pipe is an expression of its own, not the call it stands for.
+    assert_eq!(hover(src, "|>").as_deref(), Some("String"));
+}
+
+#[test]
+fn hovering_works_next_to_type_errors() {
+    let src = "bad := 1 + \"a\"\ngood := [1, 2]\n@expect_error = $typeMismatch\nexpected (n: Int) := n + \"b\"\n";
+    assert_eq!(hover(src, "good").as_deref(), Some("List Int"));
+    assert_eq!(hover(src, "n: Int").as_deref(), Some("Int"));
+    assert_eq!(hover(src, "\"b\"").as_deref(), Some("String"));
+}
+
+#[test]
+fn hovering_finds_nothing_outside_expressions() {
+    assert_eq!(hover("// note\nx := 1\n", "note"), None);
+    assert_eq!(hover("x := missing\ny := 1\n", "y"), None, "names must resolve first");
+    assert_eq!(hover("x := (1\ny := 1\n", "y"), None, "the file must parse");
+}
+
+#[test]
+fn all_types_needs_a_program_without_errors() {
+    for src in ["x := (1\n", "x := missing\n", "x := 1 + \"a\"\n"] {
+        let mut db = InMemoryDb::new();
+        let id = db.add_file("t.milo", src);
+        assert!(all_types(&db, id).is_err(), "{src}");
+    }
+}
+
+#[test]
+fn locals_can_be_declared_in_a_block() {
+    let block = |body: &str| format!("f () := (\n    id: 'T -> 'T;\n    id x = {body};\n    (id 1, id \"a\")\n)\n");
+    assert_eq!(type_of(&block("x"), "f"), "() -> Int * String");
+    assert_eq!(error_codes(&block("x + 1")), ["$typeMismatch"]);
+}
+
+/// What `reference/04-types.md` calls surprising, one line each.
+#[test]
+fn surprising_types_are_deliberate() {
+    let src = r#"or_zero x := x ?? 0
+declared (x: Nullable Int) := x ?? 0
+nothing := or_zero None
+nested (x: Fallible (Option Int) $e) := x ?? None
+greet () := println "hi"
+each ns := for n in ns => println "$(n)"
+state := $idle
+"#;
+    assert_types(
+        src,
+        &[
+            ("or_zero", "('A | Err Any) -> 'A | Int"),
+            ("declared", "(Int | None) -> Int"),
+            ("nothing", "Int | None"),
+            ("nested", "(Option Int | Err $e) -> Option Int"),
+            ("greet", "() -> () | Err ?"),
+            ("state", "$idle"),
+        ],
+    );
+}
+
+#[test]
+fn generic_programs_have_the_expected_types() {
+    assert_program_passes("tests/programs/generics.milo", 27);
 }

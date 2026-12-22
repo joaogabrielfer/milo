@@ -40,3 +40,11 @@ show_twice .{S: Showable 'T} (x: 'T) := "$(S.show x)"
 //                       ^ type.parameter
 //                                         ^ variable.parameter
 //                                           ^ function.call
+
+@expect_type = Int -> List 'T
+// <- attribute
+//   ^ attribute
+//             ^ type
+//                    ^ type
+//                         ^ type.parameter
+same_type n := [n]

@@ -223,6 +223,7 @@ impl Parser {
                     kind: ExprKind::String(vec![StrPart::Text(text)]),
                     span: tok.span,
                 }),
+                ty: None,
                 is_doc_comment: true,
                 span: tok.span,
             };
@@ -248,23 +249,40 @@ impl Parser {
             );
         }
 
-        let value = if self.eat(&TokenKind::Eq).is_some() {
+        let is_type = matches!(&path[..], [id] if id.name == "expect_type");
+        let (mut value, mut ty) = (None, None);
+        if let Some(eq) = self.eat(&TokenKind::Eq) {
             // Respect the attribute's column so `@module.doc = "..."` never swallows the next line!
             let col = self.layout_col().unwrap_or(at_tok.col);
-            Some(self.with_layout(Some(col), |p| p.parse_expr()))
-        } else {
-            None
-        };
+            self.with_layout(Some(col), |p| {
+                let errors = p.diagnostics.len();
+                if is_type && (p.at_layout_break() || p.at(&TokenKind::Eof)) {
+                    p.error("$syntaxError", "expected a type after `=`".to_string(), eq.span);
+                } else if is_type {
+                    ty = Some(p.parse_type());
+                } else {
+                    value = Some(p.parse_expr());
+                }
+                // One mistake, one error: what follows it on the line is not a declaration.
+                if p.diagnostics.len() > errors {
+                    while !p.at_layout_break() && !p.at(&TokenKind::Eof) && !p.at(&TokenKind::Semi) {
+                        p.bump();
+                    }
+                }
+            });
+        }
 
         let end = value
             .as_ref()
             .map(|e| e.span)
+            .or(ty.as_ref().map(|t| t.span))
             .or_else(|| path.last().map(|id| id.span))
             .unwrap_or(at_tok.span);
 
         Attr {
             path,
             value,
+            ty,
             is_doc_comment: false,
             span: at_tok.span.merge(end),
         }
@@ -1886,7 +1904,11 @@ impl Parser {
                     }
                     depth -= 1;
                 }
-                TokenKind::Semi | TokenKind::Comma | TokenKind::FatArrow if depth == 0 => {
+                // `name: Type;` declares a local. An ascription, `(e : T)`, ends with the `)`.
+                TokenKind::Semi if depth == 0 => {
+                    return self.peek_at(1) == &TokenKind::Colon;
+                }
+                TokenKind::Comma | TokenKind::FatArrow if depth == 0 => {
                     return false;
                 }
                 TokenKind::ColonEq | TokenKind::Eq | TokenKind::ColonColon | TokenKind::ColonColonEq

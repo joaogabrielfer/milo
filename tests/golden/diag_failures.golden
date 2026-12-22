@@ -72,37 +72,46 @@ error[$unclearFailure]: `?` needs to know this type earlier
   = help: annotate the parameter or the function that this value comes from
   = note: what counts as a failure depends on the type
 
+error[$unclearFailure]: a loose statement needs to know this type earlier
+  --> failures.milo:8:5
+  |
+8 |     if n == 0 then () else late_loose (n - 1);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this turns out to be `() | Err $odd`
+  |
+  = help: annotate the parameter or the function that this value comes from
+  = note: what counts as a failure depends on the type
+
 error[$errorInSuccess]: the success part of `Fallible` can't be `Any`
-  --> failures.milo:7:17
-  |
-7 | any_success (x: Fallible Any $e) := x
-  |                 ^^^^^^^^^^^^^^^ `Any` includes every `Err`
-  |
-  = help: use `Result`, which keeps success apart with `Ok`
-  = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
+   --> failures.milo:11:17
+   |
+11 | any_success (x: Fallible Any $e) := x
+   |                 ^^^^^^^^^^^^^^^ `Any` includes every `Err`
+   |
+   = help: use `Result`, which keeps success apart with `Ok`
+   = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
 
 error[$errorInSuccess]: the success part of `Fallible` can't be `Int | Err $a`
-  --> failures.milo:8:12
-  |
-8 | nested (x: Fallible (Fallible Int $a) $b) := x
-  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this can be an `Err` too
-  |
-  = help: use `Result`, which keeps success apart with `Ok`
-  = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
+   --> failures.milo:12:12
+   |
+12 | nested (x: Fallible (Fallible Int $a) $b) := x
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this can be an `Err` too
+   |
+   = help: use `Result`, which keeps success apart with `Ok`
+   = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
 
 error[$errorInSuccess]: the success part of `Fallible` can't be `Any`
-   --> failures.milo:10:19
+   --> failures.milo:14:19
    |
-10 | through_alias (x: Parsed Any) := x
+14 | through_alias (x: Parsed Any) := x
    |                   ^^^^^^^^^^ `Any` includes every `Err`
    |
    = help: use `Result`, which keeps success apart with `Ok`
    = note: `Fallible T E` is `T | Err E`, so an `Err` in `T` would look like a failure
 
 error[$typeMismatch]: mismatched types in argument 1 of `wrap`
-   --> failures.milo:13:17
+   --> failures.milo:17:17
    |
-13 | wrapped := wrap (Err 1)
+17 | wrapped := wrap (Err 1)
    |                 ^^^^^^^ expected `Any \ Err Any`, found `Err Int`
    |
    = help: handle the failure first, or use `Result`, which can hold any type

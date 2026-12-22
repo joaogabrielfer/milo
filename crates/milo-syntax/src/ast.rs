@@ -17,8 +17,17 @@ pub struct File {
 pub struct Attr {
     pub path: Vec<Ident>,
     pub value: Option<Expr>,
+    /// The value of `@expect_type`, which is a type.
+    pub ty: Option<TypeExpr>,
     pub is_doc_comment: bool,
     pub span: Span,
+}
+
+impl Attr {
+    /// Whether this is `@name`.
+    pub fn is(&self, name: &str) -> bool {
+        matches!(&self.path[..], [id] if id.name == name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

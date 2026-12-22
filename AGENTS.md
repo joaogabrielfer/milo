@@ -6,7 +6,7 @@ Guidance for AI agents (and humans) working in this repository.
 
 **Milo** (`.milo`) is a strict, immutable-by-default, module-oriented functional language with structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
 
-- **A Rust compiler implements milestones M0–M2** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`. **M3, the structural type checker, is in progress** (slices 3.1 to 3.4 of 5 done), then M4 (modules, sealing, `import`) and M5 (implicits, effects). Status: `reference/README.md`.
+- **A Rust compiler implements milestones M0–M3** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`, and the structural type checker. Next: M4 (modules, sealing, `import`) and M5 (implicits, effects). Status: `reference/README.md`.
 - **The compiler doesn't cover all of `docs/` yet.** Code in `std/`, `site/`, and most of `experiments/` must parse, but uses features from later milestones, so it is still checked by reading.
 - The planned backend direction, not settled: one core IR feeding the bytecode VM (development and the live environment), Cranelift (native), and WebAssembly (web). The web is one target, not the main focus.
 
@@ -23,7 +23,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"`) | See below |
 | `tests/golden/` | Snapshots of diagnostics, tokens and IR | `UPDATE_GOLDEN=1 cargo test` regenerates |
 | `tests/programs/` | Milo programs the Rust tests check and run | Every `@expect` must pass |
-| `editors/tree-sitter-milo/` | Grammar, highlight queries, corpus and highlight tests | `tree-sitter test` |
+| `editors/tree-sitter-milo/` | Grammar, highlight queries, corpus and highlight tests | `tree-sitter test`, with a memory limit: `( ulimit -v 2000000; tree-sitter test )` (its README says why) |
 
 ## The compiler
 
@@ -31,13 +31,13 @@ Guidance for AI agents (and humans) working in this repository.
 |---|---|
 | `milo-syntax` | Lexer, layout, parser, AST, diagnostics and their rendering |
 | `milo-hir` | Name resolution, lowering to Core IR, most diagnostics |
-| `milo-types` | The type checker (M3, in progress): algebraic subtyping on the AST; see its `DESIGN.md` |
+| `milo-types` | The type checker (M3): algebraic subtyping on the AST; see its `DESIGN.md` |
 | `milo-ir` | Core IR |
 | `milo-vm` | Bytecode compiler and VM |
 | `milo-driver` | Pipeline over a `SourceDb` (no direct filesystem access), test runner |
-| `milo-cli` | The `milo` binary: `parse`, `check`, `run`, `test`, `dump <tokens\|ast\|ir\|types>` |
+| `milo-cli` | The `milo` binary: `parse`, `check`, `run`, `test`, `type-at`, `dump <tokens\|ast\|ir\|types\|all-types>` |
 
-- **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect`, `@test` and `@expect_error` bindings.
+- **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect`, `@expect_type`, `@test` and `@expect_error` bindings.
 - **Diagnostics are Rust-quality:** a stable `$camelCase` code, labelled spans, notes, and suggestions with fix-its. Every new diagnostic gets a golden snapshot, and an `@expect_error` example in `reference/` when users can hit it.
 - **Only errors block a build;** warnings are printed. A lint is registered in `LINTS` (`milo-hir`) with a snake_case name and default level, reported through `Lowerer::lint`, and honours `@lints.<name>` / `@module.lints.<name>`.
 - **When behaviour changes,** update `reference/` (its blocks must pass) and the golden files in the same commit.

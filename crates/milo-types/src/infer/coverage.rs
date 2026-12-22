@@ -277,8 +277,13 @@ impl Checker {
     /// The variables that hold values from outside: parameters, and everything that flows
     /// out of them.
     pub(super) fn inputs(&self) -> Inputs {
-        let mut seen: Inputs = self.params.iter().copied().collect();
-        let mut work: Vec<VarId> = self.params.clone();
+        self.reached_from(&self.params)
+    }
+
+    /// `roots`, and every variable that their values flow into.
+    pub(super) fn reached_from(&self, roots: &[VarId]) -> Inputs {
+        let mut seen: Inputs = roots.iter().copied().collect();
+        let mut work: Vec<VarId> = roots.to_vec();
         while let Some(v) = work.pop() {
             for u in &self.s.vars[v.0 as usize].upper {
                 reached_vars(u, &mut |w| {

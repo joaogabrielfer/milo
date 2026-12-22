@@ -144,3 +144,80 @@ run n := for i in 1..=n => println i
       body: (call_expression
         function: (identifier)
         argument: (identifier)))))
+
+================================================================================
+Attributes whose value is an expression or a type, and local declarations
+================================================================================
+
+@expect = Some 1
+@expect_type = Int -> Some Int
+f x := (
+    id: 'T -> 'T;
+    id y = y;
+    id x
+)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (attribute
+    (attr_path
+      (identifier))
+    (call_expression
+      (upper_identifier)
+      (integer)))
+  (attribute
+    (attr_path)
+    (function_type
+      (qualified_upper
+        (upper_identifier))
+      (type_named
+        (qualified_upper
+          (upper_identifier))
+        (qualified_upper
+          (upper_identifier)))))
+  (definition
+    (identifier)
+    (identifier)
+    (block_expression
+      (block_statement
+        (declaration
+          (identifier)
+          (function_type
+            (type_variable)
+            (type_variable))))
+      (block_statement
+        (definition
+          (identifier)
+          (identifier)
+          (identifier)))
+      (block_statement
+        (call_expression
+          (identifier)
+          (identifier))))))
+
+================================================================================
+An attribute's type ends with its line, even after several type arguments
+================================================================================
+
+@expect_type = ControlFlow String Int -> Int
+steps := 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (attribute
+    (attr_path)
+    (function_type
+      (type_named
+        (qualified_upper
+          (upper_identifier))
+        (qualified_upper
+          (upper_identifier))
+        (qualified_upper
+          (upper_identifier)))
+      (qualified_upper
+        (upper_identifier))))
+  (definition
+    (identifier)
+    (integer)))

@@ -1,6 +1,6 @@
 # milo-types: design
 
-The M3 type checker. It infers and checks the types of a parsed file and reports type errors. A `TypeTable` gives the inferred type of each binding.
+The M3 type checker. It infers and checks the types of a parsed file and reports type errors. A `TypeTable` gives the type of every expression and name.
 
 ## Where it runs
 
@@ -53,7 +53,7 @@ M5 replaces these variables with real `Add`, `Ord` and `Concat` implicits, and k
 
 ## Unknown, for staged delivery
 
-Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown. Slices 3.1 to 3.4 are done.
+Constructs that the current slice doesn't type get the unknown type `?`. It is compatible with everything in both directions, so an unfinished checker never rejects a valid program. Each slice shrinks what is unknown. All five slices are done.
 
 | Slice | Adds | Still `?` after it |
 |---|---|---|
@@ -163,12 +163,59 @@ A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the tes
 - A library can't define its own `Try` until implicits arrive (M5).
 - `println` has the type `… -> () | Err ?`. Its error is unknown until `std` exists, so a block with a loose `println` shows `Err ?`.
 
+## The type table (slice 3.5)
+
+`table.rs`. Editors and `std.milo` need the type of any expression, not only of whole bindings. `TypeTable::at(offset)` gives the type of the smallest place around an offset, and `all()` gives every place.
+
+**Writing is cheap, reading does the work.** While it infers, the checker only notes `(span, type)`. A type is rendered when somebody asks, after everything is solved. So a normal build pays almost nothing, and a hover renders one type.
+
+**The type of an expression inside a function is not the type of a binding.** Rendered on its own, `f x` in `map` would be a bare variable, or a pile of bounds. Two things fix that:
+
+- **The enclosing signature gives the names.** Each top-level binding is an `Owner`, and each local function a `Local`. The variables that their signatures name keep those names inside: in `map : (List 'A, 'A -> 'B) -> List 'B`, `f x` is `'B`. Outer functions name first, so a name means one thing at every depth.
+- **The other variables are replaced by what is known about them** (`View`). For a value made inside the function, that is what flowed into it (lower bounds). For a value from a caller, nothing did, so it is what the function needs from it (upper bounds). `Owner::inputs` tells the two apart.
+
+A parameter shows what it accepts (`x : 'A & Number`), like in the signature.
+
+**One place, several notes.** Pipes and holes are checked as the call they stand for, so two notes can share a span. The later one wins: it is the outer expression, which is the one the user wrote.
+
+**Limits:**
+- An instantiated generic function shows its own type at the call (`map : (List 'A, …)`), not the types of this call.
+- The variables of a declared local function are renamed where it is used (`same : 'B -> 'B`), so that they can't be confused with the ones around it.
+- `for n in ns` over an unannotated parameter gives `n : ?`: the element's type depends on the source, and three kinds of source fit.
+
+## Fewer names (slice 3.5)
+
+`simplify.rs`. Inference makes more variables than a signature needs: `fold`'s accumulator, the result of its callback, and its own result are three variables that always travel together. **Two variables that occur in exactly the same places on one side get one name** (co-occurrence, Simple-sub §4.3). So `fold` is `(List 'A, 'B, ('B, 'A) -> 'B) -> 'B`.
+
+This only affects display. The solver keeps its variables, and the round-trip test below makes sure that the shorter type means the same.
+
+## Expected types (slice 3.5)
+
+`infer/expect.rs`. `@expect_type = T` is compared after its group is solved, by `milo test` only. The attribute never constrains the binding.
+
+Two types are the same if they are written alike up to the names of type variables, or if **each accepts the other**. Both directions are instances of the subtype check that calls use:
+
+1. The inferred type, with fresh variables, fits `T` with rigid ones: the binding does all that `T` promises.
+2. `T`, with fresh variables, fits the printed type with rigid ones: it promises no less.
+
+If only the first holds, the result is `Narrower` ("fits it but says more"). If the printed type has a `?`, the answer is `Unknown`, and the test fails: a `?` fits everything, so a pass would mean nothing.
+
+**The round trip is the test for everything above.** `printed_types_are_the_types` prints the type of every binding in the tracked programs, writes it back as an `@expect_type`, and runs the test. A type that is displayed wrong, simplified too far, or can't be written in Milo fails there.
+
+## Names in types
+
+A name that doesn't resolve in a type is `$unknownType`, and a wrong number of type arguments is `$arityMismatch`. Before slice 3.5 both silently became `?`, so a typo in an annotation turned checking off. Two groups still become `?` without an error:
+
+- **Names of the prelude signature that aren't implemented yet** (`PLANNED_TYPES`, such as `IoError`).
+- **Any unknown name in a file with a `use`,** which may come from the imported module. M4 removes this one.
+
 ## Diagnostics
 
 | Code | When |
 |---|---|
 | `$typeMismatch` | `a <: b` fails. It reports the outer expected and found types, plus the innermost conflict when they differ. |
-| `$arityMismatch` | A function is called with the wrong number of arguments. |
+| `$arityMismatch` | A function is called, or a type is written, with the wrong number of arguments. |
+| `$unknownType` | A type names something that doesn't exist. |
 | `$notAFunction` | A non-function value is called. |
 | `$nonExhaustiveMatch` | Something is left after every branch. It names the case (`Some None`). |
 | `$unreachableBranch` | A branch or clause meets nothing, or an `is` test is always false. |

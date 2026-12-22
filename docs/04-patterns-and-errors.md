@@ -81,7 +81,7 @@ step op stack := case op of
 
 ### Runtime Type Tests
 
-Typed binder patterns, plain type patterns, and `is` tests check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (constructors, tuples, lists, module fields). Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.Counter)` would break the abstraction) and are rejected in patterns.
+Typed binder patterns, plain type patterns, and `is` tests check types at runtime, so only types with a runtime representation can be tested: `Int`, `Float`, `Number`, `String`, `Atom`, specific atoms and literals, and the shapes built from them (constructors, tuples, lists, module fields). Function types, type variables (`'T`), and abstract types created by `:>` cannot be tested (checking `(x: counter.Counter)` would break the abstraction) and are rejected in patterns (`$untestableType`).
 
 **A test checks only what its pattern spells out; the static type covers the rest.** Its cost is bounded by the size of the pattern, never by the size of the value:
 
@@ -251,20 +251,37 @@ Try T :: {
 }
 ```
 
-The postfix operators and `??` resolve a `Try` implementation for their operand's type, like any implicit. The prelude provides:
+The postfix operators and `??` use the `Try` implementation of their operand's type. For the standard types the compiler derives it from the **shape** of the static type, as it derives `Eq`. The first row that fits wins:
 
-| Operand type | Unwraps to (`Value`) | Propagates (`Failure`) |
+| Shape of the operand's type | Unwraps to (`Value`) | Propagates (`Failure`) |
 |---|---|---|
-| `Fallible T E` (including `Status E`) | `T` | `Err E` |
-| `Result T E` | `T` (strips `Ok`) | `Err E` |
-| `Option T` | `T` (strips `Some`) | `None` |
-| `Nullable T` | `T` | `None` |
-| any other type | `T \ Err Any` | `T & Err Any` |
+| only `Ok` and `Err` (`Result T E`) | `T` (strips `Ok`) | `Err E` |
+| has an `Err` (`Fallible T E`, `Status E`) | the rest, unchanged | `Err E` |
+| only `Some` and `None` (`Option T`) | `T` (strips `Some`) | `None` |
+| has a `None` (`Nullable T`) | the rest, unchanged | `None` |
 
-- **Matching is by name**, as with higher-kinded variables ([§2](./02-types-and-modules.md#generic-type-variables)). An instance is chosen by the named type function that the operand's type applies, so `Result Int E` unwraps `Ok` even though, structurally, it could also be read as a `Fallible`. The named instances therefore never overlap, and the ambiguity rule ([§3](./03-implicits.md#resolution-rules)) needs no exceptions.
-- **Unnamed types** (raw unions, inferred types) use the last row: `Err Any` fails and everything else passes through unchanged. Applying `?` to a type with no failure part is flagged by a lint.
-- **Libraries** can implement `Try` for their own named types.
+- **Names don't matter.** An inferred `Int | None` behaves like `Nullable Int`, and `Fallible (Option T) E` fails only with `Err`: its `None` is a result. `Nullable (Option T)` is the same type as `Option T`, so it behaves like one.
+- **Generic operands** (`'T`) fail only with `Err`, at every instantiation.
+- **The shape must be known where the operator is written.** When a recursive function's result turns out to have another shape than the one inferred so far, the compiler reports `$unclearFailure`. Annotate the function.
+- **Useless operators:** using one on a type that can't fail is flagged by the `useless_try` lint.
+- **Libraries** can implement `Try` for the sums they declare (`Validation T E ::= Valid T | Invalid E`). Constructors are disjoint, so such an instance never overlaps with the rows above.
 - **Loose statements don't use `Try`:** they react only to `Err Any`, so `None` never propagates by accident.
+
+```text
+port: Nullable Int = None
+port ?? 80                        // 80: the type has a `None`, and no `Err`
+
+find: String -> Fallible (Option User) IoError
+find "ana" ?                      // an Option User: only the `Err` fails, `None` is a result
+find "ana" ? ?                    // a User: the second `?` unwraps the Option
+
+or_zero x := x ?? 0               // x : 'T, so only `Err` is replaced
+or_zero None                      // None
+or_zero (Err $offline)            // 0
+
+none_or_zero x := x with None => 0    // name `None` to handle it in generic code
+none_or_zero None                 // 0
+```
 
 ### Spacing & Precedence
 

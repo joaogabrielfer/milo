@@ -2,12 +2,16 @@
 
 mod infer;
 mod narrow;
+mod simplify;
 mod solve;
+mod table;
 mod types;
 
 use milo_syntax::ast::File;
 use milo_syntax::{Diagnostic, Span};
 use std::collections::HashMap;
+
+pub use table::{TypeAt, TypeTable};
 
 /// The inferred type of a top-level binding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,11 +58,38 @@ pub struct Facts {
     pub loose: HashMap<Span, LooseFact>,
 }
 
+/// How a binding's type compares with its `@expect_type`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeMatch {
+    Same,
+    /// The binding could be declared with the expected type, but its own says more: `Int`
+    /// where `Any` is expected, or `'A -> 'A` where `Int -> Int` is.
+    Narrower,
+    Different,
+    /// Part of a type is still `?`.
+    Unknown,
+}
+
+/// An `@expect_type` attribute, for `milo test`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedType {
+    pub name: String,
+    /// The attribute.
+    pub span: Span,
+    /// Where the expected type is written; `None` for `@expect_type` without one.
+    pub expected: Option<Span>,
+    /// The result, with the binding's type. `None` if there is nothing to compare: no
+    /// expected type, or a declaration that isn't a binding.
+    pub outcome: Option<(TypeMatch, String)>,
+}
+
 pub struct CheckResult {
     pub diagnostics: Vec<Diagnostic>,
     /// Top-level bindings in the order they were checked (dependencies first).
     pub bindings: Vec<BindingType>,
     pub facts: Facts,
+    pub expected_types: Vec<ExpectedType>,
+    pub types: TypeTable,
 }
 
 /// Type-checks a file that has already passed name resolution (`milo-hir`).
@@ -68,14 +99,16 @@ pub fn check_file(file: &File) -> CheckResult {
     let bindings = c
         .top
         .iter()
-        .map(|b| {
-            let ty = match &b.scheme {
-                infer::Scheme::Mono(t) | infer::Scheme::Poly { ty: t, .. } => c.s.display(t, true),
-            };
-            BindingType { name: b.name.clone(), span: b.span, ty }
-        })
+        .map(|b| BindingType { name: b.name.clone(), span: b.span, ty: c.s.display(&b.shown, true) })
         .collect();
-    let mut diagnostics = std::mem::take(&mut c.diags);
+    let globals = c.top.iter().map(|b| (b.name.clone(), b.shown.clone())).collect();
+    let mut diagnostics = c.diags;
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
-    CheckResult { diagnostics, bindings, facts: std::mem::take(&mut c.facts) }
+    CheckResult {
+        diagnostics,
+        bindings,
+        facts: c.facts,
+        expected_types: c.expected,
+        types: TypeTable { solver: c.s, notes: c.notes, owners: c.owners, locals: c.locals, globals },
+    }
 }

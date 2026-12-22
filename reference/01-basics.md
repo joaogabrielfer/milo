@@ -71,6 +71,17 @@ discarded := (
 )
 ```
 
+A block can define functions too. As at the top level, a declaration (`name: Type`) may come before the definition, which then uses `=`:
+
+```milo
+@expect = (3, "abb")
+both_types := (
+    twice: ('T -> 'T, 'T) -> 'T;
+    twice f x = f (f x);
+    (twice (_ + 1) 1, twice (_ <> "b") "a")
+)
+```
+
 ## Operators and Short-Circuiting
 
 - Arithmetic: `+`, `-`, `*`, `/`, `%`, prefix `-`.

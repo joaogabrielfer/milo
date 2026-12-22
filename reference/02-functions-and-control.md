@@ -121,11 +121,12 @@ no_else := if False then println "never"
 
 `todo` (or `todo "note"`) acts as a development hole that panics with the note if reached at runtime.
 
-## Tests: `@expect`, `@test`, and `@expect_error`
+## Tests: `@expect`, `@expect_type`, `@test`, and `@expect_error`
 
-`milo test` checks three kinds of binding:
+`milo test` checks four kinds of binding:
 
 - **`@expect = value`** evaluates the binding and compares it with `value`.
+- **`@expect_type = Type`** compares the binding's inferred type with `Type` ([chapter 4](./04-types.md#checking-a-type-expect_type)).
 - **`@test`** runs a function against a fake effect root. It passes when it returns `()` or `True`.
 - **`@expect_error = $code`** says the binding must fail to compile with the diagnostic `$code`. The binding is left out of the program, so `run` and the other tests never see it. `milo test` compiles it on its own, together with the rest of the file, and checks for an error with that code inside the binding. A multi-clause function's clauses all belong to it.
 
@@ -133,6 +134,7 @@ no_else := if False then println "never"
 square x := x * x
 
 @expect = 49
+@expect_type = Int
 seven_squared := square 7
 
 @test

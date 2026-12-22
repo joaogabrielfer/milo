@@ -5,6 +5,9 @@ use milo_syntax::{lex, parse, Diagnostic, FileId, LexResult, ParseResult, Severi
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::collections::HashMap;
 
+pub use milo_types::TypeAt;
+use milo_types::TypeMatch;
+
 /// Abstract source database — decouples the compiler from the OS filesystem so the
 /// exact same engine runs natively in the CLI and inside WebAssembly (`std.milo`).
 pub trait SourceDb {
@@ -118,7 +121,7 @@ fn split_expect_errors(file: &File) -> (File, Vec<ExpectErrorGroup>) {
         let attr = item
             .attrs
             .iter()
-            .find(|a| a.path.len() == 1 && a.path[0].name == "expect_error");
+            .find(|a| a.is("expect_error"));
         let Some(attr) = attr else {
             i += 1;
             continue;
@@ -162,6 +165,21 @@ fn split_expect_errors(file: &File) -> (File, Vec<ExpectErrorGroup>) {
     (program, groups)
 }
 
+/// `file` without the `@expect_error` bindings other than `group`.
+fn with_only(file: &File, groups: &[ExpectErrorGroup], group: &ExpectErrorGroup) -> File {
+    File {
+        module_attrs: file.module_attrs.clone(),
+        items: file
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| group.items.contains(idx) || !groups.iter().any(|g| g.items.contains(idx)))
+            .map(|(_, it)| it.clone())
+            .collect(),
+        span: file.span,
+    }
+}
+
 /// Compiles `file` with only `group` added back, and checks that it fails with the
 /// expected code. Errors are attributed to the binding when their primary span lies
 /// inside it.
@@ -178,20 +196,7 @@ fn check_expect_error(
             detail: Some("`@expect_error` needs a diagnostic code, as in `@expect_error = $unboundName`".into()),
         };
     };
-    let isolated = File {
-        module_attrs: file.module_attrs.clone(),
-        items: file
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(idx, _)| {
-                group.items.contains(idx) || !groups.iter().any(|g| g.items.contains(idx))
-            })
-            .map(|(_, it)| it.clone())
-            .collect(),
-        span: file.span,
-    };
-    let diagnostics = analyze(&isolated).0.diagnostics;
+    let diagnostics = analyze(&with_only(file, groups, group)).lowered.diagnostics;
     let inside = |d: &&Diagnostic| {
         d.severity == Severity::Error
             && d.span.file == group.span.file
@@ -229,19 +234,23 @@ pub fn parse_file(db: &dyn SourceDb, file: FileId) -> ParseResult {
 
 /// Resolves names, checks types, and lowers. Each step runs only if the ones before it had
 /// no errors, so it can rely on them. The program can run only if there are none.
-fn analyze(file: &File) -> (LowerResult, Vec<milo_types::BindingType>) {
-    let mut named = lower_file(file);
-    if has_errors(&named.diagnostics) {
-        return (named, Vec::new());
+fn analyze(file: &File) -> Analysis {
+    let mut lowered = lower_file(file);
+    if has_errors(&lowered.diagnostics) {
+        return Analysis { lowered, bindings: Vec::new(), expected_types: Vec::new() };
     }
     let checked = milo_types::check_file(file);
-    if has_errors(&checked.diagnostics) {
-        named.diagnostics.extend(checked.diagnostics);
-        return (named, Vec::new());
+    if !has_errors(&checked.diagnostics) {
+        lowered = lower_checked(file, &checked.facts);
     }
-    let mut lowered = lower_checked(file, &checked.facts);
     lowered.diagnostics.extend(checked.diagnostics);
-    (lowered, checked.bindings)
+    Analysis { lowered, bindings: checked.bindings, expected_types: checked.expected_types }
+}
+
+struct Analysis {
+    lowered: LowerResult,
+    bindings: Vec<milo_types::BindingType>,
+    expected_types: Vec<milo_types::ExpectedType>,
 }
 
 /// The inferred types of `file`'s top-level bindings, or the diagnostics that stopped
@@ -252,37 +261,99 @@ pub fn infer_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<milo_types::Bi
         return Err(parsed.diagnostics);
     }
     let (program_file, _) = split_expect_errors(&parsed.file);
-    let (lowered, bindings) = analyze(&program_file);
-    if has_errors(&lowered.diagnostics) {
-        return Err(lowered.diagnostics);
+    let analysis = analyze(&program_file);
+    if has_errors(&analysis.lowered.diagnostics) {
+        return Err(analysis.lowered.diagnostics);
     }
-    Ok(bindings)
+    Ok(analysis.bindings)
+}
+
+/// The type of the smallest expression or name that contains the byte `offset`, for an
+/// editor. It works while the file has type errors, and inside `@expect_error` bindings, but
+/// not while there are syntax errors or unbound names.
+pub fn type_at(db: &dyn SourceDb, file: FileId, offset: u32) -> Option<TypeAt> {
+    let parsed = parse(file, db.source(file));
+    if has_errors(&parsed.diagnostics) {
+        return None;
+    }
+    let (program_file, groups) = split_expect_errors(&parsed.file);
+    let failing = groups.iter().find(|g| g.span.start <= offset && offset < g.span.end);
+    let checked = match failing {
+        Some(g) => with_only(&parsed.file, &groups, g),
+        None => program_file,
+    };
+    if has_errors(&lower_file(&checked).diagnostics) {
+        return None;
+    }
+    milo_types::check_file(&checked).types.at(offset)
+}
+
+/// The type of every expression and name of `file`, in source order. Like `infer_types`, it
+/// leaves out `@expect_error` bindings.
+pub fn all_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<TypeAt>, Vec<Diagnostic>> {
+    let parsed = parse(file, db.source(file));
+    if has_errors(&parsed.diagnostics) {
+        return Err(parsed.diagnostics);
+    }
+    let (program_file, _) = split_expect_errors(&parsed.file);
+    let named = lower_file(&program_file).diagnostics;
+    if has_errors(&named) {
+        return Err(named);
+    }
+    let checked = milo_types::check_file(&program_file);
+    if has_errors(&checked.diagnostics) {
+        return Err(checked.diagnostics);
+    }
+    Ok(checked.types.all())
 }
 
 /// Parses and lowers `file`. `@expect_error` bindings are excluded from the program;
 /// `test_file` checks them.
 pub fn compile_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
+    compile(db, file).0
+}
+
+/// `compile_file`, with what `milo test` needs to check `@expect_type`.
+fn compile(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<milo_types::ExpectedType>) {
     let parsed = parse(file, db.source(file));
     let mut diagnostics = parsed.diagnostics;
     if has_errors(&diagnostics) {
-        return CompileOutput {
-            program: None,
-            diagnostics,
-        };
+        return (CompileOutput { program: None, diagnostics }, Vec::new());
     }
 
     let (program_file, _) = split_expect_errors(&parsed.file);
-    let (lowered, _) = analyze(&program_file);
-    diagnostics.extend(lowered.diagnostics);
+    let analysis = analyze(&program_file);
+    diagnostics.extend(analysis.lowered.diagnostics);
     let program = if has_errors(&diagnostics) {
         None
     } else {
-        Some(lowered.program)
+        Some(analysis.lowered.program)
     };
-    CompileOutput {
-        program,
-        diagnostics,
-    }
+    (CompileOutput { program, diagnostics }, analysis.expected_types)
+}
+
+/// The result of an `@expect_type`.
+fn check_expect_type(source: &str, e: &milo_types::ExpectedType) -> TestCaseResult {
+    let detail = match (&e.expected, &e.outcome) {
+        (None, _) => Some("`@expect_type` needs a type, as in `@expect_type = Int -> String`".to_string()),
+        (_, None) => Some("`@expect_type` only works on a top-level value or function".to_string()),
+        (Some(span), Some((outcome, found))) => {
+            // As written, on one line.
+            let written = &source[span.start as usize..span.end as usize];
+            let expected = written.split_whitespace().collect::<Vec<_>>().join(" ");
+            match outcome {
+                TypeMatch::Same => None,
+                TypeMatch::Different => Some(format!("expected the type `{expected}`, got `{found}`")),
+                TypeMatch::Narrower => Some(format!(
+                    "expected the type `{expected}`, got `{found}`, which fits it but says more"
+                )),
+                TypeMatch::Unknown => Some(format!(
+                    "expected the type `{expected}`, got `{found}`, where `?` is what the compiler doesn't know yet"
+                )),
+            }
+        }
+    };
+    TestCaseResult { name: format!("@expect_type {}", e.name), passed: detail.is_none(), detail }
 }
 
 pub fn run_file(
@@ -328,10 +399,10 @@ pub fn exit_status(result: &Value) -> (i32, Option<String>) {
     }
 }
 
-/// Run all `@expect`, `@test` and `@expect_error` bindings in `file` against a fake
+/// Run all `@expect`, `@expect_type`, `@test` and `@expect_error` bindings in `file` against a fake
 /// captured IO root. Warnings are returned in `diagnostics` but don't fail the report.
 pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
-    let compiled = compile_file(db, file);
+    let (compiled, expected_types) = compile(db, file);
     let Some(program) = compiled.program else {
         return TestReport {
             results: Vec::new(),
@@ -347,6 +418,14 @@ pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
         .iter()
         .map(|g| check_expect_error(&parsed.file, &groups, g))
         .collect();
+    // A binding that must fail has no type to compare.
+    let failing = groups.iter().filter(|g| parsed.file.items[g.items[0]].attrs.iter().any(|a| a.is("expect_type")));
+    results.extend(failing.map(|g| TestCaseResult {
+        name: format!("@expect_type {}", g.name),
+        passed: false,
+        detail: Some("a binding with `@expect_error` has no type".into()),
+    }));
+    results.extend(expected_types.iter().map(|e| check_expect_type(db.source(file), e)));
 
     let mut vm = Vm::compile(&program);
     let mut io = BufferedIo::default();

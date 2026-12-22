@@ -1,8 +1,8 @@
 use milo_driver::{
-    compile_file, exit_status, has_errors, infer_types, lex_file, parse_file, render_diagnostics_with, run_program, test_file,
-    InMemoryDb, RunFailure,
+    all_types, compile_file, exit_status, has_errors, infer_types, lex_file, parse_file, render_diagnostics_with, run_program,
+    test_file, type_at, InMemoryDb, RunFailure, SourceDb, TypeAt,
 };
-use milo_syntax::{FileId, RenderConfig};
+use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
 use std::env;
 use std::fs;
 use std::io::IsTerminal;
@@ -103,9 +103,28 @@ fn main() {
                 process::exit(1);
             }
         }
+        "type-at" => {
+            let place = require_path(&args, 1);
+            let Some((path, line, col)) = split_place(&place) else {
+                eprintln!("error: `milo type-at` needs a file, a line and a column, as in `main.milo:3:7`");
+                process::exit(2);
+            };
+            let (db, file) = load_file(path);
+            let src = db.source(file);
+            let found = offset_of(src, line, col).and_then(|offset| type_at(&db, file, offset));
+            match found {
+                Some(t) => println!("{}", show_type_at(src, &t)),
+                None => {
+                    // The reason may be an error elsewhere in the file.
+                    print_diagnostics(&db, &compile_file(&db, file).diagnostics);
+                    eprintln!("error: no typed expression at {place}");
+                    process::exit(1);
+                }
+            }
+        }
         "dump" => {
             if args.len() < 3 {
-                eprintln!("usage: milo dump <tokens|ast|ir|types> <file>");
+                eprintln!("usage: milo dump <tokens|ast|ir|types|all-types> <file>");
                 process::exit(2);
             }
             let mode = args[1].as_str();
@@ -154,8 +173,21 @@ fn main() {
                         process::exit(1);
                     }
                 },
+                "all-types" => match all_types(&db, file) {
+                    Ok(types) => {
+                        let src = db.source(file);
+                        let index = LineIndex::new(src);
+                        for t in types {
+                            println!("{} {}", index.line_col(t.span.start), show_type_at(src, &t));
+                        }
+                    }
+                    Err(diags) => {
+                        print_diagnostics(&db, &diags);
+                        process::exit(1);
+                    }
+                },
                 other => {
-                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, ir, or types)");
+                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, ir, types, or all-types)");
                     process::exit(2);
                 }
             }
@@ -165,6 +197,30 @@ fn main() {
             process::exit(2);
         }
     }
+}
+
+/// `main.milo:3:7` as a path, a line and a column.
+fn split_place(place: &str) -> Option<(&str, u32, u32)> {
+    let (rest, col) = place.rsplit_once(':')?;
+    let (path, line) = rest.rsplit_once(':')?;
+    Some((path, line.parse().ok()?, col.parse().ok()?))
+}
+
+/// The byte at a line and column, both from 1. Columns count characters, as editors show them.
+fn offset_of(src: &str, line: u32, col: u32) -> Option<u32> {
+    let text = src.split('\n').nth(line.checked_sub(1)? as usize)?;
+    let start = text.as_ptr() as usize - src.as_ptr() as usize;
+    let (at, _) = text.char_indices().nth(col.checked_sub(1)? as usize)?;
+    Some((start + at) as u32)
+}
+
+/// `area s : Float`, with the source on one line and cut short.
+fn show_type_at(src: &str, t: &TypeAt) -> String {
+    let Span { start, end, .. } = t.span;
+    let text = src[start as usize..end as usize].split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = text.chars().take(40).collect();
+    let dots = if short.len() < text.len() { "…" } else { "" };
+    format!("{short}{dots} : {}", t.ty)
 }
 
 /// Renders diagnostics (errors and warnings) to stderr, with a trailing blank line.
@@ -198,11 +254,47 @@ fn load_file(path: &str) -> (InMemoryDb, FileId) {
 }
 
 fn print_usage() {
-    eprintln!("Milo compiler & VM (Core v0 M2)");
+    eprintln!("Milo compiler & VM (Core v0, M3)");
     eprintln!("Usage:");
     eprintln!("  milo parse <file>                  Parse a file with full Core v0 grammar");
-    eprintln!("  milo check <file>                  Parse and lower a file to Core IR");
+    eprintln!("  milo check <file>                  Report errors and warnings");
     eprintln!("  milo run <file>                    Execute `main ()` on the Milo VM");
-    eprintln!("  milo test <file...>                Run `@expect`, `@test` and `@expect_error` bindings");
-    eprintln!("  milo dump <tokens|ast|ir|types> <file>   Inspect compiler representations");
+    eprintln!("  milo test <file...>                Run `@expect`, `@expect_type`, `@test` and `@expect_error` bindings");
+    eprintln!("  milo type-at <file>:<line>:<col>   Show the type of what is at a position");
+    eprintln!("  milo dump <tokens|ast|ir|types|all-types> <file>   Inspect compiler representations");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_have_a_path_a_line_and_a_column() {
+        assert_eq!(split_place("a/main.milo:3:7"), Some(("a/main.milo", 3, 7)));
+        // Only the last two parts are numbers: a path may contain `:`.
+        assert_eq!(split_place("c:/x.milo:1:2"), Some(("c:/x.milo", 1, 2)));
+        for bad in ["main.milo", "main.milo:3", "main.milo:3:", "main.milo:x:1", "main.milo:3:-1"] {
+            assert_eq!(split_place(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn columns_count_characters() {
+        let src = "s := \"é\" <> x\ny := 1\n";
+        assert_eq!(offset_of(src, 1, 1), Some(0));
+        assert_eq!(offset_of(src, 1, 13), Some(13), "`é` is one column and two bytes");
+        assert_eq!(offset_of(src, 2, 1), Some(15));
+        for (line, col) in [(0, 1), (1, 0), (1, 99), (9, 1)] {
+            assert_eq!(offset_of(src, line, col), None, "{line}:{col}");
+        }
+    }
+
+    #[test]
+    fn shown_source_is_one_short_line() {
+        let src = "f x := case x of\n    | 1 => \"one\"\n    | _ => \"something longer\"\n";
+        let mut db = InMemoryDb::new();
+        let file = db.add_file("t.milo", src);
+        let body = type_at(&db, file, src.find("case").unwrap() as u32).unwrap();
+        assert_eq!(show_type_at(src, &body), "case x of | 1 => \"one\" | _ => \"something… : String");
+    }
 }

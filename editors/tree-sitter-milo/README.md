@@ -4,7 +4,7 @@ Tree-sitter grammar, external layout/comment scanner, and editor queries (`highl
 
 ## Features
 
-- Full Core v0 grammar: definitions (`:=` / `=`), declarations, constructors (`::=` and standalone heads), modules, signatures, sealing (`:>`), option modules (`?:`, defaults, `=name` puns, `..` spreads), implicits (`.{ ... }`, `implicit T = ...`), `case`/`with`/`is`, ranges, `for`, blocks, pipes, holes, string interpolation (`$(...)`), and attributes (`@doc`, `@module.doc`, `///`).
+- Full Core v0 grammar: definitions (`:=` / `=`), declarations, constructors (`::=` and standalone heads), modules, signatures, sealing (`:>`), option modules (`?:`, defaults, `=name` puns, `..` spreads), implicits (`.{ ... }`, `implicit T = ...`), `case`/`with`/`is`, ranges, `for`, blocks, pipes, holes, string interpolation (`$(...)`), and attributes (`@doc`, `@module.doc`, `///`, and `@expect_type`, the only one whose value is a type).
 - External C scanner (`src/scanner.c`) supporting:
   - Nestable block comments (`/* outer /* inner */ still comment */`).
   - Layout-aware item/member separation at file top level and inside `{ ... }` / `.{ ... }` (keeping `(...)` blocks explicit-`;` and layout-free).
@@ -37,9 +37,11 @@ Highlighting is syntactic, so a function passed as a value (`map _ area`) reads 
 ```bash
 cd editors/tree-sitter-milo
 tree-sitter generate
-tree-sitter test        # parse corpus (test/corpus) + highlight assertions (test/highlight)
+( ulimit -v 2000000; tree-sitter test )   # parse corpus (test/corpus) + highlight assertions (test/highlight)
 tree-sitter parse ../../examples/fizzbuzz.milo
 ```
+
+**Keep the memory limit.** In tree-sitter 0.26.9, a highlight assertion that fails on the last token of a line makes `tree-sitter test` allocate memory until the machine runs out, instead of reporting the failure. With the limit it stops with `memory allocation of … bytes failed`. If you see that, an assertion in `test/highlight` is wrong: `tree-sitter query queries/highlights.scm <file>` shows the real captures (the last one for a node wins).
 
 ## Editor Setup
 

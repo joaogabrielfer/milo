@@ -428,6 +428,11 @@ impl Solver {
                 return self.node(base, own, false);
             }
         }
+        // `('A & Int) \ Number` is empty, whatever `'A` is.
+        let dropped = |k: &Ty| ops.iter().any(|d| !d.keep && self.is_sub(k, &self.pat_type(d.pat)));
+        if ops.iter().any(|k| k.keep && dropped(&self.pat_type(k.pat))) {
+            return void();
+        }
         self.node(base, ops, false)
     }
 

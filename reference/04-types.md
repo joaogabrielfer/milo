@@ -1,8 +1,47 @@
 # 4. Types
 
-The compiler type-checks every program before running it (milestone M3, slice 3.4). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
+The compiler type-checks every program before running it (milestone M3). Types are inferred: no annotation is required, and recursive and mutually recursive functions need none either. A program with a type error doesn't run.
 
-`milo dump types <file>` prints the inferred type of each top-level binding.
+## Seeing Types
+
+| Command | Prints |
+|---|---|
+| `milo dump types <file>` | The type of each top-level binding |
+| `milo dump all-types <file>` | The type of every expression, parameter and pattern variable, one per line, starting with its position |
+| `milo type-at <file>:<line>:<col>` | The type of the smallest expression or name at that position |
+
+Lines and columns start at 1, and a column is a character. For this file:
+
+```text
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => Cons (f x) (map rest f)
+```
+
+```text
+$ milo type-at list.milo:3:28
+f : 'A -> 'B
+$ milo type-at list.milo:3:27
+(f x) : 'B
+$ milo type-at list.milo:3:39
+rest : List 'A
+```
+
+Inside a function, a type variable has the name that the function's own signature gives it: `map` is `(List 'A, 'A -> 'B) -> List 'B`, so `(f x)` is its `'B`.
+
+`type-at` works while the file has type errors, and inside `@expect_error` bindings. It needs the file to parse and its names to resolve.
+
+### Reading a Signature
+
+| In a signature | Means |
+|---|---|
+| `'A`, `'B` | A type variable: any type. The same name is the same type everywhere in the signature. |
+| `Any` | Any value, and the function doesn't use what it is: `const a b := a` is `('A, Any) -> 'A`. |
+| `'A & Number` | Any type of number. `'A` is still named, because the result is of the same type. |
+| `'A \ None` | `'A` without its `None` ([Narrowing](#narrowing)). |
+| `('A -> 'B) & ('B -> 'C)` | A function that is used in both ways ([below](#surprising-types)). |
+| `Int \| Err $full` | An `Int`, or the error `$full`. |
+| `?` | Something the compiler can't type yet ([Not Yet Checked](#not-yet-checked)). |
 
 ## Inference
 
@@ -117,6 +156,85 @@ port: Int = 8080
 not_generic: 'A -> 'A
 not_generic x = x + 1
 ```
+
+A name in a type must exist, and a type takes all of its arguments. This holds in annotations, declarations, type definitions and `@expect_type`:
+
+```milo
+@expect_error = $unknownType
+typo (name: Strng) := name
+
+@expect_error = $arityMismatch
+option_of_what (x: Option) := x
+
+any_option (x: Option 'A) := x
+
+@expect = None
+no_value := any_option None
+```
+
+A file with a `use` doesn't report unknown types yet, because the name may come from the imported module (M4).
+
+## Checking a Type: `@expect_type`
+
+`@expect_type = Type` is a test for a type, as `@expect` is for a value. `milo test` compares `Type` with the type the compiler inferred. The binding itself isn't annotated, so the test can't change what is inferred:
+
+```milo
+@expect_type = ('A * 'B) -> 'B * 'A
+swap (a, b) := (b, a)
+
+@expect_type = Int -> Nullable Int
+half (n: Int) := if n % 2 == 0 then n / 2 else None
+
+// Both kinds of test on one binding.
+@expect_type = Int | None
+@expect = 4
+half_of_eight := half 8
+```
+
+**The types must be the same, not just compatible.** What doesn't matter is how they are written:
+
+```milo
+Parsed T :: Fallible T $badInput
+
+// An alias is the type it stands for, and a union has no order.
+@expect_type = Int -> Parsed Int
+@expect_type = Int -> Err $badInput | Int
+parse (n: Int) := if n < 0 then Err $badInput else n
+
+// The names of type variables are free, but `'Item` twice must be one type.
+@expect_type = (List 'Item, 'Item -> 'Out) -> List 'Out
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => Cons (f x) (map rest f)
+```
+
+A type copied from `milo dump types` always passes, unless it has a `?`.
+
+When a test fails, the message says how the two types differ:
+
+```text
+@expect_type = String
+port := 8080
+// expected the type `String`, got `Int`
+
+@expect_type = Int -> Int
+same x := x
+// expected the type `Int -> Int`, got `'A -> 'A`, which fits it but says more
+
+@expect_type = () -> ()
+greet () := println "hi"
+// expected the type `() -> ()`, got `() -> () | Err ?`, where `?` is what the compiler doesn't know yet
+```
+
+- **"Fits it but says more"** means that the inferred type could be used wherever the expected one is, but not the other way around. `same` works on every type, and the test only claims `Int`. To make a type *less* general on purpose, annotate the binding instead: `same (x: Int) := x`.
+- **It works on top-level values and functions.** On a local, on a type definition, or next to `@expect_error` (a binding that must not compile has no type), the test fails and says so.
+- **A mistake in the type is a compile error,** as in any annotation. It is not a failed test.
+
+| To say | Write |
+|---|---|
+| This function must have this type, and callers rely on it | An annotation or a declaration |
+| The compiler should infer this type | `@expect_type` |
+| This must not type-check | `@expect_error` |
 
 ## Matches Must Cover the Value
 
@@ -297,6 +415,146 @@ annotated := in_time 2
 
 `for` loops over a list, a range or a `String`, and each element has that source's element type. Any other source is a `$typeMismatch`.
 
+## Surprising Types
+
+These all follow from the rules above, but are easy to trip over.
+
+### On a Generic Value, Only `Err` Fails
+
+`or_zero` works for any type, so `??` can't know that `None` means "nothing" to this caller. It handles `Err`, and returns `None` as it came. Say what the parameter is, and `None` is handled:
+
+```milo
+@expect_type = (Err Any | 'A) -> 'A | Int
+or_zero x := x ?? 0
+
+@expect = None
+still_none := or_zero None
+
+@expect = 0
+handled_error := or_zero (Err $offline)
+
+port_or_zero (x: Nullable Int) := x ?? 0
+
+@expect = 0
+handled_none := port_or_zero None
+```
+
+The rule keeps a generic function doing the same thing for every type. To handle `None` in a generic function, name it: `x with None => 0`.
+
+### `None` Inside a `Fallible` Is a Result
+
+A lookup can fail in two ways: it couldn't look, or there was nothing there. In `Fallible (Option Int) $offline` only the first one is a failure, so `??` doesn't replace the `None`. Unwrap twice to treat both the same:
+
+```milo
+find (id: Int) -> Fallible (Option Int) $offline = case id of
+    | 0 => Err $offline
+    | 1 => None
+    | _ => Some id
+
+@expect_type = Option Int
+@expect = None
+nothing_there := find 1 ?? Some 7
+
+@expect = Some 7
+could_not_look := find 0 ?? Some 7
+
+@expect = 7
+either_way := (find 1 ?? None) ?? 7
+```
+
+### A Literal Decides Later Than It Seems
+
+`3.14` is a `Float`, so `r` must be one too, but the signature of `area` only says `Number`. The rule that `Int` and `Float` don't mix is checked at each call, with both types in hand:
+
+```milo
+@expect_type = ('A & Number) -> 'A | Float
+area r := 3.14 * r * r
+
+@expect = 12.56
+two := area 2.0
+
+@expect_error = $mixedOperands
+two_as_int := area 2
+
+@expect_type = Float -> Float
+clear_area (r: Float) := 3.14 * r * r
+```
+
+Implicits will put the rule in the signature (M5). Until then, annotate `(r: Float)` to show it.
+
+### A Parameter Can Have Two Types
+
+`twice` passes the result of `f` back to `f`. So `f` must accept an `'A`, and also whatever `f` returned. Both uses are in the signature, joined by `&`. A function from a type to itself fits, and so does one that accepts more than it returns:
+
+```milo
+@expect_type = (('A -> 'B) & ('B -> 'C), 'A) -> 'C
+twice f x := f (f x)
+
+@expect = 3
+number := twice (_ + 1) 1
+
+@expect = "7"
+text := twice show 7
+
+@expect_error = $typeMismatch
+length_twice := twice (\(s: String) => 1) "a"
+```
+
+Declare `twice: ('A -> 'A, 'A) -> 'A` when you want the simpler type. It accepts less.
+
+### A Nullary Constructor or an Atom Keeps Its Own Type
+
+`Less` is an `Ordering`, but its type is `Less`, and the type of `$idle` is `$idle`. Nothing widens by itself. Annotate to say what else the value could have been:
+
+```milo
+Light ::= Red | Green
+
+@expect_type = Red
+light := Red
+
+@expect_type = Light
+any_light: Light = Red
+
+@expect_type = Bool -> $idle | $busy
+state busy := if busy then $busy else $idle
+```
+
+### Printing Can Fail
+
+`println` returns `() | Err ?`: writing to the output may fail, and the type of that error arrives with the standard library. A loose statement passes errors on, so a block that prints has the `Err ?` too. Put `_ :=` in front to drop the error:
+
+```milo
+// greet : String -> Int | Err ?
+greet name := (
+    println "hi $(name)";
+    1
+)
+
+@expect_type = Any -> Int
+quiet name := (
+    _ := println "hi $(name)";
+    1
+)
+```
+
+### A Loop Over an Unannotated Parameter
+
+`for` accepts a list, a range or a `String`, and each has another element type. If the source is a parameter with no annotation, the element is `?`, so a mistake in the body only shows up when it runs. Annotate the source:
+
+```milo
+// `n` is `?`
+loose ns := for n in ns => println (n + 1)
+
+// `n` is `Int`
+strict (ns: List Int) := for n in ns => println (n + 1)
+
+@expect = ()
+counted := strict [1, 2]
+
+@expect_error = $typeMismatch
+wrong_body (ns: List Int) := for n in ns => println (n <> "!")
+```
+
 ## Not Yet Checked
 
-Module literals, field access and implicits have an unknown type for now. An unknown type is compatible with everything, so it never causes an error.
+Module literals, field access and implicits have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.

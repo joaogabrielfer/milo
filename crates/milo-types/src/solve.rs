@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VarState {
     pub lower: Vec<Ty>,
     pub upper: Vec<Ty>,
@@ -62,6 +62,26 @@ pub struct SharedBounds {
     pub all: Vec<Ty>,
 }
 
+/// How the variables of a displayed type are named, to show another type the same way.
+#[derive(Default)]
+pub struct Naming {
+    /// The variables that have a name.
+    pub linked: HashSet<VarId>,
+    /// Variables that use another one's name.
+    same: HashMap<VarId, VarId>,
+    names: Names,
+    bounds: HashMap<VarId, SharedBounds>,
+}
+
+type Names = BTreeMap<VarId, String>;
+
+impl Naming {
+    pub fn name(&mut self, v: VarId) -> String {
+        let v = self.same.get(&v).copied().unwrap_or(v);
+        new_name(&mut self.names, v)
+    }
+}
+
 pub struct Solver {
     pub vars: Vec<VarState>,
     pub ctors: HashMap<Rc<str>, CtorInfo>,
@@ -77,6 +97,8 @@ pub struct Solver {
     showing: RefCell<Vec<(VarId, bool)>>,
     /// Bounds shared by a variable's input occurrences in the type being displayed.
     pub display_bounds: RefCell<HashMap<VarId, SharedBounds>>,
+    /// Variables that are displayed under another one's name (see `simplify.rs`).
+    same_name: RefCell<HashMap<VarId, VarId>>,
     /// How many trial renderings are nested.
     trials: Cell<u32>,
     next_skolem: u32,
@@ -109,6 +131,7 @@ impl Solver {
             narrow: RefCell::default(),
             showing: RefCell::default(),
             display_bounds: RefCell::default(),
+            same_name: RefCell::default(),
             trials: Cell::new(0),
             next_skolem: 0,
             non_errors: HashSet::new(),
@@ -422,6 +445,12 @@ impl Solver {
                 );
                 self.constrain(&split, rhs).map_err(|_| Self::mismatch(lhs, rhs))
             }
+            // A rigid `'A & (Int | String)` is one of those.
+            (TyKind::Filter(_, ops), TyKind::Union(_))
+                if ops.iter().any(|o| o.keep && self.is_sub(&self.pat_type(o.pat), rhs)) =>
+            {
+                Ok(())
+            }
             // `Any` reaches both sides of `'T | Err 'E`: the errors go to the second.
             (TyKind::Any, TyKind::Union(ms))
                 if ms.iter().any(|m| matches!(m.kind, TyKind::Var(_))) && ms.iter().any(|m| matches!(m.kind, TyKind::Ctor(..))) =>
@@ -491,7 +520,21 @@ impl Solver {
             }
             (TyKind::Inter(ms), _) => {
                 let h = self.head(rhs);
-                let chosen = ms.iter().find(|m| self.head(m) == h).or(ms.first()).cloned();
+                let fitting: Vec<Ty> = ms.iter().filter(|m| self.head(m) == h).cloned().collect();
+                // A function with several types is used at the first one that works.
+                if fitting.len() > 1 {
+                    let mut failed = None;
+                    for m in &fitting {
+                        let saved = (self.vars.clone(), self.cache.clone(), self.op_vars.clone());
+                        match self.constrain(m, rhs) {
+                            Ok(()) => return Ok(()),
+                            Err(e) => failed = failed.or(Some(e)),
+                        }
+                        (self.vars, self.cache, self.op_vars) = saved;
+                    }
+                    return Err(failed.expect("there is a member"));
+                }
+                let chosen = fitting.first().or(ms.first()).cloned();
                 match chosen {
                     Some(m) => self.constrain(&m, rhs),
                     None => Ok(()),
@@ -764,16 +807,55 @@ impl Solver {
     /// Renders a type as Milo source. `positive` is true for an output position (a value
     /// that flows out), where a variable shows what flows into it.
     pub fn display(&self, t: &Ty, positive: bool) -> String {
-        let mut bounds = HashMap::new();
-        self.shared_bounds(t, positive, &mut bounds, &mut HashSet::new());
-        *self.display_bounds.borrow_mut() = bounds;
+        self.render(t, positive, &mut Naming::default())
+    }
+
+    fn render(&self, t: &Ty, positive: bool, naming: &mut Naming) -> String {
+        naming.bounds = HashMap::new();
+        self.shared_bounds(t, positive, &mut naming.bounds, &mut HashSet::new());
+        std::mem::swap(&mut *self.display_bounds.borrow_mut(), &mut naming.bounds);
+        naming.linked = self.linked(t, positive);
+        naming.same = self.same_names(t, positive, &naming.linked);
+        std::mem::swap(&mut *self.display_bounds.borrow_mut(), &mut naming.bounds);
+        self.display_named(t, positive, naming)
+    }
+
+    /// The names that `t`'s variables get when it is displayed as an output.
+    pub fn naming(&self, t: &Ty) -> Naming {
+        let mut naming = Naming::default();
+        self.render(t, true, &mut naming);
+        naming
+    }
+
+    /// Adds the names of another type's variables to `naming`.
+    pub fn add_names(&self, t: &Ty, naming: &mut Naming) {
+        let own = self.naming(t);
+        naming.linked.extend(own.linked);
+        naming.bounds.extend(own.bounds);
+        naming.same.extend(own.same);
+        self.display_named(t, true, naming);
+    }
+
+    /// Variables that link an input of `t` to an output. Only these have names.
+    pub fn linked_vars(&self, t: &Ty) -> HashSet<VarId> {
+        self.linked(t, true)
+    }
+
+    fn linked(&self, t: &Ty, positive: bool) -> HashSet<VarId> {
         let mut occ: HashMap<VarId, (bool, bool)> = HashMap::new();
         self.occurrences(t, positive, &mut occ, &mut HashSet::new(), &mut Vec::new());
-        let both: HashSet<VarId> = occ.into_iter().filter(|(_, (p, n))| *p && *n).map(|(v, _)| v).collect();
-        let mut names = BTreeMap::new();
-        let mut visiting = HashSet::new();
-        let shown = self.show(t, positive, &both, &mut names, &mut visiting, 0);
-        self.display_bounds.borrow_mut().clear();
+        occ.into_iter().filter(|(_, (p, n))| *p && *n).map(|(v, _)| v).collect()
+    }
+
+    /// Renders `t` with the names of another type, adding names for the variables it lacks.
+    pub fn display_named(&self, t: &Ty, positive: bool, naming: &mut Naming) -> String {
+        let swap = |naming: &mut Naming| {
+            std::mem::swap(&mut *self.display_bounds.borrow_mut(), &mut naming.bounds);
+            std::mem::swap(&mut *self.same_name.borrow_mut(), &mut naming.same);
+        };
+        swap(naming);
+        let shown = self.show(t, positive, &naming.linked, &mut naming.names, &mut HashSet::new(), 0);
+        swap(naming);
         shown
     }
 
@@ -912,25 +994,22 @@ impl Solver {
         }
     }
 
-    fn var_name(names: &mut BTreeMap<VarId, String>, v: VarId) -> String {
-        let n = names.len();
-        names
-            .entry(v)
-            .or_insert_with(|| {
-                let letter = (b'A' + (n % 26) as u8) as char;
-                if n < 26 { format!("'{letter}") } else { format!("'{letter}{}", n / 26) }
-            })
-            .clone()
+    fn var_name(&self, names: &mut Names, v: VarId) -> String {
+        let v = self.same_name.borrow().get(&v).copied().unwrap_or(v);
+        new_name(names, v)
     }
 
     /// The members of a union (output position) or intersection (input position),
     /// flattened through variables and nested unions/intersections.
-    fn flat_members(&self, t: &Ty, positive: bool, both: &HashSet<VarId>, visiting: &mut HashSet<VarId>, out: &mut Vec<Ty>) {
+    pub fn flat_members(&self, t: &Ty, positive: bool, both: &HashSet<VarId>, visiting: &mut HashSet<VarId>, out: &mut Vec<Ty>) {
         match &t.kind {
             TyKind::Var(v) => {
                 let v = *v;
+                // A cycle of bounds adds nothing but the name.
                 if visiting.contains(&v) {
-                    out.push(t.clone());
+                    if both.contains(&v) {
+                        out.push(t.clone());
+                    }
                     return;
                 }
                 // A variable in both polarities links an input to an output: keep its name.
@@ -1086,6 +1165,24 @@ impl Solver {
         }
     }
 
+    /// `Err $a | Err $b` as `Err ($a | $b)`.
+    fn merge_payloads(members: Vec<Ty>) -> Vec<Ty> {
+        let mut out: Vec<Ty> = Vec::new();
+        for m in members {
+            if let TyKind::Ctor(c, xs) = &m.kind {
+                let same = out.iter_mut().find(|o| matches!(&o.kind, TyKind::Ctor(d, ys) if d == c && ys.len() == 1));
+                if let (Some(o), [x]) = (same, &xs[..]) {
+                    let TyKind::Ctor(_, ys) = &o.kind else { unreachable!() };
+                    let both = mk(TyKind::Union(vec![ys[0].clone(), x.clone()]), o.prov);
+                    *o = mk(TyKind::Ctor(c.clone(), vec![both]), o.prov);
+                    continue;
+                }
+            }
+            out.push(m);
+        }
+        out
+    }
+
     /// Drops union members that another member contains (`Nil` next to `List Int`).
     fn drop_covered(&self, members: Vec<Ty>) -> Vec<Ty> {
         let mut out: Vec<Ty> = Vec::new();
@@ -1107,7 +1204,7 @@ impl Solver {
         &self,
         members: Vec<Ty>,
         both: &HashSet<VarId>,
-        names: &BTreeMap<VarId, String>,
+        names: &Names,
         visiting: &HashSet<VarId>,
     ) -> Vec<Ty> {
         // Trial rendering, without claiming variable names.
@@ -1206,12 +1303,12 @@ impl Solver {
         ops: &[FilterOp],
         positive: bool,
         both: &HashSet<VarId>,
-        names: &mut BTreeMap<VarId, String>,
+        names: &mut Names,
         visiting: &mut HashSet<VarId>,
         paren: bool,
     ) -> String {
         let mut s = match &base.kind {
-            TyKind::Var(v) if both.contains(v) => Self::var_name(names, *v),
+            TyKind::Var(v) if both.contains(v) => self.var_name(names, *v),
             TyKind::Var(_) => "Any".into(),
             _ => self.show(base, positive, both, names, visiting, 2),
         };
@@ -1240,7 +1337,7 @@ impl Solver {
         t: &Ty,
         positive: bool,
         both: &HashSet<VarId>,
-        names: &mut BTreeMap<VarId, String>,
+        names: &mut Names,
         visiting: &mut HashSet<VarId>,
         prec: u8,
     ) -> String {
@@ -1248,7 +1345,7 @@ impl Solver {
         // 2 = constructor argument or tuple element
         if let TyKind::Var(v) = &t.kind {
             if self.showing.borrow().contains(&(*v, positive)) {
-                return if both.contains(v) { Self::var_name(names, *v) } else { "…".into() };
+                return if both.contains(v) { self.var_name(names, *v) } else { "…".into() };
             }
             self.showing.borrow_mut().push((*v, positive));
             let s = self.show_node(t, positive, both, names, visiting, prec);
@@ -1263,7 +1360,7 @@ impl Solver {
         t: &Ty,
         positive: bool,
         both: &HashSet<VarId>,
-        names: &mut BTreeMap<VarId, String>,
+        names: &mut Names,
         visiting: &mut HashSet<VarId>,
         prec: u8,
     ) -> String {
@@ -1305,8 +1402,25 @@ impl Solver {
                     }
                     members.retain(|m| !matches!(m.kind, TyKind::Any));
                     members = self.merge_whens(members, both, names, visiting);
+                    // `(Int | Float | String) & Number` is `Number`.
+                    let solid = |m: &Ty| !is_open(m) && !matches!(m.kind, TyKind::When(..) | TyKind::Filter(..));
+                    let implied: Vec<bool> = members
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| {
+                            solid(m)
+                                && members.iter().enumerate().any(|(j, o)| {
+                                    i != j && solid(o) && self.is_sub(o, m) && (!self.is_sub(m, o) || j < i)
+                                })
+                        })
+                        .collect();
+                    let mut implied = implied.into_iter();
+                    members.retain(|_| implied.next() != Some(true));
                 } else {
                     members = self.drop_covered(members);
+                }
+                if is_union {
+                    members = Self::merge_payloads(members);
                 }
                 // Constructors of one sum fold back into it: `True | False` is `Bool`, and
                 // `List Void | Cons 'B (List 'B)` (or `Nil | Cons …`) is `List 'B`.
@@ -1333,7 +1447,7 @@ impl Solver {
                 let mut parts: Vec<String> = Vec::new();
                 for m in &members {
                     let s = match &m.kind {
-                        TyKind::Var(v) if !written => Self::var_name(names, *v),
+                        TyKind::Var(v) if !written => self.var_name(names, *v),
                         TyKind::Filter(b, ops) => {
                             let alone = members.len() == 1 && prec == 0;
                             self.show_filter(b, ops, positive, both, names, visiting, !alone)
@@ -1414,8 +1528,18 @@ impl Solver {
     }
 }
 
+/// The next free letter, for a variable without a name.
+fn new_name(names: &mut Names, v: VarId) -> String {
+    let n = names.len();
+    let name = || {
+        let letter = (b'A' + (n % 26) as u8) as char;
+        if n < 26 { format!("'{letter}") } else { format!("'{letter}{}", n / 26) }
+    };
+    names.entry(v).or_insert_with(name).clone()
+}
+
 /// Members of a written union (or intersection), with nested ones flattened.
-fn flatten_written(xs: &[Ty], union: bool, out: &mut Vec<Ty>) {
+pub fn flatten_written(xs: &[Ty], union: bool, out: &mut Vec<Ty>) {
     for x in xs {
         match (&x.kind, union) {
             (TyKind::Union(ys), true) | (TyKind::Inter(ys), false) => flatten_written(ys, union, out),

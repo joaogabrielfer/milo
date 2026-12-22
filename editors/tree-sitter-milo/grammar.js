@@ -114,8 +114,20 @@ module.exports = grammar({
             field("path", $.attr_path),
             optional(seq("=", field("value", $._expr), optional($._auto_semi)))
           )
+        ),
+        // `@expect_type = Int -> String`: the only attribute whose value is a type.
+        prec.right(
+          seq(
+            "@",
+            field("path", alias($.expect_type, $.attr_path)),
+            // The end of the line is required: `Foo Int Int -> …` would otherwise also
+            // read as the type `Foo Int` and a definition that starts with `Int`.
+            optional(seq("=", field("type", $._type), $._sep))
+          )
         )
       ),
+
+    expect_type: (_) => "expect_type",
 
     attr_path: ($) =>
       prec.left(seq($._attr_ident, repeat(seq(".", $._attr_ident)))),
