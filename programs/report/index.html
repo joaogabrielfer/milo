@@ -39,7 +39,7 @@
     <div class="mb-scroll"><table id="speed-table" data-source="times" data-row-key="program,tool">
       <thead><tr><th data-field="program">Program</th><th data-field="tool">Tool</th><th class="mb-n" data-field="ms">Time, ms</th><th class="mb-n" data-field="slower">Milo takes</th></tr></thead>
       <tbody data-draw="rows"></tbody></table></div>
-    <p>N-body, JSON, chess, inflate and the Milo compiler are written by hand. bzip2 and SQLite are translated from C through WebAssembly. In SQLite, most of Milo's time goes to compiling the program. “Milo in Milo” is a compiler for a subset of the language that compiles and runs a small program inside itself. The native tool there is the Rust compiler with its VM.</p>
+    <p>N-body, JSON, chess, inflate and the Milo compiler are written by hand. bzip2 and SQLite are translated from C by a tool, which keeps the names and the structure of the C code. “Milo in Milo” is a compiler for a subset of the language that compiles and runs a small program inside itself. The native tool there is the Rust compiler with its VM.</p>
   </section>
 
   <section class="mb-sec">
@@ -81,7 +81,7 @@
 
   <section class="mb-sec">
     <div><h2 id="check">How checking grows with the program</h2>
-    <p>Time for <code>milo check</code> against the lines it reads, imports included. Both scales are logarithmic, and the dashed line is growth in step with the number of lines. Fixing two quadratic steps took SQLite's check from <b data-draw="before" data-source="fix" data-field="before_s">—</b> s to <b data-draw="after" data-source="fix" data-field="after_s">—</b> s.</p></div>
+    <p>Time for <code>milo check</code> against the lines it reads, imports included. Both scales are logarithmic, and the dashed line is growth in step with the number of lines. Fixing two quadratic steps took the check of an older, 355,700-line translation of SQLite from <b data-draw="before" data-source="fix" data-field="before_s">—</b> s to <b data-draw="after" data-source="fix" data-field="after_s">—</b> s.</p></div>
     <div class="mb-card" id="check-chart" data-embeddable data-source="check"><div class="mb-plot" data-draw="check" data-source="check"></div></div>
     <div class="mb-scroll"><table id="check-table" data-source="check" data-row-key="program">
       <thead><tr><th data-field="program">Program</th><th class="mb-n" data-field="lines">Lines</th><th class="mb-n" data-field="check_ms">Check, ms</th></tr></thead>

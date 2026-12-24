@@ -1,0 +1,135 @@
+[
+ {
+  "program": "N-body",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 345.0,
+  "slower": null
+ },
+ {
+  "program": "N-body",
+  "kind": "native",
+  "tool": "C (gcc -O2)",
+  "ms": 2.2,
+  "slower": 157.0
+ },
+ {
+  "program": "JSON query",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 1747.1,
+  "slower": null
+ },
+ {
+  "program": "JSON query",
+  "kind": "python",
+  "tool": "Python (json)",
+  "ms": 64.6,
+  "slower": 27.1
+ },
+ {
+  "program": "JSON query",
+  "kind": "native",
+  "tool": "jq",
+  "ms": 564.6,
+  "slower": 3.1
+ },
+ {
+  "program": "Chess search",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 2974.6,
+  "slower": null
+ },
+ {
+  "program": "Chess search",
+  "kind": "native",
+  "tool": "C (gcc -O2)",
+  "ms": 9.6,
+  "slower": 309.0
+ },
+ {
+  "program": "Inflate",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 5559.9,
+  "slower": null
+ },
+ {
+  "program": "Inflate",
+  "kind": "python",
+  "tool": "Python (zlib)",
+  "ms": 29.8,
+  "slower": 186.8
+ },
+ {
+  "program": "Inflate",
+  "kind": "native",
+  "tool": "gzip -dc",
+  "ms": 2.4,
+  "slower": 2292.0
+ },
+ {
+  "program": "Inflate",
+  "kind": "native",
+  "tool": "gzip -6",
+  "ms": 9.9,
+  "slower": 559.0
+ },
+ {
+  "program": "Milo in Milo",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 259.2,
+  "slower": null
+ },
+ {
+  "program": "Milo in Milo",
+  "kind": "native",
+  "tool": "the Rust compiler and VM",
+  "ms": 2.0,
+  "slower": 129.3
+ },
+ {
+  "program": "bzip2",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 6975.5,
+  "slower": null
+ },
+ {
+  "program": "bzip2",
+  "kind": "python",
+  "tool": "Python (bz2)",
+  "ms": 22.2,
+  "slower": 314.4
+ },
+ {
+  "program": "bzip2",
+  "kind": "native",
+  "tool": "bzip2, 1 way each",
+  "ms": 10.7,
+  "slower": 654.2
+ },
+ {
+  "program": "SQLite",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 4827.6,
+  "slower": null
+ },
+ {
+  "program": "SQLite",
+  "kind": "native",
+  "tool": "sqlite3",
+  "ms": 4.7,
+  "slower": 1027.7
+ },
+ {
+  "program": "Website",
+  "kind": "milo",
+  "tool": "Milo",
+  "ms": 28.7,
+  "slower": null
+ }
+]

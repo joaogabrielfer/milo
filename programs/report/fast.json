@@ -1,0 +1,29 @@
+[
+ {
+  "program": "N-body",
+  "clear_ms": 345.0,
+  "fast_ms": 61.8,
+  "gain": 5.6,
+  "native": "C (gcc -O2)",
+  "native_ms": 2.2,
+  "slower": 28.1
+ },
+ {
+  "program": "Chess search",
+  "clear_ms": 2974.6,
+  "fast_ms": 372.7,
+  "gain": 8.0,
+  "native": "C (gcc -O2)",
+  "native_ms": 9.6,
+  "slower": 38.8
+ },
+ {
+  "program": "Inflate",
+  "clear_ms": 5559.9,
+  "fast_ms": 1394.1,
+  "gain": 4.0,
+  "native": "gzip -dc",
+  "native_ms": 2.4,
+  "slower": 580.9
+ }
+]

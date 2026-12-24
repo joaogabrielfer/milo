@@ -8,6 +8,7 @@ milo-superopt optimize <file> [--no-model]         look for better code and prov
 milo-superopt bench <file> [--rounds n]            no-opt, egg + Z3 and hybrid, in time on the VM
 milo-superopt report <file>                        the parts, and what changed
 milo-superopt --dump-pure-ir <out.json> <file>…    run them, and write what to train on: see data/
+milo-superopt --pair <out.json> <before> <after>…  the functions that are different in other versions
 ```
 
 `ISONET_JEPA` says where that repository is, when building and when running `optimize`. `proven.jsonl` has every result, so `run` and `bench` need neither the GPU nor Python.
@@ -25,11 +26,13 @@ Best of several runs on the VM, in ms. Differences under 1% are noise.
 
 | Program | Parts | Improved by egg / hybrid | No-opt | egg + Z3 | Hybrid |
 |---|---|---|---|---|---|
-| `2-json` | 41 | 0 / 0 | 412 | 413 | 412 |
-| `3-chess` | 148 | 2 / 3 | 2755 | 2739 | 2731 |
-| `4-inflate` | 59 | 0 / 0 | 5053 | 5040 | 5035 |
-| `5-milo` | 24 | 0 / 0 | 171 | 172 | 171 |
-| `6-bzip2` | 3882 | 1 / 1 | 6315 | 6269 | 6349 |
+| JSON query | 32 | 0 / 0 | 465 | 470 | 469 |
+| Chess search | 76 | 5 / 6 | 2951 | 2934 | 2943 |
+| Inflate | 60 | 2 / 2 | 5178 | 5223 | 5188 |
+| Milo in Milo | 24 | 0 / 0 | 165 | 168 | 167 |
+| bzip2 | 1431 | 1 / 1 | 6924 | 6920 | 6944 |
+
+“Hybrid” also has what LLVM found (`llvm_pairs.py`). LLVM gave another version for 1,873 parts, all proven, and almost none does fewer operations than the first. **So the search isn't what is missing.** The time goes to calls, memory, tuples and `case`, which are outside of the parts.
 
 - **The model found versions of 8 parts where egg found none,** and one of them made a program do less work (in `3-chess`).
 - **People and LLVM don't leave silly arithmetic behind.** bzip2 went through `clang -O2` before it became Milo.
