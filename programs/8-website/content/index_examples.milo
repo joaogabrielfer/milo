@@ -1,0 +1,4 @@
+greet who := "hello, $(who)!"
+
+@expect = "hello, 42!"
+greeting := greet 42

@@ -1,0 +1,42 @@
+list := import "../../std/list.milo"
+
+@expect = 10
+x := 10
+
+@expect = 7
+y: Int = 3 + 4
+
+@expect = [2, 4, 6]
+doubled := [1, 2, 3] |> list.map (_ * 2)
+
+@expect_error = $wrongDefinitionOperator
+z: Int := 10
+
+describe: Option Int -> String
+describe (Some 0) = "zero"
+describe (Some n) = "number $(n)"
+describe None = "nothing"
+
+/// `::=` introduces a type together with its constructors.
+Shape ::=
+    | Circle (radius: Float)
+    | Rect (width: Float) (height: Float)
+
+area: Shape -> Float
+area (Circle r) = 3.14159 * r * r
+area (Rect w h) = w * h
+
+/// Constructors are functions: `Rect 1.0 _` is a function waiting for a height.
+@expect = [2.0, 3.0]
+areas := [2.0, 3.0] |> list.map (Rect 1.0 _) |> list.map area
+
+double_four () := (
+    double n := todo "multiply n by 2";
+    double 4
+)
+
+@expect = 8
+double_four_solution := (
+    double n := n * 2;
+    double 4
+)

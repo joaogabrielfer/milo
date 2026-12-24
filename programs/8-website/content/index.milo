@@ -1,0 +1,17 @@
+use "../lib/html.milo".*
+use "../lib/css.milo" { FontSize, FontWeight, Fg }
+use "../lib/layout.milo" { Page }
+use "../lib/snippet.milo" { snippet }
+data := import "../data.milo"
+
+page: Page = {
+    slug = "index"
+    title = "Milo"
+    body = [
+        h1 { css = [FontSize $xl, FontWeight $bold, Fg $violet 600] } "Milo",
+        p {} "A strict, immutable, module-oriented functional language with structural types, algebraic constructors, modular implicits, and errors as values.",
+        snippet data.index.greet,
+        snippet data.index.greeting,
+        p {} "This site is a Milo program. Every example on it is checked by the compiler, and the colours come from a lexer that is written in Milo.",
+    ]
+}

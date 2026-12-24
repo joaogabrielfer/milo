@@ -1,0 +1,59 @@
+// The code of a definition, with its colours, its type, and the compiler's message if it is wrong.
+// `gen.py` gives what `.@meta` will: the source, the type and the diagnostic of each example.
+use "./html.milo".*
+use "../../5-milo/lexer.milo".*
+list := import "../../std/list.milo"
+text := import "../../std/text.milo"
+
+Meta :: { source: List Int; ty: List Int; error: List Int; expect: List Int }
+
+snippet (m: Meta) { types: Bool = False } -> Html = (
+    block := pre { class = "snippet" } (code {} (m.source |> pieces |> list.map coloured));
+    note := if types and not (m.ty is []) then [li { class = "factType" } ["type: ", code {} (escape m.ty)]] else [];
+    message := if m.error is [] then [] else [li { class = "error" } (escape m.error)];
+    notes := note <> message;
+    if notes is [] then block else div { class = "annotated" } [block, ul { class = "notes" } notes]
+)
+
+exercise (start: Meta) (solution: Meta) -> Html =
+    div { class = "exercise" } [
+        p { class = "exerciseLabel" } "Exercise",
+        snippet start,
+        p { class = "exerciseGoal" } ["Replace each ", code {} "todo", " so the result is ", code {} (escape solution.expect), "."],
+    ]
+
+@private
+Piece ::= Piece (class: String) (codes: List Int)
+
+@private
+coloured (Piece class codes) := if class == "" then Raw (escape codes) else span { =class } (escape codes)
+
+/// Cuts code where its colour changes, with the lexer of the compiler that is written in Milo.
+@private
+pieces (codes: List Int) -> List Piece = (
+    go (codes: List Int) (acc: List Piece) -> List Piece = case codes of
+        | [] => list.reverse acc
+        | [47, 47, .._] => (
+            rest := skip_line codes;
+            go rest [Piece "comment" (before codes rest), ..acc]
+        )
+        | [c, ..rest] if text.is_space c => go rest [Piece "" [c], ..acc]
+        | _ => (
+            (kind, _, rest) := one codes 1 1;
+            go rest [Piece (class_of kind) (before codes rest), ..acc]
+        );
+    go codes []
+)
+
+/// What `codes` has in front of `rest`, which is its end.
+@private
+before (codes: List Int) (rest: List Int) -> List Int = list.take codes (list.length codes - list.length rest)
+
+@private
+class_of: Kind -> String
+class_of (Upper _) = "typeName"
+class_of (Quoted _) = "string"
+class_of (Whole _ | Real _) = "number"
+class_of (Lower ("case" | "of" | "if" | "then" | "else" | "with" | "is" | "todo" | "for" | "in" | "not" | "and" | "or")) = "keyword"
+class_of (Sym ("$" | "@")) = "atom"
+class_of _ = ""

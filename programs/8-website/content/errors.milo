@@ -1,0 +1,27 @@
+use "../lib/html.milo".*
+use "../lib/layout.milo" { Page }
+use "../lib/snippet.milo" { snippet }
+examples := (import "../data.milo").errors
+
+page: Page = {
+    slug = "tour/errors"
+    title = "Errors are values"
+    body = [
+        h1 {} "Errors are values",
+        p {} ["A failure is an ordinary value built with ", code {} "Err", ". ", code {} "?", " unwraps a success or leaves the block with the failure."],
+        snippet examples.load { types = True },
+        p {} ["Recovering is a partial match: ", code {} "with", " handles the cases you name and passes the rest through."],
+        snippet examples.recovered { types = True },
+        p {} "Constructors are declared, so a typo in a pattern is caught at compile time:",
+        snippet examples.misspelled,
+        h2 {} "Simple errors",
+        p {} ["Not every error needs constructors. A union of atoms works well for small, local failures, raised as ", code {} "Err $timeout", ":"],
+        snippet examples.fetch,
+        snippet examples.with_fallback { types = True },
+        p {} "Atom typos are still caught when the type is known, because the branch could never match:",
+        snippet examples.misspelled_atom,
+        h2 {} "Narrowing with is",
+        p {} [code {} "if p is Int", " narrows ", code {} "p", " inside ", code {} "then", " (and removes ", code {} "Int", " in ", code {} "else", "):"],
+        snippet examples.describe_port,
+    ]
+}

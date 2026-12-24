@@ -1,0 +1,29 @@
+use "../lib/html.milo".*
+use "../lib/layout.milo" { Page }
+use "../lib/snippet.milo" { snippet, exercise }
+examples := (import "../data.milo").definitions
+
+page: Page = {
+    slug = "tour/definitions"
+    title = "Definitions"
+    body = [
+        h1 {} "Definitions",
+        p {} ["Milo has four definition operators: ", code {} "::", ", ", code {} "::=", ", ", code {} ":=", ", and ", code {} "=", ". ", code {} ":=", " infers a type:"],
+        snippet examples.x { types = True },
+        p {} [code {} "=", " checks the binding against a type it carries:"],
+        snippet examples.y,
+        p {} "Using the wrong one is an error. This is the compiler's actual message:",
+        snippet examples.z,
+        p {} "Functions are values, and a hole makes one:",
+        snippet examples.doubled { types = True },
+        h2 {} "Functions by cases",
+        p {} "A function can be defined clause by clause, like a match:",
+        snippet examples.describe,
+        h2 {} "Your own types",
+        p {} ["A plain ", code {} "::", " only names a type. ", code {} "::=", " also introduces the constructors listed on its right:"],
+        snippet examples.shape,
+        snippet examples.area,
+        snippet examples.areas { types = True },
+        exercise examples.double_four examples.double_four_solution,
+    ]
+}

@@ -9,6 +9,7 @@ Real programs in Milo, to test the language, the compiler and the superoptimizer
 | [`3-chess`](./3-chess) | Integers and branches, deep recursion | C |
 | [`4-inflate`](./4-inflate) | Bits, arrays, big inputs | `gzip` |
 | [`5-milo`](./5-milo) | A Milo compiler in Milo, which runs itself | `milo` |
+| [`8-website`](./8-website) | The language website, ported from `site/` | — |
 | [`6-bzip2`](./6-bzip2) | 19,700 lines [translated from C](./translated) | `bzip2` |
 | [`7-sqlite`](./7-sqlite) | 355,400 lines translated from C: how the compiler scales | `sqlite3` |
 

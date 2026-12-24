@@ -57,6 +57,8 @@ pub struct FnFlow {
 pub struct Flow<'a> {
     pub fns: Vec<FnFlow>,
     globals: Vec<Seen>,
+    /// The function that each global is, if it is one.
+    functions: Vec<Option<FnId>>,
     program: &'a IrProgram,
     types: &'a Types,
     changed: bool,
@@ -64,7 +66,10 @@ pub struct Flow<'a> {
 
 pub fn find<'a>(program: &'a IrProgram, types: &'a Types) -> Vec<FnFlow> {
     let fns = program.functions.iter().map(|f| FnFlow { locals: vec![Nothing; f.num_locals as usize], captures: Vec::new(), result: None }).collect();
-    let mut flow = Flow { fns, globals: vec![Nothing; program.globals.len()], program, types, changed: true };
+    let slots = program.globals.iter().map(|g| g.slot as usize + 1).max().unwrap_or(0);
+    let mut functions = vec![None; slots];
+    program.globals.iter().for_each(|g| functions[g.slot as usize] = g.fn_id);
+    let mut flow = Flow { fns, globals: vec![Nothing; slots], functions, program, types, changed: true };
     // Entry points get what the machine gives them.
     let entries = program.main_fn.iter().copied().chain(program.tests.iter().map(|t| t.fn_id));
     entries.for_each(|f| flow.escape(f));
@@ -145,7 +150,7 @@ impl Flow<'_> {
     /// The function that a callee always is.
     fn callee(&mut self, e: &IrExpr, f: Option<FnId>) -> Option<FnId> {
         match &e.kind {
-            IrExprKind::Global(g) => self.program.globals.iter().find(|x| x.slot == *g)?.fn_id,
+            IrExprKind::Global(g) => self.functions[*g as usize],
             IrExprKind::Sibling(s) => {
                 self.sibling(*s, f);
                 Some(*s)
@@ -175,7 +180,7 @@ impl Flow<'_> {
             IrExprKind::Bool(_) => Only(Type::Bool),
             IrExprKind::Local(s) => self.local(f, *s),
             IrExprKind::Capture(i) => f.and_then(|f| self.fns[f.0 as usize].captures.get(*i as usize).cloned()).unwrap_or(Nothing),
-            IrExprKind::Global(g) => match self.program.globals.iter().find(|x| x.slot == *g).and_then(|g| g.fn_id) {
+            IrExprKind::Global(g) => match self.functions[*g as usize] {
                 Some(id) => {
                     self.escape(id);
                     Anything
@@ -295,9 +300,7 @@ impl Flow<'_> {
                 Nothing
             }
             _ => {
-                let mut children = Vec::new();
-                e.for_each_child(&mut |c| children.push(c.clone()));
-                children.iter().for_each(|c| {
+                e.for_each_child(&mut |c| {
                     self.expr(c, f);
                 });
                 Anything

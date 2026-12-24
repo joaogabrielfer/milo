@@ -1,0 +1,86 @@
+// HTML as values: `std/html.milo` for the compiler before M5.
+use "./css.milo" { Style, FontWeight }
+utility := import "./css.milo"
+list := import "../../std/list.milo"
+text := import "../../std/text.milo"
+
+Attrs :: { class?: String; css?: List Style; id?: String; href?: String; lang?: String }
+
+Html ::=
+    | Element (tag: String) (attrs: Attrs) (children: List Html)
+    // Inserted as it is.
+    | Raw String
+
+/// What an element takes: text, an element, or lists of them.
+Content :: String | Html | List Content
+
+element (tag: String) (attrs: Attrs) (content: Content) -> Html = Element tag attrs (flatten content)
+
+@private
+flatten: Content -> List Html
+flatten (s: String) = [Raw s]
+flatten (h: Html) = [h]
+flatten (xs: List Content) = xs |> list.flat_map flatten
+
+nav := element "nav" _ _
+article := element "article" _ _
+div := element "div" _ _
+span := element "span" _ _
+p := element "p" _ _
+h1 := element "h1" _ _
+h2 := element "h2" _ _
+a := element "a" _ _
+ul := element "ul" _ _
+li := element "li" _ _
+pre := element "pre" _ _
+code := element "code" _ _
+
+/// A whole page, with a `<style>` for the utilities that it uses.
+document (title: String) (head: List Html) (content: Content) -> Html = (
+    body := element "body" {} content;
+    styles := styles_of body;
+    Element "html" { lang = "en" } [
+        element "head" {} [
+            element "title" {} title,
+            Raw (if styles is [] then "" else "<style>$(utility.sheet styles)</style>"),
+            ..head,
+        ],
+        body,
+    ]
+)
+
+styles_of: Html -> List Style
+styles_of (Element _ { css := [] } children) = css <> (children |> list.flat_map styles_of)
+styles_of _ = []
+
+render: Html -> String
+render (Raw s) = s
+render (Element tag attrs children) =
+    "<$(tag)$(render_attrs attrs)>$(children |> list.map render |> text.join "")</$(tag)>"
+
+@private
+render_attrs { class?: String; css: List Style = []; id?: String; href?: String; lang?: String } -> String = (
+    utilities := css |> utility.normalize |> list.map utility.class_name;
+    classes := case class of
+        | Some c => [c, ..utilities]
+        | None => utilities;
+    class := if classes is [] then None else Some (text.join classes " ");
+    [("class", class), ("id", id), ("href", href), ("lang", lang)]
+        |> list.map (\
+            | (_, None) => ""
+            | (name, Some value) => " $(name)=\"$(value)\"")
+        |> text.join ""
+)
+
+/// The text that a list of codes has in HTML.
+escape (codes: List Int) -> String = codes |> list.fold "" (\acc c => acc <> (case c of
+    | 38 => "&amp;"
+    | 60 => "&lt;"
+    | 62 => "&gt;"
+    | 34 => "&quot;"
+    | _ => text.char c))
+
+@expect = "<p class=\"note font-bold\">Hi, <code>x</code></p>"
+rendered := render (p { class = "note"; css = [FontWeight $bold] } ["Hi, ", code {} "x"])
+@expect = "a &lt; b"
+escaped := escape [97, 32, 60, 32, 98]

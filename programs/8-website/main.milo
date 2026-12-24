@@ -1,0 +1,16 @@
+// The website of the language: prints every page, each after a line with its path.
+use "./lib/html.milo" { render }
+use "./lib/layout.milo" { layout }
+use "./content/index.milo"
+use "./content/definitions.milo"
+use "./content/errors.milo"
+
+pages := [(index.page, ""), (definitions.page, "../"), (errors.page, "../")]
+
+main () := (
+    all := [index.page, definitions.page, errors.page];
+    for (page, root) in pages => (
+        println "=== $(page.slug).html";
+        println "<!doctype html>$(render (layout page all root))"
+    )
+)

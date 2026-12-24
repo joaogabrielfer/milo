@@ -1,0 +1,4 @@
+{
+  "setup": ["python3 gen.py --write"],
+  "milo": "main.milo"
+}

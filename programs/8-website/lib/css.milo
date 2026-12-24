@@ -1,0 +1,95 @@
+// The part of `std/css.milo` that the pages use. Atoms have no name as a `String` before M5, so
+// each scale says its own names.
+list := import "../../std/list.milo"
+text := import "../../std/text.milo"
+
+TextSize :: $sm | $lg | $xl
+Weight :: $normal | $semibold | $bold
+Hue :: $slate | $violet
+Variant :: $hover | $dark
+
+/// One constructor per utility, so a typo is an error.
+Style ::=
+    | Block | PadX Int | PadY Int | Rounded
+    | FontSize TextSize | FontWeight Weight
+    | Bg Hue Int | Fg Hue Int
+    | On Variant (List Style)
+
+/// One utility without the variants around it: `dark:hover:bg-slate-100`.
+Utility :: { prefixes: List Variant; base: Style }
+
+utilities (s: Style) -> List Utility = case s of
+    | On v inner => inner |> list.flat_map utilities |> list.map (under v _)
+    | base => [{ prefixes := []; =base }]
+
+@private
+under (v: Variant) (u: Utility) -> Utility = { ..u; prefixes = [v, ..u.prefixes] }
+
+variant: Variant -> String
+variant $hover = "hover"
+variant $dark = "dark"
+
+class_name (u: Utility) -> String =
+    (u.prefixes |> list.map (\p => variant p <> ":") |> text.join "") <> (info u.base).name
+
+/// The last one that sets a property counts, for the same variants.
+normalize (styles: List Style) -> List Utility =
+    styles |> list.flat_map utilities |> list.reverse |> list.dedupe_by conflict_key |> list.reverse
+
+@private
+conflict_key (u: Utility) -> String =
+    (u.prefixes |> list.map variant |> text.join ":") <> "/" <> (info u.base).property
+
+/// One rule for each utility.
+sheet (styles: List Style) -> String =
+    styles |> list.flat_map utilities |> list.dedupe_by class_name |> list.map rule |> text.join "\n"
+
+@private
+rule (u: Utility) -> String = (
+    { name; property; value } := info u.base;
+    escaped := u.prefixes |> list.map (\p => variant p <> "\\:") |> text.join "";
+    pseudo := if list.any u.prefixes (_ == $hover) then ":hover" else "";
+    body := ".$(escaped)$(name)$(pseudo) { $(property): $(value) }";
+    if list.any u.prefixes (_ == $dark) then "@media (prefers-color-scheme: dark) { $(body) }" else body
+)
+
+@private
+Info :: { name: String; property: String; value: String }
+
+@private
+utility (name: String) (property: String) (value: String) -> Info =
+    { =name; =property; =value }
+
+@private
+info: Style -> Info
+info Block = utility "block" "display" "block"
+info (PadX n) = utility "px-$(n)" "padding-inline" (spacing n)
+info (PadY n) = utility "py-$(n)" "padding-block" (spacing n)
+info Rounded = utility "rounded" "border-radius" "0.375rem"
+info (FontSize $sm) = utility "text-sm" "font-size" "0.875rem"
+info (FontSize $lg) = utility "text-lg" "font-size" "1.125rem"
+info (FontSize $xl) = utility "text-xl" "font-size" "1.25rem"
+info (FontWeight $normal) = utility "font-normal" "font-weight" "400"
+info (FontWeight $semibold) = utility "font-semibold" "font-weight" "600"
+info (FontWeight $bold) = utility "font-bold" "font-weight" "700"
+info (Bg h shade) = utility "bg-$(hue h)-$(shade)" "background-color" (palette h shade)
+info (Fg h shade) = utility "text-$(hue h)-$(shade)" "color" (palette h shade)
+// `utilities` took these apart. The checker doesn't know: `Style \ (On Any Any)` keeps `On`.
+info (On v _) = panic "`$(variant v)` is around a utility, and isn't one"
+
+/// In quarters of a `rem`.
+@private
+spacing (n: Int) -> String = "calc($(n) * 0.25rem)"
+
+@private
+hue: Hue -> String
+hue $slate = "slate"
+hue $violet = "violet"
+
+@private
+palette (h: Hue) (shade: Int) -> String = "var(--color-$(hue h)-$(shade))"
+
+@expect = ["font-bold", "dark:hover:bg-slate-800"]
+resolved := normalize [FontWeight $normal, On $dark [On $hover [Bg $slate 800]], FontWeight $bold] |> list.map class_name |> list.reverse
+@expect = "@media (prefers-color-scheme: dark) { .dark\\:hover\\:block:hover { display: block } }"
+nested := sheet [On $dark [On $hover [Block]]]

@@ -1,0 +1,39 @@
+ParseError ::= NotANumber String
+FileError ::= FileNotFound String
+
+read (path: String) -> Fallible String FileError =
+    if path == "numbers.txt" then "42" else Err (FileNotFound path)
+
+parse (s: String) -> Fallible Int ParseError =
+    if s == "42" then 42 else Err (NotANumber s)
+
+load path := (
+    contents := read path ?;
+    parse contents ?
+)
+
+@expect = 42
+loaded := load "numbers.txt"
+
+@expect = 0
+recovered := load "missing.txt" with Err (FileNotFound _) => 0
+
+@expect_error = $unboundConstructor
+misspelled := load "missing.txt" with Err (FileNotFund _) => 0
+
+/// Simple errors don't need constructors: a union of atoms is enough.
+fetch (url: String) -> Fallible String ($timeout | $offline) =
+    if url == "" then Err $offline else Err $timeout
+
+@expect = "cached copy"
+with_fallback := fetch "https://example.com" with Err $timeout => "cached copy"
+
+@expect_error = $unreachableBranch
+misspelled_atom := fetch "https://example.com" with Err $timout => "cached copy"
+
+/// `is` narrows a local variable in `then` and to the remaining union in `else`.
+describe_port (p: Nullable Int) -> String =
+    if p is Int then "port $(p)" else "default port"
+
+@expect = "port 8080"
+described := describe_port 8080

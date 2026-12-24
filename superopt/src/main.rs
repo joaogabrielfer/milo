@@ -152,6 +152,10 @@ fn load(path: &str) -> (IrProgram, Types) {
 fn types(db: &InMemoryDb, files: &[FileId]) -> Types {
     let mut out = Types::new();
     for &f in files {
+        // Generated inputs have no regions, and writing the type of a long list takes long.
+        if db.file_name(f).ends_with("data.milo") {
+            continue;
+        }
         for t in all_types(db, f).unwrap_or_default() {
             let ty = match t.ty.as_str() {
                 "Int" => Some(Type::Int),
