@@ -10,7 +10,7 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span, PRELUDE_VALUES};
+use milo_syntax::{bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span};
 use milo_types::{Facts, PathFact, TryRow};
 use std::collections::{HashMap, HashSet};
 
@@ -599,7 +599,7 @@ impl Lowerer {
             }
         }
         candidates.extend(self.global_names.keys().cloned());
-        candidates.extend(PRELUDE_VALUES.iter().map(|n| n.to_string()));
+        candidates.extend(milo_syntax::prelude_values());
 
         let mut diag = Diagnostic::error("$unboundName", format!("unbound name `{name}`"), span)
             .with_label("not found in this scope");

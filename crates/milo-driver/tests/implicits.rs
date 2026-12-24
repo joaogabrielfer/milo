@@ -1,4 +1,4 @@
-//! Implicits: declaring, finding, giving and forwarding them (M5, slices 5.1 and 5.2).
+//! Implicits: declaring, finding, giving and forwarding them (M5, slices 5.1 to 5.3).
 
 use milo_driver::{compile_file, render_diagnostics, run_file, test_file, InMemoryDb};
 use milo_vm::BufferedIo;
@@ -52,6 +52,65 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/implicits.milo", 16);
     assert_program_passes("tests/programs/effects.milo", 28);
     assert_program_passes("tests/programs/instances.milo", 14);
+    assert_program_passes("tests/programs/prelude.milo", 19);
+}
+
+/// The definitions in the IR, by the names that a file writes.
+fn globals(files: &[(&str, &str)]) -> Vec<String> {
+    let mut db = InMemoryDb::new();
+    let ids: Vec<_> = files.iter().map(|(name, src)| db.add_file(*name, *src)).collect();
+    let out = compile_file(&db, ids[0]);
+    assert!(out.diagnostics.is_empty(), "{}", render_diagnostics(&db, &out.diagnostics));
+    let ir = out.program.unwrap().to_string();
+    let names = ir.lines().filter_map(|l| l.strip_prefix("global #")?.split_whitespace().nth(1));
+    names.map(str::to_string).collect()
+}
+
+#[test]
+fn the_prelude_is_correct_by_itself() {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file(milo_syntax::PRELUDE_PATH, milo_syntax::PRELUDE_SOURCE);
+    assert_eq!(render_diagnostics(&db, &compile_file(&db, id).diagnostics), "");
+}
+
+#[test]
+fn a_program_gets_what_it_uses_of_the_prelude() {
+    assert_eq!(globals(&[("a.milo", "x := show 1\nmain () := println x\n")]), ["x", "main"]);
+    assert_eq!(globals(&[("a.milo", "x := map_err (Err 1) (_ + 1)\n")]), ["map_err", "x"]);
+    assert_eq!(globals(&[("a.milo", "map_err x := x\ny := map_err 1\n")]), ["map_err", "y"]);
+    let all = globals(&[("a.milo", "f .{E: Eq 'T} (x: 'T) := E.eq x x\n")]);
+    assert!(all.contains(&"eq_list".to_string()) && !all.contains(&"map_err".to_string()), "{all:?}");
+}
+
+#[test]
+fn imported_files_see_the_prelude() {
+    let main = "lib := import \"./lib.milo\"\nmap_err := 1\n";
+    let lib = "display .{S: Showable 'T} (x: 'T) := S.show x\nx := display [1]\ny := map_err (Err 1) (_ + 1)\n";
+    let names = globals(&[("main.milo", main), ("lib.milo", lib)]);
+    assert_eq!(names.iter().filter(|n| *n == "map_err").count(), 2, "{names:?}");
+    assert!(names.contains(&"showable_list".to_string()));
+}
+
+#[test]
+fn golden_prelude_diagnostics() {
+    let of = |src| diagnostics("main.milo", src);
+    let shown = [
+        // A mistake in what it is given, and names that are nearly right.
+        of("x := map_err (Err 1) 2\n"),
+        of("x := map_er\ny: Showabel Int = 1\n"),
+        of("implicit Showable Int = { shows x = \"a\" }\n"),
+        // A list of something without an instance.
+        of("f .{S: Showable 'T} (x: 'T) := S.show x\nx := f [(1, 2)]\n"),
+    ];
+    assert_golden("diag_prelude.golden", &shown.join("\n"));
+}
+
+#[test]
+fn unreachable_says_why() {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", "main () := unreachable \"no more cases\"\n");
+    let error = run_file(&db, id, &mut BufferedIo::default()).unwrap_err();
+    assert!(format!("{error:?}").contains("this was reached: no more cases"), "{error:?}");
 }
 
 const SHOWABLE: &str = "Showable T :: { show: T -> String }

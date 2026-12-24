@@ -1,112 +1,82 @@
-/// The prelude: in scope in every file, in an outer scope so a file's own names
-/// and implicits shadow it.
+/// The prelude: in scope in every file, outside of it, so a file's own names and implicits
+/// come first.
 ///
-/// Not drafted here: Showable, Error, Eq, Ord, Hash, Functor, Applicative, the operator
-/// signatures, base/common effect signatures (`Writes`, `Interacts`, …), `println`,
-/// `eprintln`, `panic`, and built-in primitive implicits.
-@module.doc = "The names every file starts with"
+/// The compiler has this file inside it, and a program gets the parts that it uses. The types and
+/// functions that aren't here yet are built in: `Bool`, `Option`, `List`, `Range`, `Fallible`,
+/// `Ordering`, …, `show`, `println` and `panic`. `later/prelude.milo` has drafts of the next ones.
 
-// ---- Standard constructors and types -------------------------------------------
+// ---- Signatures ----------------------------------------------------------------
 
-Bool ::= True | False
-Ordering ::= Less | Equal | Greater
+/// How a value looks as text.
+Showable T :: { show: T -> String }
 
-Option T ::= Some T | None
-Nullable T :: T | None
+/// The message of an error.
+Error E :: { error: E -> String }
 
-Ok (value: 'T)
-Err (error: 'E)
+Eq T :: { eq: (T, T) -> Bool }
 
-Fallible T E :: T | Err E
-Status E :: Fallible () E                   // () | Err E
-Result T E :: Ok T | Err E
+Ord T :: Eq T & { compare: (T, T) -> Ordering }
+
+// ---- Errors --------------------------------------------------------------------
 
 /// Works on `Fallible`, `Status`, and `Result`, because all three share `Err`.
 map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
     x with Err e => Err (f e)
 
-List T ::= Nil | Cons T (List T)            // [1, 2] is Cons 1 (Cons 2 Nil)
+/// Marks a place that is never reached, and says why.
+unreachable (why: String) -> Void = panic "this was reached: $(why)"
 
-Range :: { first: Int; last: Int }          // built by `a..=b` and `a..<b`
+// ---- `Showable` ----------------------------------------------------------------
 
-// ---- Sequences -----------------------------------------------------------------
-// `for x in xs => body` loops over `Sequence.uncons`:
-//
-//     loop s := case Q.uncons s of
-//         | Nil => ()
-//         | Cons x rest => (body; loop rest)
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
 
-Sequence S :: {
-    Item: Type
-    uncons: S -> Nil | Cons Item S
+@implicit
+show_float: Showable Float = { show x = "$(x)" }
+
+@implicit
+show_bool: Showable Bool = { show b = if b then "True" else "False" }
+
+@implicit
+show_string: Showable String = { show s = s }
+
+@implicit
+showable_list .{S: Showable 'Item} -> Showable (List 'Item) = {
+    show xs = "[" <> items xs "" <> "]"
+    items xs before := case xs of
+        | [] => before
+        | [x] => before <> S.show x
+        | [x, ..rest] => items rest (before <> S.show x <> ", ")
+}
+
+// ---- `Eq` and `Ord` ------------------------------------------------------------
+
+@implicit
+ord_int: Ord Int = {
+    eq a b = a == b
+    compare a b = if a < b then Less else if a == b then Equal else Greater
 }
 
 @implicit
-list_sequence: Sequence (List 'T) = {
-    Item :: 'T
-    uncons xs = xs                          // List already uses Nil | Cons
+ord_float: Ord Float = {
+    eq a b = a == b
+    compare a b = if a < b then Less else if a == b then Equal else Greater
 }
 
 @implicit
-range_sequence: Sequence Range = {
-    Item :: Int
-    uncons r = if r.first > r.last then Nil else Cons r.first { ..r; first = r.first + 1 }
-}
-
-/// Strings are taken apart one grapheme at a time, each as a `String`.
-@implicit
-string_sequence: Sequence String = {
-    Item :: String
-    uncons s = case std.string.split_first s of
-        | None => Nil
-        | Some (first, rest) => Cons first rest
-}
-
-// ---- Error propagation (`Try`) -------------------------------------------------
-// `x ?` evaluates `case T.split x of | Continue v => v | Break f => (exit block with f)`.
-
-Continue (value: 'V)
-Break (failure: 'F)
-
-Try T :: {
-    Value: Type                             // what a success unwraps to
-    Failure: Type                           // what leaves the block, unchanged
-    split: T -> Continue Value | Break Failure
-}
-
-/// Covers both `Fallible T E` and `Status E` (`Fallible () E`).
-@implicit
-try_fallible: Try (Fallible 'T 'E) = {
-    Value :: 'T
-    Failure :: Err 'E
-    split x = case x of
-        | Err e => Break (Err e)
-        | v => Continue v                   // v: 'T, by type difference
+ord_string: Ord String = {
+    eq a b = a == b
+    compare a b = if a < b then Less else if a == b then Equal else Greater
 }
 
 @implicit
-try_result: Try (Result 'T 'E) = {
-    Value :: 'T
-    Failure :: Err 'E
-    split r = case r of
-        | Ok v => Continue v
-        | Err e => Break (Err e)
-}
+eq_bool: Eq Bool = { eq a b = a == b }
 
+// Lists have no `Ord` yet: it includes `Eq`, so there would be two for a list.
 @implicit
-try_option: Try (Option 'T) = {
-    Value :: 'T
-    Failure :: None
-    split o = case o of
-        | Some v => Continue v
-        | None => Break None
-}
-
-@implicit
-try_nullable: Try (Nullable 'T) = {
-    Value :: 'T
-    Failure :: None
-    split x = case x of
-        | None => Break None
-        | v => Continue v
+eq_list .{E: Eq 'Item} -> Eq (List 'Item) = {
+    eq xs ys = case (xs, ys) of
+        | ([], []) => True
+        | ([x, ..more_xs], [y, ..more_ys]) => E.eq x y and eq more_xs more_ys
+        | _ => False
 }

@@ -5,7 +5,8 @@ Drafts of standard modules that the language website ([`site/`](../site/README.m
 ```text
 std/
 ├── std.milo              the root: `std.queue` is its `queue` member
-├── prelude.milo          in scope in every file
+├── prelude.milo          in scope in every file; the compiler has it inside
+├── later/prelude.milo    drafts of what the prelude gets later
 ├── css.milo, html.milo, …
 └── queue/
     ├── queue.milo        the public module: signature + sealed default via `module :> QueueSig`
@@ -19,7 +20,8 @@ A module is `name.milo`, or `name/name.milo` when it has implementation files (b
 | Module | What it is | Implemented by |
 |---|---|---|
 | [`std.milo`](./std.milo) | The root: one static `import` binding per module | Milo |
-| [`prelude.milo`](./prelude.milo) | Standard constructors and types, `Sequence`, `Try`, `map_err`, and built-in instances | Milo |
+| [`prelude.milo`](./prelude.milo) | `Showable`, `Error`, `Eq`, `Ord` and their instances, `map_err`, `unreachable`. **Not a draft:** the compiler has it inside | Milo |
+| [`later/prelude.milo`](./later/prelude.milo) | What the prelude gets later: standard constructors and types, `Sequence`, `Try` | Milo |
 | [`css.milo`](./css.milo) | Tailwind-style utility styles as single-arity constructors, and stylesheet generation | Milo |
 | [`html.milo`](./html.milo) | HTML as plain data, plus rendering to text | Milo |
 | [`inspect.milo`](./inspect.milo) | `Inspect T`, how values are displayed by tools | Milo (default derived by the compiler) |

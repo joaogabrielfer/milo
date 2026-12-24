@@ -10,8 +10,9 @@ Nothing is chosen at run time: every implicit argument is decided while compilin
 - **`@implicit`** makes a definition available to the search, in the whole scope that it is in. Its place among its siblings doesn't matter.
 - **`implicit T = { … }`** does the same without a name.
 
+`Showable T :: { show: T -> String }` comes from [the prelude](#the-prelude), as do its instances for numbers, strings and lists. What a file declares comes before them.
+
 ```milo
-Showable T :: { show: T -> String }
 
 @expect_type = .{S: Showable 'A} -> 'A -> String
 display .{S: Showable 'T} (x: 'T) := S.show x
@@ -28,16 +29,16 @@ number := display 42
 answer := display True
 ```
 
-A module that is only in scope is never chosen. Here nothing registers `loud`:
+A module that is only in scope is never chosen. Here nothing registers `in_celsius`:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
-loud: Showable Int = { show x = "$(x)!" }
+Celsius (degrees: Int)
+in_celsius: Showable (Celsius Int) = { show = \(Celsius d) => "$(d)°C" }
 
 @expect_error = $unresolvedImplicit
-missing := display 42
+missing := display (Celsius 21)
 ```
 
 ## Giving One
@@ -45,7 +46,6 @@ missing := display 42
 `.{…}` in a call gives the argument, and nothing is searched for. Arguments go by position or by name, and the ones left out are still found.
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 both .{A: Showable 'A; B: Showable 'B} (x: 'A) (y: 'B) := A.show x <> B.show y
 
@@ -71,7 +71,6 @@ no_such_one := display.{T = loud} 42
 An implicit may need others. It is then a function of them, and the search builds what it needs:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 @implicit
@@ -107,7 +106,6 @@ by_hand := display.{show_list.{loud}} [1, 2]
 A type that contains itself works too, because an instance can use itself:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) -> String = S.show x
 
 Tree ::= Leaf | Node Tree Int Tree
@@ -131,7 +129,6 @@ tree := display (Node (Node Leaf 1 Leaf) 2 Leaf)
 The search goes from the innermost scope out, and stops at the first scope that has one that fits. **`implicit e`** registers a module that already exists, from there to the end of the block. `e` itself still sees what was registered before.
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 @implicit
@@ -155,7 +152,6 @@ from_there_on := (
 Two that fit in one scope are an error. Neither being more specific nor coming later makes one win:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 plain: Showable Int = { show x = "$(x)" }
@@ -195,7 +191,6 @@ same := annotated
 A function defined with `:=` doesn't have to list what it needs. What it can't find becomes a parameter of its own:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 @implicit
@@ -212,7 +207,6 @@ used := quoted 7
 A definition with a written type can't change it, so it has to say what it needs:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 quoted .{S: Showable 'T} (x: 'T) -> String = "<$(display x)>"
@@ -305,16 +299,15 @@ captures name := apply (\n => log n) name
 
 ```milo
 // showing.milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 @implicit
-show_int: Showable Int = { show x = "$(x)" }
+show_int: Showable Int = { show x = "#$(x)" }
 
 // Only for this file.
 @private
 @implicit
-show_string: Showable String = { show s = s }
+show_string: Showable String = { show s = "'$(s)'" }
 
 quoted (s: String) := "<$(display s)>"
 
@@ -327,13 +320,14 @@ loud := {
 ```milo
 use "./showing.milo" { display, quoted, loud }
 
-@expect = "1"
+@expect = "#1"
 from_the_file := display 1
 
-@expect = "<a>"
+@expect = "<'a'>"
 inside_the_file := quoted "a"
 
-@expect_error = $unresolvedImplicit
+// This is the one of the prelude.
+@expect = "a"
 private_there := display "a"
 
 // A block is a scope of its own, so this one comes first.
@@ -353,10 +347,10 @@ from_a_module := (
 ```milo
 use "./showing.milo" as s except implicit
 
-@expect_error = $unresolvedImplicit
+@expect = "1"
 off := s.display 1
 
-@expect = "1"
+@expect = "#1"
 on := (
     use implicit s;
     s.display 1
@@ -367,12 +361,55 @@ on := (
 - **A signature can export implicits too,** with `@implicit` on a member: `Units :: { Unit: Type; @implicit show_unit: Showable Unit }`. That is how an abstract type comes with its instances.
 - **The compiler has to know what the module has:** it is a file, a module written out in braces, or it has a signature. For any other, `use implicit m` is `$unknownMembers`, and plain `use m` activates nothing.
 
+## The Prelude
+
+The prelude is a Milo file, [`std/prelude.milo`](../std/prelude.milo), that the compiler has inside it. Its names and implicits are in a scope outside of every file, so whatever a file declares comes first.
+
+| Name | What it is |
+|---|---|
+| `Showable T :: { show: T -> String }` | For `Int`, `Float`, `Bool`, `String` and lists |
+| `Eq T :: { eq: (T, T) -> Bool }` | For the same types |
+| `Ord T :: Eq T & { compare: (T, T) -> Ordering }` | For `Int`, `Float` and `String` |
+| `Error E :: { error: E -> String }` | Nothing has it yet |
+| `map_err x f` | Changes the error in an `Err` |
+| `unreachable why` | Stops the program, for a place that is never reached |
+
+```milo
+largest .{O: Ord 'T} (x: 'T) (y: 'T) :=
+    if O.compare x y is Greater then x else y
+
+@expect = "pear"
+word := largest "apple" "pear"
+
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@expect = "[[1, 2], []]"
+from_the_prelude := display [[1, 2], []]
+
+// A list needs its items to be `Showable`, and the closest one is chosen for them.
+implicit Showable Bool = { show b = if b then "yes" else "no" }
+@expect = "[yes, no]"
+partly_ours := display [True, False]
+
+@expect = Err "not found: 7"
+explained := map_err (Err 7) (\code => "not found: $(code)")
+```
+
+**What fits is decided by the signature's members, not by its name.** The prelude's implicits also fit a signature of yours that says the same:
+
+```milo
+Pretty T :: { show: T -> String }
+pretty .{P: Pretty 'T} (x: 'T) := P.show x
+
+@expect = "42"
+fits := pretty 42
+```
+
 ## Functions as Values
 
 A function that needs implicits can be passed along. If the place that it goes to gives none, they are decided there and then:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 @implicit
@@ -422,7 +459,6 @@ own_block := (
 **A function sees the implicits of the place where it is written,** not those of its callers, unless it forwards. `stars` has nothing left to ask for:
 
 ```milo
-Showable T :: { show: T -> String }
 display .{S: Showable 'T} (x: 'T) := S.show x
 
 @implicit
@@ -454,7 +490,6 @@ endless := run 1
 **Every clause has the same implicit parameters.** Write them in the first one:
 
 ```milo
-Showable T :: { show: T -> String }
 
 @implicit
 show_int: Showable Int = { show x = "$(x)" }
@@ -468,7 +503,8 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **The signatures of the standard library.** `Writes`, `Eq`, `Error` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
+- **The other signatures of the standard library.** `Writes`, `Hash`, `Sequence` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
 - **Operators, `show` and `println`** are still built in, so they don't use implicits.
+- **`Showable`, `Eq` and `Ord` for your own types** have to be written by hand, and also for tuples and `Option`.
 - **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).
 - **Derivation, `Interacts`, and `Pure`.**

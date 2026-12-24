@@ -7,7 +7,7 @@
 use super::packages::{expr_path, applied_alias};
 use super::*;
 use crate::Evidence;
-use milo_syntax::{evidence_name, shown_name, FileId, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED};
+use milo_syntax::{evidence_name, shown_name, FileId, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, PRELUDE_FILE};
 use std::cell::{Cell, RefCell};
 
 /// How deep producers can need each other (`Showable (List (List …))`).
@@ -112,6 +112,7 @@ struct Recursive {
 pub(super) struct Implicits {
     scope: Rc<Scope>,
     files: HashMap<FileId, Rc<Scope>>,
+    prelude: Rc<Scope>,
     globals: HashMap<String, Rc<Candidate>>,
     requirements: Vec<Requirement>,
     slots: Vec<Slot>,
@@ -383,7 +384,10 @@ impl Checker {
             self.implicits.globals.insert(id.name.clone(), c.clone());
             files.entry(id.span.file).or_default().push(c);
         }
-        self.implicits.files = files.into_iter().map(|(f, own)| (f, Rc::new(Scope { own, outer: None }))).collect();
+        // The prelude is outside of every file.
+        let prelude = Rc::new(Scope { own: files.remove(&PRELUDE_FILE).unwrap_or_default(), outer: None });
+        self.implicits.files = files.into_iter().map(|(f, own)| (f, Rc::new(Scope { own, outer: Some(prelude.clone()) }))).collect();
+        self.implicits.prelude = prelude;
     }
 
     /// `implicits_first` for the definitions of all files, whose names `name` gives.
@@ -405,7 +409,7 @@ impl Checker {
 
     /// Starts on something at the top of a file.
     pub(super) fn enter_file(&mut self, span: Span) {
-        self.implicits.scope = self.implicits.files.get(&span.file).cloned().unwrap_or_default();
+        self.implicits.scope = self.implicits.files.get(&span.file).unwrap_or(&self.implicits.prelude).clone();
     }
 
     /// The type of a candidate at the top of a file, now that it is inferred.
@@ -922,11 +926,16 @@ impl Checker {
             return Found::Nothing;
         }
         path.push(Step { goal: self.s.display_need(need), trying: None });
+        // The ones of the innermost scope that has any, because they shadow the others.
         let mut partly = Vec::new();
         let mut scope = Some(r.scope.clone());
         let mut found = None;
         while let Some(s) = scope {
-            found = self.search_in(&s.own, need, r, path, &mut partly);
+            let mut here = Vec::new();
+            found = self.search_in(&s.own, need, r, path, &mut here);
+            if partly.is_empty() {
+                partly = here;
+            }
             if found.is_some() {
                 break;
             }

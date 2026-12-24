@@ -1,7 +1,7 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
 use milo_ir::IrProgram;
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
-use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span};
+use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE};
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -608,9 +608,9 @@ pub fn render_diagnostics_with(
     // Finding the lines of a file takes as long as reading it, so each file does it once.
     let lines: RefCell<HashMap<FileId, Rc<LineIndex>>> = RefCell::default();
     let lookup = |file| {
-        let src = db.source(file);
+        let (name, src) = if file == PRELUDE_FILE { (PRELUDE_PATH, PRELUDE_SOURCE) } else { (db.file_name(file), db.source(file)) };
         let index = lines.borrow_mut().entry(file).or_insert_with(|| Rc::new(LineIndex::new(src))).clone();
-        (db.file_name(file), src, index)
+        (name, src, index)
     };
     for (i, d) in diagnostics.iter().enumerate() {
         if i > 0 {

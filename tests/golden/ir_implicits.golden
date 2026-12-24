@@ -1,46 +1,104 @@
 global #0 show_int = <value>
-global #1 show_list = fn#0
-global #2 disp = fn#1
-global #3 log = fn#2
-global #4 given = <value>
-global #5 found = <value>
-global #6 forwards = fn#3
-global #7 value = <value>
-global #8 within = fn#4
-global #9 receives = fn#5
+global #1 show_float = <value>
+global #2 show_bool = <value>
+global #3 show_string = <value>
+global #4 showable_list = fn#0
+global #5 ord_int = <value>
+global #6 ord_float = <value>
+global #7 ord_string = <value>
+global #8 eq_bool = <value>
+global #9 eq_list = fn#1
+global #10 show_int = <value>
+global #11 show_list = fn#2
+global #12 disp = fn#3
+global #13 log = fn#4
+global #14 given = <value>
+global #15 found = <value>
+global #16 forwards = fn#5
+global #17 value = <value>
+global #18 within = fn#6
+global #19 receives = fn#7
 
-fn#0 show_list (arity=1, locals=2):
-  (block#1 [1 stmts] => (module [show = local#1]))
+fn#0 showable_list (arity=1, locals=3):
+  (block#4 [2 stmts] => (module [show = local#2; items = local#1]))
 
-fn#1 disp (arity=2, locals=2):
+fn#1 eq_list (arity=1, locals=2):
+  (block#9 [1 stmts] => (module [eq = local#1]))
+
+fn#2 show_list (arity=1, locals=2):
+  (block#11 [1 stmts] => (module [show = local#1]))
+
+fn#3 disp (arity=2, locals=2):
   (tail_call local#0.show [local#1])
 
-fn#2 log (arity=2, locals=2):
+fn#4 log (arity=2, locals=2):
   (tail_call local#0.log [local#1])
 
-fn#3 forwards (arity=3, locals=3):
-  (tail_call global#3 [local#1, (call global#2 [local#0, local#2])])
+fn#5 forwards (arity=3, locals=3):
+  (tail_call global#13 [local#1, (call global#12 [local#0, local#2])])
 
-fn#4 within (arity=2, locals=2):
+fn#6 within (arity=2, locals=2):
   (tail_call (call local#1 [local#0]) [()])
 
-fn#5 receives (arity=2, locals=2):
-  (tail_call global#8 [local#0, closure(fn#10, caps=0)])
+fn#7 receives (arity=2, locals=2):
+  (tail_call global#18 [local#0, closure(fn#26, caps=0)])
 
-fn#6 show (arity=1, locals=1):
+fn#8 show (arity=1, locals=1):
   (call builtin:show [local#0])
 
-fn#7 show (arity=1, locals=2):
+fn#9 show (arity=1, locals=1):
+  (call builtin:show [local#0])
+
+fn#10 show (arity=1, locals=1):
+  (if local#0 then "True" else "False")
+
+fn#11 show (arity=1, locals=1):
+  local#0
+
+fn#12 items (arity=2, locals=5):
+  (case local#0 [Nil => local#1 | (Cons local#2 Nil) => (local#1 Concat (call cap#0.show [local#2])) | (Cons local#3 local#4) => (tail_call sibling(fn#12) [local#4, ((local#1 Concat (call cap#0.show [local#3])) Concat ", ")])])
+
+fn#13 show (arity=1, locals=1):
+  (("[" Concat (call cap#0 [local#0, ""])) Concat "]")
+
+fn#14 eq (arity=2, locals=2):
+  (local#0 Eq local#1)
+
+fn#15 compare (arity=2, locals=2):
+  (if (local#0 Lt local#1) then ctor(Less) else (if (local#0 Eq local#1) then ctor(Equal) else ctor(Greater)))
+
+fn#16 eq (arity=2, locals=2):
+  (local#0 Eq local#1)
+
+fn#17 compare (arity=2, locals=2):
+  (if (local#0 Lt local#1) then ctor(Less) else (if (local#0 Eq local#1) then ctor(Equal) else ctor(Greater)))
+
+fn#18 eq (arity=2, locals=2):
+  (local#0 Eq local#1)
+
+fn#19 compare (arity=2, locals=2):
+  (if (local#0 Lt local#1) then ctor(Less) else (if (local#0 Eq local#1) then ctor(Equal) else ctor(Greater)))
+
+fn#20 eq (arity=2, locals=2):
+  (local#0 Eq local#1)
+
+fn#21 eq (arity=2, locals=6):
+  (case (local#0, local#1) [(Nil, Nil) => True | ((Cons local#2 local#3), (Cons local#4 local#5)) => (if (call cap#0.eq [local#2, local#4]) then (tail_call sibling(fn#21) [local#3, local#5]) else False) | _ => False])
+
+fn#22 show (arity=1, locals=1):
+  (call builtin:show [local#0])
+
+fn#23 show (arity=1, locals=2):
   (case local#0 [Nil => "" | (Cons local#1 _) => (tail_call cap#0.show [local#1])])
 
-fn#8 __lambda_0 (arity=1, locals=2):
-  (block#2 [1 stmts] => closure(fn#9, caps=1))
+fn#24 __lambda_0 (arity=1, locals=2):
+  (block#12 [1 stmts] => closure(fn#25, caps=1))
 
-fn#9 __lambda_3 (arity=1, locals=1):
-  (tail_call global#2 [cap#0, local#0])
+fn#25 __lambda_3 (arity=1, locals=1):
+  (tail_call global#12 [cap#0, local#0])
 
-fn#10 __lambda_4 (arity=1, locals=1):
-  closure(fn#11, caps=1)
+fn#26 __lambda_4 (arity=1, locals=1):
+  closure(fn#27, caps=1)
 
-fn#11 __lambda_5 (arity=1, locals=1):
-  (tail_call global#3 [cap#0, "a"])
+fn#27 __lambda_5 (arity=1, locals=1):
+  (tail_call global#13 [cap#0, "a"])

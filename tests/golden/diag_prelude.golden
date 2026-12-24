@@ -1,0 +1,50 @@
+error[$typeMismatch]: mismatched types in argument 2 of `map_err`
+   --> main.milo:1:22
+   |
+ 1 | x := map_err (Err 1) 2
+   |                      ^ expected `Int -> Any`, found `Int`
+   ::: std/prelude.milo:23:30
+   |
+23 | map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
+   |                              -------- `Int -> Any` is expected because of this
+
+error[$unboundName]: unbound name `map_er`
+  --> main.milo:1:6
+  |
+1 | x := map_er
+  |      ^^^^^^ not found in this scope
+  |
+  = help: did you mean `map_err`?
+  |
+1 | x := map_err
+  |      ~~~~~~~
+
+error[$missingField]: this module lacks the field `show`
+   --> main.milo:1:25
+   |
+ 1 | implicit Showable Int = { shows x = "a" }
+   |                         ^^^^^^^^^^^^^^^^^ missing `show`
+   ::: std/prelude.milo:11:23
+   |
+11 | Showable T :: { show: T -> String }
+   |                       ----------- `show` is declared here
+
+error[$wrongDefinitionOperator]: the signature doesn't declare `shows`
+  --> main.milo:1:27
+  |
+1 | implicit Showable Int = { shows x = "a" }
+  |                           ^^^^^ not one of the declared fields
+  |
+  = help: did you mean `show`?
+  |
+1 | implicit Showable Int = { show x = "a" }
+  |                           ~~~~
+  = note: `=` checks a member against the signature, and `:=` adds one that it doesn't have
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable (Int * Int)`
+  --> main.milo:2:6
+  |
+2 | x := f [(1, 2)]
+  |      ^ `f` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `f.{…}`

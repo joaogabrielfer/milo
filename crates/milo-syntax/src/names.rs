@@ -15,6 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// The functions that every file sees.
 pub const PRELUDE_VALUES: &[&str] = &["println", "eprintln", "panic", "show"];
 
+/// What the names of the prelude's own values start with. Nothing is shown for it.
+pub const PRELUDE: &str = "~prelude";
+
 /// The types and constructors that every file sees, with the ones that are only planned.
 pub const PRELUDE_TYPES: &[&str] = &[
     "Add", "Any", "Applicative", "Args", "Atom", "Bool", "Break", "Clock", "Concat", "Cons", "Continue", "ControlFlow",

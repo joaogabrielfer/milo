@@ -364,7 +364,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 ## Implicits and effects (M5)
 
-`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 and 5.2 are done: `infer/implicits.rs` here, and `implicits.rs` in `milo-hir`.
+`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.3 are done: `infer/implicits.rs` here, and `implicits.rs` in `milo-hir`.
 
 **Evidence is an ordinary argument.** The checker writes down, by position in the source, which modules each use is given (`Facts::evidence`), which parameters inference added to a function (`Facts::forwarded`), and which ones a lambda receives (`Facts::receives`). `milo-hir` turns those into parameters and arguments. The IR, its passes and the VM don't know about implicits, so inlining works on them as on anything else.
 
@@ -387,13 +387,17 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **Definitions with `@implicit` are inferred first,** with what they need (`implicits_first`), since a search has to know the types of the candidates.
 
+**The prelude is a file around every file** (`std/prelude.milo`, embedded by `milo-syntax/src/prelude.rs`). Linking puts the items that a program uses before its own: the names that no file defines, and every implicit once anything takes one. A program without implicits gets nothing, so it pays nothing. Its values are called `~prelude.x`, and its implicits are the outermost `Scope`.
+
+**The closest producer shadows, also when something is missing.** If only producers with something missing fit, the ones of the innermost scope that has any count, so a file's `show_list` comes before the prelude's.
+
 **Signatures that the prelude doesn't have yet** (`Writes`) are listed in `Facts::planned`. Nothing is passed for them, and reading from one is an error.
 
 | Slice | What | Needs |
 |---|---|---|
 | **5.1** (done) | `.{…}` in definitions, types and calls; `@implicit`, `implicit T = …`, `implicit e`; the search, in one file | |
 | **5.2** (done) | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
-| **5.3** (`use` is done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
+| **5.3** (done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
 | **5.4** | Result types that come from evidence (`S.R`); operators, `Showable`, `Eq` and `Ord` as signatures; derivation | 5.2, 5.3, and the `docs/` changes for `experiments/derivation` |
 | **5.5** | Effects: `Writes`, the root (`Interacts`), a fake root for `@test`, `Panics` | 5.3 |
 | **5.6** | `Pure` | 5.5 |

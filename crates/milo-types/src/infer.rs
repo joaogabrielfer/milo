@@ -241,8 +241,8 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Add", "Applicative", "Args", "Clock", "Concat", "Div", "Entropy", "Eq", "Error", "Files", "Functor", "Hash",
-    "Interacts", "IoError", "Logs", "Mul", "Neg", "Ord", "Pure", "Reads", "Rem", "Sequence", "Showable", "Sub",
+    "Add", "Applicative", "Args", "Clock", "Concat", "Div", "Entropy", "Files", "Functor", "Hash",
+    "Interacts", "IoError", "Logs", "Mul", "Neg", "Pure", "Reads", "Rem", "Sequence", "Sub",
     "Terminal", "Try", "Type", "Writes",
 ];
 

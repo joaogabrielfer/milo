@@ -124,14 +124,14 @@ fn use_activates_implicits() {
 #[test]
 fn golden_diagnostics_of_used_implicits() {
     let show = "--- show.milo
-Showable T :: { show: T -> String }
-display .{S: Showable 'T} (x: 'T) := S.show x
+Shown T :: { shown: T -> String }
+display .{S: Shown 'T} (x: 'T) := S.shown x
 @implicit
-show_int: Showable Int = { show x = \"$(x)\" }
+show_int: Shown Int = { shown x = \"$(x)\" }
 @private
 @implicit
-show_string: Showable String = { show s = s }
-loud := { @implicit loud_int: Showable Int = { show x = \"$(x)!\" } }
+show_string: Shown String = { shown s = s }
+loud := { @implicit loud_int: Shown Int = { shown x = \"$(x)!\" } }
 ";
     let programs = [
         ("only imported", "show := import \"./show.milo\"\nx := show.display 1\n"),

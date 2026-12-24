@@ -16,6 +16,7 @@ use crate::diag::Diagnostic;
 use crate::free::{bound_names, pun_expr};
 use crate::link::defined;
 use crate::names::{shown_name, Names, IMPLICIT, IMPLICIT_FROM, PRELUDE_TYPES, PRELUDE_VALUES, TOP, UNBOUND};
+use crate::prelude::{prelude_value, Wanted};
 use crate::span::{FileId, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -114,6 +115,9 @@ pub(crate) struct Lift {
     /// The types and the constructors among the names of the program.
     pub type_names: HashSet<String>,
     pub ctor_names: HashSet<String>,
+
+    /// What the program needs of the prelude.
+    pub wanted: Wanted,
 
     // ---- The file being linked ---------------------------------------------------------
     pub file: FileId,
@@ -357,6 +361,10 @@ impl Lift {
             }
             Some(Value { global: Some(global), .. }) => id.name = global.clone(),
             Some(_) => {}
+            None if !self.wanted.is_prelude && prelude_value(&id.name).is_some() => {
+                id.name = prelude_value(&id.name).expect("just found");
+                self.wanted.names.insert(id.name.clone());
+            }
             // The file that is run could have such a name, which isn't meant.
             None if self.is_imported() && !PRELUDE_VALUES.contains(&id.name.as_str()) => id.name.push_str(UNBOUND),
             None => {}
@@ -378,7 +386,10 @@ impl Lift {
             }
             Some(_) => vec![id.clone()],
             None if self.is_imported() && !PRELUDE_TYPES.contains(&id.name.as_str()) => here(format!("{}{UNBOUND}", id.name)),
-            None => vec![id.clone()],
+            None => {
+                self.wanted.names.insert(id.name.clone());
+                vec![id.clone()]
+            }
         }
     }
 
@@ -799,6 +810,7 @@ impl Lift {
 
     /// Brings implicit parameters into scope. Each can mention the ones before it.
     fn implicits(&mut self, implicits: &mut [SigMember]) {
+        self.wanted.implicits |= !implicits.is_empty();
         for m in implicits {
             let (SigMemberKind::Value { name, ty, .. } | SigMemberKind::TypeMember { name, ty, .. }) = &mut m.kind;
             let module = self.signature(ty, &[]).map(Rc::new);
@@ -822,6 +834,7 @@ impl Lift {
                 self.ty(b);
             }
             TypeKind::Fn { implicits, params, ret } => {
+                self.wanted.implicits |= !implicits.is_empty();
                 for m in implicits {
                     let (SigMemberKind::Value { ty, .. } | SigMemberKind::TypeMember { ty, .. }) = &mut m.kind;
                     self.ty(ty);

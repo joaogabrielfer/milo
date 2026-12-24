@@ -1,5 +1,5 @@
 ==== only imported ====
-error[$unresolvedImplicit]: no implicit gives `S: show.Showable Int`
+error[$unresolvedImplicit]: no implicit gives `S: show.Shown Int`
   --> main.milo:2:6
   |
 2 | x := show.display 1
@@ -8,7 +8,7 @@ error[$unresolvedImplicit]: no implicit gives `S: show.Showable Int`
   = help: define one with `@implicit`, or pass one, as in `show.display.{…}`
 
 ==== except implicit ====
-error[$unresolvedImplicit]: no implicit gives `S: show.Showable Int`
+error[$unresolvedImplicit]: no implicit gives `S: show.Shown Int`
   --> main.milo:2:6
   |
 2 | x := show.display 1
@@ -17,7 +17,7 @@ error[$unresolvedImplicit]: no implicit gives `S: show.Showable Int`
   = help: define one with `@implicit`, or pass one, as in `show.display.{…}`
 
 ==== private ====
-error[$unresolvedImplicit]: no implicit gives `S: show.Showable String`
+error[$unresolvedImplicit]: no implicit gives `S: show.Shown String`
   --> main.milo:2:6
   |
 2 | x := show.display "a"
@@ -26,7 +26,7 @@ error[$unresolvedImplicit]: no implicit gives `S: show.Showable String`
   = help: define one with `@implicit`, or pass one, as in `show.display.{…}`
 
 ==== two in one scope ====
-error[$ambiguousImplicit]: more than one implicit fits `S: show.Showable Int`
+error[$ambiguousImplicit]: more than one implicit fits `S: show.Shown Int`
   --> main.milo:3:6
   |
 1 | use "./show.milo" { display, loud }

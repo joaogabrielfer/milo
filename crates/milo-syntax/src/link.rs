@@ -12,7 +12,7 @@ use crate::ast::*;
 use crate::diag::{closest_match, Diagnostic};
 use crate::free::{free_names, pun_expr, reads_of_def, reads_of_types};
 use crate::lift::*;
-use crate::names::{shown_name, unbound_note, FileNames, Names, IMPLICIT, IMPLICIT_USED, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
+use crate::names::{shown_name, unbound_note, FileNames, Names, IMPLICIT, IMPLICIT_USED, PRELUDE, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
 use crate::span::Span;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -80,11 +80,25 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     if several {
         drop_unread(&mut file.items);
     }
+    file.items.splice(0..0, l.wanted.items());
     file.hides_types = l.hides_types;
     file.names = l.names;
     let mut diagnostics = l.diagnostics;
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
     LinkResult { file, diagnostics, broken: l.broken }
+}
+
+/// The items of the prelude, with their names in a program.
+pub(crate) fn link_prelude(file: File) -> Vec<Item> {
+    let mut l = Lift::default();
+    l.wanted.is_prelude = true;
+    let span = file.span;
+    let mut items = l.file(Source { file, stem: "prelude".into(), imports: HashMap::new() }, false, false);
+    items.append(&mut l.lifted);
+    assert!(l.diagnostics.is_empty() && !l.hides_types, "the prelude has mistakes: {:?}", l.diagnostics);
+    // Nothing can read it as a module.
+    items.retain(|i| i.span != span);
+    items
 }
 
 /// Removes the module values of files that nothing reads: `use "./geometry.milo"` defines
@@ -669,7 +683,7 @@ impl Lift {
     fn global_name(&self, name: &str) -> String {
         // Other files mean the prelude's `show`, whatever the file that is run calls `show`.
         let hides = || PRELUDE_TYPES.contains(&name) || self.several && PRELUDE_VALUES.contains(&name);
-        if self.repeated.contains(name) {
+        if self.repeated.contains(name) || self.wanted.is_prelude && is_upper(name) {
             name.to_string()
         } else if self.is_imported() || hides() { 
             join(&self.stem, name)
@@ -690,7 +704,7 @@ impl Lift {
         let index = self.exports.len();
         self.file = file.span.file;
         self.imports = imports;
-        let stem = self.unique_stem(&as_name(&stem));
+        let stem = if self.wanted.is_prelude { PRELUDE.to_string() } else { self.unique_stem(&as_name(&stem)) };
         self.stem = stem.clone();
         self.several = several;
         self.prefix = if is_root { String::new() } else { stem.clone() };
