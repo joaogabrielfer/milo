@@ -178,9 +178,70 @@ pub struct TyNode {
     pub kind: TyKind,
     /// Where this type came from, for diagnostics. May be a dummy span.
     pub prov: Span,
+    /// What there is somewhere in it.
+    has: Has,
 }
 
 pub type Ty = Rc<TyNode>;
+
+/// What a type mentions, at any depth. Many walks look for one of these. They can skip a type
+/// without it, which matters for more than speed: a node can be in many places, and a type that is
+/// small in memory may be huge when each place is visited (`x * x`, where `x` is `y * y`, …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Has(u8);
+
+impl Has {
+    pub const NOTHING: Has = Has(0);
+    pub const VAR: Has = Has(1);
+    pub const SKOLEM: Has = Has(2);
+    pub const PARAM: Has = Has(4);
+    pub const ABSTRACT: Has = Has(8);
+    /// A variable, a skolem that isn't bound inside, a parameter or `?`.
+    pub const OPEN: Has = Has(16);
+
+    pub const fn or(self, other: Has) -> Has {
+        Has(self.0 | other.0)
+    }
+
+    fn of(kind: &TyKind) -> Has {
+        let own = match kind {
+            TyKind::Var(_) => return Has::VAR.or(Has::OPEN),
+            TyKind::Skolem(..) => return Has::SKOLEM.or(Has::OPEN),
+            TyKind::Param(_) => return Has::PARAM.or(Has::OPEN),
+            TyKind::Unknown => return Has::OPEN,
+            TyKind::Abstract(..) => Has::ABSTRACT,
+            _ => Has::NOTHING,
+        };
+        let mut has = own;
+        each_part(kind, &mut |t| has = has.or(t.has));
+        // The skolems that these bind don't count.
+        let bound = |ids: &[u32], t: &Ty| ids.is_empty() && t.has(Has::OPEN) || is_open_without(t, ids);
+        let open = match kind {
+            TyKind::Forall(ids, b) => bound(ids, b),
+            TyKind::Module(r) if !r.types.is_empty() => {
+                r.fields.iter().any(|f| f.ty.has(Has::OPEN)) || r.types.iter().any(|m| bound(&m.params, &m.ty))
+            }
+            _ => return has,
+        };
+        if open { has.or(Has::OPEN) } else { Has(has.0 & !Has::OPEN.0) }
+    }
+}
+
+/// Whether `t` is open for another reason than these skolems.
+fn is_open_without(t: &Ty, ids: &[u32]) -> bool {
+    if !t.has(Has::OPEN) {
+        return false;
+    }
+    let with: Vec<Ty> = ids.iter().map(|_| mk(TyKind::Void, Span::dummy())).collect();
+    replace_skolems(t, ids, &with).has(Has::OPEN)
+}
+
+impl TyNode {
+    /// Whether it mentions one of these.
+    pub fn has(&self, what: Has) -> bool {
+        self.has.0 & what.0 != 0
+    }
+}
 
 /// Whether a member with this name is a type or a constructor.
 pub fn is_type_name(name: &str) -> bool {
@@ -197,7 +258,8 @@ pub fn record(t: &Ty) -> Option<&Record> {
 }
 
 pub fn mk(kind: TyKind, prov: Span) -> Ty {
-    Rc::new(TyNode { kind, prov })
+    let has = Has::of(&kind);
+    Rc::new(TyNode { kind, prov, has })
 }
 
 pub fn prim(p: Prim, prov: Span) -> Ty {
@@ -238,6 +300,24 @@ pub struct SumInfo {
     /// The template of a `::` type that contains itself. It has no variants of its own.
     pub body: Option<Ty>,
     pub variance: Vec<Variance>,
+}
+
+fn each_part(kind: &TyKind, f: &mut dyn FnMut(&Ty)) {
+    match kind {
+        TyKind::Fn(ps, r) => {
+            ps.iter().for_each(&mut *f);
+            f(r);
+        }
+        TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) | TyKind::Abstract(_, _, xs) => {
+            xs.iter().for_each(f);
+        }
+        TyKind::Module(r) => {
+            r.fields.iter().for_each(|x| f(&x.ty));
+            r.types.iter().for_each(|x| f(&x.ty));
+        }
+        TyKind::Exists(_, b) | TyKind::Forall(_, b) | TyKind::Filter(b, _) | TyKind::When(b, _) => f(b),
+        _ => {}
+    }
 }
 
 /// The types directly inside `t`, and whether each is an input of it (a parameter).
@@ -291,14 +371,14 @@ pub fn map_parts(t: &Ty, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Ty {
 pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
     match &t.kind {
         TyKind::Param(i) => args.get(*i as usize).cloned().unwrap_or_else(unknown),
-        _ if !has_param(t) => t.clone(),
+        _ if !t.has(Has::PARAM) => t.clone(),
         _ => map_parts(t, &mut |x, _| subst(x, args)),
     }
 }
 
 /// Replaces the skolems `ids` of a generic member's type by `with`, in the same order.
 pub fn replace_skolems(t: &Ty, ids: &[u32], with: &[Ty]) -> Ty {
-    if ids.is_empty() {
+    if ids.is_empty() || !t.has(Has::SKOLEM) {
         return t.clone();
     }
     match &t.kind {
@@ -308,8 +388,4 @@ pub fn replace_skolems(t: &Ty, ids: &[u32], with: &[Ty]) -> Ty {
         },
         _ => map_parts(t, &mut |x, _| replace_skolems(x, ids, with)),
     }
-}
-
-fn has_param(t: &Ty) -> bool {
-    matches!(t.kind, TyKind::Param(_)) || parts(t).into_iter().any(|(x, _)| has_param(x))
 }

@@ -53,19 +53,7 @@ pub fn is_void(t: &Ty) -> bool {
 
 /// Whether `t` mentions an inference variable, a skolem, a template parameter or `?`.
 pub fn is_open(t: &Ty) -> bool {
-    match &t.kind {
-        TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown => true,
-        // Its own variables are bound.
-        TyKind::Forall(ids, b) => {
-            let own: Vec<Ty> = ids.iter().map(|_| void()).collect();
-            is_open(&replace_skolems(b, ids, &own))
-        }
-        TyKind::Module(r) => {
-            r.fields.iter().any(|f| is_open(&f.ty))
-                || r.types.iter().any(|m| is_open(&m.apply(&m.params.iter().map(|_| void()).collect::<Vec<_>>())))
-        }
-        _ => parts(t).into_iter().any(|(x, _)| is_open(x)),
-    }
+    t.has(Has::OPEN)
 }
 
 /// Whether narrowing to `t` can still leave a more precise type (`List Any`, `Number`).
@@ -862,6 +850,9 @@ impl Solver {
 
     fn sub(&self, a: &Ty, b: &Ty, depth: u32) -> bool {
         if Rc::ptr_eq(a, b) || matches!(b.kind, TyKind::Any) || is_void(a) {
+            return true;
+        }
+        if Rc::ptr_eq(a, b) && !is_open(a) {
             return true;
         }
         if depth > 24 {

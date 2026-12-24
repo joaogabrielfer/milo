@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// A type longer than this is cut when it is shown. Nobody reads that far, and it could have more
+/// parts than there is memory for.
+const MAX_SHOWN: usize = 500;
+
 #[derive(Debug, Clone)]
 pub struct VarState {
     pub lower: Vec<Ty>,
@@ -155,6 +159,8 @@ pub struct Solver {
     pub narrow: RefCell<NarrowTables>,
     /// Variables being displayed, to cut recursive types short.
     showing: RefCell<Vec<(VarId, bool)>>,
+    /// How many more types to write. What is left of a type that is too long is a `…`.
+    to_show: Cell<usize>,
     /// Bounds shared by a variable's input occurrences in the type being displayed.
     pub display_bounds: RefCell<HashMap<VarId, SharedBounds>>,
     /// Variables that are displayed under another one's name (see `simplify.rs`).
@@ -199,6 +205,7 @@ impl Solver {
             expansions: RefCell::default(),
             narrow: RefCell::default(),
             showing: RefCell::default(),
+            to_show: Cell::new(0),
             display_bounds: RefCell::default(),
             same_name: RefCell::default(),
             trials: Cell::new(0),
@@ -247,6 +254,9 @@ impl Solver {
 
     /// The highest variable level inside `t` (0 if it has none).
     pub fn level_of(&self, t: &Ty) -> u32 {
+        if !t.has(Has::VAR.or(Has::ABSTRACT)) {
+            return 0;
+        }
         match &t.kind {
             TyKind::Var(v) => self.vars[v.0 as usize].level,
             TyKind::Abstract(_, id, args) => {
@@ -1178,6 +1188,7 @@ impl Solver {
             std::mem::swap(&mut *self.same_name.borrow_mut(), &mut naming.same);
         };
         swap(naming);
+        self.to_show.set(MAX_SHOWN);
         let shown = self.show(t, positive, &naming.linked, &mut naming.names, 0);
         swap(naming);
         shown
@@ -1193,6 +1204,9 @@ impl Solver {
         out: &mut HashMap<VarId, SharedBounds>,
         seen: &mut HashSet<(VarId, bool)>,
     ) {
+        if !t.has(Has::VAR) {
+            return;
+        }
         match &t.kind {
             TyKind::Var(v) if positive => {
                 if seen.insert((*v, true)) {
@@ -1248,6 +1262,9 @@ impl Solver {
 
     /// Records in which polarities each variable occurs, following bounds.
     fn occurrences(&self, t: &Ty, positive: bool, occ: &mut HashMap<VarId, (bool, bool)>, seen: &mut HashSet<(VarId, bool)>, seen_filters: &mut Vec<Ty>) {
+        if !t.has(Has::VAR) {
+            return;
+        }
         match &t.kind {
             TyKind::Var(v) => {
                 let e = occ.entry(*v).or_insert((false, false));
@@ -1662,6 +1679,10 @@ impl Solver {
     ) -> String {
         // prec: 0 = top or a comma-separated list, 1 = function parameter or union member,
         // 2 = constructor argument or tuple element
+        if self.to_show.get() == 0 {
+            return "…".into();
+        }
+        self.to_show.set(self.to_show.get() - 1);
         if let TyKind::Var(v) = &t.kind {
             if self.showing.borrow().contains(&(*v, positive)) {
                 return if both.contains(v) { self.var_name(names, *v) } else { "…".into() };

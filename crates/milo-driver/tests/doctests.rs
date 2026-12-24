@@ -47,6 +47,11 @@ fn file_name(code: &str) -> Option<&str> {
 /// One that starts with the name of a file is that file, for the rest of the chapter.
 #[test]
 fn reference_doctests_pass() {
+    // `milo` compiles on a large stack too: types can be deeper than a test's thread allows.
+    std::thread::Builder::new().stack_size(1 << 28).spawn(run_doctests).unwrap().join().unwrap();
+}
+
+fn run_doctests() {
     let ref_dir = repo_root().join("reference");
     let mut md_files: Vec<_> = fs::read_dir(&ref_dir)
         .expect("reference/ directory must exist")

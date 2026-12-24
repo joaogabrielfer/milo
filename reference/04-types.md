@@ -591,6 +591,28 @@ counted := strict [1, 2]
 wrong_body (ns: List Int) := for n in ns => println (n <> "!")
 ```
 
+### A Type Can Get Too Large
+
+Each function here unwraps twice as many options as the one before. Its type says what may be inside each of them, so it is twice as large too, and there is no smaller one. After ten of these it is an error, since each use of a function copies its type:
+
+```milo
+f0 x := x with None => 0
+f1 x := (f0 x) with Some y => f0 y
+f2 x := (f1 x) with Some y => f1 y
+f3 x := (f2 x) with Some y => f2 y
+f4 x := (f3 x) with Some y => f3 y
+f5 x := (f4 x) with Some y => f4 y
+f6 x := (f5 x) with Some y => f5 y
+f7 x := (f6 x) with Some y => f6 y
+f8 x := (f7 x) with Some y => f7 y
+f9 x := (f8 x) with Some y => f8 y
+
+@expect_error = $typeTooLarge
+f10 x := (f9 x) with Some y => f9 y
+```
+
+A definition with a written type ends the growth, because the next ones start from that. Ordinary code is far from the limit: it is 2,000 parts, and functions rarely have more than 40.
+
 ## Not Yet Checked
 
 Implicits (`.{S: Showable 'T}`) have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.

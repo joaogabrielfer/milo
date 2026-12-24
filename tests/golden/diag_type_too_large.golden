@@ -1,0 +1,8 @@
+error[$typeTooLarge]: the inferred type of `f10` is too large
+   --> large.milo:11:1
+   |
+11 | f10 x := (f9 x) with Some y => f9 y
+   | ^^^ it has more than 2000 parts, and each use would copy them
+   |
+   = help: write the type of `f10`, or of a definition that it uses
+   = note: this happens when each definition uses the one before more than once, and its type grows each time

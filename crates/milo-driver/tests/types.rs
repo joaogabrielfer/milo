@@ -928,6 +928,44 @@ fn types_stay_small_along_a_chain_of_calls() {
     assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
 }
 
+/// The type of `f{i}` has twice the parts of the one before, but both halves are the same type.
+/// Walking through both took 12 s with 28 of these, and then twice as long for each one more.
+#[test]
+fn a_type_that_repeats_itself_is_checked_quickly() {
+    let start = std::time::Instant::now();
+    let src = chain("f0 x := x + 1", "f{i} p := (\n    (a, b) := p;\n    f{p} a + f{p} b\n)", 60);
+    assert_eq!(error_codes(&src), Vec::<String>::new());
+    // What is shown of it ends somewhere.
+    let types = types_of(&src);
+    let (_, last) = types.last().unwrap();
+    assert!(last.len() < 10_000 && last.contains('…'), "{last}");
+    assert_eq!(types[2].1, "((('A & Number) * ('A & Number)) * (('A & Number) * ('A & Number))) -> 'A | Int");
+    assert_eq!(error_codes(&format!("{src}y := f60 3\n")), ["$typeMismatch"]);
+    assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
+}
+
+/// Here every part is a different type, so there is no small way to say it.
+#[test]
+fn a_type_that_is_too_large_is_an_error() {
+    // Types this deep need more than the 2 MB of a test's thread in a debug build. `milo` has more.
+    std::thread::Builder::new().stack_size(1 << 28).spawn(type_too_large).unwrap().join().unwrap();
+}
+
+fn type_too_large() {
+    let start = std::time::Instant::now();
+    let next = "f{i} x := (f{p} x) with Some y => f{p} y";
+    // Only the first one that is too large is reported, and not every use of it.
+    let src = chain("f0 x := x with None => 0", next, 40);
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("large.milo", src.clone());
+    let out = compile_file(&db, id);
+    assert_golden("diag_type_too_large.golden", &render_diagnostics(&db, &out.diagnostics));
+    // With a type for one of them, the others start again from it.
+    let written = src.replace("f8 x := ", "f8: Option (Option Int) -> Option (Option Int)\nf8 x = Some (Some 1) with None => ");
+    assert!(!error_codes(&written).contains(&"$typeTooLarge".to_string()), "{:?}", error_codes(&written));
+    assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
+
 /// Members of a union with the same sum are told apart by what is inside.
 #[test]
 fn a_union_can_have_the_same_sum_twice() {

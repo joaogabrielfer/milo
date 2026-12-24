@@ -64,6 +64,10 @@ type Passed = Vec<FilterOp>;
 /// A variable with more sets of filters than this counts as having none.
 const MAX_PASSED: usize = 8;
 
+/// A type with more places than this is an error. Each use would copy them all, and a few more
+/// definitions could take all the time and memory there is. Real code has some tens.
+pub const MAX_PLACES: usize = 2_000;
+
 /// An operator that inputs can reach, and where.
 struct Op {
     var: VarId,
@@ -94,10 +98,11 @@ struct Compact<'a> {
 }
 
 impl Solver {
-    /// A type that every use of `t`, generalized at `level`, can use instead.
-    pub fn compact(&mut self, t: &Ty, level: u32) -> Ty {
+    /// A type that every use of `t`, generalized at `level`, can use instead. `None` if it has
+    /// more than `MAX_PLACES`.
+    pub fn compact(&mut self, t: &Ty, level: u32) -> Option<Ty> {
         if self.level_of(t) <= level {
-            return t.clone();
+            return Some(t.clone());
         }
         let mut c = Compact {
             s: self,
@@ -112,6 +117,9 @@ impl Solver {
             same: HashMap::default(),
         };
         c.find(t, None);
+        if c.places.len() > MAX_PLACES {
+            return None;
+        }
         if c.reach.values().any(|r| r.ends.iter().any(|t| matches!(t.kind, TyKind::Filter(..)))) {
             // Now it is known which filters let nothing through.
             let passed = c.find_passed(t);
@@ -119,7 +127,7 @@ impl Solver {
         }
         c.link();
         c.keep_ops();
-        c.rebuild(t, Side::Out)
+        Some(c.rebuild(t, Side::Out))
     }
 }
 
@@ -159,6 +167,9 @@ impl Compact<'_> {
         self.places.clear();
         let mut todo = vec![(t.clone(), Side::Out)];
         while let Some((t, side)) = todo.pop() {
+            if self.places.len() > MAX_PLACES {
+                return;
+            }
             let TyKind::Var(v) = t.kind else {
                 todo.extend(self.inside(&t, side));
                 continue;

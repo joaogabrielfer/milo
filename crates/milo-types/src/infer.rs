@@ -7,6 +7,7 @@ mod modules;
 mod packages;
 mod recursive;
 
+use crate::compact::MAX_PLACES;
 use crate::narrow::*;
 use crate::solve::*;
 use crate::table::{Local, Noted, Owner};
@@ -776,9 +777,17 @@ impl Checker {
     }
 
     /// The scheme of a definition with the type `ty`, which was one level deeper.
-    fn generalize(&mut self, ty: &Ty) -> Scheme {
+    fn generalize(&mut self, name: &str, span: Span, ty: &Ty) -> Scheme {
         let level = self.s.level;
-        Scheme::Poly { level, ty: ty.clone(), compact: self.s.compact(ty, level) }
+        if let Some(compact) = self.s.compact(ty, level) {
+            return Scheme::Poly { level, ty: ty.clone(), compact };
+        }
+        let d = Diagnostic::error("$typeTooLarge", format!("the inferred type of `{name}` is too large"), span)
+            .with_label(format!("it has more than {MAX_PLACES} parts, and each use would copy them"))
+            .with_note("this happens when each definition uses the one before more than once, and its type grows each time")
+            .with_help(format!("write the type of `{name}`, or of a definition that it uses"));
+        self.diags.push(d);
+        Scheme::Mono(unknown())
     }
 
     fn lookup(&mut self, name: &str, span: Span) -> Ty {
@@ -1112,7 +1121,7 @@ impl Checker {
         self.s.level = outer;
         for id in bound_idents(p) {
             let Some((_, ty)) = binds.iter().find(|(n, _)| *n == id.name) else { continue };
-            let scheme = self.generalize(ty);
+            let scheme = self.generalize(&id.name, id.span, ty);
             self.globals.insert(id.name.clone(), scheme.clone());
             self.notes.push((id.span, Noted::Global(id.name.clone())));
             self.top.push(BindingInfo { name: id.name, span: id.span, scheme, shown: ty.clone() });
@@ -1202,12 +1211,12 @@ impl Checker {
             let (name, clauses) = &groups[i];
             // The inferred type, not the recursion variable: it is at least as
             // constrained (`t <: v`), and a call can see that it's a function.
+            let span = def_name_span(clauses[0].1).unwrap_or(clauses[0].0.span);
             let scheme = match &vars[k] {
-                Some(_) => self.generalize(&inferred[k]),
+                Some(_) => self.generalize(name, span, &inferred[k]),
                 None => self.globals[name].clone(),
             };
             self.globals.insert(name.clone(), scheme.clone());
-            let span = def_name_span(clauses[0].1).unwrap_or(clauses[0].0.span);
             self.top.push(BindingInfo { name: name.clone(), span, scheme, shown: shown[k].clone() });
         }
     }
@@ -2431,7 +2440,7 @@ impl Checker {
         self.decide_failures(outer + 1);
         self.s.level = outer;
         for (g, ty) in groups.iter().zip(&types) {
-            let scheme = self.generalize(ty);
+            let scheme = self.generalize(&g.id.name, g.id.span, ty);
             self.bind(&g.id.name, scheme);
         }
         types

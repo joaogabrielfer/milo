@@ -45,11 +45,8 @@ pub fn defines(m: &TypeMember) -> Option<u32> {
 }
 
 fn mentions(t: &Ty, which: &dyn Fn(u32) -> bool) -> bool {
-    matches!(&t.kind, TyKind::Abstract(_, id, _) if which(*id)) || parts(t).into_iter().any(|(x, _)| mentions(x, which))
-}
-
-fn has_vars(t: &Ty) -> bool {
-    matches!(t.kind, TyKind::Var(_)) || parts(t).into_iter().any(|(x, _)| has_vars(x))
+    t.has(Has::ABSTRACT)
+        && (matches!(&t.kind, TyKind::Abstract(_, id, _) if which(*id)) || parts(t).into_iter().any(|(x, _)| mentions(x, which)))
 }
 
 /// What is left of a type that can't be said: a value of any type, or no value at all where one
@@ -167,7 +164,7 @@ impl Solver {
     /// Widens the parts of `has` that flow into a variable of `want`, which can outlive the
     /// module. In `get: 'T -> Value` that is only the `'T`, and `Value` can stay.
     fn widen_into(&self, has: &Ty, want: &Ty, positive: bool, gone: &dyn Fn(u32) -> bool) -> Ty {
-        if !has_vars(want) || !mentions(has, gone) {
+        if !want.has(Has::VAR) || !mentions(has, gone) {
             return has.clone();
         }
         let go = |x: &Ty, y: &Ty, p: bool| self.widen_into(x, y, p, gone);
