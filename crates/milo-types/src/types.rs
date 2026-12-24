@@ -68,6 +68,8 @@ pub enum TyKind {
     Unknown,
     /// An n-ary function. `(Int, Int) -> Int` has two parameters.
     Fn(Vec<Ty>, Ty),
+    /// A value that takes implicit arguments first: `.{S: Showable 'T} -> 'T -> String`.
+    Needs(Rc<[Need]>, Ty),
     Tuple(Vec<Ty>),
     /// A constructor type: the constructor's name and its payload types (`Some Int`).
     Ctor(Rc<str>, Vec<Ty>),
@@ -97,6 +99,72 @@ pub enum TyKind {
     Skolem(Rc<str>, u32),
     /// A placeholder in a constructor payload or sum template, replaced on use.
     Param(u32),
+}
+
+/// An implicit parameter.
+#[derive(Debug, Clone)]
+pub struct Need {
+    pub name: Rc<str>,
+    pub ty: Ty,
+    /// The signature as it was written, for messages: its name, and its arguments, each with
+    /// whether values of it come out of the module (as with `'T` in `Default 'T`).
+    pub written: Option<Written>,
+    /// Which function has it because of something that it uses.
+    pub from: Option<Rc<Forwarded>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Written {
+    pub name: Rc<str>,
+    pub args: Vec<(Ty, bool)>,
+}
+
+/// An implicit parameter that inference added to a function.
+#[derive(Debug)]
+pub struct Forwarded {
+    /// The function.
+    pub by: Rc<str>,
+    /// What needs it, and where.
+    pub what: Rc<str>,
+    pub at: Span,
+    pub from: Option<Rc<Forwarded>>,
+}
+
+impl Need {
+    /// The types in it, and whether each is an input of what needs it.
+    fn parts(&self) -> impl Iterator<Item = (&Ty, bool)> {
+        std::iter::once((&self.ty, true)).chain(self.written.iter().flat_map(|w| w.args.iter().map(|(t, input)| (t, *input))))
+    }
+
+    /// The same with other types, in the order of `parts`.
+    pub fn map(&self, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Need {
+        let ty = f(&self.ty, true);
+        let written = self.written.as_ref().map(|w| Written {
+            name: w.name.clone(),
+            args: w.args.iter().map(|(t, input)| (f(t, *input), *input)).collect(),
+        });
+        Need { name: self.name.clone(), ty, written, from: self.from.clone() }
+    }
+}
+
+/// `t` as something that takes these too, after what it takes already.
+pub fn needing(t: Ty, more: Vec<Need>) -> Ty {
+    if more.is_empty() {
+        return t;
+    }
+    let prov = t.prov;
+    match &t.kind {
+        TyKind::Needs(before, r) => mk(TyKind::Needs(before.iter().cloned().chain(more).collect(), r.clone()), prov),
+        _ => mk(TyKind::Needs(more.into(), t), prov),
+    }
+}
+
+/// What `t` takes implicitly, and the rest of it.
+pub fn split_needs(t: &Ty) -> (&[Need], &Ty) {
+    match &t.kind {
+        TyKind::Needs(ns, r) => (ns, r),
+        _ => (&[], t),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -308,6 +376,10 @@ fn each_part(kind: &TyKind, f: &mut dyn FnMut(&Ty)) {
             ps.iter().for_each(&mut *f);
             f(r);
         }
+        TyKind::Needs(ns, t) => {
+            ns.iter().flat_map(Need::parts).for_each(|(x, _)| f(x));
+            f(t);
+        }
         TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) | TyKind::Abstract(_, _, xs) => {
             xs.iter().for_each(f);
         }
@@ -324,6 +396,7 @@ fn each_part(kind: &TyKind, f: &mut dyn FnMut(&Ty)) {
 pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
     match &t.kind {
         TyKind::Fn(ps, r) => ps.iter().map(|p| (p, true)).chain([(r, false)]).collect(),
+        TyKind::Needs(ns, t) => ns.iter().flat_map(Need::parts).chain([(t, false)]).collect(),
         TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) => {
             xs.iter().map(|x| (x, false)).collect()
         }
@@ -348,6 +421,7 @@ pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
 pub fn map_parts(t: &Ty, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Ty {
     let kind = match &t.kind {
         TyKind::Fn(ps, r) => TyKind::Fn(ps.iter().map(|p| f(p, true)).collect(), f(r, false)),
+        TyKind::Needs(ns, r) => TyKind::Needs(ns.iter().map(|n| n.map(f)).collect(), f(r, false)),
         TyKind::Tuple(xs) => TyKind::Tuple(xs.iter().map(|x| f(x, false)).collect()),
         TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), xs.iter().map(|x| f(x, false)).collect()),
         TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), xs.iter().map(|x| f(x, false)).collect()),

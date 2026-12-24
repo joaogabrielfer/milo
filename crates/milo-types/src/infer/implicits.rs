@@ -1,0 +1,1196 @@
+//! Implicit parameters and arguments (M5; see DESIGN.md, "Implicits and effects").
+//!
+//! A use of something that takes implicit arguments leaves a `Requirement` for each. They are
+//! decided when the definitions around them are inferred, because only then the types say which
+//! module fits: it is found in the scopes around the use, or becomes a parameter of the function.
+
+use super::packages::{expr_path, applied_alias};
+use super::*;
+use crate::Evidence;
+use milo_syntax::{evidence_name, shown_name, FileId, IMPLICIT, IMPLICIT_FROM};
+use std::cell::{Cell, RefCell};
+
+/// How deep producers can need each other (`Showable (List (List …))`).
+const MAX_DEPTH: usize = 40;
+/// How many candidates one use may try, with the ones for what they need.
+const MAX_TRIALS: u32 = 5_000;
+
+/// A module that can be passed implicitly, or a function that makes one.
+#[derive(Debug)]
+pub(super) struct Candidate {
+    key: Rc<str>,
+    /// Which module it is. The same one registered twice is no choice to make.
+    id: Rc<str>,
+    span: Span,
+    /// Whether it only counts after its definition (`implicit e`).
+    after: bool,
+    /// Its type. `None` until it is known.
+    scheme: RefCell<Option<Scheme>>,
+    /// A value doesn't see itself.
+    hidden: Cell<bool>,
+}
+
+/// The candidates of one lexical scope. A use keeps the scopes around it.
+#[derive(Debug, Default)]
+pub(super) struct Scope {
+    own: Vec<Rc<Candidate>>,
+    outer: Option<Rc<Scope>>,
+}
+
+pub(super) struct Requirement {
+    need: Need,
+    at: Span,
+    /// What takes it, for messages.
+    what: Rc<str>,
+    scope: Rc<Scope>,
+    slot: usize,
+    /// Which of the definitions inferred together it is in.
+    owner: usize,
+    /// The candidates that need it for the same thing that they give.
+    without: Vec<Rc<Candidate>>,
+}
+
+/// A question that the search is answering, and the candidate that it is trying.
+struct Step {
+    goal: String,
+    trying: Option<Rc<Candidate>>,
+}
+
+/// The candidates that `path` is already trying for `goal`.
+fn tried_for(path: &[Step], goal: &str) -> Vec<Rc<Candidate>> {
+    path.iter().filter(|s| s.goal == goal).filter_map(|s| s.trying.clone()).collect()
+}
+
+/// The evidence for one implicit argument, by its place in `Implicits::slots`.
+#[derive(Clone)]
+enum Slot {
+    Open,
+    Given(usize),
+    Name(Rc<str>, Vec<usize>),
+}
+
+/// How a definition treats what it can't find.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unmet {
+    /// It becomes a parameter.
+    Forward,
+    /// It is an error.
+    Refuse,
+    /// The function around it decides.
+    Defer,
+}
+
+/// A definition whose requirements are being decided.
+pub(super) struct Settling<'a> {
+    pub name: &'a str,
+    /// The name of its first clause.
+    pub span: Span,
+    pub unmet: Unmet,
+    /// Its type, for the variables that only its result has.
+    pub ty: Ty,
+}
+
+/// A use of a function inside its own definition, which passes on what the function turns out to
+/// take.
+struct OwnUse {
+    at: Span,
+    scope: Rc<Scope>,
+    owner: usize,
+    /// The definition that is used.
+    of: usize,
+}
+
+/// Functions being inferred together: their types while they are, and their uses.
+struct Recursive {
+    types: Vec<Ty>,
+    uses: Vec<OwnUse>,
+    /// `Implicits::added` for the definitions around them.
+    added_outside: Vec<(Need, Rc<Candidate>)>,
+}
+
+#[derive(Default)]
+pub(super) struct Implicits {
+    scope: Rc<Scope>,
+    files: HashMap<FileId, Rc<Scope>>,
+    globals: HashMap<String, Rc<Candidate>>,
+    requirements: Vec<Requirement>,
+    slots: Vec<Slot>,
+    /// The slots of each use.
+    uses: HashMap<Span, Vec<usize>>,
+    recursive: Vec<Recursive>,
+    /// Where the evidence goes for a use of the name being looked up: all of `f.{…}`.
+    explicit: Option<Span>,
+    /// Which of the definitions inferred together is being inferred.
+    owner: usize,
+    /// The type variables that callers choose: parameters without a type, and `'T`.
+    pub(super) generic: Vec<VarId>,
+    /// How the source calls them.
+    pub(super) written_vars: HashMap<VarId, Rc<str>>,
+    /// Parameters that may get their type from what is around their function.
+    pub(super) given: Vec<VarId>,
+    /// Whether some parameter is a function that takes implicit arguments.
+    pub(super) taken_as_argument: bool,
+    /// What the signature of a definition was read as, by its operator.
+    prepared: HashMap<Span, (HashMap<String, Ty>, Vec<Need>)>,
+    /// The parameters added so far to the definitions being decided.
+    added: Vec<(Need, Rc<Candidate>)>,
+    trials: u32,
+    /// Whether the search came back to a requirement, or went on for too long.
+    endless: bool,
+    names: u32,
+    /// How many stand-ins got a name.
+    stand_ins: u32,
+    input_params: HashMap<String, Rc<[bool]>>,
+}
+
+/// Which modules to use for a requirement.
+#[derive(Clone)]
+enum Choice {
+    Use(Rc<Candidate>, Vec<Choice>),
+    /// Nothing gives it yet, apart from these, which are what needs it.
+    Missing(Vec<Rc<Candidate>>),
+}
+
+enum Found {
+    One(Choice),
+    /// A producer fits, but something that it needs is missing.
+    Partly(Choice),
+    Several(Vec<Rc<Candidate>>),
+    Nothing,
+}
+
+/// Whether a definition is marked `@implicit`.
+pub(super) fn is_implicit(item: &Item) -> bool {
+    item.attrs.iter().any(|a| a.is("implicit"))
+}
+
+/// The groups of definitions with the candidates, and what those need, before the others. Their
+/// types are then known where they are needed.
+pub(super) fn implicits_first(sccs: Vec<Vec<usize>>, deps: &[Vec<usize>], is_candidate: &dyn Fn(usize) -> bool) -> Vec<Vec<usize>> {
+    let mut first = vec![false; deps.len()];
+    let mut work: Vec<usize> = (0..deps.len()).filter(|i| is_candidate(*i)).collect();
+    while let Some(i) = work.pop() {
+        if !std::mem::replace(&mut first[i], true) {
+            work.extend(&deps[i]);
+        }
+    }
+    let (mut before, after): (Vec<_>, Vec<_>) = sccs.into_iter().partition(|scc| scc.iter().any(|i| first[*i]));
+    before.extend(after);
+    before
+}
+
+impl Checker {
+    // ---- Parameters ----------------------------------------------------------------------
+
+    /// The signatures of implicit parameters.
+    pub(super) fn needs_of(&mut self, implicits: &[SigMember], cx: &mut TvCtx) -> Vec<Need> {
+        let mut needs = Vec::new();
+        for (name, te) in implicit_params(implicits) {
+            let errors = self.diags.len();
+            let ty = self.ty_of(te, cx);
+            if matches!(ty.kind, TyKind::Unknown) && self.diags.len() == errors {
+                self.facts.planned.insert(te.span);
+                continue;
+            }
+            let written = self.written_need(te, cx);
+            needs.push(Need { name: Rc::from(name.name.as_str()), ty, written, from: None });
+        }
+        needs
+    }
+
+    /// Reports a use of an implicit parameter whose signature the prelude doesn't have yet.
+    pub(super) fn report_planned(&mut self, t: &Ty, name: &str, span: Span) {
+        if !matches!(t.kind, TyKind::Unknown) || !self.facts.planned.contains(&t.prov) {
+            return;
+        }
+        self.push_once(
+            Diagnostic::error("$unknownType", format!("the signature of `{name}` isn't in the prelude yet"), t.prov)
+                .with_label("the compiler doesn't have this one")
+                .with_secondary(span, "so nothing says what this is")
+                .with_help("declare the signature in this file, as in `Showable T :: { show: T -> String }`"),
+        );
+    }
+
+    /// `Showable 'T` as it is written, for messages.
+    fn written_need(&mut self, te: &TypeExpr, cx: &mut TvCtx) -> Option<Written> {
+        let TypeKind::Named { path, args } = &te.kind else { return None };
+        let [name] = &path[..] else { return None };
+        let inputs = self.input_params(&name.name)?;
+        if inputs.len() != args.len() {
+            return None;
+        }
+        let errors = self.diags.len();
+        let args = args.iter().zip(inputs.iter()).map(|(a, input)| (self.ty_of(a, cx), !input)).collect();
+        self.diags.truncate(errors);
+        Some(Written { name: Rc::from(name.name.as_str()), args })
+    }
+
+    /// Which parameters of the `::` type `name` a module of that type only takes (`'T` in
+    /// `Showable 'T`).
+    fn input_params(&mut self, name: &str) -> Option<Rc<[bool]>> {
+        if let Some(known) = self.implicits.input_params.get(name) {
+            return Some(known.clone());
+        }
+        let (params, body) = self.aliases.get(name).cloned()?;
+        if self.alias_kinds.contains_key(name) {
+            return None;
+        }
+        let errors = self.diags.len();
+        let t = applied_alias(self, name, &params, &body);
+        self.diags.truncate(errors);
+        let uses = self.s.uses_of_params(&t, params.len());
+        let inputs: Rc<[bool]> = uses.iter().map(|(output, input)| *input && !output).collect();
+        self.implicits.input_params.insert(name.to_string(), inputs.clone());
+        Some(inputs)
+    }
+
+    /// Reads the implicit parameters of a function for its uses inside its own definition.
+    pub(super) fn prepare_needs(&mut self, def: &Def) -> Vec<Need> {
+        if def.implicits.is_empty() {
+            return Vec::new();
+        }
+        let mut tv = TvCtx::flex(self.s.level);
+        let needs = self.needs_of(&def.implicits, &mut tv);
+        self.implicits.prepared.insert(def.op_span, (tv.vars, needs.clone()));
+        needs
+    }
+
+    /// The implicit parameters of a definition, whose type variables are in `tv` from here on.
+    pub(super) fn own_needs(&mut self, def: &Def, tv: &mut TvCtx) -> Vec<Need> {
+        match self.implicits.prepared.remove(&def.op_span) {
+            Some((vars, needs)) => {
+                tv.vars = vars;
+                needs
+            }
+            None => self.needs_of(&def.implicits, tv),
+        }
+    }
+
+    /// Brings implicit parameters into scope, by name and as candidates.
+    /// `first` are the ones that `needs` was read from.
+    pub(super) fn bind_needs(&mut self, implicits: &[SigMember], first: &[SigMember], needs: &[Need]) {
+        let mut own = Vec::new();
+        let mut needs = needs.iter();
+        for ((name, te), (_, read)) in implicit_params(implicits).zip(implicit_params(first)) {
+            if self.facts.planned.contains(&read.span) {
+                self.facts.planned.insert(te.span);
+                self.bind(&name.name, Scheme::Mono(mk(TyKind::Unknown, te.span)));
+                continue;
+            }
+            let Some(need) = needs.next() else { break };
+            let t = self.opened_as(&name.name, &need.ty);
+            self.note(name.span, &t);
+            self.bind(&name.name, Scheme::Mono(t.clone()));
+            own.push(candidate(evidence_name(&name.name, name.span), name.span, Some(Scheme::Mono(t))));
+        }
+        self.enter_scope(own);
+    }
+
+    /// Makes `needs` candidates without a name in the source. Returns the names that the evidence
+    /// has.
+    pub(super) fn receive(&mut self, needs: &[Need], at: Span) -> Vec<String> {
+        let mut own = Vec::new();
+        let mut keys = Vec::new();
+        for need in needs {
+            let key = self.new_key("got");
+            let t = self.opened(&need.ty);
+            own.push(candidate(key.clone(), at, Some(Scheme::Mono(t))));
+            keys.push(key);
+        }
+        self.enter_scope(own);
+        keys
+    }
+
+    fn new_key(&mut self, kind: &str) -> String {
+        self.implicits.names += 1;
+        format!("{IMPLICIT}{kind}~{}", self.implicits.names)
+    }
+
+    // ---- Scopes --------------------------------------------------------------------------
+
+    pub(super) fn implicit_scope(&self) -> Rc<Scope> {
+        self.implicits.scope.clone()
+    }
+
+    pub(super) fn leave_scope(&mut self, outer: Rc<Scope>) {
+        self.implicits.scope = outer;
+    }
+
+    fn enter_scope(&mut self, own: Vec<Rc<Candidate>>) {
+        if !own.is_empty() {
+            let outer = Some(self.implicits.scope.clone());
+            self.implicits.scope = Rc::new(Scope { own, outer });
+        }
+    }
+
+    /// Adds a definition of a block to the scope of the block, which started when `outer` was the
+    /// scope.
+    pub(super) fn add_implicit(&mut self, outer: &Rc<Scope>, id: &Ident, body: &Expr) {
+        let scheme = self.scopes.iter().rev().find_map(|s| s.get(&id.name)).cloned();
+        let c = definition(id, body, scheme);
+        let own = if Rc::ptr_eq(&self.implicits.scope, outer) { Vec::new() } else { self.implicits.scope.own.clone() };
+        let own = own.into_iter().chain([c]).collect();
+        self.implicits.scope = Rc::new(Scope { own, outer: Some(outer.clone()) });
+    }
+
+    /// The type of a candidate that is written, for uses that are checked before it.
+    fn written_scheme(&mut self, def: &Def, declared: Option<&TypeExpr>) -> Option<Scheme> {
+        let te = declared.or(def.ret.as_ref().map(|(_, te)| te))?;
+        let types = implicit_params(&def.implicits).map(|(_, t)| t).chain([te]);
+        if !self.type_reads.values(reads_of_types(types)).is_empty() {
+            return None;
+        }
+        let errors = self.diags.len();
+        self.s.level += 1;
+        let mut tv = TvCtx::flex(self.s.level);
+        let needs = self.needs_of(&def.implicits, &mut tv);
+        let t = self.ty_of(te, &mut tv);
+        self.s.level -= 1;
+        self.diags.truncate(errors);
+        if matches!(t.kind, TyKind::Unknown) {
+            return None;
+        }
+        Some(Scheme::declared(self.s.level, needing(t, needs)))
+    }
+
+    /// Finds the candidates at the top of each file.
+    pub(super) fn register_implicits(&mut self, items: &[Item], decls: &HashMap<String, &TypeExpr>) {
+        let marked: HashSet<&str> = items
+            .iter()
+            .filter(|i| is_implicit(i))
+            .filter_map(|i| if let ItemKind::Decl { name, .. } = &i.kind { Some(name.name.as_str()) } else { None })
+            .collect();
+        let mut files: HashMap<FileId, Vec<Rc<Candidate>>> = HashMap::default();
+        for item in items {
+            let ItemKind::Def(def) = &item.kind else { continue };
+            let DefLhs::Name(id) = &def.lhs else { continue };
+            if !is_implicit(item) && !marked.contains(id.name.as_str()) || self.implicits.globals.contains_key(&id.name) {
+                continue;
+            }
+            let scheme = self.written_scheme(def, decls.get(&id.name).copied());
+            let c = definition(id, &def.body, scheme);
+            self.implicits.globals.insert(id.name.clone(), c.clone());
+            files.entry(id.span.file).or_default().push(c);
+        }
+        self.implicits.files = files.into_iter().map(|(f, own)| (f, Rc::new(Scope { own, outer: None }))).collect();
+    }
+
+    /// `implicits_first` for the definitions of all files, whose names `name` gives.
+    pub(super) fn candidates_first<'n>(&self, sccs: Vec<Vec<usize>>, deps: &[Vec<usize>], name: impl Fn(usize) -> &'n str) -> Vec<Vec<usize>> {
+        if self.implicits.globals.is_empty() {
+            return sccs;
+        }
+        implicits_first(sccs, deps, &|i| self.implicits.globals.contains_key(name(i)))
+    }
+
+    pub(super) fn wrong_implicits(&mut self, def: &Def, takes: usize) {
+        let plural = if takes == 1 { "parameter" } else { "parameters" };
+        self.diags.push(
+            Diagnostic::error("$arityMismatch", format!("every clause has the same implicit parameters, and the first has {takes} {plural}"), def.implicits[0].span)
+                .with_label(format!("this clause has {}", def.implicits.len()))
+                .with_help("write them once, in the first clause"),
+        );
+    }
+
+    /// Starts on something at the top of a file.
+    pub(super) fn enter_file(&mut self, span: Span) {
+        self.implicits.scope = self.implicits.files.get(&span.file).cloned().unwrap_or_default();
+    }
+
+    /// The type of a candidate at the top of a file, now that it is inferred.
+    pub(super) fn know_candidate(&mut self, name: &str, scheme: &Scheme) {
+        if let Some(c) = self.implicits.globals.get(name) {
+            *c.scheme.borrow_mut() = Some(scheme.clone());
+        }
+    }
+
+    /// Finds the candidates of a module literal, which all its members see.
+    pub(super) fn member_implicits(&mut self, groups: &[Group<'_>], members: &[&Item]) -> Vec<(String, Rc<Candidate>)> {
+        let marked = |name: &str| {
+            members.iter().filter(|i| is_implicit(i)).any(|i| match &i.kind {
+                ItemKind::Decl { name: id, .. } | ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => id.name == name,
+                _ => false,
+            })
+        };
+        let mut found = Vec::new();
+        for g in groups.iter().filter(|g| marked(&g.id.name)) {
+            let def = g.clauses[0].1;
+            let scheme = self.written_scheme(def, g.declared);
+            found.push((g.id.name.clone(), definition(g.id, &def.body, scheme)));
+        }
+        self.enter_scope(found.iter().map(|(_, c)| c.clone()).collect());
+        found
+    }
+
+    /// Hides values from themselves while they are inferred, or shows them and their types.
+    pub(super) fn infer_member_candidates(&mut self, found: &[(String, Rc<Candidate>)], groups: &[Group<'_>], done: bool) {
+        for (name, c) in found {
+            let Some(g) = groups.iter().find(|g| g.id.name == *name) else { continue };
+            c.hidden.set(!done && !g.clauses[0].1.is_function());
+            if done {
+                *c.scheme.borrow_mut() = self.scopes.last().and_then(|s| s.get(name)).cloned();
+            }
+        }
+    }
+
+    // ---- Uses ----------------------------------------------------------------------------
+
+    /// The type of `e` where a value is needed: what it takes implicitly is asked for here.
+    pub(super) fn meet(&mut self, e: &Expr, t: Ty) -> Ty {
+        let TyKind::Needs(needs, rest) = &t.kind else { return t };
+        let what = what_takes(e);
+        let slots = needs.iter().map(|n| self.require(n.clone(), e.span, &what)).collect();
+        self.implicits.uses.insert(e.span, slots);
+        rest.clone()
+    }
+
+    fn require(&mut self, need: Need, at: Span, what: &Rc<str>) -> usize {
+        let scope = self.implicits.scope.clone();
+        self.require_in(need, at, what, scope, self.implicits.owner, Vec::new())
+    }
+
+    fn require_in(&mut self, need: Need, at: Span, what: &Rc<str>, scope: Rc<Scope>, owner: usize, without: Vec<Rc<Candidate>>) -> usize {
+        let slot = self.new_slot(Slot::Open);
+        self.implicits.requirements.push(Requirement { need, at, what: what.clone(), scope, slot, owner, without });
+        slot
+    }
+
+    fn new_slot(&mut self, s: Slot) -> usize {
+        self.implicits.slots.push(s);
+        self.implicits.slots.len() - 1
+    }
+
+    /// `f.{a}`, `f.{S = a}`.
+    pub(super) fn infer_implicit_app(&mut self, target: &Expr, args: &[ImplicitArg], sp: Span) -> Ty {
+        let errors = self.diags.len();
+        let outer = self.implicits.explicit.replace(sp);
+        let t = self.infer_raw(target);
+        self.implicits.explicit = outer;
+        let what = what_takes(target);
+        let TyKind::Needs(needs, rest) = &t.kind else {
+            for a in args {
+                self.infer(&arg_value(a));
+            }
+            if self.diags.len() == errors {
+                let known = !matches!(t.kind, TyKind::Unknown | TyKind::Var(_));
+                let shown = self.s.display(&t, true);
+                let d = Diagnostic::error("$unknownImplicit", format!("`{what}` takes no implicit arguments"), sp);
+                self.diags.push(match known {
+                    true => d.with_label(format!("this is `{shown}`")),
+                    false => d.with_label("nothing here says that it takes any").with_help("write its type, as in `.{S: Showable 'T} -> …`"),
+                });
+            }
+            return unknown();
+        };
+        let takes: Vec<String> = needs.iter().map(|n| self.shown_need(n)).collect();
+        let mut given: Vec<Option<usize>> = vec![None; needs.len()];
+        let mut next = 0;
+        for (i, a) in args.iter().enumerate() {
+            let value = arg_value(a);
+            let (place, name) = match a {
+                ImplicitArg::Positional(_) => {
+                    next += 1;
+                    (Some(next - 1).filter(|k| *k < needs.len()), None)
+                }
+                ImplicitArg::Named { name, .. } => (needs.iter().position(|n| *n.name == *name.name), Some(name.clone())),
+                ImplicitArg::Pun(path, _) => {
+                    let name = path.last().expect("a pun has a name");
+                    (needs.iter().position(|n| *n.name == *name.name), Some(name.clone()))
+                }
+            };
+            let Some(k) = place.filter(|k| given[*k].is_none()) else {
+                self.infer(&value);
+                self.wrong_argument(&what, needs, &takes, name.as_ref(), place, value.span);
+                continue;
+            };
+            let want = &needs[k].ty;
+            let found = self.infer_literal_as(&value, Some(want));
+            self.check_literal_ops(&value, want);
+            if matches!(found.kind, TyKind::Prim(_) | TyKind::AtomLit(_)) {
+                // What the signature is for isn't known yet, so its members would say `Void`.
+                let found = self.s.display(&found, true);
+                self.diags.push(
+                    Diagnostic::error("$typeMismatch", format!("`{}` takes a module", needs[k].name), value.span)
+                        .with_label(format!("expected `{}`, found `{found}`", takes[k])),
+                );
+                given[k] = Some(self.new_slot(Slot::Given(i)));
+                continue;
+            }
+            self.check_value(&value, &found, want, Ctx::Arg(None, k));
+            given[k] = Some(self.new_slot(Slot::Given(i)));
+        }
+        let mut slots = Vec::new();
+        for (n, slot) in needs.iter().zip(given) {
+            slots.push(slot.unwrap_or_else(|| self.require(n.clone(), sp, &what)));
+        }
+        self.implicits.uses.insert(sp, slots);
+        rest.clone()
+    }
+
+    fn wrong_argument(&mut self, what: &str, needs: &[Need], takes: &[String], name: Option<&Ident>, twice: Option<usize>, span: Span) {
+        let takes: Vec<String> = needs.iter().zip(takes).map(|(n, t)| format!("`{}: {t}`", n.name)).collect();
+        let list = takes.join(" and ");
+        let d = match (name, twice) {
+            (Some(id), Some(_)) => Diagnostic::error("$unknownImplicit", format!("`{}` is given twice", id.name), id.span).with_label("given again here"),
+            (Some(id), None) => {
+                let d = Diagnostic::error("$unknownImplicit", format!("`{what}` has no implicit parameter `{}`", id.name), id.span);
+                let d = d.with_label(format!("it takes {list}"));
+                match closest_match(&id.name, needs.iter().map(|n| &*n.name)).map(str::to_string) {
+                    Some(best) => d.with_suggestion(id.span, best.clone(), format!("did you mean `{best}`?")),
+                    None => d,
+                }
+            }
+            (None, Some(k)) => Diagnostic::error("$unknownImplicit", format!("`{}` is given twice", needs[k].name), span).with_label("given again here"),
+            (None, None) => {
+                let n = needs.len();
+                let plural = if n == 1 { "argument" } else { "arguments" };
+                Diagnostic::error("$unknownImplicit", format!("`{what}` takes {n} implicit {plural}"), span)
+                    .with_label("one too many")
+                    .with_note(format!("it takes {list}"))
+            }
+        };
+        self.diags.push(d);
+    }
+
+    /// What a function that is passed as a parameter of type `t` is given implicitly.
+    pub(super) fn needs_given_to(&self, t: &Ty) -> Vec<Need> {
+        if !self.implicits.taken_as_argument {
+            return Vec::new();
+        }
+        let bounds = match t.kind {
+            TyKind::Var(v) => self.flows_to(v).1,
+            _ => vec![t.clone()],
+        };
+        bounds.iter().find_map(|b| if let TyKind::Needs(ns, _) = &b.kind { Some(ns.to_vec()) } else { None }).unwrap_or_default()
+    }
+
+    /// Infers something that goes where a function of implicit arguments is expected: they are
+    /// candidates in it.
+    pub(super) fn infer_receiving(&mut self, e: &Expr, needs: &[Need]) -> Ty {
+        let inner = unwrap_parens(e);
+        if matches!(&inner.kind, ExprKind::Lambda { implicits, .. } if !implicits.is_empty()) {
+            let t = self.infer_raw(inner);
+            return t;
+        }
+        let outer = self.implicit_scope();
+        let keys = self.receive(needs, e.span);
+        let t = self.infer_literal(e);
+        self.leave_scope(outer);
+        self.facts.receives.insert(e.span, keys);
+        needing(t, needs.to_vec())
+    }
+
+    // ---- Functions inside their own definition -------------------------------------------
+
+    pub(super) fn enter_recursive(&mut self, types: Vec<Ty>) -> usize {
+        let added_outside = std::mem::take(&mut self.implicits.added);
+        self.implicits.recursive.push(Recursive { types, uses: Vec::new(), added_outside });
+        self.implicits.requirements.len()
+    }
+
+    /// Notes that a name with the type `t` is used at `at`, if it is being defined.
+    pub(super) fn note_own_use(&mut self, t: &Ty, at: Span) {
+        let at = self.implicits.explicit.unwrap_or(at);
+        let innermost = self.implicits.recursive.len();
+        for (i, r) in self.implicits.recursive.iter_mut().enumerate().rev() {
+            if let Some(of) = r.types.iter().position(|x| Rc::ptr_eq(x, t)) {
+                // From inside a local function, the use belongs to the definition around it.
+                let owner = if i + 1 == innermost { self.implicits.owner } else { usize::MAX };
+                r.uses.push(OwnUse { at, scope: self.implicits.scope.clone(), owner, of });
+                return;
+            }
+        }
+    }
+
+    /// Runs `f` for the definition `owner` of the ones being inferred together.
+    pub(super) fn owned<T>(&mut self, owner: usize, f: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = std::mem::replace(&mut self.implicits.owner, owner);
+        let explicit = self.implicits.explicit.take();
+        let r = f(self);
+        self.implicits.owner = outer;
+        self.implicits.explicit = explicit;
+        r
+    }
+
+    // ---- Deciding ------------------------------------------------------------------------
+
+    /// Decides the requirements since `from` whose types are known.
+    pub(super) fn settle_known(&mut self, from: usize, groups: &[Settling<'_>]) {
+        if self.implicits.requirements.len() == from {
+            return;
+        }
+        loop {
+            let waiting = self.implicits.requirements.split_off(from);
+            let mut progress = false;
+            for r in waiting {
+                match self.decide(&r, groups, false) {
+                    true => progress = true,
+                    false => self.implicits.requirements.push(r),
+                }
+            }
+            if !progress {
+                return;
+            }
+        }
+    }
+
+    /// Decides the requirements since `from`, and returns the parameters that the `Forward` ones
+    /// of `groups` get for what isn't found.
+    pub(super) fn settle(&mut self, from: usize, groups: &[Settling<'_>]) -> Vec<Need> {
+        let recursive = self.implicits.recursive.pop().expect("`enter_recursive` was called");
+        if self.implicits.requirements.len() == from && self.implicits.added.is_empty() {
+            self.implicits.added = recursive.added_outside;
+            return Vec::new();
+        }
+        let mut deferred = Vec::new();
+        self.settle_all(from, groups, &mut deferred);
+        // The functions pass on to each other what they take.
+        let mut passed = 0;
+        while passed < self.implicits.added.len() {
+            let (need, _) = self.implicits.added[passed].clone();
+            for u in recursive.uses.iter().filter(|u| groups[u.of].unmet == Unmet::Forward) {
+                let owner = if u.owner == usize::MAX { 0 } else { u.owner };
+                let what = Rc::from(shown_name(groups[u.of].name));
+                let slot = self.require_in(need.clone(), u.at, &what, u.scope.clone(), owner, Vec::new());
+                self.implicits.uses.entry(u.at).or_default().push(slot);
+            }
+            self.settle_all(from, groups, &mut deferred);
+            passed += 1;
+        }
+        self.implicits.requirements.extend(deferred);
+        let added = std::mem::replace(&mut self.implicits.added, recursive.added_outside);
+        if !added.is_empty() {
+            let keys: Vec<String> = added.iter().map(|(_, c)| c.key.to_string()).collect();
+            for g in groups.iter().filter(|g| g.unmet == Unmet::Forward) {
+                self.facts.forwarded.insert(g.span, keys.clone());
+            }
+        }
+        added.into_iter().map(|(n, _)| n).collect()
+    }
+
+    fn settle_all(&mut self, from: usize, groups: &[Settling<'_>], deferred: &mut Vec<Requirement>) {
+        self.settle_known(from, groups);
+        while self.implicits.requirements.len() > from {
+            let r = self.implicits.requirements.remove(from);
+            if !self.decide(&r, groups, true) {
+                // It can't be generic: the function around it has one module for all uses.
+                self.lower_level(&r.need.ty, self.s.level - 1);
+                deferred.push(r);
+            }
+            self.settle_known(from, groups);
+        }
+    }
+
+    /// Moves the variables of `t` out to `level`, so they aren't generalized.
+    fn lower_level(&mut self, t: &Ty, level: u32) {
+        let mut work = vec![t.clone()];
+        while let Some(t) = work.pop() {
+            if let TyKind::Var(v) = t.kind {
+                let state = &mut self.s.vars[v.0 as usize];
+                if state.level > level {
+                    state.level = level;
+                    work.extend(state.lower.iter().chain(&state.upper).cloned());
+                }
+            } else {
+                work.extend(parts(&t).into_iter().map(|(x, _)| x.clone()));
+            }
+        }
+    }
+
+    /// Decides one requirement. `false` if it has to wait: for its type if it isn't forced, or for
+    /// the function around it.
+    fn decide(&mut self, r: &Requirement, groups: &[Settling<'_>], force: bool) -> bool {
+        let g = groups.get(r.owner).unwrap_or(&groups[0]);
+        let saved = self.s.save();
+        let determined = self.assume_generic(&r.need.ty, g);
+        let found = match determined || force && g.unmet != Unmet::Defer {
+            true => {
+                self.implicits.trials = 0;
+                self.implicits.endless = false;
+                let goal = self.s.display_need(&r.need);
+                let mut path = r.without.iter().map(|c| Step { goal: goal.clone(), trying: Some(c.clone()) }).collect();
+                Some(self.search(&r.need, r, &mut path))
+            }
+            false => None,
+        };
+        let endless = self.implicits.endless || self.implicits.trials > MAX_TRIALS;
+        self.s.restore(saved);
+        let Some(found) = found else { return false };
+        match found {
+            Found::One(choice) => self.use_choice(&choice, r),
+            Found::Several(cs) => self.report_ambiguous(r, &cs, determined),
+            // What is missing is decided on its own.
+            Found::Partly(choice) if !endless => self.use_choice(&choice, r),
+            _ => match g.unmet {
+                Unmet::Forward => self.forward(r, g),
+                Unmet::Refuse => self.report_unresolved(r, g, endless || !r.without.is_empty()),
+                Unmet::Defer => return false,
+            },
+        }
+        true
+    }
+
+    fn use_choice(&mut self, choice: &Choice, r: &Requirement) {
+        let slot = self.use_module(choice, &r.need, r);
+        self.implicits.slots[r.slot] = self.implicits.slots[slot].clone();
+    }
+
+    /// Adds a parameter to the functions being decided.
+    fn forward(&mut self, r: &Requirement, g: &Settling<'_>) {
+        let key = self.new_key("need");
+        let taken: Vec<Rc<str>> = split_needs(&g.ty).0.iter().chain(self.implicits.added.iter().map(|(n, _)| n)).map(|n| n.name.clone()).collect();
+        let mut name = r.need.name.clone();
+        let mut n = 2;
+        while taken.contains(&name) {
+            name = Rc::from(format!("{}{n}", r.need.name));
+            n += 1;
+        }
+        let from = Forwarded { by: Rc::from(shown_name(g.name)), at: r.at, what: r.what.clone(), from: r.need.from.clone() };
+        let need = Need { name, from: Some(Rc::new(from)), ..r.need.clone() };
+        let c = candidate(key.clone(), r.at, Some(Scheme::Mono(need.ty.clone())));
+        self.implicits.slots[r.slot] = Slot::Name(Rc::from(key), Vec::new());
+        self.implicits.added.push((need, c));
+    }
+
+    // ---- Searching -----------------------------------------------------------------------
+
+    /// Stands in for the types that callers choose, so that no candidate chooses them. Returns
+    /// whether something is known about every variable of `need`.
+    fn assume_generic(&mut self, need: &Ty, g: &Settling<'_>) -> bool {
+        let mut own = Vec::new();
+        vars_in(need, &mut own);
+        if own.is_empty() {
+            return true;
+        }
+        self.assume_callers();
+        // What only the result says is up to the caller too.
+        let mut results = Vec::new();
+        if g.unmet == Unmet::Forward {
+            vars_in(&g.ty, &mut results);
+        }
+        let mut all = own;
+        let mut known = true;
+        let mut i = 0;
+        while i < all.len() {
+            let v = all[i];
+            i += 1;
+            let state = &self.s.vars[v.0 as usize];
+            let mut more = Vec::new();
+            state.lower.iter().for_each(|l| vars_in(l, &mut more));
+            for w in more {
+                if !all.contains(&w) {
+                    all.push(w);
+                }
+            }
+            let var = mk(TyKind::Var(v), DUMMY);
+            if self.s.has_values(&var) {
+                continue;
+            }
+            let (reached, bounds) = self.flows_to(v);
+            if !bounds.is_empty() {
+                continue;
+            }
+            if reached.iter().any(|w| results.contains(w)) {
+                let t = self.s.skolem("T", DUMMY);
+                self.s.assume(v, &t, false);
+                continue;
+            }
+            known = false;
+        }
+        known
+    }
+
+    /// Gives every type variable that callers choose a type of its own.
+    fn assume_callers(&mut self) {
+        let mut seen: HashSet<VarId> = HashSet::default();
+        let mut work: Vec<(VarId, bool)> = self.implicits.generic.iter().map(|v| (*v, true)).collect();
+        work.sort_by_key(|(v, _)| !self.implicits.written_vars.contains_key(v));
+        // A parameter `(x: 'A)` is an `'A`.
+        let mut written: HashMap<VarId, Ty> = HashMap::default();
+        work.extend(self.implicits.given.iter().map(|v| (*v, false)));
+        let mut i = 0;
+        while i < work.len() {
+            let (v, always) = work[i];
+            i += 1;
+            if !seen.insert(v) {
+                continue;
+            }
+            let var = mk(TyKind::Var(v), DUMMY);
+            let (reached, bounds) = self.flows_to(v);
+            if always || !self.s.has_values(&var) {
+                let t = match self.known_bound(&bounds) {
+                    Some(t) => t,
+                    None => match reached.iter().find_map(|w| written.get(w)) {
+                        Some(t) => t.clone(),
+                        None => self.stand_in(v),
+                    },
+                };
+                if self.implicits.written_vars.contains_key(&v) {
+                    written.insert(v, t.clone());
+                }
+                reached.iter().for_each(|w| self.s.assume(*w, &t, true));
+            }
+            for b in &bounds {
+                let mut inside = Vec::new();
+                outputs_in(b, &mut inside);
+                work.extend(inside.into_iter().map(|w| (w, false)));
+            }
+        }
+    }
+
+    /// A type that is nothing else, called as the source calls `v`.
+    fn stand_in(&mut self, v: VarId) -> Ty {
+        let written = self.implicits.written_vars.get(&v).cloned();
+        let name = written.unwrap_or_else(|| {
+            let taken: Vec<&str> = self.implicits.written_vars.values().map(|n| &**n).collect();
+            let free: Vec<String> = ('A'..='Z').map(String::from).filter(|c| !taken.contains(&c.as_str())).collect();
+            let n = free[self.implicits.stand_ins as usize % free.len()].as_str().into();
+            self.implicits.stand_ins += 1;
+            n
+        });
+        self.s.skolem(&name, DUMMY)
+    }
+
+    /// `Showable 'A` for a message, where nothing may be known about `'A`.
+    fn shown_need(&mut self, need: &Need) -> String {
+        let saved = self.s.save();
+        self.implicits.stand_ins = 0;
+        self.assume_callers();
+        let mut vars = Vec::new();
+        vars_in(&need.ty, &mut vars);
+        for v in vars {
+            let state = &self.s.vars[v.0 as usize];
+            if state.lower.is_empty() && self.flows_to(v).1.is_empty() {
+                let t = self.stand_in(v);
+                self.s.assume(v, &t, true);
+                self.s.assume(v, &t, false);
+            }
+        }
+        let shown = self.s.display_need(need);
+        self.s.restore(saved);
+        shown
+    }
+
+    /// The variables that values of `v` go to as they are, `v` first, and the types that they have
+    /// to fit.
+    fn flows_to(&self, v: VarId) -> (Vec<VarId>, Vec<Ty>) {
+        let (mut reached, mut bounds) = (vec![v], Vec::new());
+        let mut i = 0;
+        while i < reached.len() {
+            let mut work: Vec<&Ty> = self.s.vars[reached[i].0 as usize].upper.iter().collect();
+            while let Some(u) = work.pop() {
+                match &u.kind {
+                    TyKind::Var(w) => {
+                        if !reached.contains(w) {
+                            reached.push(*w);
+                        }
+                    }
+                    TyKind::When(b, _) | TyKind::Filter(b, _) => work.push(b),
+                    TyKind::Unknown | TyKind::Any => {}
+                    _ => bounds.push(u.clone()),
+                }
+            }
+            i += 1;
+        }
+        (reached, bounds)
+    }
+
+    /// The one type that all of `bounds` are about, if it says what a value is.
+    fn known_bound(&self, bounds: &[Ty]) -> Option<Ty> {
+        let says = |t: &Ty| !matches!(t.kind, TyKind::Prim(Prim::Number) | TyKind::Union(_) | TyKind::Inter(_) | TyKind::Forall(..));
+        let first = bounds.iter().find(|b| says(b))?;
+        bounds.iter().all(|b| self.s.is_sub(first, b)).then(|| first.clone())
+    }
+
+    ///
+    /// A producer can need what it gives, as a handler that wraps another does. It isn't tried for
+    /// that again, so the search goes on to what it wraps.
+    fn search(&mut self, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Found {
+        if path.len() >= MAX_DEPTH {
+            self.implicits.endless = true;
+            return Found::Nothing;
+        }
+        path.push(Step { goal: self.s.display_need(need), trying: None });
+        let mut partly = Vec::new();
+        let mut scope = Some(r.scope.clone());
+        let mut found = None;
+        while let Some(s) = scope {
+            found = self.search_in(&s.own, need, r, path, &mut partly);
+            if found.is_some() {
+                break;
+            }
+            scope = s.outer.clone();
+        }
+        if found.is_none() {
+            let added: Vec<Rc<Candidate>> = self.implicits.added.iter().map(|(_, c)| c.clone()).collect();
+            // They are for the same functions, so the first is as good as any.
+            for c in added {
+                if let Some((choice, true)) = self.try_candidate(&c, need, r, path) {
+                    found = Some(Found::One(choice));
+                    break;
+                }
+            }
+        }
+        path.pop();
+        found.unwrap_or_else(|| match partly.len() {
+            1 => Found::Partly(partly.remove(0)),
+            _ => Found::Nothing,
+        })
+    }
+
+    fn search_in(&mut self, own: &[Rc<Candidate>], need: &Need, r: &Requirement, path: &mut Vec<Step>, partly: &mut Vec<Choice>) -> Option<Found> {
+        let mut fits: Vec<(Rc<Candidate>, Choice)> = Vec::new();
+        let tried = tried_for(path, &path[path.len() - 1].goal);
+        // The same module registered twice in a scope is one candidate.
+        let again = |c: &Rc<Candidate>| tried.iter().any(|t| Rc::ptr_eq(t, c) || t.id == c.id && own.iter().any(|o| Rc::ptr_eq(o, t)));
+        for c in own.iter().filter(|c| !again(c)) {
+            if c.hidden.get() || c.after && c.span.file == r.at.file && r.at.start < c.span.end || fits.iter().any(|(f, _)| f.id == c.id) {
+                continue;
+            }
+            match self.try_candidate(c, need, r, path) {
+                Some((choice, true)) => fits.push((c.clone(), choice)),
+                Some((choice, false)) => partly.push(choice),
+                None => {}
+            }
+        }
+        match fits.len() {
+            0 => None,
+            1 => Some(Found::One(fits.remove(0).1)),
+            _ => Some(Found::Several(fits.into_iter().map(|(c, _)| c).collect())),
+        }
+    }
+
+    /// Whether `c` can be the module for `need`, and what it uses itself. `false`: something that
+    /// it needs isn't there.
+    fn try_candidate(&mut self, c: &Rc<Candidate>, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Option<(Choice, bool)> {
+        self.implicits.trials += 1;
+        if self.implicits.trials > MAX_TRIALS {
+            return None;
+        }
+        let existing = self.s.vars.len() as u32;
+        let saved = self.s.save();
+        let frozen = self.s.frozen.clone();
+        let (slots, requirements) = (self.implicits.slots.len(), self.implicits.requirements.len());
+        let step = path.len() - 1;
+        path[step].trying = Some(c.clone());
+        let result = self.instance(c, r.at).and_then(|t| {
+            let mut vars = Vec::new();
+            vars_in(&t, &mut vars);
+            self.s.frozen.extend(vars.into_iter().filter(|v| v.0 < existing));
+            let (needs, module) = split_needs(&t);
+            if !self.fits(module, &need.ty) {
+                return None;
+            }
+            let mut args = Vec::new();
+            let mut complete = true;
+            for n in needs {
+                let choice = match self.search(n, r, path) {
+                    Found::One(choice) => choice,
+                    _ => {
+                        complete = false;
+                        Choice::Missing(tried_for(path, &self.s.display_need(n)))
+                    }
+                };
+                // The next ones may depend on it.
+                self.use_module(&choice, n, r);
+                args.push(choice);
+            }
+            Some((Choice::Use(c.clone(), args), complete))
+        });
+        path[step].trying = None;
+        self.implicits.slots.truncate(slots);
+        self.implicits.requirements.truncate(requirements);
+        self.s.frozen = frozen;
+        self.s.restore(saved);
+        result
+    }
+
+    fn fits(&mut self, module: &Ty, need: &Ty) -> bool {
+        let escaped = self.s.packages.escaped.len();
+        let fits = self.s.constrain(module, need).is_ok();
+        let stays = self.s.packages.escaped.len() == escaped;
+        self.s.packages.escaped.truncate(escaped);
+        fits && stays
+    }
+
+    /// The type of a candidate, for one use.
+    fn instance(&mut self, c: &Candidate, at: Span) -> Option<Ty> {
+        let scheme = c.scheme.borrow().clone()?;
+        let t = match scheme {
+            Scheme::Mono(t) => t,
+            Scheme::Poly { level, compact, .. } => self.s.instantiate(&compact, level, self.s.level, at),
+        };
+        (!matches!(t.kind, TyKind::Unknown)).then(|| self.opened(&t))
+    }
+
+    /// Uses `choice` for `need`. What it is missing becomes a requirement.
+    fn use_module(&mut self, choice: &Choice, need: &Need, r: &Requirement) -> usize {
+        let (c, args) = match choice {
+            Choice::Use(c, args) => (c, args),
+            Choice::Missing(without) => return self.require_in(need.clone(), r.at, &r.what, r.scope.clone(), r.owner, without.clone()),
+        };
+        let t = self.instance(c, r.at).expect("it was tried");
+        let (needs, module) = split_needs(&t);
+        self.fits(module, &need.ty);
+        let slots = needs.iter().zip(args).map(|(n, a)| self.use_module(a, n, r)).collect();
+        self.new_slot(Slot::Name(c.key.clone(), slots))
+    }
+
+    // ---- Results -------------------------------------------------------------------------
+
+    /// Hands the evidence to `milo-hir`.
+    pub(super) fn record_evidence(&mut self) {
+        fn evidence(slots: &[Slot], i: usize) -> Option<Evidence> {
+            match &slots[i] {
+                Slot::Open => None,
+                Slot::Given(i) => Some(Evidence::Given(*i)),
+                Slot::Name(key, args) => {
+                    let args = args.iter().map(|a| evidence(slots, *a)).collect::<Option<_>>()?;
+                    Some(Evidence::Name(key.to_string(), args))
+                }
+            }
+        }
+        for (at, slots) in std::mem::take(&mut self.implicits.uses) {
+            // What is open has been reported.
+            if let Some(all) = slots.iter().map(|s| evidence(&self.implicits.slots, *s)).collect() {
+                self.facts.evidence.insert(at, all);
+            }
+        }
+    }
+
+    /// Whether something is wrong with the expression that `r` is for, so its type says little.
+    fn is_broken(&self, r: &Requirement) -> bool {
+        self.diags.iter().any(|d| d.span.file == r.at.file && d.span.start <= r.at.start && r.at.end <= d.span.end)
+    }
+
+    fn report_ambiguous(&mut self, r: &Requirement, cs: &[Rc<Candidate>], determined: bool) {
+        if self.is_broken(r) {
+            return;
+        }
+        let shown = self.shown_need(&r.need);
+        let title = match (determined, &r.need.written) {
+            (false, Some(w)) => format!("nothing says which `{}` is needed here", w.name),
+            _ => format!("more than one implicit fits `{}: {shown}`", r.need.name),
+        };
+        let mut d = Diagnostic::error("$ambiguousImplicit", title, r.at).with_label(format!("`{}` needs one", r.what));
+        for c in cs.iter().take(3) {
+            d = d.with_secondary(c.span, "this one fits");
+        }
+        d = self.with_chain(d, r);
+        if !determined {
+            d = d.with_help("write the type of the value, so that only one fits");
+        }
+        let named = cs.iter().find(|c| !c.key.contains(IMPLICIT));
+        d = match named {
+            Some(c) => d.with_help(format!("choose one, as in `{}.{{{}}}`, or register one of them in a narrower scope", r.what, shown_name(&c.id))),
+            None => d.with_help("give one of them a name to choose it with `.{…}`, or register it in a narrower scope"),
+        };
+        self.push_once(d);
+    }
+
+    fn with_chain(&self, mut d: Diagnostic, r: &Requirement) -> Diagnostic {
+        let mut from = r.need.from.as_ref();
+        while let Some(f) = from {
+            if f.at != r.at {
+                d = d.with_secondary(f.at, format!("`{}` takes it because `{}` needs it here", f.by, f.what));
+            }
+            from = f.from.as_ref();
+        }
+        d
+    }
+
+    fn report_unresolved(&mut self, r: &Requirement, g: &Settling<'_>, endless: bool) {
+        if self.is_broken(r) {
+            return;
+        }
+        let shown = self.shown_need(&r.need);
+        let mut d = Diagnostic::error("$unresolvedImplicit", format!("no implicit gives `{}: {shown}`", r.need.name), r.at)
+            .with_label(format!("`{}` needs it", r.what));
+        d = self.with_chain(d, r);
+        if endless {
+            d = d.with_note("a candidate that fits needs the same thing again, or something larger, without an end");
+        }
+        let unknown_yet = self.unknown_candidates(r);
+        if let Some(name) = unknown_yet {
+            d = d.with_note(format!("the type of `{name}` isn't known here yet, so write it"));
+        }
+        let module = split_needs(&g.ty).1;
+        let function = matches!(module.kind, TyKind::Fn(..)) && !matches!(g.name, "main");
+        d = match function {
+            true => d.with_help(format!(
+                "define one with `@implicit`, or list it as a parameter: `{} .{{{}: {shown}}}`",
+                shown_name(g.name),
+                r.need.name
+            )),
+            false => d.with_help(format!("define one with `@implicit`, or pass one, as in `{}.{{…}}`", r.what)),
+        };
+        self.push_once(d);
+    }
+
+    /// A candidate around `r` that can't be used because its type isn't known.
+    fn unknown_candidates(&self, r: &Requirement) -> Option<String> {
+        let mut scope = Some(&r.scope);
+        while let Some(s) = scope {
+            if let Some(c) = s.own.iter().find(|c| c.scheme.borrow().is_none() && !c.hidden.get() && !c.key.contains(IMPLICIT)) {
+                return Some(shown_name(&c.id).to_string());
+            }
+            scope = s.outer.as_ref();
+        }
+        None
+    }
+}
+
+fn candidate(key: String, span: Span, scheme: Option<Scheme>) -> Rc<Candidate> {
+    let key: Rc<str> = Rc::from(key);
+    Rc::new(Candidate { id: key.clone(), key, span, after: false, scheme: RefCell::new(scheme), hidden: Cell::new(false) })
+}
+
+/// The candidate for a definition. `implicit e` is about the module that `e` names, if it is one.
+fn definition(id: &Ident, body: &Expr, scheme: Option<Scheme>) -> Rc<Candidate> {
+    let from = id.name.contains(IMPLICIT_FROM);
+    let named = expr_path(body).filter(|_| from).unwrap_or_else(|| id.name.clone());
+    let key = Rc::from(evidence_name(&id.name, id.span));
+    let scheme = scheme.filter(|s| !matches!(s, Scheme::Mono(t) | Scheme::Poly { ty: t, .. } if matches!(t.kind, TyKind::Unknown)));
+    Rc::new(Candidate { key, id: Rc::from(named), span: id.span, after: from, scheme: RefCell::new(scheme), hidden: Cell::new(false) })
+}
+
+/// What to call the thing that takes implicit arguments.
+fn what_takes(e: &Expr) -> Rc<str> {
+    match &e.kind {
+        ExprKind::Paren(e) | ExprKind::ImplicitApp { target: e, .. } | ExprKind::App { callee: e, .. } => what_takes(e),
+        ExprKind::Ident(n) => Rc::from(shown_name(n)),
+        ExprKind::Field { .. } => Rc::from(expr_path(e).unwrap_or_else(|| "this".into())),
+        _ => Rc::from("this"),
+    }
+}
+
+/// The expression of an argument in `.{…}`.
+fn arg_value(a: &ImplicitArg) -> Expr {
+    match a {
+        ImplicitArg::Positional(e) | ImplicitArg::Named { value: e, .. } => e.clone(),
+        ImplicitArg::Pun(path, _) => milo_syntax::pun_expr(path),
+    }
+}
+
+/// The variables in `t`.
+fn vars_in(t: &Ty, out: &mut Vec<VarId>) {
+    if !t.has(Has::VAR) {
+        return;
+    }
+    match &t.kind {
+        TyKind::Var(v) => {
+            if !out.contains(v) {
+                out.push(*v);
+            }
+        }
+        _ => parts(t).into_iter().for_each(|(x, _)| vars_in(x, out)),
+    }
+}
+
+/// The variables that part of a value with the type `t` goes to.
+fn outputs_in(t: &Ty, out: &mut Vec<VarId>) {
+    match &t.kind {
+        TyKind::Var(v) => out.push(*v),
+        _ => parts(t).into_iter().filter(|(_, input)| !input).for_each(|(x, _)| outputs_in(x, out)),
+    }
+}

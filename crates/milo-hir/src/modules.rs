@@ -95,10 +95,19 @@ impl Lowerer {
         let members = self.group_members(literal);
         let index: HashMap<&str, usize> =
             members.iter().enumerate().flat_map(|(i, m)| m.names.iter().map(move |id| (id.name.as_str(), i))).collect();
-        let reads: Vec<Vec<(usize, Span)>> = members
+        let mut reads: Vec<Vec<(usize, Span)>> = members
             .iter()
             .map(|m| m.reads().into_iter().filter_map(|(n, sp)| Some((*index.get(n.as_str())?, sp))).collect())
             .collect();
+        // What they use implicitly.
+        for (i, m) in members.iter().enumerate() {
+            let Some(key) = self.evidence_key(m.names.first().unwrap_or(&Ident { name: String::new(), span: m.span })) else { continue };
+            for (j, span) in members.iter().enumerate().flat_map(|(j, m)| self.evidence_uses(&key, m.span).into_iter().map(move |s| (j, s))) {
+                if i != j || !m.is_fn() {
+                    reads[j].push((i, span));
+                }
+            }
+        }
         let deps: Vec<Vec<usize>> = reads.iter().map(|r| r.iter().map(|(i, _)| *i).collect()).collect();
 
         let mut stmts: Vec<IrStmt> = Vec::new();
@@ -140,6 +149,9 @@ impl Lowerer {
                 Kind::Fn(_) => unreachable!("functions are handled above"),
             };
             let slot = self.ctx().alloc_local(Some(m.name().name.clone()));
+            if let Some(key) = self.evidence_key(m.name()) {
+                self.ctx().bind_existing(key, slot);
+            }
             stmts.push(IrStmt::StoreLocal { slot, value });
         }
         let mut spreads: Vec<u16> = Vec::new();
@@ -162,8 +174,10 @@ impl Lowerer {
             let local = |slot: u16| IrExprKind::Local(slot).at(span);
             let (value, if_present) = match f.spread {
                 None => {
-                    let Some(slot) = self.ctx().lookup_local(&f.name) else { continue };
-                    (local(slot), false)
+                    if self.ctx().lookup_local(&f.name).is_none() {
+                        continue;
+                    }
+                    (self.lower_name(&f.name, None, None, span), false)
                 }
                 Some(i) if f.optional => (local(spreads[i]), true),
                 Some(i) => {
@@ -214,11 +228,11 @@ impl Lowerer {
                                 continue;
                             }
                         };
-                        if def.params.is_empty() {
+                        if !def.is_function() {
                             (vec![name.clone()], item.span, is_private(item), Kind::Value(&def.body))
                         } else {
                             if let Some(Member { names: last, kind: Kind::Fn(clauses), .. }) = members.last_mut() {
-                                if last[0].name == name.name {
+                                if last[0].name == name.name && !def.params.is_empty() {
                                     let (first, first_span) = (clauses[0].0, clauses[0].1);
                                     if first.params.len() == def.params.len() {
                                         clauses.push((def, item.span));
@@ -273,32 +287,37 @@ impl Lowerer {
     /// (`IrExprKind::Sibling`) without pointing back at them.
     fn lower_member_fns(&mut self, group: Vec<&Member<'_>>, stmts: &mut Vec<IrStmt>) {
         let mut siblings: Vec<(String, FnId)> = Vec::new();
+        let mut ids: Vec<FnId> = Vec::new();
         for m in &group {
             let Kind::Fn(clauses) = &m.kind else { unreachable!("only functions") };
             let id = FnId(self.functions.len() as u32);
+            let takes = self.takes_of_def(clauses[0].0);
+            self.note_takes(id, takes);
             self.functions.push(IrFn {
                 id,
                 name: m.name().name.clone(),
-                arity: clauses[0].0.params.len() as u16,
+                arity: (takes.implicit + takes.params) as u16,
                 num_locals: 0,
                 body: IrExprKind::Unit.at(m.span),
                 span: m.span,
             });
             siblings.push((m.name().name.clone(), id));
+            siblings.extend(self.evidence_key(m.name()).map(|key| (key, id)));
+            ids.push(id);
         }
         let mut captures: Vec<(String, CaptureSource)> = Vec::new();
-        for (m, (_, id)) in group.iter().zip(&siblings) {
+        for (m, id) in group.iter().zip(&ids) {
             let Kind::Fn(clauses) = &m.kind else { unreachable!("only functions") };
-            let clauses: Vec<(&[Pat], &Expr, Span)> =
-                clauses.iter().map(|(d, sp)| (d.params.as_slice(), &d.body, *sp)).collect();
+            let clauses = self.clauses_of(clauses);
             let (num_locals, body, all) = self.lower_fn_clauses(siblings.clone(), captures, &clauses);
             captures = all;
             let f = &mut self.functions[id.0 as usize];
             (f.num_locals, f.body) = (num_locals, body);
         }
         let captures = sources(captures);
-        for (m, (name, fn_id)) in group.iter().zip(siblings) {
-            let slot = self.ctx().alloc_local(Some(name));
+        for (m, fn_id) in group.iter().zip(ids) {
+            let slot = self.ctx().alloc_local(Some(m.name().name.clone()));
+            self.note_local(m.name(), slot, fn_id);
             let value = IrExprKind::MakeClosure { fn_id, captures: captures.clone() }.at(m.span);
             stmts.push(IrStmt::StoreLocal { slot, value });
         }

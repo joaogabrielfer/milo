@@ -1,0 +1,46 @@
+global #0 show_int = <value>
+global #1 show_list = fn#0
+global #2 disp = fn#1
+global #3 log = fn#2
+global #4 given = <value>
+global #5 found = <value>
+global #6 forwards = fn#3
+global #7 value = <value>
+global #8 within = fn#4
+global #9 receives = fn#5
+
+fn#0 show_list (arity=1, locals=2):
+  (block#1 [1 stmts] => (module [show = local#1]))
+
+fn#1 disp (arity=2, locals=2):
+  (tail_call local#0.show [local#1])
+
+fn#2 log (arity=2, locals=2):
+  (tail_call local#0.log [local#1])
+
+fn#3 forwards (arity=3, locals=3):
+  (tail_call global#3 [local#1, (call global#2 [local#0, local#2])])
+
+fn#4 within (arity=2, locals=2):
+  (tail_call (call local#1 [local#0]) [()])
+
+fn#5 receives (arity=2, locals=2):
+  (tail_call global#8 [local#0, closure(fn#10, caps=0)])
+
+fn#6 show (arity=1, locals=1):
+  (call builtin:show [local#0])
+
+fn#7 show (arity=1, locals=2):
+  (case local#0 [Nil => "" | (Cons local#1 _) => (tail_call cap#0.show [local#1])])
+
+fn#8 __lambda_0 (arity=1, locals=2):
+  (block#2 [1 stmts] => closure(fn#9, caps=1))
+
+fn#9 __lambda_3 (arity=1, locals=1):
+  (tail_call global#2 [cap#0, local#0])
+
+fn#10 __lambda_4 (arity=1, locals=1):
+  closure(fn#11, caps=1)
+
+fn#11 __lambda_5 (arity=1, locals=1):
+  (tail_call global#3 [cap#0, "a"])

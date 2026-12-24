@@ -79,6 +79,7 @@ pub fn as_pattern(t: &Ty, over: bool) -> Ty {
         | TyKind::Param(_)
         | TyKind::Unknown
         | TyKind::Fn(..)
+        | TyKind::Needs(..)
         | TyKind::Forall(..)
         | TyKind::Abstract(..)
         | TyKind::Inter(_) => {
@@ -106,7 +107,7 @@ impl Solver {
 
     fn untestable_in(&self, t: &Ty, inside: &mut Vec<Rc<str>>) -> Option<Ty> {
         match &t.kind {
-            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Forall(..) | TyKind::Abstract(..) => {
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Abstract(..) => {
                 Some(t.clone())
             }
             TyKind::Inter(xs) | TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Union(xs) => {
@@ -135,7 +136,7 @@ impl Solver {
         let all = |xs: &[Ty]| xs.iter().map(|x| self.testable(x)).collect::<Vec<_>>();
         let kind = match &t.kind {
             TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown => TyKind::Any,
-            TyKind::Fn(..) | TyKind::Forall(..) | TyKind::Inter(_) | TyKind::When(..) | TyKind::Abstract(..) => TyKind::Any,
+            TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Inter(_) | TyKind::When(..) | TyKind::Abstract(..) => TyKind::Any,
             // `'T & Number` still tests for a `Number`.
             TyKind::Filter(b, ops) => return self.filter_all(&self.testable(b), ops),
             TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
@@ -891,6 +892,9 @@ impl Solver {
             (TyKind::Skolem(_, x), TyKind::Skolem(_, y)) => x == y,
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y)),
             (TyKind::Fn(ps, r), TyKind::Fn(qs, s)) => ps.len() == qs.len() && qs.iter().zip(ps).all(|(q, p)| go(q, p)) && go(r, s),
+            (TyKind::Needs(ns, t), TyKind::Needs(ms, u)) => {
+                ns.len() == ms.len() && ms.iter().zip(ns.iter()).all(|(m, n)| go(&m.ty, &n.ty)) && go(t, u)
+            }
             (TyKind::Ctor(c, xs), TyKind::Ctor(d, ys)) => {
                 c == d && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y))
             }

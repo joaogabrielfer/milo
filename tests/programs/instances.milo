@@ -1,0 +1,108 @@
+// Instances that need each other, functions inside functions, and forwarding from all of them.
+Showable T :: { show: T -> String }
+Logs :: { log: String -> String }
+Rose ::= Rose Int (List Rose)
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+@implicit
+show_string: Showable String = { show x = x }
+@implicit
+show_list .{S: Showable 'T} -> Showable (List 'T) = {
+    show xs = "[" <> go xs <> "]"
+    go xs := case xs of
+        | [] => ""
+        | [x] => S.show x
+        | [x, ..r] => S.show x <> ", " <> go r
+}
+@implicit
+show_rose: Showable Rose = { show = \(Rose n kids) => "$(n)" <> to_s kids }
+@implicit
+show_pair .{A: Showable 'A; B: Showable 'B} -> Showable ('A * 'B) = { show = \(a, b) => "(" <> A.show a <> ", " <> B.show b <> ")" }
+to_s x := the_show x
+the_show .{S: Showable 'T} (x: 'T) := S.show x
+
+@expect = "1[2[], 3[]]"
+tree_with_lists := to_s (Rose 1 [Rose 2 [], Rose 3 []])
+
+@expect = "(1, [(a, 2)])"
+pair_of_lists := to_s (1, [("a", 2)])
+
+map xs f := case xs of
+    | [] => []
+    | [x, ..r] => [f x, ..map r f]
+join xs f := to_s (map xs f)
+
+@expect = "[2, 3]"
+forwarded_through_two := join [1, 2] (\x => x + 1)
+
+@expect = "[a!, b!]"
+different_type_each_time := join ["a", "b"] (\x => x <> "!")
+
+use_it x := (
+    y := to_s x;
+    z := (to_s x, to_s [x]);
+    (p, q) := z;
+    y <> p <> q
+)
+
+@expect = "55[5]"
+three_uses := use_it 5
+
+Box ::= Box 'T
+
+@expect = "7"
+from_a_constructor := (case Box 7 of | Box v => to_s v)
+
+get r := to_s r.name <> to_s r.age
+
+@expect = "bob3"
+from_fields := get { name := "bob"; age := 3 }
+
+maybe .{L: Logs} (b: Bool) := if b then L.log "yes" else "no"
+twice g := g True <> g False
+quiet: Logs = { log s = s <> "." }
+
+@expect = "yes.no"
+effect_from_a_name := (
+    implicit quiet;
+    twice maybe
+)
+
+counter .{L: Logs} () := (
+    helper n := if n is 0 then "" else L.log "$(n)" <> helper (n - 1);
+    helper 3
+)
+
+@expect = "3.2.1."
+helper_that_captures := (implicit quiet; counter ())
+
+deep x := (
+    f y := (
+        g z := to_s (x, (y, z));
+        g 1 <> g "s"
+    );
+    f x
+)
+
+@expect = "(4, (4, 1))(4, (4, s))"
+nested_functions := deep 4
+
+main () := println (to_s [(1, "a")])
+@test
+t () := to_s 1 == "1"
+seal :> Showable Int = { show x = "sealed" }
+
+@expect = "sealed"
+sealed_module := to_s.{seal} 1
+
+fallible x := (
+    v := to_i x ?;
+    to_s v
+)
+to_i s := if s == "1" then 1 else Err $bad
+
+@expect = "1"
+early_exit_success := fallible "1"
+
+@expect = Err $bad
+early_exit_failure := fallible "2"

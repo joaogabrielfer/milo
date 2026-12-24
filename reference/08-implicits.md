@@ -1,0 +1,407 @@
+# 8. Implicits
+
+An implicit is a module that the compiler passes for you. A function says which signature it needs, and the compiler looks for a module that fits among those that were declared for it.
+
+Nothing is chosen at run time: every implicit argument is decided while compiling, and is then an ordinary argument.
+
+## Declaring and Using One
+
+- **`.{S: Showable 'T}`** after a function's name lists the modules it needs. It reads like a signature.
+- **`@implicit`** makes a definition available to the search, in the whole scope that it is in. Its place among its siblings doesn't matter.
+- **`implicit T = { … }`** does the same without a name.
+
+```milo
+Showable T :: { show: T -> String }
+
+@expect_type = .{S: Showable 'A} -> 'A -> String
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+implicit Showable Bool = { show b = if b then "yes" else "no" }
+
+@expect = "42"
+number := display 42
+
+@expect = "yes"
+answer := display True
+```
+
+A module that is only in scope is never chosen. Here nothing registers `loud`:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+loud: Showable Int = { show x = "$(x)!" }
+
+@expect_error = $unresolvedImplicit
+missing := display 42
+```
+
+## Giving One
+
+`.{…}` in a call gives the argument, and nothing is searched for. Arguments go by position or by name, and the ones left out are still found.
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+both .{A: Showable 'A; B: Showable 'B} (x: 'A) (y: 'B) := A.show x <> B.show y
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+loud: Showable Int = { show x = "$(x)!" }
+
+@expect = "42!"
+by_position := display.{loud} 42
+
+@expect = "42!"
+by_name := display.{S = loud} 42
+
+@expect = "12!"
+only_the_second := both.{B = loud} 1 2
+
+@expect_error = $unknownImplicit
+no_such_one := display.{T = loud} 42
+```
+
+## Producers
+
+An implicit may need others. It is then a function of them, and the search builds what it needs:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+@implicit
+show_list .{S: Showable 'Item} -> Showable (List 'Item) = {
+    show xs = "[" <> items xs <> "]"
+    items xs := case xs of
+        | [] => ""
+        | [x] => S.show x
+        | [x, ..rest] => S.show x <> ", " <> items rest
+}
+
+implicit .{S: Showable 'T} -> Showable (Option 'T) = {
+    show = \
+        | Some x => "Some $(S.show x)"
+        | None => "None"
+}
+
+@expect = "[[1, 2], [3]]"
+nested := display [[1, 2], [3]]
+
+@expect = "[Some 1, None]"
+mixed := display [Some 1, None]
+
+// A producer can be given its own argument.
+loud: Showable Int = { show x = "$(x)!" }
+@expect = "[1!, 2!]"
+by_hand := display.{show_list.{loud}} [1, 2]
+```
+
+A type that contains itself works too, because an instance can use itself:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) -> String = S.show x
+
+Tree ::= Leaf | Node Tree Int Tree
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+@implicit
+show_tree: Showable Tree = {
+    show t = case t of
+        | Leaf => "."
+        | Node l x r => "($(display l) $(display x) $(display r))"
+}
+
+@expect = "((. 1 .) 2 .)"
+tree := display (Node (Node Leaf 1 Leaf) 2 Leaf)
+```
+
+## Which One Is Chosen
+
+The search goes from the innermost scope out, and stops at the first scope that has one that fits. **`implicit e`** registers a module that already exists, from there to the end of the block. `e` itself still sees what was registered before.
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+loud: Showable Int = { show x = "$(x)!" }
+
+@expect = "1!"
+inner := (
+    implicit loud;
+    display 1
+)
+
+@expect = "1 1!"
+from_there_on := (
+    before := display 1;
+    implicit loud;
+    before <> " " <> display 1
+)
+```
+
+Two that fit in one scope are an error. Neither being more specific nor coming later makes one win:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+plain: Showable Int = { show x = "$(x)" }
+loud: Showable Int = { show x = "$(x)!" }
+
+@expect_error = $ambiguousImplicit
+which := (
+    implicit plain;
+    implicit loud;
+    display 1
+)
+```
+
+What fits is decided by the signature, so a module with more in it also fits. The result can decide too:
+
+```milo
+Default T :: { default: T }
+default .{D: Default 'T} () -> 'T = D.default
+
+@implicit
+zero: Default Int = { default = 0 }
+
+@implicit
+nothing: Default String = { default = "" }
+
+@expect = 1
+from_the_operator := default () + 1
+
+annotated: String = default ()
+
+@expect = ""
+same := annotated
+```
+
+## Forwarding
+
+A function defined with `:=` doesn't have to list what it needs. What it can't find becomes a parameter of its own:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+twice x := display x <> display x
+@expect_type = .{S: Showable 'A} -> 'A -> String
+quoted x := "<$(twice x)>"
+
+@expect = "<77>"
+used := quoted 7
+```
+
+A definition with a written type can't change it, so it has to say what it needs:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+quoted .{S: Showable 'T} (x: 'T) -> String = "<$(display x)>"
+
+@expect_error = $unresolvedImplicit
+forgot (x: 'T) -> String = "<$(display x)>"
+```
+
+A value has no parameters either, so everything has to be found there. The message shows every function that the requirement came through:
+
+```text
+error[$unresolvedImplicit]: no implicit gives `S: Showable Foo`
+   |
+10 | inner x := disp x
+   |            ---- `inner` takes it because `disp` needs it here
+11 | middle () := inner (Foo 1)
+   |              ----- `middle` takes it because `inner` needs it here
+12 | checked () -> String = middle ()
+   |                        ^^^^^^ `middle` needs it
+```
+
+## Effects
+
+An effect is a signature with a verb for a name, and a handler is a module of it. Forwarding does the rest: the type of a function says which effects it still has.
+
+```milo
+Logs :: { log: String -> String }
+log .{L: Logs} (s: String) := L.log s
+
+brackets: Logs = { log s = "[$(s)]" }
+
+@expect_type = .{L: Logs} -> String -> String
+greet name := log ("hello, " <> name)
+
+// Ends the effect: `quiet` needs nothing.
+@expect_type = () -> String
+quiet () := (
+    implicit brackets;
+    greet "ana"
+)
+
+@expect = "[hello, ana]"
+result := quiet ()
+```
+
+A handler can be made of the one that it replaces:
+
+```milo
+Logs :: { log: String -> String }
+log .{L: Logs} (s: String) := L.log s
+brackets: Logs = { log s = "[$(s)]" }
+
+indented .{L: Logs} -> Logs = { log s = L.log "  $(s)" }
+
+@expect = "[one][  two]"
+report := (
+    implicit brackets;
+    one := log "one";
+    two := (implicit indented; log "two");
+    one <> two
+)
+```
+
+**A lambda receives what the parameter's type gives it.** Otherwise it takes what it needs from around it, and the function that it is in forwards that:
+
+```milo
+Logs :: { log: String -> String }
+log .{L: Logs} (s: String) := L.log s
+brackets: Logs = { log s = "[$(s)]" }
+indented .{L: Logs} -> Logs = { log s = L.log "  $(s)" }
+
+section .{L: Logs} (title: String) (body: .{L: Logs} -> () -> String) -> String =
+    L.log title <> body.{indented.{L}} ()
+
+apply f x := f x
+
+@expect = "[Users][  ana]"
+received := (
+    implicit brackets;
+    section "Users" (\() => log "ana")
+)
+
+@expect_type = .{L: Logs} -> String -> String
+captures name := apply (\n => log n) name
+```
+
+## Functions as Values
+
+A function that needs implicits can be passed along. If the place that it goes to gives none, they are decided there and then:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..map rest f]
+
+@expect = ["1", "2"]
+strings := map [1, 2] display
+
+// Another name for it still needs what it needs.
+to_text := display
+
+@expect = "3"
+later := to_text 3
+```
+
+## Surprising Cases
+
+**Two activations in one block are the same scope.** To replace a handler, open a block:
+
+```milo
+Logs :: { log: String -> String }
+log .{L: Logs} (s: String) := L.log s
+brackets: Logs = { log s = "[$(s)]" }
+indented .{L: Logs} -> Logs = { log s = L.log "  $(s)" }
+
+@expect_error = $ambiguousImplicit
+same_block := (
+    implicit brackets;
+    implicit indented.{brackets};
+    log "a"
+)
+
+@expect = "[  a]"
+own_block := (
+    implicit brackets;
+    (
+        implicit indented;
+        log "a"
+    )
+)
+```
+
+**A function sees the implicits of the place where it is written,** not those of its callers, unless it forwards. `stars` has nothing left to ask for:
+
+```milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+loud: Showable Int = { show x = "$(x)!" }
+
+stars (x: Int) := "*$(display x)*"
+any_stars x := "*$(display x)*"
+
+@expect = "*1*"
+decided_already := (implicit loud; stars 1)
+
+@expect = "*1!*"
+decided_here := (implicit loud; any_stars 1)
+```
+
+**A producer that needs more and more never ends,** so it doesn't count as one that fits:
+
+```milo
+Loops T :: { loop: T -> String }
+run .{L: Loops 'T} (x: 'T) := L.loop x
+
+implicit .{L: Loops (List 'T)} -> Loops 'T = { loop x = L.loop [x] }
+
+@expect_error = $unresolvedImplicit
+endless := run 1
+```
+
+**Every clause has the same implicit parameters.** Write them in the first one:
+
+```milo
+Showable T :: { show: T -> String }
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+all .{S: Showable 'T} [] := ""
+all [x, ..rest] := S.show x <> all rest
+
+@expect = "12"
+joined := all [1, 2]
+```
+
+## Not Yet Implemented
+
+- **Implicits of another module.** `use` doesn't activate them yet. `use implicit m` and `except implicit` are accepted, and make no difference.
+- **The signatures of the standard library.** `Writes`, `Eq`, `Error` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
+- **Operators, `show` and `println`** are still built in, so they don't use implicits.
+- **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).
+- **Derivation, `Interacts`, and `Pure`.**

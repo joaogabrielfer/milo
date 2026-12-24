@@ -328,6 +328,11 @@ impl View<'_> {
                 let r = all(std::slice::from_ref(r), output).remove(0);
                 TyKind::Fn(ps, r)
             }
+            TyKind::Needs(ns, r) => {
+                let ns = ns.iter().map(|n| n.map(&mut |x, input| all(std::slice::from_ref(x), output != input).remove(0))).collect();
+                let r = all(std::slice::from_ref(r), output).remove(0);
+                TyKind::Needs(ns, r)
+            }
             _ => {
                 self.depth -= 1;
                 return t.clone();

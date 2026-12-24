@@ -3,6 +3,7 @@
 mod coverage;
 mod expect;
 mod failure;
+mod implicits;
 mod modules;
 mod packages;
 mod recursive;
@@ -15,7 +16,8 @@ use crate::types::*;
 use crate::{ExpectedType, Facts};
 use coverage::{Match, Site};
 use failure::{Failing, Loose};
-use modules::{has_inferred_default, is_structural, Signature};
+use implicits::{is_implicit, Implicits, Settling, Unmet};
+use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
 use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Diagnostic, Names, Span, TOP};
@@ -119,6 +121,21 @@ struct Group<'a> {
     declared: Option<&'a TypeExpr>,
     /// Its type in the signature that the module literal around it is written for.
     given: Option<Ty>,
+    /// The same, with the type variables that the signature has. Only if it takes implicit
+    /// arguments, which the definition may not mention.
+    taking: Option<Ty>,
+}
+
+/// What is written about the type of a definition somewhere else.
+#[derive(Clone, Copy, Default)]
+struct Declared<'a> {
+    /// Its type if that is declared on its own (`f: Int -> Int`), for its uses.
+    signature: Option<&'a Ty>,
+    /// The same, to check the definition against.
+    rigid: Option<&'a Ty>,
+    /// Its type in the signature of the module literal around it. It is only used for what is
+    /// known about parameters: the literal is checked as a whole.
+    member: Option<&'a Ty>,
 }
 
 /// Where `?` and `?!` go inside the function being checked.
@@ -199,6 +216,7 @@ pub struct Checker {
     hints: Vec<Vec<Ty>>,
     /// The type that is written for the module literal about to be inferred.
     wanted: Option<Ty>,
+    implicits: Implicits,
 }
 
 /// The types that every file has and that take arguments in `ty_of`, with how many.
@@ -268,6 +286,7 @@ impl Checker {
             type_reads: Rc::default(),
             hints: Vec::new(),
             wanted: None,
+            implicits: Implicits::default(),
         };
         c.register_prelude();
         c
@@ -594,10 +613,13 @@ impl Checker {
                     _ => mk(TyKind::Inter(xs), sp),
                 }
             }
-            TypeKind::Fn { params, ret, .. } => {
-                let ps = params.iter().map(|x| self.ty_of(x, cx)).collect();
+            TypeKind::Fn { implicits, params, ret } => {
+                let needs = self.needs_of(implicits, cx);
+                self.implicits.taken_as_argument |= !needs.is_empty();
+                let ps: Vec<Ty> = params.iter().map(|x| self.ty_of(x, cx)).collect();
                 let r = self.ty_of(ret, cx);
-                mk(TyKind::Fn(ps, r), sp)
+                // `.{S: Showable 'T} -> Showable (List 'T)` takes nothing else.
+                needing(if ps.is_empty() { r } else { mk(TyKind::Fn(ps, r), sp) }, needs)
             }
             TypeKind::Diff(a, b) => {
                 let a = self.ty_of(a, cx);
@@ -799,7 +821,11 @@ impl Checker {
             .or_else(|| self.globals.get(name))
             .cloned();
         match found {
-            Some(Scheme::Mono(t)) => t,
+            Some(Scheme::Mono(t)) => {
+                self.note_own_use(&t, span);
+                self.report_planned(&t, name, span);
+                t
+            }
             Some(Scheme::Poly { level, compact, .. }) => self.s.instantiate(&compact, level, self.s.level, span),
             None => self.builtin(name, span),
         }
@@ -1066,7 +1092,9 @@ impl Checker {
             })
             .collect();
 
-        for scc in strongly_connected(&deps) {
+        self.register_implicits(&file.items, &decls);
+        for scc in self.candidates_first(strongly_connected(&deps), &deps, |i| groups[i].0.as_str()) {
+            self.enter_file(groups[scc[0]].1[0].0.span);
             match groups[scc[0]].1[..] {
                 [(item, def @ Def { lhs: DefLhs::Pat(p), .. })] => self.infer_top_pattern(p, item, def),
                 _ => self.infer_scc(&scc, &groups, &decls),
@@ -1081,13 +1109,18 @@ impl Checker {
             for a in &item.attrs {
                 if a.is("expect") {
                     if let Some(v) = &a.value {
-                        self.infer(v);
+                        self.enter_file(v.span);
+                        let from = self.enter_recursive(Vec::new());
+                        let ty = self.infer(v);
+                        self.settle(from, &[Settling { name: "@expect", span: v.span, unmet: Unmet::Refuse, ty }]);
+                        self.implicits.given.clear();
                     }
                 }
             }
         }
 
         self.record_failures();
+        self.record_evidence();
         self.check_op_vars();
         self.check_expected_types(file);
     }
@@ -1099,11 +1132,17 @@ impl Checker {
         let outer = self.s.level;
         self.s.level += 1;
         let start = self.notes.len();
+        let from = self.enter_recursive(Vec::new());
         let mut binds = self.pattern_def(p, item, def);
         for (name, t) in &mut binds {
             *t = self.opened_as(name, t);
         }
+        let settling = [Settling { name: "this", span: item.span, unmet: Unmet::Refuse, ty: unknown() }];
+        self.settle_known(from, &settling);
         self.decide_failures(outer + 1);
+        self.settle(from, &settling);
+        self.implicits.generic.clear();
+        self.implicits.given.clear();
         self.check_matches();
         self.record_failures();
         let shown = mk(TyKind::Tuple(binds.iter().map(|(_, t)| t.clone()).collect()), item.span);
@@ -1148,6 +1187,7 @@ impl Checker {
         let mut inferred: Vec<Ty> = Vec::new();
         let mut shown: Vec<Ty> = Vec::new();
         let mut noted: Vec<std::ops::Range<usize>> = Vec::new();
+        let from = self.enter_recursive(vars.iter().map(|v| v.clone().unwrap_or_else(unknown)).collect());
         for (k, &i) in scc.iter().enumerate() {
             let (name, clauses) = &groups[i];
             let start = self.notes.len();
@@ -1157,7 +1197,9 @@ impl Checker {
                 (Some(_), Scheme::Poly { ty, .. }) => Some(ty.clone()),
                 _ => None,
             };
-            let t = self.infer_group(clauses, signature.as_ref());
+            let rigid = declared.map(|te| self.ty_of(te, &mut TvCtx::rigid()));
+            let of = Declared { signature: signature.as_ref(), rigid: rigid.as_ref(), member: None };
+            let t = self.owned(k, |c| c.infer_group_given(clauses, of));
             noted.push(start..self.notes.len());
             inferred.push(t.clone());
             match &vars[k] {
@@ -1168,8 +1210,7 @@ impl Checker {
                 }
                 None => {
                     let te = decls[name];
-                    let mut cx = TvCtx::rigid();
-                    let rigid = self.ty_of(te, &mut cx);
+                    let rigid = rigid.expect("it is declared");
                     self.check_declared(clauses, &t, &rigid, te.span);
                     // A module with that signature has the types of its value.
                     let known = self.ascribed_def(clauses, &t, &rigid);
@@ -1181,7 +1222,27 @@ impl Checker {
                 }
             }
         }
+        let settling: Vec<Settling<'_>> = scc
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| {
+                let (name, clauses) = &groups[i];
+                let (item, def) = clauses[0];
+                let root = name == "main" || item.attrs.iter().any(|a| a.is("test"));
+                let forward = def.is_function() && def.ret.is_none() && vars[k].is_some() && !root;
+                let unmet = if forward { Unmet::Forward } else { Unmet::Refuse };
+                Settling { name, span: def_name_span(def).unwrap_or(item.span), unmet, ty: inferred[k].clone() }
+            })
+            .collect();
+        self.settle_known(from, &settling);
         self.decide_failures(outer + 1);
+        let added = self.settle(from, &settling);
+        for (k, g) in settling.iter().enumerate().filter(|(_, g)| g.unmet == Unmet::Forward) {
+            inferred[k] = needing(g.ty.clone(), added.clone());
+            shown[k] = inferred[k].clone();
+        }
+        self.implicits.generic.clear();
+        self.implicits.given.clear();
         self.check_matches();
         self.record_failures();
         let inputs = Rc::new(self.inputs());
@@ -1216,33 +1277,42 @@ impl Checker {
                 Some(_) => self.generalize(name, span, &inferred[k]),
                 None => self.globals[name].clone(),
             };
+            self.know_candidate(name, &scheme);
             self.globals.insert(name.clone(), scheme.clone());
             self.top.push(BindingInfo { name: name.clone(), span, scheme, shown: shown[k].clone() });
         }
     }
 
     /// Infers one definition group (a value, or a function with one or more clauses).
-    /// `signature` is its type if that is declared on its own (`f: Int -> Int`).
-    fn infer_group(&mut self, clauses: &[(&Item, &Def)], signature: Option<&Ty>) -> Ty {
-        self.infer_group_given(clauses, signature, None)
+    fn infer_group_given(&mut self, clauses: &[(&Item, &Def)], declared: Declared<'_>) -> Ty {
+        let scope = self.implicit_scope();
+        let mut tv = TvCtx::flex(self.s.level);
+        let t = self.infer_clauses(clauses, declared, &mut tv);
+        for (name, t) in &tv.vars {
+            if let TyKind::Var(v) = t.kind {
+                self.implicits.generic.push(v);
+                self.implicits.written_vars.insert(v, Rc::from(name.as_str()));
+            }
+        }
+        self.leave_scope(scope);
+        t
     }
 
-    /// `infer_group` for a member whose type comes from the signature of its module literal.
-    /// It is only used for what is known about parameters: the literal is checked as a whole.
-    fn infer_group_given(&mut self, clauses: &[(&Item, &Def)], signature: Option<&Ty>, member: Option<&Ty>) -> Ty {
+    fn infer_clauses(&mut self, clauses: &[(&Item, &Def)], declared: Declared<'_>, tv: &mut TvCtx) -> Ty {
+        let Declared { signature, rigid, member } = declared;
         let def0 = clauses[0].1;
-        let mut tv = TvCtx::flex(self.s.level);
+        let needs = self.own_needs(def0, tv);
         let sealed = matches!(&def0.ret, Some((AscribeKind::Opaque, _)));
         let ret_ann = match &def0.ret {
-            Some((AscribeKind::Transparent, te)) => Some((self.ty_of(te, &mut tv), te.span)),
+            Some((AscribeKind::Transparent, te)) => Some((self.ty_of(te, tv), te.span)),
             Some((AscribeKind::Opaque, te)) => {
-                let t = self.ty_of(te, &mut tv);
+                let t = self.ty_of(te, tv);
                 self.require_signature(&t, te.span);
                 Some((t, te.span))
             }
             None => None,
         };
-        if def0.params.is_empty() {
+        if !def0.is_function() {
             // A top-level value has no function around it, but its blocks need a place to
             // register. `milo-hir` rejects a `?` outside them (`$nothingToExit`).
             let top = self.exits.is_empty();
@@ -1251,7 +1321,23 @@ impl Checker {
                 self.exits.push(FnExits { ret, declared: None, ret_used: false, blocks: Vec::new() });
             }
             let wanted = ret_ann.as_ref().map(|(t, _)| t).or(signature).or(member);
-            let body = self.infer_literal_as(&def0.body, wanted);
+            let body = match wanted.map(|t| &t.kind) {
+                // What the declaration says that callers give is there for the value.
+                Some(TyKind::Needs(ns, _)) => {
+                    let ns = match rigid.map(|t| &t.kind) {
+                        Some(TyKind::Needs(ns, _)) => ns,
+                        _ => ns,
+                    };
+                    self.infer_receiving(&def0.body, &ns.clone())
+                }
+                _ => match &unwrap_parens(&def0.body).kind {
+                    // `f := show` is as generic as `show`.
+                    ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Lambda { .. } if wanted.is_none() => {
+                        self.infer_raw(unwrap_parens(&def0.body))
+                    }
+                    _ => self.infer_literal_as(&def0.body, wanted),
+                },
+            };
             self.check_definition_ops(&def0.body, ret_ann.as_ref().map(|(t, _)| t).or(signature));
             if top {
                 self.exits.pop();
@@ -1280,10 +1366,13 @@ impl Checker {
             ret_used: false,
             blocks: Vec::new(),
         });
-        self.params.extend(ps.iter().filter_map(|p| match p.kind {
-            TyKind::Var(v) => Some(v),
-            _ => None,
-        }));
+        let vars: Vec<VarId> = ps.iter().filter_map(|p| if let TyKind::Var(v) = p.kind { Some(v) } else { None }).collect();
+        self.params.extend(&vars);
+        // Without a declaration, callers choose what they are.
+        match signature.or(member) {
+            Some(_) => self.implicits.given.extend(vars),
+            None => self.implicits.generic.extend(vars),
+        }
         // With no clause that takes anything, the clauses say what the parameters are.
         let covers_all = clauses.iter().any(|(_, d)| d.params.iter().all(is_irrefutable));
         let mut accepts: Vec<Vec<Option<Ty>>> = vec![Vec::new(); n];
@@ -1295,6 +1384,17 @@ impl Checker {
         let mut given_modules: Vec<usize> = Vec::new();
         let mut misfit = false;
         let given = signature.or(member).map(|t| self.s.instantiate(t, self.s.level - 1, self.s.level, clauses[0].0.span));
+        // What callers give, if only the declaration says it.
+        let received: Vec<Need> = match rigid.or(given.as_ref()) {
+            Some(t) if needs.is_empty() => split_needs(t).0.to_vec(),
+            _ => Vec::new(),
+        };
+        if !received.is_empty() {
+            let keys = self.receive(&received, def0.op_span);
+            let name = def_name_span(def0).unwrap_or(clauses[0].0.span);
+            self.facts.forwarded.insert(name, keys);
+        }
+        let given = given.map(|t| split_needs(&t).1.clone());
         if let Some(TyKind::Fn(given, _)) = given.as_ref().map(|t| &t.kind) {
             for (i, g) in given.iter().enumerate().take(n).filter(|(_, g)| self.can_be_module(g)).map(|(i, g)| (i, g.clone())).collect::<Vec<_>>() {
                 let _ = self.s.constrain(&ps[i], &g);
@@ -1306,6 +1406,14 @@ impl Checker {
         let mut result: Option<Ty> = None;
         for (_, def) in clauses {
             self.push();
+            let implicits = self.implicit_scope();
+            if !def0.implicits.is_empty() {
+                let own = if def.implicits.is_empty() { &def0.implicits } else { &def.implicits };
+                if own.len() != def0.implicits.len() {
+                    self.wrong_implicits(def, def0.implicits.len());
+                }
+                self.bind_needs(own, &def0.implicits, &needs);
+            }
             let scope = self.enter_body();
             for (i, pat) in def.params.iter().enumerate().take(n) {
                 let mut binds = Vec::new();
@@ -1317,17 +1425,17 @@ impl Checker {
                         self.s.level = level;
                     }
                 }
-                let acc = self.pat_ty(pat, Some(&seen), &mut binds, &mut tv);
+                let acc = self.pat_ty(pat, Some(&seen), &mut binds, tv);
                 if let (true, Some(a)) = (given_modules.contains(&i), &acc) {
                     let g = seen;
                     if clauses.len() == 1 && is_structural(pat) {
                         misfit |= !self.check_structure(&g, a, pat);
                     } else {
-                        self.flow_into_pattern(&g, &g, a, pat, &mut tv);
+                        self.flow_into_pattern(&g, &g, a, pat, tv);
                     }
                 }
                 if let (true, Some(a)) = (covers_all, &acc) {
-                    self.flow_into_pattern(&ps[i], &rest[i], a, pat, &mut tv);
+                    self.flow_into_pattern(&ps[i], &rest[i], a, pat, tv);
                 }
                 accepts[i].push(acc);
                 self.s.level = body_level;
@@ -1338,11 +1446,11 @@ impl Checker {
             for (i, pat) in def.params.iter().enumerate().take(n) {
                 let others = def.params.iter().enumerate().all(|(j, p)| j == i || is_irrefutable(p));
                 if others {
-                    let matched = self.pattern_set(pat, false, &mut tv);
+                    let matched = self.pattern_set(pat, false, tv);
                     rest[i] = self.s.without(&rest[i], &matched);
                 }
             }
-            let declared = match signature.map(|t| &t.kind) {
+            let declared = match signature.map(|t| &split_needs(t).1.kind) {
                 Some(TyKind::Fn(_, r)) => Some(r),
                 _ => None,
             };
@@ -1360,16 +1468,21 @@ impl Checker {
             if clauses.len() == 1 && !Rc::ptr_eq(&known, &r) {
                 result = Some(self.leaving(known, def.body.span));
             }
+            self.leave_scope(implicits);
             self.pop();
         }
         let r = result.unwrap_or(r);
         self.exits.pop();
         if let (true, Some(TyKind::Fn(given, _))) = (misfit, given.as_ref().map(|t| &t.kind)) {
             // Reported at the pattern, so not again for the whole function.
-            return mk(TyKind::Fn(given.clone(), r), clauses[0].0.span);
+            return needing(mk(TyKind::Fn(given.clone(), r), clauses[0].0.span), received);
         }
-        self.check_clauses(clauses, &ps, accepts, covers_all, &given_modules, &mut tv);
-        mk(TyKind::Fn(ps, r), clauses[0].0.span)
+        let needs = if needs.is_empty() { received } else { needs };
+        if n == 0 {
+            return needing(r, needs);
+        }
+        self.check_clauses(clauses, &ps, accepts, covers_all, &given_modules, tv);
+        needing(mk(TyKind::Fn(ps, r), clauses[0].0.span), needs)
     }
 
     fn can_be_module(&self, t: &Ty) -> bool {
@@ -1668,6 +1781,12 @@ impl Checker {
     // ---- Expressions -------------------------------------------------------------------
 
     pub fn infer(&mut self, e: &Expr) -> Ty {
+        let t = self.infer_raw(e);
+        self.meet(e, t)
+    }
+
+    /// `infer`, for something that may keep taking implicit arguments.
+    fn infer_raw(&mut self, e: &Expr) -> Ty {
         let t = self.infer_expr(e);
         match &e.kind {
             ExprKind::Ident(name) => self.note_name(name, e.span, &t),
@@ -1742,7 +1861,7 @@ impl Checker {
                 self.infer(target);
                 unknown()
             }
-            ExprKind::ImplicitApp { target, .. } => self.infer(target),
+            ExprKind::ImplicitApp { target, args } => self.infer_implicit_app(target, args, sp),
             ExprKind::Module { members } => {
                 let t = self.infer_module(members, sp);
                 self.check_member_ops(members, &Signature::default());
@@ -1803,7 +1922,7 @@ impl Checker {
                 };
                 self.try_expr(sym, t, expr.span, sp)
             }
-            ExprKind::Lambda { params, ret, body, .. } => self.infer_lambda(params, ret.as_ref(), body, sp),
+            ExprKind::Lambda { implicits, params, ret, body } => self.infer_lambda(implicits, params, ret.as_ref(), body, sp),
             ExprKind::MultiLambda(branches) => {
                 let p = self.lambda_param(sp);
                 for given in std::mem::take(&mut self.hints).iter().filter_map(|h| h.first()) {
@@ -1878,10 +1997,11 @@ impl Checker {
     fn infer_hinted_args(&mut self, ps: &[Ty], args: &[Expr], name: Option<&str>) {
         let (lambdas, others): (Vec<usize>, Vec<usize>) = (0..args.len()).partition(|&i| is_lambda(&args[i]));
         for i in others.into_iter().chain(lambdas) {
+            let needs = self.needs_given_to(&ps[i]);
             if is_lambda(&args[i]) {
                 self.hints = self.s.given_to(&ps[i]);
             }
-            let t = self.infer_literal(&args[i]);
+            let t = if needs.is_empty() { self.infer_literal(&args[i]) } else { self.infer_receiving(&args[i], &needs) };
             self.hints.clear();
             self.check_literal_ops(&args[i], &ps[i]);
             self.check_value(&args[i], &t, &ps[i], Ctx::Arg(name, i));
@@ -1895,7 +2015,8 @@ impl Checker {
             _ => None,
         };
         let mut callee_ty = None;
-        if self.s.packages.used && !matches!(callee.kind, ExprKind::UpperIdent(_)) && args.iter().any(is_lambda) {
+        let first = self.implicits.taken_as_argument || self.s.packages.used && args.iter().any(is_lambda);
+        if first && !matches!(callee.kind, ExprKind::UpperIdent(_)) {
             let f = self.infer(callee);
             if let TyKind::Fn(ps, r) = &f.kind {
                 if ps.len() == args.len() {
@@ -2093,13 +2214,17 @@ impl Checker {
         let t = self.fresh(span);
         if let TyKind::Var(v) = t.kind {
             self.lambda_params.push(v);
+            self.implicits.given.push(v);
         }
         t
     }
 
-    fn infer_lambda(&mut self, params: &[Pat], ret: Option<&TypeExpr>, body: &Expr, sp: Span) -> Ty {
+    fn infer_lambda(&mut self, implicits: &[SigMember], params: &[Pat], ret: Option<&TypeExpr>, body: &Expr, sp: Span) -> Ty {
         let mut tv = TvCtx::flex(self.s.level);
         self.push();
+        let implicit_scope = self.implicit_scope();
+        let needs = self.needs_of(implicits, &mut tv);
+        self.bind_needs(implicits, implicits, &needs);
         let declared = ret.map(|te| (self.ty_of(te, &mut tv), te.span));
         let target = declared.as_ref().map(|(t, _)| t.clone()).unwrap_or_else(|| self.fresh(body.span));
         let span = declared.as_ref().map(|(_, s)| *s);
@@ -2137,7 +2262,10 @@ impl Checker {
             None => b,
         };
         self.pop();
-        mk(TyKind::Fn(ps, r), sp)
+        self.leave_scope(implicit_scope);
+        let vars = tv.vars.values().filter_map(|t| if let TyKind::Var(v) = t.kind { Some(v) } else { None });
+        self.implicits.given.extend(vars);
+        needing(if ps.is_empty() { r } else { mk(TyKind::Fn(ps, r), sp) }, needs)
     }
 
     /// Branches of `case`, multi-clause lambdas (`total`) and `with` (not total).
@@ -2295,6 +2423,8 @@ impl Checker {
         }
         let mut result = prim(Prim::Unit, sp);
         let mut decls: HashMap<String, TypeExpr> = HashMap::default();
+        let implicits = self.implicit_scope();
+        let mut marked: HashSet<&str> = HashSet::default();
         // A statement that never finishes: the rest of the block adds nothing to its value.
         let mut unreachable = false;
         for s in stmts {
@@ -2320,6 +2450,9 @@ impl Checker {
                 Stmt::Item(item) => match &item.kind {
                     ItemKind::Decl { name, ty } => {
                         decls.insert(name.name.clone(), ty.clone());
+                        if is_implicit(item) {
+                            marked.insert(&name.name);
+                        }
                         let t = self.ty_of(ty, &mut TvCtx::rigid());
                         self.note(name.span, &t);
                         i += 1;
@@ -2341,6 +2474,11 @@ impl Checker {
                             }
                         }
                         self.local_def(&clauses, &decls);
+                        if let DefLhs::Name(id) = &def.lhs {
+                            if is_implicit(item) || marked.contains(id.name.as_str()) {
+                                self.add_implicit(&implicits, id, &def.body);
+                            }
+                        }
                         i = j;
                     }
                     _ => i += 1,
@@ -2353,6 +2491,7 @@ impl Checker {
             result = prim(Prim::Unit, sp);
         }
         self.pop();
+        self.leave_scope(implicits);
         let used = self.exits.last_mut().and_then(|ex| ex.blocks.pop()).is_some_and(|(_, used)| used);
         if used {
             self.check(&result, &exit, sp, Ctx::Plain);
@@ -2367,7 +2506,7 @@ impl Checker {
             DefLhs::Name(id) => {
                 let declared = decls.get(&id.name);
                 self.check_ops(clauses, declared.map(|te| te.span));
-                self.infer_local_groups(&[Group { id, clauses: clauses.to_vec(), declared, given: None }]);
+                self.infer_local_groups(&[Group { id, clauses: clauses.to_vec(), declared, given: None, taking: None }]);
             }
             DefLhs::Pat(p) => {
                 let binds = self.pattern_def(p, clauses[0].0, def);
@@ -2380,7 +2519,7 @@ impl Checker {
     /// Infers `(a, b) := …` and returns what it binds.
     fn pattern_def(&mut self, p: &Pat, item: &Item, def: &Def) -> Vec<(String, Ty)> {
         self.check_ops(&[(item, def)], None);
-        let t = self.infer_group(&[(item, def)], None);
+        let t = self.infer_group_given(&[(item, def)], Declared::default());
         self.destructure(&t, p, &mut TvCtx::flex(self.s.level))
     }
 
@@ -2395,7 +2534,7 @@ impl Checker {
             let d = g.declared.map(|te| self.ty_of(te, &mut TvCtx::flex(self.s.level)));
             // A function sees itself (self-recursion); a value on its own never does.
             let mut var = None;
-            if !g.clauses[0].1.params.is_empty() || groups.len() > 1 {
+            if g.clauses[0].1.is_function() || groups.len() > 1 {
                 let v = self.recursive_type(&g.clauses, g.id.span);
                 match &d {
                     Some(t) => self.bind(&g.id.name, Scheme::declared(outer, t.clone())),
@@ -2407,15 +2546,20 @@ impl Checker {
             vars.push(var);
         }
         let mut types = Vec::new();
-        for ((g, declared), var) in groups.iter().zip(declared).zip(vars) {
+        let mut settling: Vec<Settling<'_>> = Vec::new();
+        let (generic, given) = (self.implicits.generic.len(), self.implicits.given.len());
+        let from = self.enter_recursive(vars.iter().map(|v| v.clone().unwrap_or_else(unknown)).collect());
+        for (k, ((g, declared), var)) in groups.iter().zip(declared).zip(vars).enumerate() {
             let (notes, locals, at) = (self.notes.len(), self.locals.len(), types.len());
-            let t = self.infer_group_given(&g.clauses, declared.as_ref(), g.given.as_ref());
+            let rigid = g.declared.map(|te| self.ty_of(te, &mut TvCtx::rigid()));
+            let of = Declared { signature: declared.as_ref(), rigid: rigid.as_ref().or(g.taking.as_ref()), member: g.given.as_ref() };
+            let t = self.owned(k, |c| c.infer_group_given(&g.clauses, of));
             if var.is_some() && declared.is_none() {
                 self.name_local(&t, notes, locals);
             }
             let mut shown = t.clone();
             if let Some(te) = g.declared {
-                let rigid = self.ty_of(te, &mut TvCtx::rigid());
+                let rigid = rigid.expect("it is declared");
                 self.check_declared(&g.clauses, &t, &rigid, te.span);
                 let known = self.ascribed_def(&g.clauses, &t, &rigid);
                 if let Some(known) = &known {
@@ -2433,11 +2577,27 @@ impl Checker {
                     self.note(span, &shown);
                 }
             }
+            let def = g.clauses[0].1;
+            let unmet = match () {
+                _ if !def.is_function() || g.given.is_some() => Unmet::Defer,
+                _ if def.ret.is_some() || g.declared.is_some() => Unmet::Refuse,
+                _ => Unmet::Forward,
+            };
+            settling.push(Settling { name: &g.id.name, span: g.id.span, unmet, ty: t.clone() });
             if types.len() == at {
                 types.push(declared.unwrap_or(t));
             }
         }
+        self.settle_known(from, &settling);
         self.decide_failures(outer + 1);
+        let added = self.settle(from, &settling);
+        for (t, _) in types.iter_mut().zip(&settling).filter(|(_, g)| g.unmet == Unmet::Forward) {
+            *t = needing(t.clone(), added.clone());
+        }
+        if settling.iter().all(|g| g.unmet != Unmet::Defer) {
+            self.implicits.generic.truncate(generic);
+            self.implicits.given.truncate(given);
+        }
         self.s.level = outer;
         for (g, ty) in groups.iter().zip(&types) {
             let scheme = self.generalize(&g.id.name, g.id.span, ty);

@@ -1,0 +1,183 @@
+// Implicits that are effects, functions that receive them, and definitions declared first (docs/03).
+Showable T :: { show: T -> String }
+Default T :: { default: T }
+Writes C :: { write: String -> String }
+Logs :: { log: String -> String }
+Tree ::= Leaf | Node Tree Int Tree
+
+@implicit
+show_int: Showable Int = { show x = "i$(x)" }
+@implicit
+show_tree: Showable Tree = {
+    show t = case t of
+        | Leaf => "."
+        | Node l x r => "($(disp l) $(disp x) $(disp r))"
+}
+disp .{S: Showable 'T} (x: 'T) -> String = S.show x
+
+@expect = "((. i1 .) i2 .)"
+instance_uses_itself := disp (Node (Node Leaf 1 Leaf) 2 Leaf)
+
+// effects
+log .{L: Logs} (s: String) := L.log s
+greet name := log "hello, $(name)"
+greet_all names := each names (\n => greet n)
+each xs f := case xs of
+    | [] => ""
+    | [x, ..r] => f x <> each r f
+plain: Logs = { log s = "[$(s)]" }
+section .{L: Logs} (title: String) (body: .{L: Logs} -> () -> String) -> String =
+    L.log title <> body.{indented.{L}} ()
+indented .{L: Logs} -> Logs = { log s = L.log "  $(s)" }
+report () := section "Users" (\() => greet "ana")
+report2 () := section "Users" (\() => greet_all ["a", "b"])
+hi () := greet "x"
+report3 () := section "Users" hi
+
+@expect = "[Users][  hello, ana]"
+lambda_receives := ( implicit plain; report () )
+
+@expect = "[Users][  hello, a][  hello, b]"
+lambda_receives_and_uses_twice := ( implicit plain; report2 () )
+
+@expect = "[Users][  hello, x]"
+name_receives := ( implicit plain; report3 () )
+
+@expect = "[[wrapped]]"
+wraps_the_active_one := (
+    implicit plain;
+    (
+        implicit wrap ();
+        log "wrapped"
+    )
+)
+
+wrap .{L: Logs} () -> Logs = { log s = "[" <> L.log s <> "]" }
+
+// mutual recursion
+even n := if n is 0 then log "even" else odd (n - 1)
+odd n := if n is 0 then disp n else even (n - 1)
+
+@expect = "[even]i0"
+mutual_recursion := ( implicit plain; even 2 <> even 1 )
+
+// declared first
+shout: .{S: Showable 'T} -> 'T -> String
+shout x = disp x <> "!"
+
+@expect = "i3!"
+declared_first := shout 3
+
+val: .{S: Showable 'T} -> 'T -> String = \x => disp x <> "?"
+
+@expect = "i3?"
+declared_first_as_lambda := val 3
+
+val2: .{S: Showable 'T} -> 'T -> String = disp
+
+@expect = "i3"
+declared_first_as_name := val2 3
+
+lam := \.{S: Showable 'T} (x: 'T) => S.show x
+
+@expect = "i4"
+lambda_that_takes := lam 4
+
+// modules with evidence
+fmt := {
+    @implicit
+    mine: Showable Int = { show x = "m$(x)" }
+    line x := disp x <> "\n"
+    lineInt (x: Int) := disp x
+    twice x := line x <> line x
+}
+
+@expect = "m1"
+implicits_of_the_module := fmt.lineInt 1
+
+@expect = "i1\ni1\n"
+only_inside_the_module := fmt.twice 1
+
+Printer :: { print: .{S: Showable 'T} -> 'T -> String }
+printer: Printer = { print x = "<" <> disp x <> ">" }
+
+@expect = "<i1><((. i1 .) i2 .)>"
+member_that_takes := printer.print 1 <> printer.print (Node (Node Leaf 1 Leaf) 2 Leaf)
+
+@expect = "<i1>"
+member_given_explicitly := printer.print.{show_int} 1
+
+@implicit
+def_int: Default Int = { default = 7 }
+@implicit
+def_list: Default (List 'T) = { default = [] }
+default .{D: Default 'T} () -> 'T = D.default
+
+@expect = 8
+decided_by_the_result := default () + 1
+
+make () := default ()
+
+@expect = 7
+decided_by_the_annotation := (x: Int = make (); x)
+
+@expect = 7
+decided_by_a_default := (x: Int = default (); x)
+
+// local functions
+
+@expect = "i1i2"
+local_function := (
+    f x := disp x;
+    f 1 <> f 2
+)
+
+outer x := (
+    f () := disp x;
+    f () <> f ()
+)
+
+@expect = "i5i5"
+local_function_of_a_parameter := outer 5
+
+pair .{A: Showable 'A; B: Showable 'B} (x: 'A) (y: 'B) := A.show x <> B.show y
+
+@expect = "i1."
+two_parameters := pair 1 Leaf
+
+@expect = "Xi."
+given_by_name_in_any_order := pair.{B = { show _ = "i." }; A = { show _ = "X" }} 1 Leaf
+
+@expect = "i1i2"
+with_a_hole := (pair 1 _) 2
+
+@expect = "i9"
+piped := 9 |> disp
+
+@expect = "a"
+composed := (disp >> (\s => if s == "i1" then "a" else s)) 1
+
+// A handler that needs what it handles wraps the one outside.
+@expect = "[  a]"
+wraps_by_name := (
+    implicit plain;
+    (implicit indented; log "a")
+)
+
+@expect = "[    a]"
+wraps_twice := (
+    implicit plain;
+    (implicit indented; (implicit indented; log "a"))
+)
+
+@expect = "[  a]"
+registered_twice_in_one_scope := (
+    implicit plain;
+    (implicit indented; implicit indented; log "a")
+)
+
+indents s := (implicit indented; log s)
+indents_twice s := (implicit indented; indents s)
+
+@expect = "[  a][    b]"
+wraps_what_the_caller_has := (implicit plain; indents "a" <> indents_twice "b")

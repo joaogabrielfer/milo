@@ -15,7 +15,7 @@ use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::free::{bound_names, pun_expr};
 use crate::link::defined;
-use crate::names::{shown_name, Names, PRELUDE_TYPES, PRELUDE_VALUES, TOP, UNBOUND};
+use crate::names::{shown_name, Names, IMPLICIT, IMPLICIT_FROM, PRELUDE_TYPES, PRELUDE_VALUES, TOP, UNBOUND};
 use crate::span::{FileId, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -55,6 +55,8 @@ pub(crate) struct Value {
     pub clash: Option<Clash>,
     pub wild: bool,
     pub from: String,
+    /// An implicit parameter, which can have an uppercase name (`S`).
+    pub implicit: bool,
 }
 
 /// Where the names of a module come from, which says how much is known about them.
@@ -97,6 +99,9 @@ pub(crate) struct Lift {
     pub literal: Option<Rc<Module>>,
     /// Inside a function (or a loop), which can run more than once.
     repeats: bool,
+    /// The function whose clauses are being walked, and its implicit parameters. Only the first
+    /// clause has to write them.
+    clauses: Option<(String, Vec<(String, Value)>)>,
     /// See `File::hides_types`.
     pub hides_types: bool,
     pub diagnostics: Vec<Diagnostic>,
@@ -184,7 +189,7 @@ impl Lift {
     /// What is known about the value of `def`. `path` is its name, and `base` how a type in it
     /// is found from anywhere, if it can be.
     pub fn known(&mut self, def: &Def, declared: Option<&TypeExpr>, path: &str, base: &[String]) -> Known {
-        if !def.params.is_empty() {
+        if def.is_function() {
             return Known::Unknown;
         }
         // A signature decides what the outside sees.
@@ -508,11 +513,12 @@ impl Lift {
 
     /// An item at the top of a file, with its new name.
     pub fn top_item(&mut self, item: &mut Item) {
+        let prefix = self.prefix.clone();
+        name_implicit(item, &prefix, false);
         let literal = match &item.kind {
             ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => self.values[0].get(&id.name).and_then(|v| v.module.clone()),
             _ => None,
         };
-        let prefix = self.prefix.clone();
         self.with_literal(literal, |l| l.item(item, &prefix));
         let global = |l: &Self, id: &mut Ident| {
             if let Some(Value { global: Some(name), .. }) = l.values[0].get(&id.name) {
@@ -557,12 +563,7 @@ impl Lift {
             ItemKind::CtorHead(decl) => self.ctor(decl),
             ItemKind::Decl { ty, .. } => self.ty(ty),
             ItemKind::Def(def) => self.def(def, path),
-            ItemKind::ImplicitDef { implicits, ty, body } => {
-                self.sig(implicits);
-                self.ty(ty);
-                self.expr(body, path);
-            }
-            ItemKind::ImplicitStmt(e) => self.expr(e, path),
+            ItemKind::ImplicitDef { .. } | ItemKind::ImplicitStmt(_) => unreachable!("`name_implicit` made them definitions"),
         }
     }
 
@@ -575,7 +576,6 @@ impl Lift {
     }
 
     fn def(&mut self, def: &mut Def, path: &str) {
-        self.sig(&mut def.implicits);
         if let DefLhs::Pat(p) = &mut def.lhs {
             self.scoped([], |l| l.pat(p));
         }
@@ -584,16 +584,32 @@ impl Lift {
             _ => (String::new(), None),
         };
         // A function at the top of a file is found there, by its new name.
-        let own = own.filter(|_| !def.params.is_empty() && self.values.len() > 1);
+        let own = own.filter(|_| def.is_function() && self.values.len() > 1);
+        let runs_often = def.is_function();
+        let function = match &def.lhs {
+            DefLhs::Name(id) if runs_often => Some(id.name.clone()),
+            _ => None,
+        };
+        let mut takes = self.clauses.take().filter(|(name, _)| function.as_ref() == Some(name)).map_or(Vec::new(), |(_, takes)| takes);
         self.scoped(own, |l| {
+            l.implicits(&mut def.implicits);
+            let scope = l.values.last_mut().expect("inside a scope");
+            if !def.implicits.is_empty() {
+                let names = def.implicits.iter().map(|m| match &m.kind {
+                    SigMemberKind::Value { name, .. } | SigMemberKind::TypeMember { name, .. } => name.name.clone(),
+                });
+                takes = names.map(|n| (n.clone(), scope[&n].clone())).collect();
+            }
+            scope.extend(takes.iter().cloned());
             def.params.iter_mut().for_each(|p| l.pat(p));
             def.ret.iter_mut().for_each(|(_, t)| l.ty(t));
-            if def.params.is_empty() {
+            if !runs_often {
                 l.expr(&mut def.body, &path);
             } else {
                 l.repeated(|l| l.expr(&mut def.body, &path));
             }
         });
+        self.clauses = function.map(|name| (name, takes));
     }
 
     fn with_literal(&mut self, m: Option<Rc<Module>>, f: impl FnOnce(&mut Self)) {
@@ -619,6 +635,7 @@ impl Lift {
         let mut uses: Vec<UseStmt> = Vec::new();
         for m in members.iter_mut() {
             let ModuleMember::Item(item) = m else { continue };
+            name_implicit(item, "", true);
             if let ItemKind::Use(u) = &item.kind {
                 uses.push(u.clone());
             }
@@ -651,7 +668,7 @@ impl Lift {
                 }
                 ModuleMember::Item(mut item) => {
                     let own = match &item.kind {
-                        ItemKind::Def(Def { lhs: DefLhs::Name(id), params, .. }) if params.is_empty() => vec![id.name.clone()],
+                        ItemKind::Def(def @ Def { lhs: DefLhs::Name(id), .. }) if !def.is_function() => vec![id.name.clone()],
                         ItemKind::Def(Def { lhs: DefLhs::Pat(p), .. }) => bound_names(p),
                         _ => Vec::new(),
                     };
@@ -706,6 +723,9 @@ impl Lift {
         self.types.push(types.collect());
         self.values.push(HashMap::new());
         for mut s in std::mem::take(stmts) {
+            if let Stmt::Item(item) = &mut s {
+                name_implicit(item, "", false);
+            }
             match &mut s {
                 Stmt::Expr(e) => self.expr(e, ""),
                 Stmt::Item(Item { kind: ItemKind::Use(u), .. }) => {
@@ -760,6 +780,17 @@ impl Lift {
         });
     }
 
+    /// Brings implicit parameters into scope. Each can mention the ones before it.
+    fn implicits(&mut self, implicits: &mut [SigMember]) {
+        for m in implicits {
+            let (SigMemberKind::Value { name, ty, .. } | SigMemberKind::TypeMember { name, ty, .. }) = &mut m.kind;
+            let module = self.signature(ty, &[]).map(Rc::new);
+            self.ty(ty);
+            let value = Value { module, implicit: true, ..Value::default() };
+            self.values.last_mut().expect("inside a scope").insert(name.name.clone(), value);
+        }
+    }
+
     fn ty(&mut self, t: &mut TypeExpr) {
         match &mut t.kind {
             TypeKind::Named { path, args } => {
@@ -774,7 +805,10 @@ impl Lift {
                 self.ty(b);
             }
             TypeKind::Fn { implicits, params, ret } => {
-                self.sig(implicits);
+                for m in implicits {
+                    let (SigMemberKind::Value { ty, .. } | SigMemberKind::TypeMember { ty, .. }) = &mut m.kind;
+                    self.ty(ty);
+                }
                 params.iter_mut().for_each(|p| self.ty(p));
                 self.ty(ret);
             }
@@ -880,6 +914,9 @@ impl Lift {
     /// `path` is the name of the definition that `e` is the value of.
     pub fn expr(&mut self, e: &mut Expr, path: &str) {
         match &mut e.kind {
+            ExprKind::UpperIdent(name) if self.value(name).is_some_and(|v| v.implicit) => {
+                e.kind = ExprKind::Ident(std::mem::take(name));
+            }
             ExprKind::UpperIdent(name) => {
                 let to = self.read_type(&Ident { name: name.clone(), span: e.span });
                 *e = path_expr(&to, e.span);
@@ -932,7 +969,7 @@ impl Lift {
                 for a in args {
                     match a {
                         ImplicitArg::Positional(x) | ImplicitArg::Named { value: x, .. } => self.expr(x, ""),
-                        ImplicitArg::Pun(..) => {}
+                        ImplicitArg::Pun(path, _) => self.pun(path),
                     }
                 }
             }
@@ -948,8 +985,8 @@ impl Lift {
                 self.cond(e);
             }
             ExprKind::Lambda { implicits, params, ret, body } => {
-                self.sig(implicits);
                 self.scoped([], |l| {
+                    l.implicits(implicits);
                     params.iter_mut().for_each(|p| l.pat(p));
                     ret.iter_mut().for_each(|t| l.ty(t));
                     l.repeated(|l| l.expr(body, ""));
@@ -1010,6 +1047,46 @@ fn path_expr(path: &[Ident], span: Span) -> Expr {
     }
 }
 
+/// Gives `implicit T = …` and `implicit e` names that nobody can write, so they are definitions like
+/// any other from here on.
+fn name_implicit(item: &mut Item, prefix: &str, member: bool) {
+    let attr = |name: &str| {
+        let path = vec![Ident { name: name.into(), span: item.span }];
+        Attr { path, value: None, ty: None, is_doc_comment: false, span: item.span }
+    };
+    let (own, private) = (attr("implicit"), attr("private"));
+    let nothing = ItemKind::ImplicitStmt(Expr { kind: ExprKind::Error, span: item.span });
+    let name = |start: &str, span: Span| DefLhs::Name(Ident { name: join(prefix, &format!("{start}{}", span.start)), span });
+    item.kind = match std::mem::replace(&mut item.kind, nothing) {
+        ItemKind::ImplicitDef { implicits, ty, body } => ItemKind::Def(Def {
+            lhs: name(IMPLICIT, ty.span),
+            implicits,
+            params: Vec::new(),
+            op: DefOp::Check,
+            op_span: ty.span,
+            ret: Some((AscribeKind::Transparent, ty)),
+            body,
+        }),
+        ItemKind::ImplicitStmt(body) => ItemKind::Def(Def {
+            lhs: name(IMPLICIT_FROM, body.span),
+            implicits: Vec::new(),
+            params: Vec::new(),
+            ret: None,
+            op: DefOp::Infer,
+            op_span: body.span,
+            body,
+        }),
+        other => {
+            item.kind = other;
+            return;
+        }
+    };
+    item.attrs.push(own);
+    if member {
+        item.attrs.push(private);
+    }
+}
+
 fn rename_binders(p: &mut Pat, rename: &mut dyn FnMut(&mut Ident)) {
     let span = p.span;
     match &mut p.kind {
@@ -1067,6 +1144,39 @@ mod tests {
             }
         }
         panic!("no `{name}`")
+    }
+
+    /// `S` in `S.show` is a parameter, not a constructor, in every clause of its function.
+    #[test]
+    fn implicit_parameters_are_values_in_each_clause() {
+        let bases = |src: &str| -> Vec<bool> {
+            let is_value = |item: Item| {
+                let ItemKind::Def(def) = item.kind else { return None };
+                let ExprKind::Field { target: base, .. } = def.body.kind else { return None };
+                Some(matches!(base.kind, ExprKind::Ident(_)))
+            };
+            lifted(src).file.items.into_iter().filter_map(is_value).collect()
+        };
+        assert_eq!(bases("f .{S: { x: Int }} 1 := S.x\nf 2 := S.x"), [true, true]);
+        assert_eq!(bases("f .{S: { x: Int }} 1 := S.x\ng 2 := S.x"), [true, false]);
+        assert_eq!(bases("f .{S: { x: Int }} 1 := (f 1 := 2; f 1)\nf 2 := S.x"), [true]);
+    }
+
+    /// An implicit without a name gets one that no program can write.
+    #[test]
+    fn implicits_without_a_name_become_definitions() {
+        let items = lifted("T :: { x: Int }\na := { x := 1 }\nimplicit T = { x = 2 }\nimplicit a").file.items;
+        let defs: Vec<(String, bool)> = items
+            .iter()
+            .filter_map(|item| match &item.kind {
+                ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => Some((id.name.clone(), item.attrs.iter().any(|a| a.is("implicit")))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(defs.len(), 3);
+        assert_eq!(defs[0], ("a".to_string(), false));
+        assert!(defs[1].1 && defs[2].1 && defs[1].0 != defs[2].0);
+        assert!(!defs[1].0.chars().all(|c| c.is_alphanumeric() || c == '_'), "{}", defs[1].0);
     }
 
     #[test]

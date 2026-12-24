@@ -344,5 +344,5 @@ other: Ordering = Less
 
 ## Not Yet Implemented
 
-- **Implicits.** `use` will also activate the implicits of a module (M5). Until then `use implicit m` and `except implicit` are accepted, and make no difference.
+- **Implicits.** `use` will also activate the implicits of a module (M5). They work [within one file](./08-implicits.md). Until then `use implicit m` and `except implicit` are accepted, and make no difference.
 - **`std`.** The standard library needs implicits, so `use std.list` is `$unboundName`.

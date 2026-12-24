@@ -131,6 +131,13 @@ pub struct Def {
     pub body: Expr,
 }
 
+impl Def {
+    /// Whether it runs once for each use. What takes only implicit arguments does too.
+    pub fn is_function(&self) -> bool {
+        !self.params.is_empty() || !self.implicits.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DefLhs {
     Name(Ident),
@@ -473,4 +480,11 @@ pub enum SigMemberKind {
         params: Vec<TypeParam>,
         ty: TypeExpr,
     },
+}
+
+/// The names of implicit parameters (`S` in `.{S: Showable 'T}`), with their signatures.
+pub fn implicit_params(implicits: &[SigMember]) -> impl Iterator<Item = (&Ident, &TypeExpr)> {
+    implicits.iter().map(|m| match &m.kind {
+        SigMemberKind::Value { name, ty, .. } | SigMemberKind::TypeMember { name, ty, .. } => (name, ty),
+    })
 }

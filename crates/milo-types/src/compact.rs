@@ -596,6 +596,15 @@ fn write_key(t: &Ty, out: &mut String) {
             write_key(r, out);
             Ok(())
         }
+        TyKind::Needs(ns, r) => {
+            for n in ns.iter() {
+                let _ = write!(out, "n{}:", n.name);
+                write_key(&n.ty, out);
+                out.push(',');
+            }
+            write_key(r, out);
+            Ok(())
+        }
         TyKind::Tuple(xs) => write!(out, "*(").map(|()| list(xs, out)),
         TyKind::Union(xs) => write!(out, "|(").map(|()| list(xs, out)),
         TyKind::Inter(xs) => write!(out, "&(").map(|()| list(xs, out)),

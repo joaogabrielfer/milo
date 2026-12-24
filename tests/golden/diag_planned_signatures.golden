@@ -1,0 +1,8 @@
+error[$unknownType]: the signature of `W` isn't in the prelude yet
+  --> implicits.milo:2:11
+  |
+2 | used .{W: Writes $out} x := W.write x
+  |           ^^^^^^^^^^^ the compiler doesn't have this one
+  |                             - so nothing says what this is
+  |
+  = help: declare the signature in this file, as in `Showable T :: { show: T -> String }`

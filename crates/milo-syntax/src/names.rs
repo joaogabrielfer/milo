@@ -31,6 +31,18 @@ pub const UNBOUND: &str = "~unbound";
 /// Marks a path that starts at a top-level value, whatever its name means where it is used.
 pub const TOP: char = '^';
 
+/// What the name of an `implicit T = …` starts with, which has none in the source.
+pub const IMPLICIT: &str = "implicit~";
+
+/// The same for `implicit e`, which only counts from where it is.
+pub const IMPLICIT_FROM: &str = "implicit~from~";
+
+/// A name for the definition of `name` at `span` that nothing else has. Evidence is passed by it,
+/// because another definition may hide `name` where it is needed.
+pub fn evidence_name(name: &str, span: Span) -> String {
+    format!("{name}~at~{}~{}", span.file.0, span.start)
+}
+
 /// Why a name that people may expect to exist doesn't.
 pub fn unbound_note(name: &str) -> Option<&'static str> {
     match name {

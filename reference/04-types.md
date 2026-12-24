@@ -615,4 +615,4 @@ A definition with a written type ends the growth, because the next ones start fr
 
 ## Not Yet Checked
 
-Implicits (`.{S: Showable 'T}`) have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.
+Names from the standard library that don't exist yet, such as `IoError`, have an unknown type, shown as `?`. An unknown type is compatible with everything, so it never causes an error. [Implicits](./08-implicits.md#not-yet-implemented) of such signatures (`.{W: Writes $out}`) aren't passed.
