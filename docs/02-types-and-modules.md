@@ -393,9 +393,9 @@ from_list xs := std.list.fold xs empty push
 - **Naming conventions:** a type-centred module names its principal type after the module (`std.queue.Queue`, `counter.Counter`), its interface signature `…Sig` (`QueueSig`, `CounterSig`), capability signatures as nouns/adjectives (`Showable`, `Sequence`), and effect signatures in the third person (`Writes`, `Logs`).
 - A small **prelude** (`std/prelude.milo`) is in scope in every file:
   - the standard constructors and types `Bool` (`True`, `False`), `Option` (`Some`, `None`), `Nullable`, `List` (`Nil`, `Cons`), `Range`, `Status`, `Fallible`, `Result` (`Ok`, `Err`), `Continue`, `Break`, `Less`, `Equal`, `Greater`;
-  - the standard signatures `Showable`, `Error`, `Eq`, `Ord`, `Hash`, `Sequence`, `Functor`, `Applicative`, `Try`, the operator signatures `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Concat`, and the base/common effect signatures (`Writes`, `Reads`, `Args`, `Clock`, `Entropy`, `Terminal`, `Files`, `Logs`, `Interacts`);
+  - the standard signatures `Showable`, `Error`, `Eq`, `Ord`, `Hash`, `Sequence`, `Functor`, `Applicative`, `Try`, the operator signatures `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Concat`, and the base/common effect signatures (`Writes`, `Reads`, `Args`, `Clock`, `Entropy`, `Terminal`, `Files`, `Logs`, `Panics`, `Interacts`);
   - their forwarding functions and operators (`show`, `map`, `pure`, `map_err`, `==`, `+`, …);
-  - basic I/O operations (`println` and `eprintln`, requiring `Showable` and `Writes`, returning `Status IoError`), default effect handlers derived from the root `Interacts`, and `panic: String -> Void`;
+  - basic I/O operations (`println` and `eprintln`, requiring `Showable` and `Writes`, returning `Status IoError`), default effect handlers derived from the root `Interacts`, `panic .{P: Panics} (message: String) -> Void`, and `unreachable: String -> Void`;
   - the standard implicits for built-in types (`show_int`, `int_add`, `list_sequence`, …).
 - The prelude sits in a scope **outside** every file, so definitions and implicits in a file shadow it rather than conflicting with it.
 

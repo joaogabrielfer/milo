@@ -109,7 +109,7 @@ An **inferred definition (`:=`)** forwards every implicit requirement it cannot 
 | Inferred function (`:=`) | Forwarded as an implicit parameter of the function. |
 | Inferred lambda (`\ … => …`) | **Bidirectional:** if the lambda's expected type declares a matching implicit parameter (as in `section`), the lambda **receives** it; otherwise (as in `map`), the lambda resolves it in the enclosing scope and **forwards** it to the enclosing function. |
 | Checked definition (`-> R =`, `: T =`, or declared first) | Compile error unless listed in its declared `.{…}` parameters. Checked signatures explicitly state their effects. |
-| Value binding (including top-level values) | Compile error: there are no parameters to forward to. Top-level effects are impossible, not just discouraged. |
+| Value binding (including top-level values) | Compile error: there are no parameters to forward to. Top-level effects are impossible, not just discouraged. The exception is `Panics`, which the root provides for top-level values. |
 | `main` and `@test` | Resolved against the root scope (`Interacts`). Error if the root cannot satisfy it (e.g. a missing `Showable Foo`). |
 
 ```text
@@ -143,12 +143,21 @@ The real world enters at the root, organized in three layers so ordinary functio
 
 | Layer | Signatures | Who names them |
 |---|---|---|
-| **Root** | `Interacts :: Terminal & Reads & Args & Clock & Entropy & { files: Files }` | Only `std.root` and the runtime / test runner. |
+| **Root** | `Interacts :: Terminal & Reads & Args & Clock & Entropy & Panics & { files: Files }` | Only `std.root` and the runtime / test runner. |
 | **Base** | `Terminal`, `Reads`, `Args`, `Clock`, `Entropy`, `Files` | Default handlers (e.g. `terminal_out .{T: Terminal} -> Writes $out`), and tests that fake one base capability. |
 | **Derived** | `Writes $out`, `Writes $err`, `Random`, `Logs`, library effects | Operations (`println`, `warn`) and ordinary code via forwarding. |
 
 - **`main ()`** is resolved against the real root `Interacts`.
 - **`@test`** bindings are always resolved against a **fake** root (in-memory filesystem, fixed clock, captured streams), so tests never touch the real machine.
+
+### Panics (`Panics`)
+
+`Panics :: Pure { panic: String -> Void }` tells the caller that a function may decide to stop the program. `panic` and `!!` require it. It is forwarded and listed like any effect, and `Interacts` includes it.
+
+- **A handler chooses how to stop,** never whether to: `panic` returns `Void`.
+- **It is `Pure`,** so a function that may panic can still be cached or run in parallel.
+- **`Showable`, `Eq`, `Ord` and the operator signatures don't list it,** so their implementations can't panic.
+- **Not included:** integer overflow, division by zero, running out of memory or stack, `todo`, and `unreachable "why"`, which claims that a place is never reached and stops the program if it is. So a function without `Panics` doesn't *decide* to stop. It isn't a promise that it never stops.
 
 ### Higher-Order Purity (`Pure`)
 
@@ -180,7 +189,7 @@ run_isolated: Pure (.{L: Logs} -> () -> Pure 'T) -> 'T
 - **An ordinary function can't be captured by a pure one,** because its type doesn't say what it carries. This also covers effects: `Writes $out` holds an ordinary function, so base effects need no marker.
 - **Subtyping:** `Pure T <: T`. `Pure Any` holds every pure value, and `Pure T` is `T & Pure Any`. So `Pure Int` is `Int`, and `Pure { f: A -> B }` is `{ f: Pure (A -> B) }`.
 - **Captures, not parameters:** `Pure (A -> B)` says what a function brings along, not what it is given. A function that takes `.{L: Logs}` can be pure. That is why `parallel_map` asks for pure list items too: in `parallel_map jobs (\job => job ())`, the effects would come from `jobs`.
-- `Pure` doesn't promise that a function terminates or doesn't panic.
+- `Pure` doesn't promise that a function terminates or doesn't panic. `Panics` tells you about the second.
 
 ```text
 @expect_error = $impureCapture

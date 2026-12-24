@@ -58,6 +58,12 @@ Everything tools need is a general, default part of the toolchain, available to 
 - **`std.html`, `std.css`, and `std.web`:** HTML as plain data, Tailwind-style utility styling as single-arity constructors (`std.css`, resolving conflicts by type and emitting only styles used by the page; base styles and syntax highlighting stay in CSS), plus a browser runtime that mounts the same values on WebAssembly.
 - **`Inspect T`:** a standard signature for displaying values in the REPL, debugger, and live environment, derived structurally by default and implementable for custom views.
 
+### 8. Memory
+In this order (design in [`experiments/memory`](../experiments/memory/README.md)):
+1. **Reuse in place:** when nobody else holds a value, building one of the same size reuses its memory. `@in_place` makes the compiler check that a function never needs new memory.
+2. **`Collects` and `Allocates`:** the effects behind managed values, and behind boxes and arrays with one owner. The prelude has a default for both, so everyday types don't mention them. A file can shadow `Allocates`, or leave either out with `use std.prelude except implicit { Allocates, Collects }`.
+3. **`std.memory`:** `Box`, `Array`, arenas and pools, built on `LinearType`.
+
 ---
 
 ## Direction: Docs as a Program and a Live Environment

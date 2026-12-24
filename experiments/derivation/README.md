@@ -1,6 +1,6 @@
 # Derivation: One Mechanism
 
-**Status:** proposal, waiting for review. Nothing in `docs/` has changed, and nothing is implemented. The design runs on today's compiler with everything passed by hand ([`by_hand.milo`](./examples/by_hand.milo), 7 checks). Syntax is Core v0's.
+**Status:** accepted (2026-12-24), to be built in M5. `docs/` hasn't changed yet: its diff still needs approval. The design runs on today's compiler with everything passed by hand ([`by_hand.milo`](./examples/by_hand.milo), 7 checks). Syntax is Core v0's.
 
 ## Summary
 
@@ -204,9 +204,9 @@ error[$cannotDerive]: `Handler` has no `Eq`
 | [`examples/by_hand.milo`](./examples/by_hand.milo) | The design on today's compiler: `Eq`, `Ord`, `Showable`, `Error` and a library's `Json`, over a module, a tuple, a recursive tree, an ordered `::=` and a union. Run it with `milo test`. |
 | [`examples/derivation.milo`](./examples/derivation.milo) | How programs look with it. It parses; it needs M5 to run. |
 
-## Open questions
+## Decisions
 
-1. **Is `Derivable` public from the start?** I recommend keeping it inside `std` until `Json` and `Inspect` have used it, because it is hard to change later.
-2. **Do atoms lose `<`?** I recommend yes, for the same reason as modules. The cost is that `SortedSet` of atoms needs an `Ord`.
-3. **Is `derived_instead` a warning or an error?** I recommend a warning that is on by default.
-4. **Is `$neverEqual` part of this,** or a change of its own? It is only needed because unions get a derived `Eq`.
+- **`Derivable` stays inside `std`** until `Json` and `Inspect` have used it, because it is hard to change later.
+- **Atoms lose `<`,** for the same reason as modules. A `SortedSet` of atoms needs an `Ord`.
+- **`derived_instead` is a warning,** on by default.
+- **`$neverEqual` is part of this,** since it is only needed because unions get a derived `Eq`.

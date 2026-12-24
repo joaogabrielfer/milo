@@ -227,7 +227,7 @@ Errors are ordinary values. Propagation happens only at explicit syntactic posit
 | `foo;` | **Loose statement:** if `foo`'s value is in `Err Any`, exits the enclosing block with it; otherwise discards the value. |
 | `expr ?` | **Block propagate:** unwraps success; on failure, exits the enclosing block with the failure. |
 | `expr ?!` | **Function propagate:** unwraps success; on failure, exits the innermost enclosing function (lambdas included), skipping inner blocks. |
-| `expr !!` | **Panic unwrap:** unwraps success; panics (`Void`) on failure. |
+| `expr !!` | **Panic unwrap:** unwraps success; panics (`Void`) on failure. Requires `Panics`. |
 | `expr ?? fallback` | **Fallback unwrap:** returns the unwrapped success, or lazily evaluates `fallback` on failure. |
 
 What counts as success and failure for `?`, `?!`, `!!`, and `??` is defined by the [`Try` signature](#the-try-signature).
