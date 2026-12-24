@@ -115,6 +115,7 @@ Constraining takes little time. What can take forever is reading a type back, si
 - **A place is a variable seen from one side.** Where a value goes in, only upper bounds matter, and where it comes out, only lower bounds. Each place becomes one variable with those bounds, written out through the variables in between. Places that say the same thing are one.
 - **A variable that is on both sides links an input to an output,** and stays. Two that always come together are one (co-occurrence, as in [Fewer names](#fewer-names-slice-35)).
 - **Operators stay where inputs can reach them,** with one bound for each kind of value that they already hold. That is all that `$mixedOperands` looks at. An operator that another one covers (the same inputs and more) goes.
+- **An operand from an outer function** (`n` in `f n := (g := 2.0 * n; …)`) reaches a copy of the operator at its own level. The copy remembers which operator it is `inside`, since the other operands are only there. Each use of a generic local definition gives its outer operands such a copy (`tell_operand`): `f n := (g x := x * n; g 2.0)`.
 - **A filter that nothing gets through goes.** After `y := x ?` there is no `Err` in `y`, so the `Err`s of `y` aren't part of the result. Without this, every `?` would add a variable to the type of the function, and to the types of all its callers.
 
 **Known bounds come first,** before the variables. An argument that doesn't fit then stops at the call, and isn't reported again wherever the result goes.

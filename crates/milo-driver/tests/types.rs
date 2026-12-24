@@ -928,6 +928,31 @@ fn types_stay_small_along_a_chain_of_calls() {
     assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
 }
 
+/// An operator in a local definition still sees what the function around it gets.
+#[test]
+fn operators_in_local_definitions_see_outer_operands() {
+    let bad = [
+        "f n := (g := 2.0 * n; show g)\ny := f 3",
+        "f n := (g := n * 2.0; k := g + 1.0; show k)\ny := f 3",
+        "f n := (g x := x * n; g 2.0)\ny := f 3",
+        "f n := (g x := (h y := y * n * x; h 2.0); g 1.0)\ny := f 3",
+        "f n := (g := 2.0 < n; show g)\ny := f 3",
+        "f n := (g := \"a\" <> n; g)\ny := f [1]",
+        "f n := (g x := x * n; k m := g m; k 2.0)\nh n := f n\ny := h 3",
+    ];
+    for src in bad {
+        assert_eq!(error_codes(src), ["$mixedOperands"], "{src}");
+    }
+    let good = [
+        "f n := (g := 2.0 * n; show g)\ny := f 3.0",
+        "f n m := (g x := x * n; h x := x + m; (g n, h m, g 1))\ny := f 2 3.0",
+        "f n := (g x y := x + y; (g n n, g 1 2, g 1.0 2.0))\ny := (f 1, f 1.5)",
+    ];
+    for src in good {
+        assert_eq!(error_codes(src), Vec::<String>::new(), "{src}");
+    }
+}
+
 /// What a caller can get wrong is still known at the far end of a chain.
 #[test]
 fn mistakes_are_found_through_a_chain_of_calls() {

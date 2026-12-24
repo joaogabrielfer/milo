@@ -117,6 +117,11 @@ mixed := 1 + 2.5
 @expect_error = $mixedOperands
 mixed_through_add := add 1 2.5
 
+half_of n := (half := 0.5 * n; half)
+
+@expect_error = $mixedOperands
+mixed_through_a_local := half_of 3
+
 @expect_error = $typeMismatch
 text_plus := "a" + 1
 

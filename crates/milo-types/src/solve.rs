@@ -40,6 +40,9 @@ pub struct OpVar {
     pub op: &'static str,
     /// The call that instantiated a generic function containing the operator.
     pub inst_span: Option<Span>,
+    /// The operator that this variable passes its values on to, if it is only there to be at
+    /// the level of an outer function's input. That one has all the operands.
+    pub inside: Option<VarId>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,7 +212,7 @@ impl Solver {
 
     pub fn op_var(&mut self, level: u32, class: OpClass, op: &'static str, span: Span) -> Ty {
         let v = self.fresh(level, span);
-        self.mark_op(&v, OpVar { var: VarId(0), class, op_span: span, op, inst_span: None });
+        self.mark_op(&v, OpVar { var: VarId(0), class, op_span: span, op, inst_span: None, inside: None });
         v
     }
 
@@ -894,6 +897,9 @@ impl Solver {
                 let TyKind::Var(nid) = nv.kind else { unreachable!() };
                 seen.insert((v, positive), nv.clone());
                 self.copy_op_class(v, &nv, None);
+                if let (false, Some(i)) = (positive, self.vars[nid.0 as usize].op) {
+                    self.op_vars[i as usize].inside = Some(v);
+                }
                 if positive {
                     self.vars[v.0 as usize].upper.push(nv.clone());
                     let lowers = self.vars[v.0 as usize].lower.clone();
@@ -919,10 +925,35 @@ impl Solver {
         }
     }
 
+    /// Makes an operand that comes from outside a generic definition know about the operator in
+    /// one use of it, so that what the operand gets later is compared with the others there:
+    /// `n` in `f n := (g x := x * n; g 2.0)`.
+    fn tell_operand(&mut self, operand: &Ty, op: VarId, gen_level: u32) {
+        let TyKind::Var(w) = operand.kind else { return };
+        let level = self.vars[w.0 as usize].level;
+        if level == 0 || level > gen_level {
+            return;
+        }
+        let copy = self.fresh(level, operand.prov);
+        let TyKind::Var(c) = copy.kind else { unreachable!() };
+        let info = self.op_of(op).expect("`op` is an operator").clone();
+        self.mark_op(&copy, OpVar { inside: Some(op), ..info });
+        self.vars[c.0 as usize].lower.push(operand.clone());
+        self.vars[w.0 as usize].upper.push(copy);
+    }
+
+    /// The variable with all the operands of the operator `v`.
+    pub fn whole_op(&self, mut v: VarId) -> VarId {
+        while let Some(inner) = self.op_of(v).and_then(|o| o.inside) {
+            v = inner;
+        }
+        v
+    }
+
     fn copy_op_class(&mut self, from: VarId, to: &Ty, inst_span: Option<Span>) {
         if let Some(op) = self.op_of(from).cloned() {
             let inst_span = inst_span.or(op.inst_span);
-            self.mark_op(to, OpVar { inst_span, ..op });
+            self.mark_op(to, OpVar { inst_span, inside: None, ..op });
         }
     }
 
@@ -950,6 +981,9 @@ impl Solver {
                 self.copy_op_class(v, &nv, Some(inst_span));
                 let lowers = self.vars[v.0 as usize].lower.clone();
                 let uppers = self.vars[v.0 as usize].upper.clone();
+                if self.op_of(nid).is_some() {
+                    lowers.iter().for_each(|b| self.tell_operand(b, nid, gen_level));
+                }
                 let lowers = lowers.iter().map(|b| self.freshen(b, gen_level, at_level, inst_span, map)).collect();
                 let uppers = uppers.iter().map(|b| self.freshen(b, gen_level, at_level, inst_span, map)).collect();
                 self.vars[nid.0 as usize].lower = lowers;

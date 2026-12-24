@@ -377,7 +377,7 @@ impl Compact<'_> {
                 continue;
             }
             let info = self.s.op_of(var).expect("the others were dropped").clone();
-            ops.push(Op { var, info, heads: self.heads(var), places });
+            ops.push(Op { var, info, heads: self.heads(self.s.whole_op(var)), places });
         }
         // Whatever is a mix for `b` is one for `a` too.
         let covers = |a: &Op, b: &Op| {
@@ -396,7 +396,7 @@ impl Compact<'_> {
         for o in kept {
             let var = self.s.fresh(self.level + 1, self.s.vars[o.var.0 as usize].prov);
             self.set(&var, o.heads.into_values().collect(), Vec::new());
-            self.s.mark_op(&var, o.info);
+            self.s.mark_op(&var, OpVar { inside: None, ..o.info });
             for p in o.places {
                 self.ops.entry(p).or_default().push(var.clone());
             }
