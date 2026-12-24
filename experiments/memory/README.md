@@ -2,11 +2,12 @@
 
 **Status:** partly accepted (2026-12-24).
 
-- **Accepted and in `docs/05`:** the four rules for linear types, and `&x`.
-- **Accepted, not in `docs/` yet:** `c.&heap` and `&c.heap`, panicking when memory runs out (with `try_` versions), and a separate pool for freeing single cells.
-- **Proposed, waiting for review:** `Allocates` and `Collects` as effects with a default, and `Panics` as an effect. The second should be settled **before M5**, which is where effects get built.
+- **In `docs/05`:** the four rules for linear types.
+- **Accepted, waiting for a `docs/` diff:** `Panics` as an effect (needed before M5), `Allocates` and `Collects` with defaults that a file can shadow or leave out, and reusing memory in place, which comes before arenas.
+- **Accepted for this experiment:** panicking when memory runs out (with `try_` versions), and a separate pool for freeing single cells.
+- **Stays here for now:** `&x`, `c.&heap` and `&c.heap`. They only pay off together with linear values, so they aren't on the roadmap by themselves.
 
-It builds on Phase 2's `LinearType` and `Drop` ([`docs/05`](../../docs/05-roadmap.md#2-two-usage-kinds-type-lineartype-and-drop-promotion), details in [`experiments/affine`](../affine/README.md)) and on M5, so none of it can be built before those. What runs today is in [Files](#files). Syntax is Core v0's, except for [`&x`](#x-accepted).
+It builds on Phase 2's `LinearType` and `Drop` ([`docs/05`](../../docs/05-roadmap.md#2-two-usage-kinds-type-lineartype-and-drop-promotion), details in [`experiments/affine`](../affine/README.md)) and on M5, so none of it can be built before those. What runs today is in [Files](#files). Syntax is Core v0's, except for [`&x`](#x).
 
 ## Summary
 
@@ -41,7 +42,7 @@ double_all .{A: Allocates} (xs: A.Array Int) (i: Int) -> A.Array Int = (
 )
 ```
 
-(`&xs` is short for passing `xs` and getting it back: [see below](#x-accepted).) The second one is still a recursive function from a value to a value. It runs as a loop that writes into the array.
+(`&xs` is short for passing `xs` and getting it back: [see below](#x).) The second one is still a recursive function from a value to a value. It runs as a loop that writes into the array.
 
 **The one thing everyone will notice** comes from linear types, not from memory: a file that nobody closes is closed at the end of its scope, and using it after closing is a compile error.
 
@@ -353,7 +354,7 @@ Working this out turned up holes in the design of `LinearType` on the roadmap. T
 3. **A function that captured a linear value can be called only once,** and its type should say so. It is `Once (A -> B)`, in the style of `Pure (A -> B)`, with `A -> B <: Once (A -> B)`. `with_arena` takes one.
 4. **`panic` runs no drops.** The memory is lost with the program, and never used wrongly. `!!` does the same, though the roadmap lists it among the exits that drop.
 
-## `&x` (accepted)
+## `&x`
 
 Threading is the cost of having no borrowing. `&x` is short for passing a value and getting it back under the same name:
 
@@ -366,11 +367,12 @@ Threading is the cost of having no borrowing. `&x` is short for passing a value 
 - **It is only shadowing,** decided by the syntax alone: `&` marks the name right after it, and that name is bound again, in front of the pattern on the left. There is no reference, nothing to outlive, and nothing new in the type checker.
 - **It isn't only for memory.** Files, parsers and random numbers thread their state the same way: `n := next_int &rng`.
 - **Limits:** only in the outermost call of a statement, and never in a block's last expression, where nothing is left to rebind. In a branch, it rebinds inside that branch.
+- **Why it isn't on the roadmap alone:** ordinary values are rarely passed along by hand, and for them a forgotten `&` is silent. With linear values it is an error, and the same few names are passed on in every line.
 - **The risk:** it looks like mutation, and in a branch it isn't. For a linear value that is a compile error. For others, a lint would have to say that the new value is lost.
 
 `&File` as *borrowing* stays excluded, as `docs/05` says.
 
-### When the heap is inside a module (accepted)
+### When the heap is inside a module
 
 `&` binds the name right after it, so its place says which name that is:
 
@@ -399,7 +401,7 @@ bump (c: Counter) -> Counter = (
 - **Both expansions run today,** with the types of a sealed module ([`threading.milo`](./examples/threading.milo)).
 - **`c.&heap` leaves a hole in `c`:** its heap is gone. With linear types, all you may do with `c` as a whole is `{ ..c; =heap }`, which fills the hole. Its other fields stay readable. `&c.heap` never leaves a hole, so I expect it to be the common one.
 
-## Panics as an effect (proposed)
+## Panics as an effect (accepted)
 
 ```text
 Panics :: Pure { panic: String -> Void }
@@ -448,11 +450,10 @@ In order: M5, `LinearType` and `Drop` with the four rules above, then `std.memor
 
 ## What changes in `docs/`
 
-The four rules and `&x` are in `docs/05`, Phase 2 §2. Each of these still needs its own diff and approval:
+The four rules are in `docs/05`, Phase 2 §2. Each of these still needs its own diff and approval:
 
-- **`docs/05`, Phase 2 §2:** `c.&heap` and `&c.heap`, next to `&x`.
-- **`docs/05`, Phase 2:** a new item, "Managed by hand: `std.memory`", once the open parts are settled.
-- **If `Panics` is accepted:** `panic` in the prelude (§2), the list of effects and the root (§3), and `!!` (§4).
+- **`Panics`:** the prelude (§2), the list of effects, the root and `Pure` (§3), and `!!` (§4).
+- **`docs/05`, Phase 2:** a new item, "Memory", with reuse in place, `Allocates` and `Collects`.
 
 ## Files
 
@@ -470,10 +471,5 @@ The four rules and `&x` are in `docs/05`, Phase 2 §2. Each of these still needs
 
 ## Open questions
 
-1. **`Panics` in types, without a default?** I'd say yes, and before M5.
-2. **Should division by zero be in `Panics`,** though overflow isn't? It is rarer and easier to get wrong. I'd leave it out, so that all of arithmetic works the same way.
-3. **`Allocates` and `Collects` with a default in the prelude,** which a file can shadow or leave out?
-4. **Is `Collects` a good name?**
-5. **Reuse in place first, arenas later?** The measurements say so.
-6. **Freezing memory from a limited allocator:** the frozen value may outlive the allocator. Copy it, or allow `freeze` only with the default one? I'd copy.
-7. **May a program survive a panic,** for example one request of a server? Drops don't run, so what the request held would be lost. I'd allow it only where a whole process or service restarts.
+1. **Freezing memory from a limited allocator:** the frozen value may outlive the allocator. Copy it, or allow `freeze` only with the default one? I'd copy.
+2. **May a program survive a panic,** for example one request of a server? Drops don't run, so what the request held would be lost. I'd allow it only where a whole process or service restarts.

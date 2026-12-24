@@ -23,7 +23,6 @@ Usage kinds separated from mutable cells:
 - **Inserted drops run after the last call,** so that call isn't a tail call (lint `drop_after_tail_call`).
 - **`Once (A -> B)`** is a function that captured a linear value, and can be called only once. `A -> B <: Once (A -> B)`.
 - **`panic` and `!!` run no drops.**
-- **`&x` passes a value and binds it again:** `n := next_int &rng` is `(rng, n) := next_int rng`. It is shadowing, not a reference.
 - **`Slot` for non-threaded linear values:** linear handles that outlive a single call (such as a file inside a `Writes` handler) live in a `Slot` created with `std.slot.guarded`, which takes a `Drop` and drops its contents if collected while full.
 
 ### 3. Views (`@view`)
@@ -126,7 +125,7 @@ These ideas were evaluated and intentionally excluded to keep the language cohes
 | One-shot algebraic effects (`perform`) | Replaced by effects through ordinary implicit forwarding. |
 | Effect bundles in parameter lists (`.{..Console}`) | Use intersections: `.{C: Terminal & Reads}`. |
 | Three usage kinds (`AffineType`) | Replaced by two kinds (`Type`, `LinearType`) plus `Drop` promotion. |
-| Borrowing (`&File`) | Threading by shadowing (`&x` for short, Phase 2 §2) and `Slot`; borrowing is too big for the gain. |
+| Borrowing (`&File`) | Threading by shadowing and `Slot`; borrowing is too big for the gain. |
 | `Clone` for linear types | Nothing needs it. |
 | Dedicated named-parameter kind | Covered by option modules (`?:`, defaults, trailing omission, `=name` punning). |
 | Semicolon-free `( … )` blocks | Keep `;` in `( … )` blocks so parentheses stay layout-free, whitespace application never depends on indentation, and grouping vs. block `?` scoping stays purely syntactic. |
