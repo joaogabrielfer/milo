@@ -1,0 +1,76 @@
+/// A typed heap and its pointers, in today's Milo. Run it with `milo test`.
+///
+/// The type of a heap lists what is in it, first cell first: `Int * (String * ())`.
+/// `Ptr H A` is a proof that `H` has an `A` at some position. There are two ways to make one:
+/// the first cell, or a pointer into the rest of the heap. So a pointer is a number (0, 1, 2 …)
+/// that also knows the type of what it points to.
+
+Ptr H A :: {
+    index: Int                      // the number that is left when the proof is erased
+    read: H -> A
+    write: (H, A) -> H
+}
+
+/// Zero: the first cell.
+head () -> Ptr ('A * 'H) 'A = {
+    index = 0
+    read (a, _) = a
+    write (_, rest) a = (a, rest)
+}
+
+/// One more: the same cell, seen from a heap with one more cell in front.
+tail (p: Ptr 'H 'B) -> Ptr ('A * 'H) 'B = {
+    index = p.index + 1
+    read (_, rest) = p.read rest
+    write (a, rest) b = (a, p.write rest b)
+}
+
+/// Allocation puts a cell in front. The heap has a new type, and the new pointer points to it.
+alloc (h: 'H) (a: 'A) -> ('A * 'H) * Ptr ('A * 'H) 'A = ((a, h), head ())
+
+/// Freeing takes the front cell away.
+free ((a, rest): 'A * 'H) -> 'H * 'A = (rest, a)
+
+@expect = ("milo", 42, 0, 1)
+reads_two_cells := (
+    (h, name) := alloc () "milo";
+    (h, age) := alloc h 42;
+    name := tail name;              // `name` was made for the smaller heap
+    (name.read h, age.read h, age.index, name.index)
+)
+
+@expect = ("MILO", 42)
+writes_a_cell := (
+    (h, name) := alloc () "milo";
+    (h, age) := alloc h 42;
+    name := tail name;
+    h := name.write h "MILO";
+    (name.read h, age.read h)
+)
+
+/// A pointer to a cell that was freed doesn't fit the heap that is left.
+@expect_error = $typeMismatch
+use_after_free := (
+    (h, name) := alloc () "milo";
+    (h, age) := alloc h 42;
+    (h, _) := free h;
+    age.read h + 1
+)
+
+/// A pointer from before an allocation doesn't fit either, until `tail` moves it.
+@expect_error = $typeMismatch
+forgot_tail := (
+    (h, name) := alloc () "milo";
+    (h, _) := alloc h 42;
+    name.read h <> "!"
+)
+
+/// Surprising, but safe: after a free and an allocation of the same type, the old pointer fits
+/// again, and finds the new value. It can never find something of the wrong type.
+@expect = 2
+reused_cell := (
+    (h, old) := alloc () 1;
+    (h, _) := free h;
+    (h, _) := alloc h 2;
+    old.read h
+)

@@ -1,0 +1,98 @@
+/// (Memory experiment: see experiments/memory/README.md. Needs `LinearType` and M5.)
+/// Memory that is freed at a known point, without a garbage collector and without unsafe code.
+///
+/// One rule explains all of it: **a pointer says where, a linear value says you may.** Every
+/// operation takes the permission and hands it back, except the one that frees.
+@module.doc = "Memory that you manage, checked by the compiler"
+
+// ---- One owner ------------------------------------------------------------------------------
+
+/// Somewhere to put single values. An allocator is a module, and `Box` is one of its types, so
+/// a box can't be given back to an allocator that it didn't come from.
+Allocates :: {
+    /// One value in memory of its own. The box is the pointer and the permission in one.
+    Box: LinearType -> LinearType
+
+    box: 'T -> Box 'T
+    /// Moves the value out and frees the box.
+    unbox: Box 'T -> 'T
+    /// Puts a value in and hands you the old one.
+    swap: (Box 'T, 'T) -> Box 'T * 'T
+    /// Changes the value in place. `f` also returns a result for you.
+    update: (Box 'T, 'T -> 'T * 'R) -> Box 'T * 'R
+}
+
+/// The memory of the process, for files that don't choose another.
+@builtin
+@implicit
+system_memory: Allocates
+
+/// Copies the value out. The body uses `x` twice, so this is only for values that may be
+/// copied. Nobody has to write that down: the kind of `'T` is inferred.
+peek .{A: Allocates} (b: A.Box 'T) := A.update b (\x => (x, x))
+
+/// A box left at the end of a scope is freed, and so is what's in it.
+implicit .{A: Allocates; D: Drop 'T} -> Drop (A.Box 'T) = {
+    drop b = D.drop (A.unbox b)
+}
+
+// ---- Many pointers, freed together ------------------------------------------------------------
+
+/// Memory that grows, and is freed all at once.
+Arena :: {
+    /// The permission to use this memory. There is one.
+    Heap: LinearType
+    /// Where a value is. Plain data: copy it, compare it, store it in the arena itself.
+    Ptr: Type -> Type
+    /// What a heap becomes when nobody will write to it again.
+    Frozen: Type
+
+    alloc: (Heap, 'T) -> Heap * Ptr 'T
+    /// Allocates a value that knows its own address, for cycles. `f` can't read through the
+    /// pointer it gets, because it has no permission.
+    alloc_self: (Heap, Ptr 'T -> 'T) -> Heap * Ptr 'T
+    read: (Heap, Ptr 'T) -> Heap * 'T
+    write: (Heap, Ptr 'T, 'T) -> Heap
+    free: Heap -> ()
+
+    /// Gives up writing for good. Everybody may read what is left, without a permission.
+    freeze: Heap -> Frozen
+    get: (Frozen, Ptr 'T) -> 'T
+}
+
+/// Runs `body` with memory of its own. `A` is new in every call, so its pointers fit no other
+/// arena, and the result can't be one of them.
+@builtin
+with_arena: (.{A: Arena} -> A.Heap -> 'R) -> 'R
+
+/// An arena left at the end of a scope is freed.
+implicit .{A: Arena} -> Drop A.Heap = {
+    drop heap = A.free heap
+}
+
+// ---- Many values in a row -----------------------------------------------------------------------
+
+/// Values of one type next to each other, with nothing in between.
+@builtin
+Array: Type -> LinearType
+
+@builtin
+array: (Int, 'T) -> Array 'T
+
+@builtin
+length: Array 'T -> Array 'T * Int
+
+/// `None` if `i` is outside. The array comes back either way.
+@builtin
+at: (Array 'T, Int) -> Array 'T * Option 'T
+
+/// `False` if `i` is outside, and then nothing is written.
+@builtin
+put: (Array 'T, Int, 'T) -> Array 'T * Bool
+
+@builtin
+free_array: Array 'T -> ()
+
+implicit Drop (Array 'T) = {
+    drop xs = free_array xs
+}

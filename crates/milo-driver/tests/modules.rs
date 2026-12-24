@@ -481,6 +481,13 @@ inferred := area { kind = $square; radius = 1 }
     assert_golden("diag_union_modules.golden", &diagnostics("shapes.milo", src));
 }
 
+/// The parts of the memory proposal that need no linear types.
+#[test]
+fn memory_experiment_types_run_today() {
+    assert_program_passes("experiments/memory/examples/typed_heap.milo", 5);
+    assert_program_passes("experiments/memory/examples/arena_types.milo", 5);
+}
+
 /// The derivation proposal runs with its evidence passed by hand, so it has to keep checking.
 #[test]
 fn derivation_experiment_runs_by_hand() {

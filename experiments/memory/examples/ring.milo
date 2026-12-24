@@ -1,0 +1,53 @@
+/// (Memory experiment: see experiments/memory/README.md. Needs `LinearType` and M5.)
+/// A ring of players: each one points to the next, and the last to the first. Ownership alone
+/// can't describe this, since nobody owns anybody. `arena_types.milo` runs the same algorithm on
+/// today's compiler, without the check that a heap is used once.
+use std.memory { Arena, with_arena }
+
+/// Every `step`th player is out, until one is left (the Josephus problem).
+@expect = 31
+survivor_of_41 := survivor 41 3
+
+survivor (count: Int) (step: Int) -> Int = with_arena (\.{A: Arena} (heap: A.Heap) =>
+    ring.{A}.play_all heap count step
+)
+
+/// The game, in the arena `A`.
+@private
+ring .{A: Arena} := {
+    Player :: { number: Int; next: A.Ptr Player }
+
+    play_all (heap: A.Heap) (count: Int) (step: Int) -> Int = (
+        (heap, last) := A.alloc_self heap (\(me: A.Ptr Player) -> Player => { number = count; next = me });
+        heap := join_ring heap last (count - 1);
+        play heap last count step
+    )
+
+    /// Puts players `n`, `n - 1`, … 1 right after `last`.
+    join_ring (heap: A.Heap) (last: A.Ptr Player) (n: Int) -> A.Heap =
+        if n == 0 then heap
+        else (
+            (heap, player) := A.read heap last;
+            (heap, p) := A.alloc heap { ..player; number = n };
+            heap := A.write heap last { ..player; next = p };
+            join_ring heap last (n - 1)
+        )
+
+    play (heap: A.Heap) (before: A.Ptr Player) (left: Int) (step: Int) -> Int = (
+        (heap, before) := walk heap before (step - 1);
+        (heap, player) := A.read heap before;
+        (heap, out) := A.read heap player.next;
+        if left == 1 then out.number           // `heap` is still here, so its `Drop` frees the ring
+        else (
+            heap := A.write heap before { ..player; next = out.next };
+            play heap before (left - 1) step   // `heap` is passed on, so nothing is dropped
+        )
+    )
+
+    walk (heap: A.Heap) (p: A.Ptr Player) (n: Int) -> A.Heap * A.Ptr Player =
+        if n == 0 then (heap, p)
+        else (
+            (heap, player) := A.read heap p;
+            walk heap player.next (n - 1)
+        )
+}

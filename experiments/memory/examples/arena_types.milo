@@ -1,0 +1,161 @@
+/// What the types of an arena already do on today's compiler. Run it with `milo test`.
+///
+/// The memory is a list, and it holds one type of value. Nothing checks yet that a heap is used
+/// only once: that needs `LinearType`.
+
+/// Memory for values of one type. `Heap` is the permission, `Ptr` only says where.
+Arena T :: {
+    Heap: Type                      // `LinearType` in the design
+    Ptr: Type
+    empty: Heap
+    alloc: (Heap, T) -> Heap * Ptr
+    read: (Heap, Ptr) -> Heap * T
+    write: (Heap, Ptr, T) -> Heap
+}
+
+nth (xs: List 'T) (i: Int) -> 'T = case xs of
+    | [x, ..rest] => if i == 0 then x else nth rest (i - 1)
+    | [] => panic "can't happen: a pointer always points into its own heap"
+
+set (xs: List 'T) (i: Int) (y: 'T) -> List 'T = case xs of
+    | [x, ..rest] => if i == 0 then [y, ..rest] else [x, ..set rest (i - 1) y]
+    | [] => []
+
+length (xs: List 'T) -> Int = case xs of
+    | [_, ..rest] => 1 + length rest
+    | [] => 0
+
+push (xs: List 'T) (y: 'T) -> List 'T = case xs of
+    | [x, ..rest] => [x, ..push rest y]
+    | [] => [y]
+
+/// Every call makes a new `Heap` and a new `Ptr`, because `:>` does.
+int_arena () :> Arena Int = {
+    Heap :: List Int
+    Ptr :: Int
+    empty = []
+    alloc h x = (push h x, length h)
+    read h p = (h, nth h p)
+    write h p x = set h p x
+}
+
+@expect = (1, 20)
+reads_and_writes := (
+    a := int_arena ();
+    (h, p) := a.alloc a.empty 1;
+    (h, q) := a.alloc h 2;
+    h := a.write h q 20;
+    (h, x) := a.read h p;
+    (_, y) := a.read h q;
+    (x, y)
+)
+
+/// No runtime check: `p` belongs to `a`, and the types say so.
+@expect_error = $typeMismatch
+pointer_into_another_arena := (
+    a := int_arena ();
+    b := int_arena ();
+    (_, p) := a.alloc a.empty 1;
+    (h, _) := b.alloc b.empty 2;
+    b.read h p
+)
+
+/// A pointer isn't a number that you can make up.
+@expect_error = $typeMismatch
+made_up_pointer := (
+    a := int_arena ();
+    (h, _) := a.alloc a.empty 1;
+    a.read h 7
+)
+
+/// A structure that owns its memory, with a pointer into it. From outside, nobody can take the
+/// two apart, so the pointer always fits.
+Counter :: {
+    Heap: Type
+    Ptr: Type
+    heap: Heap
+    count: Ptr
+    read: (Heap, Ptr) -> Heap * Int
+    write: (Heap, Ptr, Int) -> Heap
+}
+
+new_counter (start: Int) :> Counter = (
+    a := int_arena ();
+    (heap, count) := a.alloc a.empty start;
+    { ..a; heap := heap; count := count }
+)
+
+bump (c: Counter) -> Counter = (
+    (heap, n) := c.read c.heap c.count;
+    { ..c; heap := c.write heap c.count (n + 1) }
+)
+
+count_of (c: Counter) -> Int = (
+    (_, n) := c.read c.heap c.count;
+    n
+)
+
+@expect = (2, 11)
+owns_its_memory := (count_of (bump (bump (new_counter 0))), count_of (bump (new_counter 10)))
+
+// ---- Cells that point at each other --------------------------------------------------------------
+
+/// Memory for values that hold pointers into the same memory: `Cell` takes the pointer type.
+Graph (Cell: Type -> Type) :: {
+    Heap: Type
+    Ptr: Type
+    empty: Heap
+    alloc: (Heap, Cell Ptr) -> Heap * Ptr
+    /// Allocates a value that knows its own address.
+    alloc_self: (Heap, Ptr -> Cell Ptr) -> Heap * Ptr
+    read: (Heap, Ptr) -> Heap * Cell Ptr
+    write: (Heap, Ptr, Cell Ptr) -> Heap
+}
+
+Player P :: { number: Int; next: P }
+
+players () :> Graph Player = {
+    Heap :: List (Player Int)
+    Ptr :: Int
+    empty = []
+    alloc h x = (push h x, length h)
+    alloc_self h f = (push h (f (length h)), length h)
+    read h p = (h, nth h p)
+    write h p x = set h p x
+}
+
+/// A ring: each player points to the next, and the last to the first. Every `step`th player is
+/// out, until one is left (the Josephus problem). `ring.milo` is the same in the final syntax.
+/// The functions are local because `a.Heap` can't be in the type of a parameter next to `a`:
+/// that takes `.{A: Arena}`, which is M5.
+survivor (count: Int) (step: Int) -> Int = (
+    a := players ();
+
+    // Puts players `n`, `n - 1`, … 1 right after `last`.
+    join_ring heap last n :=
+        if n == 0 then heap
+        else (
+            (heap, player) := a.read heap last;
+            (heap, p) := a.alloc heap { number = n; next = player.next };
+            join_ring (a.write heap last { ..player; next = p }) last (n - 1)
+        );
+    walk heap p n :=
+        if n == 0 then (heap, p)
+        else (
+            (heap, player) := a.read heap p;
+            walk heap player.next (n - 1)
+        );
+    play heap before left := (
+        (heap, before) := walk heap before (step - 1);
+        (heap, player) := a.read heap before;
+        (heap, out) := a.read heap player.next;
+        if left == 1 then out.number
+        else play (a.write heap before { ..player; next = out.next }) before (left - 1)
+    );
+
+    (heap, last) := a.alloc_self a.empty (\me => { number := count; next := me });
+    play (join_ring heap last (count - 1)) last count
+)
+
+@expect = (31, 3, 1)
+survivors := (survivor 41 3, survivor 5 2, survivor 1 7)
