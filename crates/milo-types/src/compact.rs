@@ -66,7 +66,25 @@ const MAX_PASSED: usize = 8;
 
 /// A type with more places than this is an error. Each use would copy them all, and a few more
 /// definitions could take all the time and memory there is. Real code has some tens.
-pub const MAX_PLACES: usize = 2_000;
+///
+/// A module gets `MEMBER_PLACES` more for each member, up to `MAX_MEMBERS`: a long file is no
+/// mistake.
+const MAX_PLACES: usize = 2_000;
+const MEMBER_PLACES: usize = 10;
+const MAX_MEMBERS: usize = 10_000;
+
+/// How many places `t` can have.
+pub fn max_places(t: &Ty) -> usize {
+    let mut members = 0;
+    let mut todo = vec![t];
+    while let Some(t) = todo.pop() {
+        if let (TyKind::Module(r), true) = (&t.kind, members < MAX_MEMBERS) {
+            members += r.fields.len();
+            todo.extend(r.fields.iter().map(|f| &f.ty));
+        }
+    }
+    MAX_PLACES + MEMBER_PLACES * members.min(MAX_MEMBERS)
+}
 
 /// An operator that inputs can reach, and where.
 struct Op {
@@ -79,6 +97,8 @@ struct Op {
 
 struct Compact<'a> {
     s: &'a mut Solver,
+    /// How many places are too many.
+    most: usize,
     /// Variables above this level belong to the type. The others stay as they are.
     level: u32,
     /// What each side of a variable reaches. A `Both` is in here as an `In` and an `Out`.
@@ -99,12 +119,13 @@ struct Compact<'a> {
 
 impl Solver {
     /// A type that every use of `t`, generalized at `level`, can use instead. `None` if it has
-    /// more than `MAX_PLACES`.
+    /// more places than `max_places`.
     pub fn compact(&mut self, t: &Ty, level: u32) -> Option<Ty> {
         if self.level_of(t) <= level {
             return Some(t.clone());
         }
         let mut c = Compact {
+            most: max_places(t),
             s: self,
             level,
             reach: HashMap::default(),
@@ -117,7 +138,7 @@ impl Solver {
             same: HashMap::default(),
         };
         c.find(t, None);
-        if c.places.len() > MAX_PLACES {
+        if c.places.len() > c.most {
             return None;
         }
         if c.reach.values().any(|r| r.ends.iter().any(|t| matches!(t.kind, TyKind::Filter(..)))) {
@@ -167,7 +188,7 @@ impl Compact<'_> {
         self.places.clear();
         let mut todo = vec![(t.clone(), Side::Out)];
         while let Some((t, side)) = todo.pop() {
-            if self.places.len() > MAX_PLACES {
+            if self.places.len() > self.most {
                 return;
             }
             let TyKind::Var(v) = t.kind else {

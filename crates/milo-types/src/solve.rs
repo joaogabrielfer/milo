@@ -92,7 +92,7 @@ enum Change {
 }
 
 /// See `Solver::shared_bounds`.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SharedBounds {
     /// Bounds of the values that the shown type's inputs put in the variable.
     pub named: Vec<Ty>,
@@ -101,7 +101,7 @@ pub struct SharedBounds {
 }
 
 /// How the variables of a displayed type are named, to show another type the same way.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Naming {
     /// The variables that have a name.
     pub linked: HashSet<VarId>,

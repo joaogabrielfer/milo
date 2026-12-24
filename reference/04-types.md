@@ -611,7 +611,7 @@ f9 x := (f8 x) with Some y => f8 y
 f10 x := (f9 x) with Some y => f9 y
 ```
 
-A definition with a written type ends the growth, because the next ones start from that. Ordinary code is far from the limit: it is 2,000 parts, and functions rarely have more than 40.
+A definition with a written type ends the growth, because the next ones start from that. Ordinary code is far from the limit: it is 2,000 parts, and functions rarely have more than 40. A module or a file has a higher limit, by its number of members.
 
 ## Not Yet Checked
 

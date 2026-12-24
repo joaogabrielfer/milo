@@ -120,7 +120,7 @@ Constraining takes little time. What can take forever is reading a type back, si
 
 **Known bounds come first,** before the variables. An argument that doesn't fit then stops at the call, and isn't reported again wherever the result goes.
 
-**What can still grow is a type that really is that large,** with a different type in each part. In `f2 x := (f1 x) with Some y => f1 y`, `f2` takes an option of an option of what `f1` takes, and so on: the number of parts doubles at every step, and no smaller type says the same. A definition whose type has more than `MAX_PLACES` places is `$typeTooLarge`, and its uses have an unknown type. The largest type in all the Milo code of this repository has 44.
+**What can still grow is a type that really is that large,** with a different type in each part. In `f2 x := (f1 x) with Some y => f1 y`, `f2` takes an option of an option of what `f1` takes, and so on: the number of parts doubles at every step, and no smaller type says the same. A definition whose type has more than `MAX_PLACES` places is `$typeTooLarge` (a module gets `MEMBER_PLACES` more for each member, since a long file is no mistake), and its uses have an unknown type. The largest type in all the Milo code of this repository has 44.
 
 **A node can be in many places.** If each function takes a pair of what the last one takes, the type has 2ⁿ parts but only *n* nodes. So a walk must not go through a node once for each place. A `TyNode` knows whether there is a variable, a skolem, a parameter, an abstract type or a `?` somewhere inside it (`Has`), and walks that look for one of them stop where there is none. The rest go through variables, which they visit once. What is shown of a type ends after `MAX_SHOWN` parts, with a `…`.
 

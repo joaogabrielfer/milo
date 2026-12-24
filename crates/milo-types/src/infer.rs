@@ -8,13 +8,13 @@ mod modules;
 mod packages;
 mod recursive;
 
-use crate::compact::MAX_PLACES;
+use crate::compact::max_places;
 use crate::narrow::*;
 use crate::solve::*;
 use crate::table::{Local, Noted, Owner};
 use crate::types::*;
 use crate::{ExpectedType, Facts};
-use coverage::{Match, Site};
+use coverage::{has_unknown, Match, Site};
 use failure::{Failing, Loose};
 use implicits::{is_implicit, Implicits, Settling, Unmet};
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
@@ -804,10 +804,14 @@ impl Checker {
         if let Some(compact) = self.s.compact(ty, level) {
             return Scheme::Poly { level, ty: ty.clone(), compact };
         }
-        let d = Diagnostic::error("$typeTooLarge", format!("the inferred type of `{name}` is too large"), span)
-            .with_label(format!("it has more than {MAX_PLACES} parts, and each use would copy them"))
+        let (what, fix) = match name.ends_with("~file") {
+            true => ("this file".to_string(), "write the types of its definitions, or make the ones that others don't need `@private`".to_string()),
+            false => (format!("`{name}`"), format!("write the type of `{name}`, or of a definition that it uses")),
+        };
+        let d = Diagnostic::error("$typeTooLarge", format!("the inferred type of {what} is too large"), span)
+            .with_label(format!("it has more than {} parts, and each use would copy them", max_places(ty)))
             .with_note("this happens when each definition uses the one before more than once, and its type grows each time")
-            .with_help(format!("write the type of `{name}`, or of a definition that it uses"));
+            .with_help(fix);
         self.diags.push(d);
         Scheme::Mono(unknown())
     }
@@ -1481,7 +1485,11 @@ impl Checker {
         if n == 0 {
             return needing(r, needs);
         }
-        self.check_clauses(clauses, &ps, accepts, covers_all, &given_modules, tv);
+        let said = given.map(|t| match &t.kind {
+            TyKind::Fn(given, _) if given.len() == n => given.clone(),
+            _ => Vec::new(),
+        });
+        self.check_clauses(clauses, &ps, accepts, covers_all, &given_modules, &said.unwrap_or_default(), tv);
         needing(mk(TyKind::Fn(ps, r), clauses[0].0.span), needs)
     }
 
@@ -1493,7 +1501,8 @@ impl Checker {
     }
 
     /// The parameters of a function's clauses, as one match on all of them together. The
-    /// declaration of the function says what the ones in `given` are.
+    /// declaration of the function says what the ones in `given` are, and `said` has the types that
+    /// it gives them all.
     fn check_clauses(
         &mut self,
         clauses: &[(&Item, &Def)],
@@ -1501,6 +1510,7 @@ impl Checker {
         accepts: Vec<Vec<Option<Ty>>>,
         covers_all: bool,
         given: &[usize],
+        said: &[Ty],
         tv: &mut TvCtx,
     ) {
         let n = ps.len();
@@ -1543,7 +1553,23 @@ impl Checker {
             Some(id) => (Site::Clauses(id.name.clone(), n), id.span),
             None => (Site::Binding, rows[0].0.span),
         };
-        self.add_match(&tuple(ps.to_vec()), &rows, accs, site, span);
+        // The clauses have to cover what callers give. `ps` only say what the clauses take: any `T`
+        // for a pattern `Y`, also if the declaration says `T \ X`.
+        let covered = (0..n).map(|i| self.said_or_taken(said.get(i), &ps[i])).collect();
+        self.add_match(&tuple(covered), &rows, accs, site, span);
+    }
+
+    /// The type that a declaration gives a parameter, if the clauses take it.
+    fn said_or_taken(&mut self, said: Option<&Ty>, taken: &Ty) -> Ty {
+        let Some(said) = said else { return taken.clone() };
+        let closed = self.closed_shape(said);
+        if has_unknown(&closed) {
+            return taken.clone();
+        }
+        let saved = self.s.save();
+        let fits = self.s.constrain(&closed, taken).is_ok();
+        self.s.restore(saved);
+        if fits { closed } else { taken.clone() }
     }
 
     /// Gives one pattern that must match all of `s` its type, and binds its names.
