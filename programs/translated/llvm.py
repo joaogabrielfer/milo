@@ -2,7 +2,7 @@
 
 import re
 
-TOKEN = re.compile(r'c"(?:[^"\\]|\\[0-9A-Fa-f]{2})*"|[%@]"[^"]*"|[%@][\w.$-]+|"[^"]*"|-?\d+\.\d+(?:e[+-]?\d+)?|0x[0-9A-Fa-f]+|-?\d+|[\w.]+|\.\.\.|\S')
+TOKEN = re.compile(r'c"(?:[^"\\]|\\\\|\\[0-9A-Fa-f]{2})*"|[%@]"[^"]*"|[%@][\w.$-]+|"[^"]*"|-?\d+\.\d+(?:e[+-]?\d+)?|0x[0-9A-Fa-f]+|-?\d+|[\w.]+|\.\.\.|\S')
 FLAGS = {"nsw", "nuw", "exact", "disjoint", "nneg", "inbounds", "nusw", "samesign", "tail", "musttail", "notail", "volatile", "fast", "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc"}
 
 
@@ -114,7 +114,10 @@ class Text:
             text, out = t[2:-1], bytearray()
             i = 0
             while i < len(text):
-                if text[i] == "\\":
+                if text[i : i + 2] == "\\\\":
+                    out += b"\\"
+                    i += 2
+                elif text[i] == "\\":
                     out.append(int(text[i + 1 : i + 3], 16))
                     i += 3
                 else:
@@ -153,14 +156,14 @@ class Text:
             self.type()
             self.need(")")
             return v
-        if t in ("sub", "add"):
+        if t in ("sub", "add", "xor"):
             self.flags()
             self.need("(")
             a = self.typed()[1][1]
             self.need(",")
             b = self.typed()[1][1]
             self.need(")")
-            return ("int", a + b if t == "add" else a - b)
+            return ("int", a + b if t == "add" else a - b if t == "sub" else a ^ b)
         raise Unsupported(f"value {t}")
 
     def flags(self):
@@ -456,6 +459,15 @@ class Module:
             if t.peek() == "(":
                 t.skip_parens()
             name = t.next()
+            if name == "asm":
+                # An empty one only keeps the compiler from knowing a value.
+                while t.peek() in ("sideeffect", "alignstack"):
+                    t.next()
+                if t.next() != '""' or not t.next().startswith('"=r,0'):
+                    raise Unsupported("asm")
+                t.need("(")
+                b.code.append((to, ty, "freeze", set(), ty, [t.typed()[1]]))
+                return
             t.need("(")
             args = []
             while not t.eat(")"):

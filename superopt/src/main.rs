@@ -20,7 +20,8 @@ milo-superopt run <file> [--superopt[=egg|hybrid]] [--cache <file>]   run, with 
 milo-superopt optimize <file> [--no-model]                            look for better code and prove it
 milo-superopt bench <file> [--rounds <n>]                             time no-opt, egg and hybrid on the VM
 milo-superopt report <file>                                           list the regions and the changes
-milo-superopt --dump-pure-ir <out.json> <file>... [--limit <s>]       run each and write what to train on";
+milo-superopt --dump-pure-ir <out.json> <file>... [--limit <s>]       run each and write what to train on
+milo-superopt --pair <out.json> <before> <after>...                      the functions that are different in other versions";
 
 fn main() {
     let run = std::thread::Builder::new().stack_size(1 << 30).spawn(command).expect("a thread can start");
@@ -44,7 +45,7 @@ fn args() -> Args {
     let mut rest = std::env::args().skip(1).peekable();
     while let Some(a) = rest.next() {
         match a.strip_prefix("--") {
-            Some(o) if ["dump-pure-ir", "cache", "rounds", "limit"].contains(&o) => {
+            Some(o) if ["dump-pure-ir", "pair", "cache", "rounds", "limit"].contains(&o) => {
                 options.insert(o.to_string(), rest.next().unwrap_or_else(|| fail(format!("--{o} needs a value"))));
             }
             Some(o) => {
@@ -62,6 +63,9 @@ fn command() {
     if let Some(out) = a.options.get("dump-pure-ir") {
         let limit = a.options.get("limit").map_or(60, |n| n.parse().unwrap_or(60));
         return dump(&a.files, out, Duration::from_secs(limit));
+    }
+    if let Some(out) = a.options.get("pair") {
+        return pairs(&a.files, out);
     }
     if a.files.len() < 2 {
         fail(format!("usage:\n{USAGE}"));
@@ -237,6 +241,18 @@ fn dump(files: &[String], out: &str, limit: Duration) {
     };
     write(out.to_string(), h.functions());
     write(format!("{}.pairs.json", out.trim_end_matches(".json")), h.pairs);
+}
+
+fn pairs(files: &[String], out: &str) {
+    let mut all = Vec::new();
+    let mut programs = files.iter().filter_map(|f| load(f).map(|(_, p, t)| (f, find(&p, &t))));
+    let Some((_, before)) = programs.next() else { return };
+    for (file, after) in programs {
+        let some = regions::pair_functions(&before, &after);
+        println!("{file}: {} of {} are different, {} of them stop on the same inputs", some.len(), before.len(), some.iter().filter(|p| p.exact).count());
+        all.extend(some.iter().map(|p| harvest::entry(file, p).to_string()));
+    }
+    std::fs::write(out, format!("[\n{}\n]\n", all.join(",\n"))).unwrap_or_else(|e| fail(e));
 }
 
 fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {

@@ -83,12 +83,50 @@ def load_model():
     return [m.eval() for m in (backbone, decoder, cost)], device
 
 
+def prove(pairs, path):
+    """Adds the versions of `milo-superopt --pair` that Z3 can prove to the cache."""
+    entries = [json.loads(line) for line in open(path)] if os.path.exists(path) else []
+    at = {tuple(e["orig_tokens"]): e for e in entries}
+    proven, new, better = 0, 0, set()
+    with Recorder() as verifier:
+        for i, p in enumerate(pairs):
+            orig, tokens = p["before"], p["after"]
+            found = {}
+            for t in (tokens, for_the_vm(tokens)):
+                if t and VerifierClient.verify(verifier, orig, t, smt_prove=True, trap_overflow=True, smt_timeout_ms=2000).get("smt_proven"):
+                    found[tuple(t)] = "llvm"
+            p["proven"] = tuple(tokens) in found
+            proven += p["proven"]
+            if found:
+                if tuple(orig) not in at:
+                    at[tuple(orig)] = {"orig_tokens": orig, "trap_overflow": True, "model": None, "show": p["show_before"], "proven": []}
+                    entries.append(at[tuple(orig)])
+                e = at[tuple(orig)]
+                had = {tuple(x["tokens"]) for x in e["proven"]}
+                for t, by in found.items():
+                    if t not in had:
+                        e["proven"].append({"by": by, "tokens": list(t)})
+                        new += 1
+                        better.add(tuple(orig))
+            print(f"\r{i + 1}/{len(pairs)}, {proven} proven, {new} new versions for {len(better)} parts", end="", flush=True)
+    print()
+    with open(path, "w") as f:
+        f.writelines(json.dumps(e) + "\n" for e in entries)
+    return pairs
+
+
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("regions")
     a.add_argument("cache")
     a.add_argument("--no-model", action="store_true")
+    a.add_argument("--pairs", action="store_true", help="the first file has versions made elsewhere: prove them")
     a = a.parse_args()
+
+    if a.pairs:
+        pairs = prove(json.load(open(a.regions)), a.cache)
+        Path(a.regions).write_text("[\n" + ",\n".join(map(json.dumps, pairs)) + "\n]\n")
+        return
 
     # What was tried: with the model, or only with egg.
     done = {}

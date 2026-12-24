@@ -36,7 +36,7 @@ class V:
 
 
 def number(n):
-    return V(str(n) if n >= 0 else f"({n})" if n > -(1 << 63) else "word.least", ATOM, n, n, const=True)
+    return V(str(n) if n > -(1 << 63) else "word.least", ADD if -(1 << 63) < n < 0 else ATOM, n, n, const=True)
 
 
 def of(text, level, lo, hi, *vs):
@@ -53,6 +53,11 @@ def bits(ty):
     if ty in (1, 8, 16, 32, 64):
         return ty
     raise Unsupported(f"i{ty}" if isinstance(ty, int) else ty if isinstance(ty, str) else "a struct as a value")
+
+
+def passed(ty):
+    """How a number is given back by a function, or given to one that isn't known: with a sign?"""
+    return "s" if ty in (32, 64) else "u"
 
 
 def quotient(a, b):
@@ -656,7 +661,7 @@ class Writer:
     def bind(self, out, name, v, known):
         if name in self.exact:
             v = self.formed(v, self.types[name], self.form[name])
-        if v.level == ATOM and not v.reads:
+        if (v.level == ATOM or v.const) and not v.reads:
             known[name] = v
             return
         text = self.call_name(name)
@@ -693,18 +698,23 @@ class Writer:
                 settle(())
             v = self.load(i, known) if op == "load" else self.store(i, known) if op == "store" else self.call(i, known) if op == "call" else self.compute(i, known)
             if effect:
-                if op == "store" or not to or not self.count.get(to):
+                if op == "call" and i[4][0] in ("@memcpy", "@memmove", "@memset"):
+                    # The library gives back where the bytes are.
+                    out.append(f"mem := {v.text};")
+                    if to and self.count.get(to):
+                        known[to] = self.get(i[5][0], known)
+                elif op == "store" or not to or not self.count.get(to):
                     out.append(f"{'(mem, _)' if op == 'call' and to else 'mem'} := {v.text};")
                 else:
                     out.append(f"(mem, {self.call_name(to)}) := {v.text};")
-                    known[to] = self.variable(self.name[to], to)
+                    known[to] = V(self.name[to], ATOM, v.lo, v.hi, bool=ty == 1)
                 continue
             if not to:
                 if v is not None:
                     out.append(f"_ := {v.text};" if ty != "void" else v.text + ";")
                 continue
             local = self.readers.get(to, set()) == {b.name} and self.count[to] == 1
-            if v.level == ATOM and not v.reads:
+            if (v.level == ATOM or v.const) and not v.reads:
                 known[to] = v
             elif local and len(v.text) < 60:
                 waiting[to] = v
@@ -742,10 +752,10 @@ class Writer:
             return self.intrinsic(name, ty, types, args)
         if name[0] == "%":
             key = (ty, tuple(types))
-            args = [self.formed(a, t, "u" if t == "ptr" else "s") for a, t in zip(args, types)]
+            args = [self.formed(a if t == 1 else self.as_int(a), t, passed(t)) for a, t in zip(args, types)]
             self.names.indirect.add(key)
             pointer = self.unsigned(self.get(("local", name), known), "ptr")
-            return V(" ".join([indirect_name(key), "mem", pointer.at(ATOM), *[a.at(ATOM) for a in args]]), CALL, *(self.range(ty, "s" if ty != "ptr" else "u") if ty != "void" else (0, 0)), reads=True, bool=ty == 1)
+            return V(" ".join([indirect_name(key), "mem", pointer.at(ATOM), *[a.at(ATOM) for a in args]]), CALL, *(self.range(ty, passed(ty)) if ty != "void" else (0, 0)), reads=True, bool=ty == 1)
         reads, writes = self.effects.call(name)
         if name in self.m.functions:
             f = self.m.functions[name]
@@ -762,7 +772,7 @@ class Writer:
         else:
             v = V(" ".join([text, *(["mem"] if reads else []), *[a.at(ATOM) for a in args]]) + ("" if reads or args else " ()"), CALL, reads=reads, bool=ty == 1)
         if ty != "void" and to and self.count.get(to):
-            v.lo, v.hi = self.range(ty, "u" if ty == "ptr" else "s")
+            v.lo, v.hi = self.range(ty, passed(ty))
             if name in LIBRARY and text:
                 v.lo, v.hi = -(1 << 31), (1 << 32) - 1
         return v
@@ -772,6 +782,8 @@ class Writer:
         if op in ("memcpy", "memmove", "memset"):
             to, x, n = self.unsigned(args[0], "ptr"), self.unsigned(args[1], types[1]), self.unsigned(args[2], types[2])
             return V(f"{'fill' if op == 'memset' else 'copy'} mem {to.at(ATOM)} {x.at(ATOM)} {n.at(ATOM)}", CALL)
+        if op == "is" and ".constant." in name:
+            return V("False", ATOM, 0, 0, bool=True, const=True)
         if op == "expect":
             return args[0]
         if op in ("trap", "ubsantrap", "debugtrap"):
@@ -780,7 +792,7 @@ class Writer:
         if op in ("smax", "smin", "umax", "umin"):
             a, b = (self.signed(v, ty) if op[0] == "s" or n == 64 else self.unsigned(v, ty) for v in args)
             if op[0] == "u" and n == 64 and (a.lo < 0 or b.lo < 0):
-                raise Unsupported(name)
+                return of(f"word.{op}64 {a.at(ATOM)} {b.at(ATOM)}", CALL, -(1 << 63), (1 << 63) - 1, a, b)
             pick = max if op.endswith("max") else min
             return of(f"word.{op[1:]} {a.at(ATOM)} {b.at(ATOM)}", CALL, pick(a.lo, b.lo), pick(a.hi, b.hi), a, b)
         if op == "abs":
@@ -805,6 +817,9 @@ class Writer:
         if op == "ctlz" and n in (32, 64) or op == "cttz" and n in (32, 64) or op == "ctpop" and n in (32, 64):
             a = self.unsigned(args[0], ty)
             return of(f"word.{ {'ctlz': 'clz', 'cttz': 'ctz', 'ctpop': 'popcnt'}[op] }{'64' if n == 64 else ''} {a.at(ATOM)}", CALL, 0, n, a)
+        if op == "bitreverse" and n == 8:
+            a = self.unsigned(args[0], ty)
+            return of(f"word.reverse8 {a.at(ATOM)}", CALL, 0, 255, a)
         if op == "bswap" and n == 16:
             a = self.unsigned(args[0], ty)
             return of(f"{a.at(MUL)} % 256 * 256 + {a.at(MUL)} / 256", ADD, 0, 65535, a)
@@ -866,7 +881,7 @@ class Writer:
 
     def finish(self, a, goal, known):
         values = self.edge(a, goal[0], known)
-        parts = (["mem"] if goal[3] else []) + [values[n].text for n in goal[1]] + [known[n].text for n in goal[2]]
+        parts = (["mem"] if goal[3] else []) + [values[n].text for n in goal[1]] + [self.formed(known[n], self.types[n], self.form[n]).text for n in goal[2]]
         return "()" if not parts else parts[0] if len(parts) == 1 else f"({', '.join(parts)})"
 
     def meeting(self, name, goal, blocks_from):
@@ -898,10 +913,11 @@ class Writer:
         out = self.statements(b, known)
         term = b.term
         if term[0] == "ret":
-            values = [] if term[1] == "void" else [self.formed(self.get(term[2], known) if term[1] == 1 else self.as_int(self.get(term[2], known)), term[1], "u" if term[1] == "ptr" else "s").text]
+            value = None if term[1] == "void" else self.formed(self.get(term[2], known) if term[1] == 1 else self.as_int(self.get(term[2], known)), term[1], passed(term[1]))
+            values = [value.text] if value else []
             if self.effects.writes[self.f.name]:
                 if self.frame:
-                    if values and "load" in values[0]:
+                    if value and value.reads:
                         out.append(f"value := {values[0]};")
                         values = ["value"]
                     values.insert(0, f"store32 mem 4 (frame + {self.frame})")
@@ -940,7 +956,7 @@ class Writer:
         """`x := …;` with the lines of an expression."""
         names = [self.call_name(n) for n in goal[1] + goal[2]]
         for n in goal[1] + goal[2]:
-            known[n] = self.variable(self.name[n], n) if n not in known or n in goal[1] else V(self.name[n], ATOM, known[n].lo, known[n].hi, bool=self.types[n] == 1)
+            known[n] = self.variable(self.name[n], n)
         names = (["mem"] if goal[3] else []) + names
         left = names[0] if len(names) == 1 else f"({', '.join(names)})"
         if len(lines) == 1:
@@ -966,7 +982,8 @@ class Writer:
                 return [*out, f"if {c.text} then {yes[0]} else {no[0]}"]
             return [*out, *self.conditional(c.text, yes, no)]
         _, ty, v, cases = b.term
-        v = self.formed(self.get(v, known), ty, "s" if any((c + (1 << bits(ty) - 1)) % (1 << bits(ty)) - (1 << bits(ty) - 1) < 0 for c in cases) or bits(ty) == 64 else "u")
+        v = self.get(v, known)
+        v = self.formed(v, ty, "s" if v.lo < 0 and v.hi < 1 << bits(ty) - 1 or any((c + (1 << bits(ty) - 1)) % (1 << bits(ty)) - (1 << bits(ty) - 1) < 0 for c in cases) or bits(ty) == 64 else "u")
         groups = {}
         for c, t in zip(cases, b.next[1:]):
             c = c if v.lo < 0 or bits(ty) == 64 else c % (1 << bits(ty))
@@ -1125,8 +1142,8 @@ def translate(text, words="../translated", export=None):
                 if f.error is None and f.ret == ty and [t for _, t in f.params] == list(types) and used_as_value(text, n):
                     args = []
                     for k, t in enumerate(types):
-                        given = "u" if t == "ptr" else "s"
-                        args.append(f"a{k}" if forms[n][k] == given or t in (1, 64) else f"(word.unsigned a{k})" if t == 32 else f"(word.low a{k} % {1 << t})")
+                        given = passed(t)
+                        args.append(f"a{k}" if forms[n][k] == given or t in (1, 64) else f"(word.unsigned a{k})" if t == 32 else f"(word.signed{t} a{k})")
                     body = " ".join([names.of[n], *(["mem"] if effects.reads[n] else []), *args]) + ("" if args or effects.reads[n] else " ()")
                     if not effects.writes[n]:
                         body = "mem" if ty == "void" else f"(mem, {body})"

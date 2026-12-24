@@ -457,13 +457,31 @@ pub fn watch(program: &IrProgram, types: &Types) -> IrProgram {
 /// The same place before and after the passes, where the code changed and means the same on its
 /// own. A pass can also use what it knows from around it, and such a pair would be wrong. The
 /// second is given as text and as tokens, with the arguments of the first.
-pub fn pair<'a>(before: &'a [Region], after: &[Region]) -> Vec<(&'a Region, String, Vec<u8>)> {
-    let mut places: HashMap<Span, Vec<&Region>> = HashMap::new();
-    after.iter().for_each(|r| places.entry(r.span).or_default().push(r));
+pub fn pair<'a>(before: &'a [Region], after: &[Region]) -> Vec<Pair<'a>> {
+    pair_by(before, after, |r| r.span)
+}
+
+/// The same function in two programs. The arguments have to have the same names.
+pub fn pair_functions<'a>(before: &'a [Region], after: &[Region]) -> Vec<Pair<'a>> {
+    pair_by(before, after, |r| r.milo.name.split('@').next().unwrap_or_default().to_string())
+}
+
+pub struct Pair<'a> {
+    pub before: &'a Region,
+    pub show: String,
+    pub tokens: Vec<u8>,
+    /// Whether they also stop on the same inputs. Otherwise the second goes on where the first
+    /// stops.
+    pub exact: bool,
+}
+
+fn pair_by<'a, K: std::hash::Hash + Eq>(before: &'a [Region], after: &[Region], key: impl Fn(&Region) -> K) -> Vec<Pair<'a>> {
+    let mut places: HashMap<K, Vec<&Region>> = HashMap::new();
+    after.iter().for_each(|r| places.entry(key(r)).or_default().push(r));
     let mut out = Vec::new();
     let mut had = std::collections::HashSet::new();
     for a in before {
-        for b in places.get(&a.span).into_iter().flatten() {
+        for b in places.get(&key(a)).into_iter().flatten() {
             let slots: Option<HashMap<u16, u16>> = b
                 .milo
                 .params
@@ -480,8 +498,10 @@ pub fn pair<'a>(before: &'a [Region], after: &[Region]) -> Vec<(&'a Region, Stri
             }
             let inputs = inputs(&f.params);
             let answers = |f: &MiloFn| run(f, &inputs).map(|all| all.into_iter().map(|(v, _)| v).collect::<Vec<_>>());
-            if answers(&f).is_some_and(|x| Some(x) == answers(&a.milo)) && had.insert((a.lowered.core_tokens.clone(), lowered.core_tokens.clone())) {
-                out.push((a, show(&f.body), lowered.core_tokens));
+            let (Some(first), Some(second)) = (answers(&a.milo), answers(&f)) else { continue };
+            let same = first.iter().zip(&second).all(|(x, y)| x.is_none() || x == y);
+            if same && had.insert((a.lowered.core_tokens.clone(), lowered.core_tokens.clone())) {
+                out.push(Pair { before: a, show: show(&f.body), tokens: lowered.core_tokens, exact: first == second });
             }
         }
     }

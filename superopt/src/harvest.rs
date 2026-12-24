@@ -2,7 +2,7 @@
 //! ran, what it answered, and how often. And pairs of the same code before and after the
 //! compiler's own passes.
 
-use crate::regions::{find, inside, pair, show, watch, Region, Types};
+use crate::regions::{find, inside, pair, show, watch, Pair, Region, Types};
 use milo_ir::IrProgram;
 use milo_vm::{RuntimeIo, Vm};
 use serde_json::{json, Value};
@@ -148,10 +148,7 @@ impl Harvest {
             if whole.is_err() { " (stopped by the time limit)" } else { "" },
             pairs.len()
         );
-        self.pairs.extend(pairs.into_iter().map(|(a, b, tokens)| {
-            json!({ "program": name, "before": a.lowered.core_tokens, "after": tokens, "type_tokens": a.lowered.type_tokens,
-                "show_before": show(&a.milo.body), "show_after": b, "checked": "the same on 96 inputs, not proven" })
-        }));
+        self.pairs.extend(pairs.iter().filter(|p| p.exact).map(|p| entry(name, p)));
     }
 
     pub fn functions(&self) -> Vec<Value> {
@@ -166,4 +163,12 @@ impl Harvest {
             })
             .collect()
     }
+}
+
+/// A pair, as JSON.
+pub fn entry(program: &str, p: &Pair) -> Value {
+    let a = p.before;
+    json!({ "program": program, "before": a.lowered.core_tokens, "after": p.tokens, "type_tokens": a.lowered.type_tokens,
+        "show_before": show(&a.milo.body), "show_after": p.show,
+        "checked": if p.exact { "the same on 96 inputs, not proven" } else { "the same on 96 inputs, except where the first stops" } })
 }
