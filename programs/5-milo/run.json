@@ -1,0 +1,5 @@
+{
+  "setup": ["python3 gen.py samples/small.milo --in-itself"],
+  "milo": "main.milo",
+  "others": { "the Rust compiler and VM": "../../target/release/milo run samples/small.milo" }
+}

@@ -1,0 +1,27 @@
+// What the parser makes.
+
+Pat ::= Any | Name String | Number Int | Text String | Flag Bool | Nothing | Tuple (List Pat) | Made String (List Pat) | Either (List Pat)
+
+Expr ::=
+    | Int_ Int | Float_ Float | Str String | Bool_ Bool | Unit_
+    | Join (List Expr)
+    | Var String | Ctor String
+    | Call Expr (List Expr)
+    | Op String Expr Expr
+    | Not_ Expr | Minus Expr
+    | If Expr Expr Expr
+    | Case Expr (List Branch)
+    | Is Expr Pat
+    | Lambda (List Pat) Expr
+    | Pair (List Expr)
+    | Field Expr String
+    | Module (List Expr) (List (String * Expr))
+    | Block (List Stmt) Expr
+Branch ::= Branch Pat (Option Expr) Expr
+Clause ::= Clause (List Pat) Expr
+Stmt ::= Functions (List Function) | Let Pat Expr | Do Expr
+Function ::= Function String (List Clause)
+
+/// The definitions of a file, and what it takes from others: the name for the file, or `*`.
+Import ::= Import String String
+Source ::= Source (List Import) (List (String * Int)) (List Stmt)

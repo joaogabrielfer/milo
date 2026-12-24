@@ -1,0 +1,13 @@
+// A compiler for Milo in Milo. It reads the files of a program, as lists of character codes, and
+// runs its `main`.
+use "./lexer.milo".*
+use "./parser.milo".*
+use "./compile.milo".*
+data := import "./data.milo"
+list := import "../std/list.milo"
+
+main () := (
+    program := list.fold data.files empty_program (\program (paths, codes) => add_file program paths (parse (lex codes)));
+    _ := run program "main";
+    ()
+)

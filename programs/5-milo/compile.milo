@@ -1,0 +1,431 @@
+// From the tree to functions of Milo that do what it says. A call in tail position is one here too,
+// so loops run in constant space.
+use "./ast.milo".*
+array := import "../std/array.milo"
+list := import "../std/list.milo"
+map := import "../std/map.milo"
+
+Value ::=
+    | I Int | F Float | B Bool | S String | U
+    | Con Int String (List Value)
+    | T (List Value)
+    | Fn ((Globals, List Value) -> Value)
+    | Mod (List (String * Value))
+Globals :: array.Array Value
+Env :: List Value
+Code :: (Globals, Env) -> Value
+
+Found ::= Found Env | Missed
+Matcher :: (Value, Env) -> Found
+
+Names :: map.Map String Int
+/// What names mean: variables by how deep they are, definitions by their number.
+Scope ::= Scope (List String) Names (map.Map String Names) (map.Map String (Int * Int))
+
+// ---- What running programs do
+
+wrong (what: String) (v: Value) := panic "expected $(what), found $(show_value v False)"
+
+show_value (v: Value) (small: Bool) -> String = case v of
+    | I n => if small and n < 0 then "($(n))" else "$(n)"
+    | F x => "$(x)"
+    | B b => "$(b)"
+    | S s => if small then show [s] else s
+    | U => "()"
+    | Con _ "Nil" _ => "[]"
+    | Con _ "Cons" [x, rest] => "[" <> show_value x False <> show_rest rest
+    | Con _ name [] => name
+    | Con _ name args => (
+        text := list.fold args name (\acc v => acc <> " " <> show_value v True);
+        if small then "(" <> text <> ")" else text
+    )
+    | T (vs) => (
+        text := list.fold vs "" (\acc v => (if acc == "" then "" else acc <> ", ") <> show_value v False);
+        "(" <> text <> ")"
+    )
+    | Fn _ => "<function>"
+    | Mod _ => "{ … }"
+show_rest (v: Value) -> String = case v of
+    | Con _ "Cons" [x, rest] => ", " <> show_value x False <> show_rest rest
+    | _ => "]"
+
+equal (a: Value) (b: Value) -> Bool = case a of
+    | I x => (case b of | I y => x == y | _ => False)
+    | F x => (case b of | F y => x == y | _ => False)
+    | S x => (case b of | S y => x == y | _ => False)
+    | B x => (case b of | B y => x == y | _ => False)
+    | U => (case b of | U => True | _ => False)
+    | Con t _ xs => (case b of | Con u _ ys => t == u and all_equal xs ys | _ => False)
+    | T xs => (case b of | T ys => all_equal xs ys | _ => False)
+    | _ => wrong "something with `==`" a
+all_equal (a: List Value) (b: List Value) -> Bool = case a of
+    | [] => True
+    | [x, ..xs] => (case b of | [y, ..ys] => equal x y and all_equal xs ys | [] => False)
+
+less (a: Value) (b: Value) -> Bool = case a of
+    | I x => (case b of | I y => x < y | _ => wrong "an Int" b)
+    | F x => (case b of | F y => x < y | _ => wrong "a Float" b)
+    | S x => (case b of | S y => x < y | _ => wrong "a String" b)
+    | _ => wrong "something with `<`" a
+
+add (a: Value) (b: Value) -> Value = case a of
+    | I x => (case b of | I y => I (x + y) | _ => wrong "an Int" b)
+    | F x => (case b of | F y => F (x + y) | _ => wrong "a Float" b)
+    | _ => wrong "a number" a
+subtract (a: Value) (b: Value) -> Value = case a of
+    | I x => (case b of | I y => I (x - y) | _ => wrong "an Int" b)
+    | F x => (case b of | F y => F (x - y) | _ => wrong "a Float" b)
+    | _ => wrong "a number" a
+multiply (a: Value) (b: Value) -> Value = case a of
+    | I x => (case b of | I y => I (x * y) | _ => wrong "an Int" b)
+    | F x => (case b of | F y => F (x * y) | _ => wrong "a Float" b)
+    | _ => wrong "a number" a
+divide (a: Value) (b: Value) -> Value = case a of
+    | I x => (case b of | I y => I (x / y) | _ => wrong "an Int" b)
+    | F x => (case b of | F y => F (x / y) | _ => wrong "a Float" b)
+    | _ => wrong "a number" a
+remainder (a: Value) (b: Value) -> Value = case a of
+    | I x => (case b of | I y => I (x % y) | _ => wrong "an Int" b)
+    | _ => wrong "an Int" a
+append (a: Value) (b: Value) -> Value = case a of
+    | S x => (case b of | S y => S (x <> y) | _ => wrong "a String" b)
+    | _ => wrong "a String" a
+
+nth (env: Env) (i: Int) -> Value = case env of
+    | [v, ..rest] => if i == 0 then v else nth rest (i - 1)
+    | [] => panic "no variable $(i)"
+
+call (f: Value) (g: Globals) (args: List Value) -> Value = case f of
+    | Fn run => run g args
+    | _ => wrong "a function" f
+
+// ---- Names
+
+index (names: List String) (name: String) (i: Int) -> Option Int = case names of
+    | [] => None
+    | [x, ..rest] => if x == name then Some i else index rest name (i + 1)
+
+bind (Scope locals globals modules made: Scope) (names: List String) -> Scope =
+    Scope (list.fold names locals (\ls n => [n, ..ls])) globals modules made
+
+variable (name: String) (scope: Scope) -> Code = (
+    (Scope locals globals _ _) := scope;
+    case index locals name 0 of
+        | Some 0 => \_ env => (case env of | [v, .._] => v | [] => U)
+        | Some 1 => \_ env => (case env of | [_, v, .._] => v | _ => U)
+        | Some 2 => \_ env => (case env of | [_, _, v, .._] => v | _ => U)
+        | Some i => \_ env => nth env i
+        | None => (case map.get globals name of
+            | Some i => \g _ => array.get g i
+            | None => builtin name)
+)
+
+builtin (name: String) -> Code = case name of
+    | "show" => constant (Fn (\_ args => S (shown args)))
+    | "println" => constant (Fn (\_ args => (_ := println (shown args); U)))
+    | "panic" => constant (Fn (\_ args => panic (shown args)))
+    | _ => panic "unbound name `$(name)`"
+shown (args: List Value) -> String = case args of
+    | [v, .._] => show_value v False
+    | [] => ""
+
+constant (v: Value) -> Code = \_ _ => v
+
+constructor (name: String) (scope: Scope) -> Int * Int = (
+    (Scope _ _ _ made) := scope;
+    case map.get made name of
+        | Some found => found
+        | None => panic "unbound constructor `$(name)`"
+)
+
+// ---- Patterns
+
+/// The names that a pattern gives, in the order that matching puts them in the environment.
+names (p: Pat) (acc: List String) -> List String = case p of
+    | Name name => [name, ..acc]
+    | Tuple ps | Made _ ps => list.fold ps acc (\acc p => names p acc)
+    | Either [p, .._] => names p acc
+    | _ => acc
+names_of (ps: List Pat) -> List String = list.reverse (list.fold ps [] (\acc p => names p acc))
+
+when (ok: Bool) (env: Env) -> Found = if ok then Found env else Missed
+
+matcher (p: Pat) (scope: Scope) -> Matcher = case p of
+    | Any => \_ env => Found env
+    | Name _ => \v env => Found [v, ..env]
+    | Number n => \v env => (case v of | I x => when (x == n) env | _ => Missed)
+    | Text s => \v env => (case v of | S x => when (x == s) env | _ => Missed)
+    | Flag b => \v env => (case v of | B x => when (x == b) env | _ => Missed)
+    | Nothing => \_ env => Found env
+    | Tuple ps => (
+        ms := matchers ps scope;
+        \v env => (case v of | T vs => match_all ms vs env | _ => Missed)
+    )
+    | Made name ps => (
+        (tag, _) := constructor name scope;
+        case matchers ps scope of
+            | [] => \v env => (case v of | Con t _ _ => when (t == tag) env | _ => Missed)
+            | ms => \v env => (case v of | Con t _ vs => (if t == tag then match_all ms vs env else Missed) | _ => Missed)
+    )
+    | Either ps => (
+        ms := matchers ps scope;
+        \v env => match_any ms v env
+    )
+matchers (ps: List Pat) (scope: Scope) -> List Matcher = list.map ps (\p => matcher p scope)
+
+match_all (ms: List Matcher) (vs: List Value) (env: Env) -> Found = case ms of
+    | [] => Found env
+    | [m, ..ms] => (case vs of
+        | [v, ..vs] => (case m v env of | Found env => match_all ms vs env | Missed => Missed)
+        | [] => Missed)
+match_any (ms: List Matcher) (v: Value) (env: Env) -> Found = case ms of
+    | [] => Missed
+    | [m, ..ms] => (case m v env of | Found env => Found env | Missed => match_any ms v env)
+
+// ---- Expressions
+
+compile (e: Expr) (scope: Scope) -> Code = case e of
+    | Int_ n => constant (I n)
+    | Float_ x => constant (F x)
+    | Str s => constant (S s)
+    | Bool_ b => constant (B b)
+    | Unit_ => constant U
+    | Var name => variable name scope
+    | Ctor name => (case constructor name scope of
+        | (tag, 0) => constant (Con tag name [])
+        | (tag, _) => constant (Fn (\_ args => Con tag name args)))
+    | Call (Ctor name) args => (
+        (tag, _) := constructor name scope;
+        make (compile_all args scope) (\vs => Con tag name vs)
+    )
+    | Call f args => call_code (compile f scope) (compile_all args scope)
+    | Pair es => make (compile_all es scope) (\vs => T vs)
+    | Join es => (
+        es := compile_all es scope;
+        \g env => S (joined es g env "")
+    )
+    | Op name a b => operator name (compile a scope) (compile b scope)
+    | Not_ e => (
+        e := compile e scope;
+        \g env => (case e g env of | B b => B (not b) | v => wrong "a Bool" v)
+    )
+    | Minus e => (
+        e := compile e scope;
+        \g env => (case e g env of | I n => I (-n) | F x => F (-x) | v => wrong "a number" v)
+    )
+    | If (Is e p) a b => compile (Case e [Branch p None a, Branch Any None b]) scope
+    | If c a b => (
+        c := compile c scope;
+        a := compile a scope;
+        b := compile b scope;
+        \g env => (case c g env of | B True => a g env | B False => b g env | v => wrong "a Bool" v)
+    )
+    | Is e p => (
+        e := compile e scope;
+        m := matcher p scope;
+        \g env => (case m (e g env) env of | Found _ => B True | Missed => B False)
+    )
+    | Case e bs => (
+        e := compile e scope;
+        bs := list.map bs (\b => branch b scope);
+        \g env => choose bs (e g env) g env
+    )
+    | Lambda ps e => (
+        run := function [Clause ps e] scope;
+        \_ env => Fn (\g args => run g args env)
+    )
+    | Field (Var name) field => (
+        (Scope locals _ modules _) := scope;
+        case index locals name 0 of
+            | Some _ => field_code (variable name scope) field
+            | None => (case map.get modules name of
+                | Some names => (case map.get names field of
+                    | Some i => \g _ => array.get g i
+                    | None => panic "`$(name)` has no `$(field)`")
+                | None => field_code (variable name scope) field)
+    )
+    | Field e field => field_code (compile e scope) field
+    | Module from fields => (
+        from := compile_all from scope;
+        fields := list.map fields (\(name, e) => (name, compile e scope));
+        \g env => (
+            old := list.fold from [] (\acc e => case e g env of | Mod fs => list.reverse_onto fs acc | v => wrong "a module" v);
+            Mod (list.fold fields old (\acc (name, e) => [(name, e g env), ..acc]))
+        )
+    )
+    | Block stmts last => block stmts last scope
+
+compile_all (es: List Expr) (scope: Scope) -> List Code = list.map es (\e => compile e scope)
+
+joined (es: List Code) (g: Globals) (env: Env) (acc: String) -> String = case es of
+    | [] => acc
+    | [e, ..es] => joined es g env (acc <> show_value (e g env) False)
+
+field_code (e: Code) (field: String) -> Code = \g env => (case e g env of
+    | Mod fields => find fields field
+    | v => wrong "a module with `$(field)`" v)
+find (fields: List (String * Value)) (field: String) -> Value = case fields of
+    | [] => panic "no field `$(field)`"
+    | [(name, v), ..rest] => if name == field then v else find rest field
+
+/// Runs `es`, and `f` with what they give. Few are the most common.
+make (es: List Code) (f: List Value -> Value) -> Code = case es of
+    | [a] => \g env => f [a g env]
+    | [a, b] => \g env => f [a g env, b g env]
+    | [a, b, c] => \g env => f [a g env, b g env, c g env]
+    | _ => \g env => f (run_all es g env)
+run_all (es: List Code) (g: Globals) (env: Env) -> List Value = case es of
+    | [] => []
+    | [e, ..es] => (v := e g env; [v, ..run_all es g env])
+
+call_code (f: Code) (args: List Code) -> Code = case args of
+    | [a] => \g env => call (f g env) g [a g env]
+    | [a, b] => \g env => call (f g env) g [a g env, b g env]
+    | [a, b, c] => \g env => call (f g env) g [a g env, b g env, c g env]
+    | _ => \g env => call (f g env) g (run_all args g env)
+
+operator (name: String) (a: Code) (b: Code) -> Code = case name of
+    | "+" => \g env => add (a g env) (b g env)
+    | "-" => \g env => subtract (a g env) (b g env)
+    | "*" => \g env => multiply (a g env) (b g env)
+    | "/" => \g env => divide (a g env) (b g env)
+    | "%" => \g env => remainder (a g env) (b g env)
+    | "<>" => \g env => append (a g env) (b g env)
+    | "==" => \g env => B (equal (a g env) (b g env))
+    | "!=" => \g env => B (not (equal (a g env) (b g env)))
+    | "<" => \g env => B (less (a g env) (b g env))
+    | ">" => \g env => B (less (b g env) (a g env))
+    | "<=" => \g env => B (not (less (b g env) (a g env)))
+    | ">=" => \g env => B (not (less (a g env) (b g env)))
+    | _ => panic "no operator `$(name)`"
+
+Way ::= Way Matcher (Option Code) Code
+
+branch (Branch p test e: Branch) (scope: Scope) -> Way = (
+    inner := bind scope (names_of [p]);
+    test := case test of | Some t => Some (compile t inner) | None => None;
+    Way (matcher p scope) test (compile e inner)
+)
+
+choose (ways: List Way) (v: Value) (g: Globals) (env: Env) -> Value = case ways of
+    | [] => panic "no branch for $(show_value v False)"
+    | [Way m test e, ..rest] => (case m v env of
+        | Missed => choose rest v g env
+        | Found inner => (case test of
+            | None => e g inner
+            | Some t => (case t g inner of | B True => e g inner | _ => choose rest v g env)))
+
+Body :: (Globals, List Value, Env) -> Value
+
+/// The clauses of a function: its arguments go in the environment that it was made in.
+function (clauses: List Clause) (scope: Scope) -> Body = case clauses of
+    | [Clause ps e] => (
+        body := compile e (bind scope (names_of ps));
+        if list.all ps (\p => p is Name _) then \g args env => body g (list.reverse_onto args env)
+        else (
+            ms := matchers ps scope;
+            \g args env => (case match_all ms args env of
+                | Found env => body g env
+                | Missed => panic "no clause for $(show_value (T args) False)")
+        )
+    )
+    | _ => (
+        ways := list.map clauses (\(Clause ps e) => (matchers ps scope, compile e (bind scope (names_of ps))));
+        \g args env => first ways g args env
+    )
+first (ways: List (List Matcher * Code)) (g: Globals) (args: List Value) (env: Env) -> Value = case ways of
+    | [] => panic "no clause for $(show_value (T args) False)"
+    | [(ms, body), ..rest] => (case match_all ms args env of
+        | Found inner => body g inner
+        | Missed => first rest g args env)
+
+block (stmts: List Stmt) (last: Expr) (scope: Scope) -> Code = case stmts of
+    | [] => compile last scope
+    | [Do e, ..rest] => (
+        e := compile e scope;
+        rest := block rest last scope;
+        \g env => (_ := e g env; rest g env)
+    )
+    | [Let (Name name) e, ..rest] => (
+        e := compile e scope;
+        rest := block rest last (bind scope [name]);
+        \g env => rest g [e g env, ..env]
+    )
+    | [Let p e, ..rest] => (
+        e := compile e scope;
+        m := matcher p scope;
+        rest := block rest last (bind scope (names_of [p]));
+        \g env => (
+            v := e g env;
+            case m v env of | Found env => rest g env | Missed => wrong "another shape" v
+        )
+    )
+    | [Functions fs, ..rest] => (
+        inner := bind scope (list.map fs (\(Function name _) => name));
+        bodies := list.map fs (\(Function _ clauses) => function clauses inner);
+        rest := block rest last inner;
+        \g env => rest g (group bodies env)
+    )
+
+/// `env` with functions that can call each other: each makes the others again when it runs.
+group (bodies: List Body) (env: Env) -> Env =
+    list.fold bodies env (\acc body => [Fn (\g args => body g args (group bodies env)), ..acc])
+
+// ---- Files
+
+Step ::= Step (List Int) Matcher Code
+/// What was compiled up to now: how many definitions there are, the names of each file by its paths,
+/// constructors, functions, and values in order.
+Program ::= Program Int (map.Map String Names) (map.Map String (Int * Int)) (List (Int * Value)) (List Step)
+
+built_in := map.insert (map.insert (map.insert (map.insert (map.insert map.Empty "Nil" (0, 0)) "Cons" (1, 2)) "None" (2, 0)) "Some" (3, 1)) "Err" (4, 1)
+empty_program := Program 0 map.Empty built_in [] []
+
+defined (s: Stmt) -> List String = case s of
+    | Functions fs => list.map fs (\(Function name _) => name)
+    | Let p _ => names_of [p]
+    | Do _ => []
+
+merge (a: Names) (b: Names) -> Names = map.fold b a (\acc name i => map.insert acc name i)
+
+file_names (files: map.Map String Names) (path: String) -> Names = case map.get files path of
+    | Some names => names
+    | None => panic "no file `$(path)`"
+
+add_file (Program n files made functions steps: Program) (paths: List String) (Source imports types stmts: Source) -> Program = (
+    made := list.fold types made (\made (name, arity) => map.insert made name (map.size made, arity));
+    (n, own) := list.fold stmts (n, map.Empty) (\acc s =>
+        list.fold (defined s) acc (\(n, own) name => (n + 1, map.insert own name n)));
+    globals := list.fold imports own (\acc (Import name path) =>
+        if name == "*" then merge (file_names files path) acc else acc);
+    modules := list.fold imports map.Empty (\acc (Import name path) =>
+        if name == "*" then acc else map.insert acc name (file_names files path));
+    scope := Scope [] globals modules made;
+    number := \name => map.get_or own name 0;
+    (functions, steps) := list.fold stmts (functions, steps) (\(functions, steps) s => case s of
+        | Functions fs => (
+            list.fold fs functions (\acc (Function name clauses) => (
+                run := function clauses scope;
+                [(number name, Fn (\g args => run g args [])), ..acc]
+            )),
+            steps
+        )
+        | Let p e => (functions, [Step (list.map (names_of [p]) number) (matcher p scope) (compile e scope), ..steps])
+        | Do e => (functions, [Step [] (matcher Any scope) (compile e scope), ..steps]));
+    Program n (list.fold paths files (\files path => map.insert files path own)) made functions steps
+)
+
+store (g: Globals) (places: List Int) (values: List Value) -> Globals = case places of
+    | [] => g
+    | [i, ..places] => (case values of | [v, ..values] => store (array.set g i v) places values | [] => g)
+
+/// Runs the values of all files, and then the `main` of the last one.
+run (Program n files _ functions steps: Program) (path: String) -> Value = (
+    g := list.fold functions (array.make (n + 1) U) (\g (i, f) => array.set g i f);
+    g := list.fold (list.reverse steps) g (\g (Step places m e) => case m (e g []) [] of
+        | Found values => store g places (list.reverse values)
+        | Missed => panic "a definition doesn't match");
+    case map.get (file_names files path) "main" of
+        | Some i => call (array.get g i) g [U]
+        | None => panic "no `main`"
+)

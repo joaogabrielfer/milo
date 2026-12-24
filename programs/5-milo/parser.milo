@@ -1,0 +1,416 @@
+// From tokens to the tree of a file. Types are read and dropped: this compiler doesn't check them.
+use "./lexer.milo".*
+use "./ast.milo".*
+list := import "../std/list.milo"
+
+Tokens :: List Token
+
+show_kind (kind: Kind) -> String = case kind of
+    | Lower name | Upper name | Sym name => "`$(name)`"
+    | Whole n => "`$(n)`"
+    | Real _ => "a number"
+    | Quoted _ => "a text"
+    | End => "the end"
+
+wrong (expected: String) (ts: Tokens) := case ts of
+    | [Token kind line column, .._] => panic "$(line):$(column): expected $(expected), found $(show_kind kind)"
+    | [] => panic "expected $(expected)"
+
+/// What comes after the symbol or keyword `name`, which has to be there.
+expect (ts: Tokens) (name: String) -> Tokens = case ts of
+    | [Token (Sym found | Lower found) _ _, ..rest] if found == name => rest
+    | _ => wrong "`$(name)`" ts
+
+at (ts: Tokens) (name: String) -> Bool = case ts of
+    | [Token (Sym found | Lower found) _ _, .._] => found == name
+    | _ => False
+
+/// Whether the next token starts a definition of the file, or ends it.
+at_item (ts: Tokens) -> Bool = case ts of
+    | [Token End _ _, .._] => True
+    | [Token _ _ column, .._] => column == 1
+    | [] => True
+
+opens (name: String) -> Bool = name == "(" or name == "[" or name == "{"
+closes (name: String) -> Bool = name == ")" or name == "]" or name == "}"
+
+/// Skips a type: everything up to one of `ends` that isn't in parentheses.
+skip_type (ts: Tokens) (ends: String -> Bool) (depth: Int) -> Tokens = case ts of
+    | [Token (Sym name) _ _, ..rest] => (
+        if depth == 0 and ends name then ts
+        else skip_type rest ends (if opens name then depth + 1 else if closes name then depth - 1 else depth)
+    )
+    | [Token End _ _, .._] => ts
+    | [_, ..rest] => skip_type rest ends depth
+    | [] => []
+
+// ---- Patterns
+
+patterns (ts: Tokens) (acc: List Pat) -> List Pat * Tokens = (
+    (p, ts) := pattern ts;
+    if at ts "," then patterns (expect ts ",") [p, ..acc] else (list.reverse [p, ..acc], ts)
+)
+
+list_pattern (ts: Tokens) -> Pat * Tokens =
+    if at ts "]" then (Made "Nil" [], expect ts "]")
+    else if at ts ".." then (
+        (p, ts) := pattern (expect ts "..");
+        (p, expect ts "]")
+    )
+    else (
+        (p, ts) := pattern ts;
+        (rest, ts) := list_pattern (if at ts "," then expect ts "," else ts);
+        (Made "Cons" [p, rest], ts)
+    )
+
+starts_pattern (ts: Tokens) -> Bool = case ts of
+    | [Token (Sym name) _ _, .._] => name == "(" or name == "["
+    | [Token (Lower name) _ _, .._] => not (name == "if" or name == "is" or name == "then" or name == "else" or name == "and" or name == "or" or name == "as" or name == "of")
+    | [Token End _ _, .._] => False
+    | _ => True
+
+/// A pattern that is an argument.
+small_pattern (ts: Tokens) -> Pat * Tokens = case ts of
+    | [Token (Lower "_") _ _, ..rest] => (Any, rest)
+    | [Token (Lower name) _ _, ..rest] => (Name name, rest)
+    | [Token (Upper "True") _ _, ..rest] => (Flag True, rest)
+    | [Token (Upper "False") _ _, ..rest] => (Flag False, rest)
+    | [Token (Upper name) _ _, ..rest] => (Made name [], rest)
+    | [Token (Whole n) _ _, ..rest] => (Number n, rest)
+    | [Token (Quoted [Plain text]) _ _, ..rest] => (Text text, rest)
+    | [Token (Sym "[") _ _, ..rest] => list_pattern rest
+    | [Token (Sym "(") _ _, ..rest] => (
+        if at rest ")" then (Nothing, expect rest ")")
+        else (
+            (ps, ts) := patterns rest [];
+            ts := if at ts ":" then skip_type ts (\name => name == ")") 0 else ts;
+            (case ps of | [p] => p | _ => Tuple ps, expect ts ")")
+        )
+    )
+    | _ => wrong "a pattern" ts
+
+arguments (ts: Tokens) (acc: List Pat) -> List Pat * Tokens =
+    if starts_pattern ts then (
+        (p, ts) := small_pattern ts;
+        arguments ts [p, ..acc]
+    ) else (list.reverse acc, ts)
+
+one_pattern (ts: Tokens) -> Pat * Tokens = case ts of
+    | [Token (Upper name) _ _, ..rest] if name != "True" and name != "False" => (
+        (ps, ts) := arguments rest [];
+        (Made name ps, ts)
+    )
+    | _ => small_pattern ts
+
+/// `p | q | …`. The branches of a `case` use this too: a `|` after a pattern is never a new branch.
+pattern (ts: Tokens) -> Pat * Tokens = (
+    go (ts: Tokens) (acc: List Pat) -> List Pat * Tokens = (
+        (p, ts) := one_pattern ts;
+        if at ts "|" then go (expect ts "|") [p, ..acc] else (list.reverse [p, ..acc], ts)
+    );
+    (ps, ts) := go ts [];
+    (case ps of | [p] => p | _ => Either ps, ts)
+)
+
+// ---- Expressions
+
+/// How strongly an operator binds; 0 for what isn't one.
+strength (name: String) -> Int = case name of
+    | "or" => 1
+    | "and" => 2
+    | "|>" => 3
+    | "==" | "!=" | "<" | "<=" | ">" | ">=" => 4
+    | "+" | "-" | "<>" => 6
+    | "*" | "/" | "%" => 7
+    | _ => 0
+
+is_keyword (name: String) -> Bool =
+    name == "if" or name == "then" or name == "else" or name == "and" or name == "or" or name == "of" or name == "is" or name == "case" or name == "not"
+
+starts_argument (ts: Tokens) -> Bool = case ts of
+    | [Token End _ _, .._] => False
+    | [Token _ _ 1, .._] => False
+    | [Token (Sym name) _ _, .._] => opens name
+    | [Token (Lower name) _ _, .._] => not (is_keyword name)
+    | _ => True
+
+expr (ts: Tokens) -> Expr * Tokens = case ts of
+    | [Token (Lower "if") _ _, ..rest] => (
+        (c, ts) := expr rest;
+        (a, ts) := expr (expect ts "then");
+        (b, ts) := expr (expect ts "else");
+        (If c a b, ts)
+    )
+    | [Token (Lower "case") _ _, ..rest] => (
+        (e, ts) := expr rest;
+        (bs, ts) := branches (expect ts "of") [];
+        (Case e bs, ts)
+    )
+    | [Token (Sym "\\") _ _, ..rest] => (
+        (ps, ts) := arguments rest [];
+        (e, ts) := expr (expect ts "=>");
+        (Lambda ps e, ts)
+    )
+    | _ => binary ts 1
+
+branches (ts: Tokens) (acc: List Branch) -> List Branch * Tokens =
+    if at ts "|" and not (at_item ts) then (
+        (p, ts) := pattern (expect ts "|");
+        (test, ts) := if at ts "if" then (
+            (e, ts) := expr (expect ts "if");
+            (Some e, ts)
+        ) else (None, ts);
+        (e, ts) := expr (expect ts "=>");
+        branches ts [Branch p test e, ..acc]
+    ) else (list.reverse acc, ts)
+
+binary (ts: Tokens) (least: Int) -> Expr * Tokens = (
+    (left, ts) := prefix ts;
+    more left ts least
+)
+
+more (left: Expr) (ts: Tokens) (least: Int) -> Expr * Tokens = case ts of
+    | [Token _ _ 1, .._] => (left, ts)
+    | [Token (Lower "is") _ _, ..rest] if least <= 4 => (
+        (p, ts) := one_pattern rest;
+        more (Is left p) ts least
+    )
+    | [Token (Sym name | Lower name) _ _, ..rest] => (
+        n := strength name;
+        if n == 0 or n < least then (left, ts)
+        else (
+            // The last operand can be an `if`, a `case` or a lambda.
+            (right, ts) := if at rest "if" or at rest "case" or at rest "\\" then expr rest else binary rest (n + 1);
+            more (operation name left right) ts least
+        )
+    )
+    | _ => (left, ts)
+
+operation (name: String) (a: Expr) (b: Expr) -> Expr = case name of
+    | "and" => If a b (Bool_ False)
+    | "or" => If a (Bool_ True) b
+    | "|>" => (case b of | Call f args => Call f [a, ..args] | _ => Call b [a])
+    | _ => Op name a b
+
+prefix (ts: Tokens) -> Expr * Tokens = case ts of
+    | [Token (Lower "not") _ _, ..rest] => (
+        (e, ts) := prefix rest;
+        (Not_ e, ts)
+    )
+    | [Token (Sym "-") _ _, ..rest] => (
+        (e, ts) := prefix rest;
+        (case e of | Int_ n => Int_ (-n) | Float_ x => Float_ (-x) | _ => Minus e, ts)
+    )
+    | _ => (
+        (f, ts) := primary ts;
+        if starts_argument ts then (
+            (args, ts) := operands ts [];
+            (Call f args, ts)
+        ) else (f, ts)
+    )
+
+operands (ts: Tokens) (acc: List Expr) -> List Expr * Tokens =
+    if starts_argument ts then (
+        (e, ts) := primary ts;
+        operands ts [e, ..acc]
+    ) else (list.reverse acc, ts)
+
+primary (ts: Tokens) -> Expr * Tokens = (
+    (e, ts) := atom ts;
+    fields e ts
+)
+
+fields (e: Expr) (ts: Tokens) -> Expr * Tokens = case ts of
+    | [Token (Sym ".") _ _, Token (Lower name) _ _, ..rest] => fields (Field e name) rest
+    | [Token (Sym ".") _ _, Token (Upper name) _ _, ..rest] => (Ctor name, rest)
+    | _ => (e, ts)
+
+part_of_text (part: Part) -> Expr = case part of
+    | Plain text => Str text
+    | Code tokens => (
+        (e, _) := expr tokens;
+        Call (Var "show") [e]
+    )
+
+atom (ts: Tokens) -> Expr * Tokens = case ts of
+    | [Token (Lower name) _ _, ..rest] => (Var name, rest)
+    | [Token (Whole n) _ _, ..rest] => (Int_ n, rest)
+    | [Token (Real x) _ _, ..rest] => (Float_ x, rest)
+    | [Token (Upper "True") _ _, ..rest] => (Bool_ True, rest)
+    | [Token (Upper "False") _ _, ..rest] => (Bool_ False, rest)
+    | [Token (Upper name) _ _, ..rest] => (Ctor name, rest)
+    | [Token (Quoted [Plain text]) _ _, ..rest] => (Str text, rest)
+    | [Token (Quoted parts) _ _, ..rest] => (Join (list.map parts part_of_text), rest)
+    | [Token (Sym "(") _ _, ..rest] => if at rest ")" then (Unit_, expect rest ")") else parens rest
+    | [Token (Sym "[") _ _, ..rest] => items rest
+    | [Token (Sym "{") _ _, ..rest] => members rest [] []
+    | _ => wrong "an expression" ts
+
+cons (acc: List Expr) (rest: Expr) -> Expr = case acc of
+    | [] => rest
+    | [e, ..acc] => cons acc (Call (Ctor "Cons") [e, rest])
+
+items (ts: Tokens) -> Expr * Tokens = (
+    go (ts: Tokens) (acc: List Expr) -> Expr * Tokens =
+        if at ts "]" then (cons acc (Ctor "Nil"), expect ts "]")
+        else if at ts ".." then (
+            (e, ts) := expr (expect ts "..");
+            (cons acc e, expect ts "]")
+        )
+        else (
+            (e, ts) := expr ts;
+            go (if at ts "," then expect ts "," else ts) [e, ..acc]
+        );
+    go ts []
+)
+
+members (ts: Tokens) (from: List Expr) (acc: List (String * Expr)) -> Expr * Tokens = case ts of
+    | [Token (Sym "}") _ _, ..rest] => (Module (list.reverse from) (list.reverse acc), rest)
+    | [Token (Sym ";") _ _, ..rest] => members rest from acc
+    | [Token (Sym "..") _ _, ..rest] => (
+        (e, ts) := expr rest;
+        members ts [e, ..from] acc
+    )
+    // `=name` is `name = name`.
+    | [Token (Sym "=") _ _, Token (Lower name) _ _, ..rest] => members rest from [(name, Var name), ..acc]
+    | [Token (Lower name) _ _, Token (Sym (":=" | "=")) _ _, ..rest] => (
+        (e, ts) := expr rest;
+        members ts from [(name, e), ..acc]
+    )
+    | _ => wrong "a field" ts
+
+/// `(e)`, a tuple or a block, from after its `(`.
+parens (ts: Tokens) -> Expr * Tokens =
+    if defines ts 0 then block ts []
+    else (
+        (e, ts) := expr ts;
+        if at ts ";" then block (expect ts ";") [Do e]
+        else if at ts "," then tuple (expect ts ",") [e]
+        else (e, expect (if at ts ":" then skip_type ts (\name => name == ")") 0 else ts) ")")
+    )
+
+tuple (ts: Tokens) (acc: List Expr) -> Expr * Tokens = (
+    (e, ts) := expr ts;
+    if at ts "," then tuple (expect ts ",") [e, ..acc] else (Pair (list.reverse [e, ..acc]), expect ts ")")
+)
+
+/// Whether a definition starts here: there is a `:=` or `=` before the statement ends.
+defines (ts: Tokens) (depth: Int) -> Bool = case ts of
+    | [Token (Sym name) _ _, ..rest] =>
+        if opens name then defines rest (depth + 1)
+        else if closes name then depth > 0 and defines rest (depth - 1)
+        else if depth > 0 then defines rest depth
+        else if name == ":=" or name == "=" then True
+        else if name == ";" or name == "=>" or name == "\\" then False
+        else defines rest depth
+    | [Token End _ _, .._] => False
+    | [Token (Lower "if" | Lower "case") _ _, .._] if depth == 0 => False
+    | [_, ..rest] => defines rest depth
+    | [] => False
+
+block (ts: Tokens) (acc: List Stmt) -> Expr * Tokens =
+    if at ts ")" then (
+        case acc of
+            | [Do last, ..before] => (Block (grouped before []) last, expect ts ")")
+            | _ => (Block (grouped acc []) Unit_, expect ts ")")
+    )
+    else if at ts ";" then block (expect ts ";") (if at (expect ts ";") ")" then [Do Unit_, ..acc] else acc)
+    else if defines ts 0 then (
+        (s, ts) := definition ts;
+        block ts [s, ..acc]
+    )
+    else (
+        (e, ts) := expr ts;
+        block ts [Do e, ..acc]
+    )
+
+/// Puts the clauses of a function together, and functions that are next to each other, so that
+/// they can call each other. `last_first` is backwards, and the result isn't.
+grouped (last_first: List Stmt) (acc: List Stmt) -> List Stmt = case last_first of
+    | [Functions [Function name cs], ..rest] => (
+        next := case acc of
+            | [Functions [Function other ds, ..fs], ..acc] if other == name =>
+                [Functions [Function name (list.fold (list.reverse cs) ds (\ds c => [c, ..ds])), ..fs], ..acc]
+            | [Functions fs, ..acc] => [Functions [Function name cs, ..fs], ..acc]
+            | _ => [Functions [Function name cs], ..acc];
+        grouped rest next
+    )
+    | [s, ..rest] => grouped rest [s, ..acc]
+    | [] => acc
+
+/// `f a b := e`, `f a -> T = e`, `x := e` or `(a, b) := e`.
+definition (ts: Tokens) -> Stmt * Tokens = case ts of
+    | [Token (Lower name) _ _, ..rest] if name != "_" => (
+        (ps, ts) := arguments rest [];
+        ts := if at ts "->" or at ts ":" then skip_type ts (\name => name == "=" or name == ":=") 0 else ts;
+        (e, ts) := expr (assigned ts);
+        case ps of
+            | [] => (Let (Name name) e, ts)
+            | _ => (Functions [Function name [Clause ps e]], ts)
+    )
+    | _ => (
+        (p, ts) := pattern ts;
+        (e, ts) := expr (assigned ts);
+        (Let p e, ts)
+    )
+
+assigned (ts: Tokens) -> Tokens = if at ts "=" then expect ts "=" else expect ts ":="
+
+// ---- Files
+
+/// How many parts a constructor has: the types up to the next `|` or definition.
+count_parts (ts: Tokens) (n: Int) -> Int * Tokens = case ts of
+    | [Token End _ _, .._] => (n, ts)
+    | [Token _ _ 1, .._] => (n, ts)
+    | [Token (Sym "|") _ _, .._] => (n, ts)
+    | [Token (Sym name) _ _, ..rest] if opens name => count_parts (expect_close (skip_type rest closes 0)) (n + 1)
+    | [_, ..rest] => count_parts rest (n + 1)
+    | [] => (n, [])
+expect_close (ts: Tokens) -> Tokens = case ts of
+    | [_, ..rest] => rest
+    | [] => []
+
+constructors (ts: Tokens) (acc: List (String * Int)) -> List (String * Int) * Tokens =
+    if at_item ts then (acc, ts)
+    else case ts of
+        | [Token (Sym "|") _ _, ..rest] => constructors rest acc
+        | [Token (Upper name) _ _, ..rest] => (
+            (n, ts) := count_parts rest 0;
+            constructors ts [(name, n), ..acc]
+        )
+        | _ => wrong "a constructor" ts
+
+skip_item (ts: Tokens) -> Tokens = if at_item ts then ts else case ts of
+    | [_, ..rest] => skip_item rest
+    | [] => []
+
+/// The name of a file without its directory, which is all that this compiler looks at.
+file (ts: Tokens) -> String * Tokens = case ts of
+    | [Token (Quoted [Plain path]) _ _, ..rest] => (path, rest)
+    | _ => wrong "a path" ts
+
+parse (ts: Tokens) -> Source = go ts [] [] []
+
+go (ts: Tokens) (imports: List Import) (made: List (String * Int)) (acc: List Stmt) -> Source = case ts of
+    | [Token End _ _, .._] => Source imports made (grouped acc [])
+    // Metadata is for `milo test`: the definition after an `@expect` is like any other.
+    | [Token (Sym "@") _ _, _, ..rest] => go (skip_item rest) imports made acc
+    | [Token (Lower "use") _ _, ..rest] => (
+        (path, ts) := file rest;
+        go (skip_item ts) [Import "*" path, ..imports] made acc
+    )
+    | [Token (Lower name) _ _, Token (Sym ":=") _ _, Token (Lower "import") _ _, ..rest] => (
+        (path, ts) := file rest;
+        go ts [Import name path, ..imports] made acc
+    )
+    | [Token (Upper _) _ _, ..rest] => (
+        ts := skip_type rest (\name => name == "::=" or name == "::") 0;
+        if at ts "::=" then (
+            (made, ts) := constructors (expect ts "::=") made;
+            go ts imports made acc
+        ) else go (skip_item ts) imports made acc
+    )
+    | _ => (
+        (s, ts) := definition ts;
+        if at_item ts then go ts imports made [s, ..acc] else wrong "the end of a definition" ts
+    )
