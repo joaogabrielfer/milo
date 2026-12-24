@@ -1,0 +1,155 @@
+/// A tree with text and lists in it, all in one arena. Run it with `milo test`.
+///
+/// Cells of an arena have a fixed size, so text can't be in one. It goes next to them, and the
+/// cell keeps a `Span`: where it starts, and how long it is. Like a `Ptr`, a span is plain data
+/// that is useless without the heap.
+///
+/// The memory is a list, and nothing checks that a heap is used once: that needs `LinearType`.
+
+/// Pointers and spans carry the name of their arena: `A` is a type that stands for it. The six
+/// functions make them and take them apart. They are the trusted part: `std.memory` would hide them.
+mem :> {
+    Ptr: Type -> Type
+    Text: Type -> Type              // `Span A U8` in the design
+    Many: Type -> Type              // `Span A (Ptr A (Node A))`
+    ptr: Int -> Ptr 'A
+    index: Ptr 'A -> Int
+    text: Place -> Text 'A
+    text_at: Text 'A -> Place
+    many: Place -> Many 'A
+    many_at: Many 'A -> Place
+} = {
+    Ptr A :: Int
+    Text A :: Place
+    Many A :: Place
+    ptr i = i
+    index p = p
+    text r = r
+    text_at t = t
+    many r = r
+    many_at m = m
+}
+
+Place :: { start: Int; count: Int }
+
+/// A page of HTML. One parameter names the arena, however many kinds of pointer there are.
+Node A ::= Words (mem.Text A) | Element (mem.Text A) (mem.Many A)
+
+/// An arena for nodes. `std.memory` would have one for any type.
+Nodes :: {
+    Name: Type
+    Heap: Type                      // `LinearType` in the design
+    heap: Heap
+    alloc: (Heap, Node Name) -> Heap * mem.Ptr Name
+    /// Copies the characters in. The length is known, so they never have to move.
+    text: (Heap, String) -> Heap * mem.Text Name
+    many: (Heap, List (mem.Ptr Name)) -> Heap * mem.Many Name
+    read: (Heap, mem.Ptr Name) -> Heap * Node Name
+    /// The way out: an ordinary string, for the rest of the program.
+    string: (Heap, mem.Text Name) -> Heap * String
+    each: (Heap, mem.Many Name) -> Heap * List (mem.Ptr Name)
+}
+
+new_nodes () :> Nodes = {
+    Name :: ()
+    Heap :: { nodes: List (Node ()); text: List String; rows: List (mem.Ptr ()) }
+    heap = { nodes := []; text := []; rows := [] }
+    alloc h x = ({ ..h; nodes := append h.nodes [x] }, mem.ptr (length h.nodes))
+    text h s = ({ ..h; text := append h.text [s] }, mem.text { start = length h.text; count = 1 })
+    many h ps = (
+        { ..h; rows := append h.rows ps },
+        mem.many { start = length h.rows; count = length ps }
+    )
+    read h p = case drop h.nodes (mem.index p) of
+        | [x, .._] => (h, x)
+        | [] => panic "a pointer always fits its own heap"
+    string h t = (
+        at := mem.text_at t;
+        (h, join (take (drop h.text at.start) at.count))
+    )
+    each h ps = (
+        at := mem.many_at ps;
+        (h, take (drop h.rows at.start) at.count)
+    )
+}
+
+/// A page owns its arena, so it can be returned, stored, or handed to another thread. Nothing in
+/// it points outside. It lists only the reading half of `Nodes`, so nobody can add to it.
+Page :: {
+    Name: Type
+    Heap: Type
+    heap: Heap
+    root: mem.Ptr Name
+    read: (Heap, mem.Ptr Name) -> Heap * Node Name
+    string: (Heap, mem.Text Name) -> Heap * String
+    each: (Heap, mem.Many Name) -> Heap * List (mem.Ptr Name)
+}
+
+hello () :> Page = (
+    a := new_nodes ();
+    (heap, name) := a.text a.heap "Milo";
+    (heap, words) := a.alloc heap (Words name);
+    (heap, row) := a.many heap [words];
+    (heap, tag) := a.text heap "b";
+    (heap, bold) := a.alloc heap (Element tag row);
+    (heap, hello) := a.text heap "Hello, ";
+    (heap, words) := a.alloc heap (Words hello);
+    (heap, row) := a.many heap [words, bold];
+    (heap, tag) := a.text heap "p";
+    (heap, root) := a.alloc heap (Element tag row);
+    { ..a; =heap; =root }
+)
+
+render (page: Page) -> String = (
+    show_all heap ps := case ps of
+        | [] => (heap, "")
+        | [p, ..rest] => (
+            (heap, node) := page.read heap p;
+            (heap, first) := case node of
+                | Words t => page.string heap t
+                | Element tag children => (
+                    (heap, tag) := page.string heap tag;
+                    (heap, ps) := page.each heap children;
+                    (heap, inside) := show_all heap ps;
+                    (heap, "<$(tag)>$(inside)</$(tag)>")
+                );
+            (heap, others) := show_all heap rest;
+            (heap, first <> others)
+        );
+    (_, html) := show_all page.heap [page.root];
+    html
+)
+
+@expect = "<p>Hello, <b>Milo</b></p>"
+rendered := render (hello ())
+
+/// Text from one page doesn't fit another.
+@expect_error = $typeMismatch
+text_of_another := (
+    a := new_nodes ();
+    b := new_nodes ();
+    (_, t) := a.text a.heap "a";
+    b.string b.heap t
+)
+
+// ---- Until there is a standard library -----------------------------------------------------------
+
+append (xs: List 'T) (ys: List 'T) -> List 'T = case xs of
+    | [] => ys
+    | [x, ..rest] => [x, ..append rest ys]
+
+length (xs: List 'T) -> Int = case xs of
+    | [] => 0
+    | [_, ..rest] => 1 + length rest
+
+drop (xs: List 'T) (n: Int) -> List 'T = case xs of
+    | [_, ..rest] if n > 0 => drop rest (n - 1)
+    | _ => xs
+
+take (xs: List 'T) (n: Int) -> List 'T = case xs of
+    | [x, ..rest] if n > 0 => [x, ..take rest (n - 1)]
+    | _ => []
+
+join (xs: List String) -> String = case xs of
+    | [] => ""
+    | [x, ..rest] => x <> join rest

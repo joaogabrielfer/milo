@@ -489,6 +489,7 @@ fn memory_experiment_types_run_today() {
     assert_program_passes("experiments/memory/examples/pool.milo", 3);
     assert_program_passes("experiments/memory/examples/dungeon.milo", 2);
     assert_program_passes("experiments/memory/examples/threading.milo", 3);
+    assert_program_passes("experiments/memory/examples/syntax_tree.milo", 2);
 }
 
 /// The derivation proposal runs with its evidence passed by hand, so it has to keep checking.

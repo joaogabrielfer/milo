@@ -2,10 +2,10 @@
 
 **Status:** partly accepted (2026-12-24).
 
-- **In `docs/05`:** the four rules for linear types.
-- **Accepted, waiting for a `docs/` diff:** `Panics` as an effect (needed before M5), `Allocates` and `Collects` with defaults that a file can shadow or leave out, and reusing memory in place, which comes before arenas.
+- **In `docs/`:** the four rules for linear types (§5), `Panics` as an effect (§3), and the order of the work: reuse in place, then `Collects` and `Allocates` with their defaults, then `std.memory` (§5, Phase 2).
 - **Accepted for this experiment:** panicking when memory runs out (with `try_` versions), and a separate pool for freeing single cells.
 - **Stays here for now:** `&x`, `c.&heap` and `&c.heap`. They only pay off together with linear values, so they aren't on the roadmap by themselves.
+- **Proposed, waiting for review:** [Arenas that travel](#arenas-that-travel-proposed), which came from asking what [milOS](../milo-os/memory.md) needs.
 
 It builds on Phase 2's `LinearType` and `Drop` ([`docs/05`](../../docs/05-roadmap.md#2-two-usage-kinds-type-lineartype-and-drop-promotion), details in [`experiments/affine`](../affine/README.md)) and on M5, so none of it can be built before those. What runs today is in [Files](#files). Syntax is Core v0's, except for [`&x`](#x).
 
@@ -434,6 +434,86 @@ How it would work:
 - **So the type means "this code doesn't decide to stop",** not "this never stops". That has to be said clearly in the docs.
 - **`unreachable` still stops the program if it was wrong.** Going on would break every promise in [Is it sound?](#is-it-sound), to save one comparison.
 
+## Arenas that travel (proposed)
+
+[`experiments/milo-os/memory.md`](../milo-os/memory.md) asks what milOS would need from this design. Its own rule is the right filter: **a feature belongs here only if ordinary programs want it.** Four of its wishes pass, and they come down to one sentence: *an arena should be a value that can leave the function that made it, with everything it needs inside.* A parser wants that as much as an operating system does.
+
+[`syntax_tree.milo`](./examples/syntax_tree.milo) is a page of HTML in one arena, returned from the function that built it. It runs today, with lists as the memory.
+
+### 1. Text and lists inside: `Span`
+
+**This is the biggest gap in the design above.** A cell has a fixed size, so text doesn't fit, and `Array` is linear, so an arena can't hold one. That leaves out most trees worth building.
+
+```text
+Span A T                                             // where a row of values starts, and how many
+alloc_list: (Heap, List 'T) -> Heap * Span Name 'T   // copies them in
+at: (Heap, Span Name 'T, Int) -> Heap * Option 'T
+text: (Heap, String) -> Heap * Span Name U8
+```
+
+- **It is as safe as `Ptr`:** plain data, made only by the arena, useless without the heap. Two spans may overlap, since writing needs the heap too.
+- **It can't grow.** The length is known when it is made. `Array` is still the tool for something that grows.
+
+### 2. An arena you can return
+
+```text
+new_arena .{M: Allocates} () :> Arena
+```
+
+- **`:>` already makes a new arena per call,** so nothing has to run inside `with_arena`. `Queue` works like this today.
+- **`with_arena` becomes a small helper** over it, for memory that shouldn't leave.
+- **`Drop` is for the whole module:** `drop a = a.free a.heap`. So a page left at the end of a scope is freed, and a page that is returned isn't.
+
+### 3. One name for the arena
+
+Today a type with pointers inside takes them as parameters, one for each kind: `Node Ptr Text Many`. With the arena's *name* in the pointer, one ordinary parameter is enough:
+
+```text
+Html A ::= Words (Span A U8) | Element (Span A U8) (Span A (Ptr A (Html A)))
+
+page.read: (Heap, Ptr Name (Html Name)) -> Heap * Html Name
+```
+
+- **`Ptr` and `Span` belong to `std.memory`,** and an arena only provides `Name`. Pointers of two arenas still don't mix.
+- **It needs less from the compiler.** `Html (Ptr: Type -> Type) ::= …` is `$unsupportedKind` today. `Html A` is an ordinary type.
+- **If accepted,** `A.Ptr T` becomes `Ptr A.Name T` in `std/` and the examples.
+
+### 4. Only plain data
+
+`Plain T` says that a type holds no managed values, functions or `Cell`s. [Derivation](../derivation/README.md) can provide it, so nobody writes it by hand.
+
+**I'd let arenas hold only plain data.** The table in [Managed and manual together](#managed-and-manual-together) allows managed values in them. Giving that up buys three things:
+
+- **Freeing an arena never visits its cells.**
+- **Any arena can go to another thread, a web worker or a file.** Managed values can't: their counts aren't made for two threads.
+- **`alloc` says it, once:** a forgotten `String` is an error there, and the fix is `text`.
+
+`Box` and `Array` would still hold anything.
+
+### 5. Offsets, not addresses
+
+What a `Ptr` is made of is hidden, so it can be the distance from the start of the arena. milOS suggests real addresses instead, with every region at the same address in every program, because an offset "costs an addition" on every access. [`bench/`](./bench/) measures that, on a tree of 2 million nodes:
+
+| | Addresses | Offsets of 4 bytes |
+|---|---|---|
+| A node | 24 bytes | 16 bytes |
+| Walk it 10 times, nodes in the order they were made | 44 ms | 41 ms |
+| Walk it once, nodes in random order | 17 ms | 17 ms |
+
+**The addition doesn't show, and the nodes are a third smaller.** The offsets aren't checked here, as the types allow. And an arena made of offsets means the same thing anywhere: in another process, a file, a web worker, WebAssembly, or a saved program that starts again. No rule about addresses is needed.
+
+What it costs:
+
+- **The heap argument stays at run time,** as the address of the start. The table in [Where real memory comes from](#where-real-memory-comes-from) says that it is gone.
+- **An arena has to be one piece.** On 64-bit systems it can reserve a large range and use it bit by bit. Elsewhere it grows by copying, which offsets survive.
+- **4 bytes reach 32 GB** if they count in steps of 8 bytes. Larger arenas would need 8.
+
+### What stays out
+
+- **For milOS:** regions, parcels and special memory are `Blocks` and signatures in `std.os`. They need nothing from the language.
+- **On Linux today:** an arena can live in memory shared between processes ([`memfd`](https://man7.org/linux/man-pages/man2/F_ADD_SEALS.2const.html)), and `freeze` can seal it against writing. So most of what milOS wants from its kernel works on an ordinary one, and helps any Milo program made of several processes.
+- **Trust doesn't travel.** Types say nothing about bytes from a program that Milo didn't compile, or after a file was changed. Such an arena has to be checked once, by walking it, before it gets its type.
+
 ## What it doesn't do
 
 - **Pointers into the middle of a value.** A `Ptr` points to a whole cell. For a field, `read` and `write` the cell.
@@ -450,10 +530,7 @@ In order: M5, `LinearType` and `Drop` with the four rules above, then `std.memor
 
 ## What changes in `docs/`
 
-The four rules are in `docs/05`, Phase 2 §2. Each of these still needs its own diff and approval:
-
-- **`Panics`:** the prelude (§2), the list of effects, the root and `Pure` (§3), and `!!` (§4).
-- **`docs/05`, Phase 2:** a new item, "Memory", with reuse in place, `Allocates` and `Collects`.
+Everything accepted so far is there. [Arenas that travel](#arenas-that-travel-proposed) changes only `std.memory`, which `docs/05` describes in one line, so accepting it changes this experiment and not `docs/`.
 
 ## Files
 
@@ -462,6 +539,7 @@ The four rules are in `docs/05`, Phase 2 §2. Each of these still needs its own 
 | [`examples/typed_heap.milo`](./examples/typed_heap.milo) | The pointer above | Yes, 5 checks |
 | [`examples/arena_types.milo`](./examples/arena_types.milo) | An arena over a list, a queue that owns its memory, and the ring. Nothing checks that a heap is used once. | Yes, 6 checks |
 | [`examples/threading.milo`](./examples/threading.milo) | What `&x`, `c.&heap` and `&c.heap` stand for | Yes, 3 checks |
+| [`examples/syntax_tree.milo`](./examples/syntax_tree.milo) | A tree with text and lists in one arena, which is returned | Yes, 2 checks |
 | [`examples/dungeon.milo`](./examples/dungeon.milo) | Everyday code with arrays inside one function | Yes, 2 checks |
 | [`bench/`](./bench/) | The measurements | `./run.sh`, with rustc |
 | [`examples/pool.milo`](./examples/pool.milo) | A pool over a list: old handles find nothing | Yes, 3 checks |
@@ -473,3 +551,6 @@ The four rules are in `docs/05`, Phase 2 §2. Each of these still needs its own 
 
 1. **Freezing memory from a limited allocator:** the frozen value may outlive the allocator. Copy it, or allow `freeze` only with the default one? I'd copy.
 2. **May a program survive a panic,** for example one request of a server? Drops don't run, so what the request held would be lost. I'd allow it only where a whole process or service restarts.
+3. **May an arena hold managed values?** I'd say no ([Only plain data](#4-only-plain-data)).
+
+milOS gives the same answers to the first two, for its own reasons.

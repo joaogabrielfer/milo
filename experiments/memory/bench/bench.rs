@@ -113,6 +113,33 @@ fn walk_in(heap: &[Cell], p: u32) -> i64 {
     if c.left == 0 { 1 } else { walk_in(heap, c.left) + c.value + walk_in(heap, c.right) }
 }
 
+/// The same arena with real addresses. The memory is reserved first, since the cells can't move.
+struct Addressed { left: *const Addressed, value: i64, right: *const Addressed }
+fn grow_at(heap: &mut Vec<Addressed>, d: u32) -> *const Addressed {
+    let cell = if d == 0 {
+        Addressed { left: std::ptr::null(), value: 0, right: std::ptr::null() }
+    } else {
+        let (left, right) = (grow_at(heap, d - 1), grow_at(heap, d - 1));
+        Addressed { left, value: d as i64, right }
+    };
+    assert!(heap.len() < heap.capacity());
+    heap.push(cell);
+    &raw const heap[heap.len() - 1]
+}
+unsafe fn walk_at(p: *const Addressed) -> i64 {
+    unsafe {
+        let c = &*p;
+        if c.left.is_null() { 1 } else { walk_at(c.left) + c.value + walk_at(c.right) }
+    }
+}
+/// Offsets without a bounds check, which is what the types of an arena allow.
+unsafe fn walk_offset(base: *const Cell, p: u32) -> i64 {
+    unsafe {
+        let c = &*base.add(p as usize - 1);
+        if c.left == 0 { 1 } else { walk_offset(base, c.left) + c.value + walk_offset(base, c.right) }
+    }
+}
+
 fn main() {
     let (n, steps) = (100_000, 50);
     println!("1. Move {n} particles, {steps} times");
@@ -163,4 +190,33 @@ fn main() {
         let root = grow_in(&mut heap, 20);
         walk_in(&heap, root) as f64
     });
+
+    println!("4. What a pointer is made of: walk that tree 10 times, or once if its nodes are in random order");
+    let mut b = None;
+    let mut at = Vec::with_capacity((2 << 20) - 1);
+    let root_at = grow_at(&mut at, 20);
+    best("addresses, 24 bytes a node", &mut b, || {
+        (0..10).map(|_| unsafe { walk_at(black_box(root_at)) }).sum::<i64>() as f64
+    });
+    let mut cells = Vec::new();
+    let root = grow_in(&mut cells, 20);
+    best("offsets of 4 bytes, 16 bytes a node", &mut b, || {
+        (0..10).map(|_| unsafe { walk_offset(cells.as_ptr(), black_box(root)) }).sum::<i64>() as f64
+    });
+    // The same nodes in a random order, so that the processor can't guess the next one.
+    let n = cells.len();
+    let (mut place, mut s) = ((0..n).collect::<Vec<_>>(), 99u64);
+    for i in (1..n).rev() { next(&mut s); place.swap(i, (s >> 8) as usize % (i + 1)) }
+    let mut far: Vec<Cell> = (0..n).map(|_| Cell { left: 0, value: 0, right: 0 }).collect();
+    let to = |p: u32| if p == 0 { 0 } else { place[p as usize - 1] as u32 + 1 };
+    for (i, c) in cells.iter().enumerate() {
+        far[place[i]] = Cell { left: to(c.left), value: c.value, right: to(c.right) }
+    }
+    let mut far_at: Vec<Addressed> = Vec::with_capacity(n);
+    let start = far_at.as_ptr();
+    let at_of = |p: u32| if p == 0 { std::ptr::null() } else { start.wrapping_add(p as usize - 1) };
+    for c in &far { far_at.push(Addressed { left: at_of(c.left), value: c.value, right: at_of(c.right) }) }
+    let mut b = None;
+    best("addresses, random order", &mut b, || unsafe { walk_at(at_of(to(root))) as f64 });
+    best("offsets, random order", &mut b, || unsafe { walk_offset(far.as_ptr(), to(root)) as f64 });
 }
