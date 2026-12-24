@@ -1,173 +1,179 @@
-// Chess board representation, move encoding, and FEN parser.
+// Chess board representation, moves, and FEN parser.
 
+@private
 array := import "../std/array.milo"
+@private
 text := import "../std/text.milo"
 
-// Piece types: 0 = empty, 1 = pawn, 2 = knight, 3 = bishop, 4 = rook, 5 = queen, 6 = king.
-// Signed piece values: positive = white (+1..+6), negative = black (-1..-6).
-empty := 0
-pawn := 1
-knight := 2
-bishop := 3
-rook := 4
-queen := 5
-king := 6
+Side ::= White | Black
 
-white := 1
-black := -1
+Kind ::= Pawn | Knight | Bishop | Rook | Queen | King
 
-// Move flags.
-flag_normal := 0
-flag_double := 1
-flag_ep := 2
-flag_castle_k := 3
-flag_castle_q := 4
+Square ::= Empty | Piece Side Kind
 
-Pos :: {
-    board: array.Array Int
-    side: Int
-    c_wk: Bool
-    c_wq: Bool
-    c_bk: Bool
-    c_bq: Bool
-    ep: Int
-    halfmove: Int
-    fullmove: Int
-    wk: Int
-    bk: Int
+Board :: array.Array Square
+
+CastleSide ::= Kingside | Queenside
+
+Move ::=
+    | Step (from: Int) (to: Int) (piece: Kind)
+    | DoublePush (from: Int) (to: Int)
+    | Capture (from: Int) (to: Int) (piece: Kind) (captured: Kind)
+    | EnPassant (from: Int) (to: Int)
+    | Promote (from: Int) (to: Int) (promotion: Kind) (captured: Option Kind)
+    | Castle Side CastleSide
+
+Position :: {
+    board: Board
+    side: Side
+    white_kingside: Bool
+    white_queenside: Bool
+    black_kingside: Bool
+    black_queenside: Bool
+    en_passant: Option Int
+    white_king: Int
+    black_king: Int
 }
 
-sq_file (sq: Int) -> Int = sq % 8
-sq_rank (sq: Int) -> Int = sq / 8
-make_sq (file: Int) (rank: Int) -> Int = rank * 8 + file
+/// The opposite side.
+opponent: Side -> Side
+opponent White = Black
+opponent Black = White
 
-piece_type (p: Int) -> Int = if p < 0 then -p else p
-piece_side (p: Int) -> Int = if p > 0 then 1 else if p < 0 then -1 else 0
-make_piece (side: Int) (pt: Int) -> Int = side * pt
+/// File index (`0..=7`) of a square.
+square_file (square: Int) -> Int = square % 8
 
-board_get (pos: Pos) (sq: Int) -> Int = array.get pos.board sq
-board_set (b: array.Array Int) (sq: Int) (p: Int) -> array.Array Int = array.set b sq p
+/// Rank index (`0..=7`) of a square.
+square_rank (square: Int) -> Int = square / 8
 
-// Move packed into a single 64-bit Int:
-// bits 0..5:   from (0..63)
-// bits 6..11:  to (0..63)
-// bits 12..14: promo (0..5)
-// bits 15..17: flag (0..4)
-// bits 18..20: captured piece type (0..6)
-// bits 21..23: moved piece type (1..6)
-pack_move (from: Int) (to: Int) (promo: Int) (flag: Int) (cap: Int) (moved: Int) -> Int =
-    from + to * 64 + promo * 4096 + flag * 32768 + cap * 262144 + moved * 2097152
+/// Square index (`0..=63`) from `file` and `rank`.
+make_square (file: Int) (rank: Int) -> Int = rank * 8 + file
 
-move_from (m: Int) -> Int = m % 64
-move_to (m: Int) -> Int = (m / 64) % 64
-move_promo (m: Int) -> Int = (m / 4096) % 8
-move_flag (m: Int) -> Int = (m / 32768) % 8
-move_cap (m: Int) -> Int = (m / 262144) % 8
-move_piece (m: Int) -> Int = (m / 2097152) % 8
+/// True when `file` and `rank` lie on the 8x8 board.
+on_board (file: Int) (rank: Int) -> Bool = file >= 0 and file <= 7 and rank >= 0 and rank <= 7
 
-sq_name (sq: Int) -> String =
-    text.char (97 + sq_file sq) <> text.char (49 + sq_rank sq)
+/// Contents of `square` on `position`'s board.
+piece_at (position: Position) (square: Int) -> Square = array.get position.board square
 
-promo_str (promo: Int) -> String =
-    if promo == queen then "q"
-    else if promo == rook then "r"
-    else if promo == bishop then "b"
-    else if promo == knight then "n"
-    else ""
+/// Board with `piece` placed on `square`.
+set_square (board: Board) (square: Int) (piece: Square) -> Board =
+    array.set board square piece
 
-move_to_uci (m: Int) -> String =
-    if m == 0 then "0000"
-    else sq_name (move_from m) <> sq_name (move_to m) <> promo_str (move_promo m)
+/// Cached king square for `side`.
+king_square: (Position, Side) -> Int
+king_square position White = position.white_king
+king_square position Black = position.black_king
 
-// FEN parsing from ASCII character codes.
-@private
-fen_piece (c: Int) -> Int =
-    if c == 80 then pawn
-    else if c == 78 then knight
-    else if c == 66 then bishop
-    else if c == 82 then rook
-    else if c == 81 then queen
-    else if c == 75 then king
-    else if c == 112 then -pawn
-    else if c == 110 then -knight
-    else if c == 98 then -bishop
-    else if c == 114 then -rook
-    else if c == 113 then -queen
-    else if c == 107 then -king
-    else 0
+/// Algebraic name of a square (`0` is `"a1"`, `63` is `"h8"`).
+square_name (square: Int) -> String =
+    text.char (97 + square_file square) <> text.char (49 + square_rank square)
 
 @private
-skip_spaces (codes: List Int) -> List Int = case codes of
-    | [c, ..rest] if c == 32 => skip_spaces rest
-    | _ => codes
+promotion_letter: Kind -> String
+promotion_letter Queen = "q"
+promotion_letter Rook = "r"
+promotion_letter Bishop = "b"
+promotion_letter Knight = "n"
+promotion_letter _ = ""
+
+/// UCI string for a move, such as `"e2e4"` or `"e7e8q"`.
+move_to_uci: Move -> String
+move_to_uci (Step from to _) = square_name from <> square_name to
+move_to_uci (DoublePush from to) = square_name from <> square_name to
+move_to_uci (Capture from to _ _) = square_name from <> square_name to
+move_to_uci (EnPassant from to) = square_name from <> square_name to
+move_to_uci (Promote from to promotion _) = square_name from <> square_name to <> promotion_letter promotion
+move_to_uci (Castle White Kingside) = "e1g1"
+move_to_uci (Castle White Queenside) = "e1c1"
+move_to_uci (Castle Black Kingside) = "e8g8"
+move_to_uci (Castle Black Queenside) = "e8c8"
+
+/// UCI string for an optional move, using `"0000"` when absent.
+format_move: Option Move -> String
+format_move None = "0000"
+format_move (Some move) = move_to_uci move
 
 @private
-parse_board (codes: List Int) (file: Int) (rank: Int) (b: array.Array Int) (wk: Int) (bk: Int) -> (array.Array Int * Int * Int * List Int) =
-    case codes of
-        | [] => (b, wk, bk, [])
-        | [c, ..rest] =>
-            if c == 32 then (b, wk, bk, rest)
-            else if c == 47 then parse_board rest 0 (rank - 1) b wk bk
-            else if c >= 49 and c <= 56 then parse_board rest (file + c - 48) rank b wk bk
-            else (
-                p := fen_piece c;
-                sq := make_sq file rank;
-                wk2 := if p == king then sq else wk;
-                bk2 := if p == -king then sq else bk;
-                parse_board rest (file + 1) rank (array.set b sq p) wk2 bk2
-            )
+fen_piece (code: Int) -> Square = case code of
+    | 80 => Piece White Pawn
+    | 78 => Piece White Knight
+    | 66 => Piece White Bishop
+    | 82 => Piece White Rook
+    | 81 => Piece White Queen
+    | 75 => Piece White King
+    | 112 => Piece Black Pawn
+    | 110 => Piece Black Knight
+    | 98 => Piece Black Bishop
+    | 114 => Piece Black Rook
+    | 113 => Piece Black Queen
+    | 107 => Piece Black King
+    | _ => Empty
 
 @private
-parse_side (codes: List Int) -> (Int * List Int) = case skip_spaces codes of
-    | [c, ..rest] => (if c == 119 then white else black, rest)
-    | [] => (white, [])
+skip_spaces: List Int -> List Int
+skip_spaces [32, ..rest] = skip_spaces rest
+skip_spaces codes = codes
 
 @private
-parse_castling (codes: List Int) (wk: Bool) (wq: Bool) (bk: Bool) (bq: Bool) -> (Bool * Bool * Bool * Bool * List Int) =
-    case codes of
-        | [] => (wk, wq, bk, bq, [])
-        | [c, ..rest] =>
-            if c == 32 then (wk, wq, bk, bq, rest)
-            else if c == 45 then parse_castling rest wk wq bk bq
-            else if c == 75 then parse_castling rest True wq bk bq
-            else if c == 81 then parse_castling rest wk True bk bq
-            else if c == 107 then parse_castling rest wk wq True bq
-            else if c == 113 then parse_castling rest wk wq bk True
-            else parse_castling rest wk wq bk bq
+parse_board: (List Int, Int, Int, Position) -> (Position * List Int)
+parse_board [] _ _ position = (position, [])
+parse_board [32, ..rest] _ _ position = (position, rest)
+parse_board [47, ..rest] _ rank position = parse_board rest 0 (rank - 1) position
+parse_board [49..=56 as code, ..rest] file rank position =
+    parse_board rest (file + code - 48) rank position
+parse_board [code, ..rest] file rank position = (
+    piece := fen_piece code;
+    square := make_square file rank;
+    next := {
+        ..position
+        board := array.set position.board square piece
+        white_king := if piece is Piece White King then square else position.white_king
+        black_king := if piece is Piece Black King then square else position.black_king
+    };
+    parse_board rest (file + 1) rank next
+)
 
 @private
-parse_ep (codes: List Int) -> (Int * List Int) = case skip_spaces codes of
-    | [c, ..rest] if c == 45 => (-1, rest)
-    | [f, r, ..rest] if f >= 97 and f <= 104 and r >= 49 and r <= 56 =>
-        (make_sq (f - 97) (r - 49), rest)
-    | rest => (-1, rest)
+parse_side (codes: List Int) -> (Side * List Int) = case skip_spaces codes of
+    | [119, ..rest] => (White, rest)
+    | [_, ..rest] => (Black, rest)
+    | [] => (White, [])
 
 @private
-parse_int_opt (codes: List Int) (default_val: Int) -> (Int * List Int) = case skip_spaces codes of
-    | [c, .._] as all if c >= 48 and c <= 57 => text.number all
-    | rest => (default_val, rest)
+parse_castling: (List Int, Position) -> (Position * List Int)
+parse_castling [] position = (position, [])
+parse_castling [32, ..rest] position = (position, rest)
+parse_castling [75, ..rest] position = parse_castling rest { ..position; white_kingside = True }
+parse_castling [81, ..rest] position = parse_castling rest { ..position; white_queenside = True }
+parse_castling [107, ..rest] position = parse_castling rest { ..position; black_kingside = True }
+parse_castling [113, ..rest] position = parse_castling rest { ..position; black_queenside = True }
+parse_castling [_, ..rest] position = parse_castling rest position
 
-parse_fen (codes: List Int) -> Pos = (
-    empty_board := array.make 64 0;
-    (b, wk, bk, r1) := parse_board codes 0 7 empty_board 4 60;
-    (side, r2) := parse_side r1;
-    (c_wk, c_wq, c_bk, c_bq, r3) := parse_castling (skip_spaces r2) False False False False;
-    (ep, r4) := parse_ep r3;
-    (halfmove, r5) := parse_int_opt r4 0;
-    (fullmove, _) := parse_int_opt r5 1;
-    {
-        board := b
-        =side
-        =c_wk
-        =c_wq
-        =c_bk
-        =c_bq
-        =ep
-        =halfmove
-        =fullmove
-        =wk
-        =bk
-    }
+@private
+parse_en_passant (codes: List Int) -> (Option Int * List Int) = case skip_spaces codes of
+    | [45, ..rest] => (None, rest)
+    | [97..=104 as file, 49..=56 as rank, ..rest] =>
+        (Some (make_square (file - 97) (rank - 49)), rest)
+    | rest => (None, rest)
+
+/// Parse a position from a FEN string given as ASCII codes.
+parse_fen (codes: List Int) -> Position = (
+    blank: Position = {
+        board = array.make 64 Empty
+        side = White
+        white_kingside = False
+        white_queenside = False
+        black_kingside = False
+        black_queenside = False
+        en_passant = None
+        white_king = 4
+        black_king = 60
+    };
+    (with_board, after_board) := parse_board codes 0 7 blank;
+    (side, after_side) := parse_side after_board;
+    (with_castling, after_castling) := parse_castling (skip_spaces after_side) with_board;
+    (en_passant, _) := parse_en_passant after_castling;
+    { ..with_castling; =side; =en_passant }
 )
 
 // Standard perft FENs as ASCII code lists.
@@ -195,7 +201,7 @@ fen_kiwipete := [
 ]
 
 // 8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -
-fen_pos3 := [
+fen_position3 := [
     56, 47,
     50, 112, 53, 47,
     51, 112, 52, 47,
@@ -207,21 +213,38 @@ fen_pos3 := [
     119, 32, 45, 32, 45
 ]
 
-@expect = (4, 60, 1, True, True, True, True, -1)
+@expect = (4, 60, White, True, True, True, True, None)
 test_start_fen := (
     p := parse_fen fen_start;
-    (p.wk, p.bk, p.side, p.c_wk, p.c_wq, p.c_bk, p.c_bq, p.ep)
+    (
+        p.white_king,
+        p.black_king,
+        p.side,
+        p.white_kingside,
+        p.white_queenside,
+        p.black_kingside,
+        p.black_queenside,
+        p.en_passant,
+    )
 )
 
-@expect = (4, -4, 6, -6, 1, -1)
+@expect = (
+    Piece White Rook,
+    Piece Black Rook,
+    Piece White King,
+    Piece Black King,
+    Piece White Pawn,
+    Piece Black Pawn,
+)
 test_start_pieces := (
     p := parse_fen fen_start;
-    (board_get p 0, board_get p 56, board_get p 4, board_get p 60, board_get p 8, board_get p 48)
+    (piece_at p 0, piece_at p 56, piece_at p 4, piece_at p 60, piece_at p 8, piece_at p 48)
 )
 
-@expect = ("e2e4", "e7e8q", 12, 28, 0, 1, 0, 1)
-test_moves_pack := (
-    m1 := pack_move 12 28 0 flag_double 0 pawn;
-    m2 := pack_move 52 60 queen flag_normal 0 pawn;
-    (move_to_uci m1, move_to_uci m2, move_from m1, move_to m1, move_promo m1, move_flag m1, move_cap m1, move_piece m1)
+@expect = ("e2e4", "e7e8q", "e1g1", "0000")
+test_move_formatting := (
+    move_to_uci (DoublePush 12 28),
+    move_to_uci (Promote 52 60 Queen None),
+    move_to_uci (Castle White Kingside),
+    format_move None
 )

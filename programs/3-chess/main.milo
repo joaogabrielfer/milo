@@ -1,9 +1,14 @@
 // Chess engine entry point: searches five positions and prints best move, score, and nodes.
 
-b := import "./board.milo"
-s := import "./search.milo"
+@private
+board := import "./board.milo"
+@private
+search := import "./search.milo"
+@private
+list := import "../std/list.milo"
 
 // 6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1 (White mate in 1: e1e8)
+@private
 fen_mate1 := [
     54, 107, 49, 47,
     53, 112, 112, 112, 47,
@@ -14,7 +19,8 @@ fen_mate1 := [
 ]
 
 // 3r2k1/5ppp/8/8/8/8/4QPPP/4R1K1 w - - 0 1 (White mate in 2: e2e8)
-fen_mate2_w := [
+@private
+fen_mate2_white := [
     51, 114, 50, 107, 49, 47,
     53, 112, 112, 112, 47,
     56, 47, 56, 47, 56, 47, 56, 47,
@@ -24,7 +30,8 @@ fen_mate2_w := [
 ]
 
 // 6k1/5ppp/8/q7/8/8/4rPPP/3R2K1 b - - 0 1 (Black mate in 2: e2e1 or a5e1)
-fen_mate2_b := [
+@private
+fen_mate2_black := [
     54, 107, 49, 47,
     53, 112, 112, 112, 47,
     56, 47,
@@ -35,22 +42,30 @@ fen_mate2_b := [
     98, 32, 45, 32, 45, 32, 48, 32, 49
 ]
 
-run_position (name: String) (fen: List Int) (depth: Int) -> (String * Int) = (
-    pos := b.parse_fen fen;
-    (best_m, score, nodes) := s.search pos depth;
-    ("$(name) depth=$(depth) best=$(b.move_to_uci best_m) score=$(score) nodes=$(nodes)", nodes)
+@private
+BenchmarkCase :: { name: String; fen: List Int; depth: Int }
+
+@private
+cases: List BenchmarkCase = [
+    { name := "mate1"; fen := fen_mate1; depth := 2 },
+    { name := "mate2_w"; fen := fen_mate2_white; depth := 4 },
+    { name := "mate2_b"; fen := fen_mate2_black; depth := 4 },
+    { name := "kiwipete"; fen := board.fen_kiwipete; depth := 3 },
+    { name := "pos3"; fen := board.fen_position3; depth := 4 },
+]
+
+@private
+run_case { name; fen; depth } := (
+    position := board.parse_fen fen;
+    result := search.search position depth;
+    move_text := board.format_move result.best_move;
+    line := "$(name) depth=$(depth) best=$(move_text) score=$(result.score) nodes=$(result.nodes)";
+    (line, result.nodes)
 )
 
 main () := (
-    (l1, n1) := run_position "mate1" fen_mate1 2;
-    println l1;
-    (l2, n2) := run_position "mate2_w" fen_mate2_w 4;
-    println l2;
-    (l3, n3) := run_position "mate2_b" fen_mate2_b 4;
-    println l3;
-    (l4, n4) := run_position "kiwipete" b.fen_kiwipete 3;
-    println l4;
-    (l5, n5) := run_position "pos3" b.fen_pos3 4;
-    println l5;
-    println "total_nodes=$(n1 + n2 + n3 + n4 + n5)"
+    results := cases |> list.map run_case;
+    for (line, _) in results => println line;
+    total := results |> list.map (\(_, nodes) => nodes) |> list.sum;
+    println "total_nodes=$(total)"
 )
