@@ -16,7 +16,7 @@ from llvm2milo import translate
 
 PASSES = {
     "o2": "default<O2>",
-    "combine": "instcombine,simplifycfg,early-cse,instcombine",
+    "combine": "instcombine<no-verify-fixpoint>,simplifycfg,early-cse,instcombine<no-verify-fixpoint>",
     "reassociate": "reassociate,early-cse,instsimplify,simplifycfg",
 }
 COMPARE = {"Eq": "eq", "Ne": "ne", "Lt": "slt", "Le": "sle", "Gt": "sgt", "Ge": "sge"}
