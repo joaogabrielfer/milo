@@ -1,0 +1,13 @@
+// Tail calls that count: a global function, a local one with a capture, and two that take turns.
+// prints: 4500001500000 6000000 True
+sum_to n acc := if n == 0 then acc else sum_to (n - 1) (acc + n)
+
+count_by step limit := (
+    go i steps := if i >= limit then steps else go (i + step) (steps + 1);
+    go 0 0
+)
+
+is_even n := if n == 0 then True else is_odd (n - 1)
+is_odd n := if n == 0 then False else is_even (n - 1)
+
+main () := println "$(sum_to 3_000_000 0) $(count_by 2 6_000_000 * 2) $(is_even 3_000_000)"

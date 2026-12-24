@@ -1,0 +1,25 @@
+// Modules as records, as namespaces, and as dictionaries passed to a function.
+// prints: 1000000 -1000000 2000000 500000500000
+Point :: { x: Int; y: Int; z: Int; name: String }
+
+move (p: Point) dx dy -> Point = { ..p; x = p.x + dx; y = p.y + dy }
+
+walk n (p: Point) -> Point = if n == 0 then p else walk (n - 1) (move p 1 (-1))
+
+math := {
+    step := 2
+    next n := n + step
+    shifted n := next n
+}
+
+climb n acc := if n == 0 then acc else climb (n - 1) (math.shifted acc)
+
+Monoid :: { empty: Int; combine: (Int, Int) -> Int }
+
+total (m: Monoid) n acc := if n == 0 then m.combine acc m.empty else total m (n - 1) (m.combine acc n)
+
+main () := (
+    start: Point = { x = 0; y = 0; z = 1; name = "p" };
+    end := walk 1_000_000 start;
+    println "$(end.x) $(end.y) $(climb 1_000_000 0) $(total { empty = 0; combine a b = a + b } 1_000_000 0)"
+)

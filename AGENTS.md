@@ -23,6 +23,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"`) | See below |
 | `tests/golden/` | Snapshots of diagnostics, tokens and IR | `UPDATE_GOLDEN=1 cargo test` regenerates |
 | `tests/programs/` | Milo programs the Rust tests check and run | Every `@expect` must pass |
+| `bench/` | Benchmark programs and their baseline | `cargo run --release -p milo-bench` |
 | `editors/tree-sitter-milo/` | Grammar, highlight queries, corpus and highlight tests | `tree-sitter test`, with a memory limit: `( ulimit -v 2000000; tree-sitter test )` (its README says why) |
 
 ## The compiler
@@ -36,6 +37,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `milo-vm` | Bytecode compiler and VM |
 | `milo-driver` | Pipeline over a `SourceDb` (no direct filesystem access), test runner |
 | `milo-cli` | The `milo` binary: `parse`, `check`, `run`, `test`, `type-at`, `dump <tokens\|ast\|ir\|types\|all-types>` |
+| `milo-bench` | Benchmarks of compiling and running, compared with a saved baseline; see `bench/README.md` |
 
 - **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect`, `@expect_type`, `@test` and `@expect_error` bindings.
 - **Diagnostics are Rust-quality:** a stable `$camelCase` code, labelled spans, notes, and suggestions with fix-its. Every new diagnostic gets a golden snapshot, and an `@expect_error` example in `reference/` when users can hit it.

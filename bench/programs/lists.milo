@@ -1,0 +1,41 @@
+// The usual functions on lists, with a lambda or a named function per element.
+// prints: 5000050000 33333 100000 1 2500050000
+build n acc := if n == 0 then acc else build (n - 1) [n, ..acc]
+
+reverse_onto [] acc := acc
+reverse_onto [x, ..xs] acc := reverse_onto xs [x, ..acc]
+reverse xs := reverse_onto xs []
+
+map xs f := (
+    go [] acc := reverse acc;
+    go [x, ..rest] acc := go rest [f x, ..acc];
+    go xs []
+)
+
+filter xs f := (
+    go [] acc := reverse acc;
+    go [x, ..rest] acc := go rest (if f x then [x, ..acc] else acc);
+    go xs []
+)
+
+fold [] acc _ := acc
+fold [x, ..xs] acc f := fold xs (f acc x) f
+
+length xs := fold xs 0 (\n _ => n + 1)
+sum xs := fold xs 0 (\a b => a + b)
+head [x, .._] := x
+head [] := 0
+
+times 0 last _ := last
+times n _ f := times (n - 1) (f ()) f
+
+work () := (
+    xs := build 100_000 [];
+    thirds := xs |> filter (\x => x % 3 == 0) |> length;
+    back := xs |> reverse |> length;
+    first := xs |> map (\x => x * 2) |> map (_ - 1) |> head;
+    odd := xs |> map (\x => if x % 2 == 0 then 0 else x) |> sum;
+    "$(sum xs) $(thirds) $(back) $(first) $(odd + 50_000)"
+)
+
+main () := println (times 2 "" work)

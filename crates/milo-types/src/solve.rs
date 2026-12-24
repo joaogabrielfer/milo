@@ -15,6 +15,8 @@ pub struct VarState {
     pub upper: Vec<Ty>,
     pub level: u32,
     pub prov: Span,
+    /// Its place in `Solver::op_vars`, if it is an operator's.
+    pub op: Option<u32>,
 }
 
 /// What kind of operator variable this is (see DESIGN.md, "Operators before implicits").
@@ -194,6 +196,7 @@ impl Solver {
             upper: Vec::new(),
             level,
             prov,
+            op: None,
         });
         mk(TyKind::Var(id), prov)
     }
@@ -206,15 +209,19 @@ impl Solver {
 
     pub fn op_var(&mut self, level: u32, class: OpClass, op: &'static str, span: Span) -> Ty {
         let v = self.fresh(level, span);
-        let TyKind::Var(id) = v.kind else { unreachable!() };
-        self.op_vars.push(OpVar {
-            var: id,
-            class,
-            op_span: span,
-            op,
-            inst_span: None,
-        });
+        self.mark_op(&v, OpVar { var: VarId(0), class, op_span: span, op, inst_span: None });
         v
+    }
+
+    /// Makes the variable `v` an operator's.
+    pub fn mark_op(&mut self, v: &Ty, op: OpVar) {
+        let TyKind::Var(var) = v.kind else { unreachable!("only variables hold operands") };
+        self.vars[var.0 as usize].op = Some(self.op_vars.len() as u32);
+        self.op_vars.push(OpVar { var, ..op });
+    }
+
+    pub fn op_of(&self, v: VarId) -> Option<&OpVar> {
+        self.vars[v.0 as usize].op.map(|i| &self.op_vars[i as usize])
     }
 
     /// The highest variable level inside `t` (0 if it has none).
@@ -886,7 +893,7 @@ impl Solver {
                 let nv = self.fresh(level, prov);
                 let TyKind::Var(nid) = nv.kind else { unreachable!() };
                 seen.insert((v, positive), nv.clone());
-                self.copy_op_class(v, nid, None);
+                self.copy_op_class(v, &nv, None);
                 if positive {
                     self.vars[v.0 as usize].upper.push(nv.clone());
                     let lowers = self.vars[v.0 as usize].lower.clone();
@@ -912,14 +919,10 @@ impl Solver {
         }
     }
 
-    fn copy_op_class(&mut self, from: VarId, to: VarId, inst_span: Option<Span>) {
-        let existing: Vec<OpVar> = self.op_vars.iter().filter(|o| o.var == from).cloned().collect();
-        for mut o in existing {
-            o.var = to;
-            if inst_span.is_some() {
-                o.inst_span = inst_span;
-            }
-            self.op_vars.push(o);
+    fn copy_op_class(&mut self, from: VarId, to: &Ty, inst_span: Option<Span>) {
+        if let Some(op) = self.op_of(from).cloned() {
+            let inst_span = inst_span.or(op.inst_span);
+            self.mark_op(to, OpVar { inst_span, ..op });
         }
     }
 
@@ -944,7 +947,7 @@ impl Solver {
                 let nv = self.fresh(at_level, prov);
                 let TyKind::Var(nid) = nv.kind else { unreachable!() };
                 map.insert(v, nv.clone());
-                self.copy_op_class(v, nid, Some(inst_span));
+                self.copy_op_class(v, &nv, Some(inst_span));
                 let lowers = self.vars[v.0 as usize].lower.clone();
                 let uppers = self.vars[v.0 as usize].upper.clone();
                 let lowers = lowers.iter().map(|b| self.freshen(b, gen_level, at_level, inst_span, map)).collect();
@@ -1324,7 +1327,9 @@ impl Solver {
             if !foldable || targs.iter().any(Option::is_none) && sum.n_params > 0 {
                 continue;
             }
-            let prov = members[ctor_members[0]].prov;
+            // A name that is defined twice can be missing from its own sum.
+            let Some(first) = ctor_members.first() else { continue };
+            let prov = members[*first].prov;
             let args: Vec<Ty> = targs.into_iter().map(|t| t.unwrap()).collect();
             let mut remove: Vec<usize> = ctor_members.clone();
             remove.extend(sum_member);

@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "milo-bench"
+version = "0.1.0"
+dependencies = [
+ "milo-driver",
+ "milo-vm",
+]
+
+[[package]]
 name = "milo-cli"
 version = "0.1.0"
 dependencies = [

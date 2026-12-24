@@ -1,0 +1,77 @@
+// One part of a large file. The benchmark makes many copies: `@i` is the number of the copy and
+// `@p` the one before it, so each part uses the last.
+
+Shape@i ::= Circle@i Float | Rect@i Float Float | Group@i (List Shape@i) | Empty@i
+
+Config@i :: { host: String; port: Int; retries: Int; debug?: Bool }
+
+/// The area of a shape, and of everything in it.
+area@i (s: Shape@i) -> Float = case s of
+    | Circle@i r => 3.14159 * r * r
+    | Rect@i w h => w * h
+    | Group@i shapes => sum_areas@i shapes 0.0
+    | Empty@i => 0.0
+
+sum_areas@i [] acc := acc
+sum_areas@i [s, ..rest] acc := sum_areas@i rest (acc + area@i s)
+
+map@i xs f := (
+    go [] acc := reverse@i acc [];
+    go [x, ..rest] acc := go rest [f x, ..acc];
+    go xs []
+)
+
+reverse@i [] acc := acc
+reverse@i [x, ..rest] acc := reverse@i rest [x, ..acc]
+
+fold@i [] acc _ := acc
+fold@i [x, ..rest] acc f := fold@i rest (f acc x) f
+
+find@i [] _ := None
+find@i [(key, value), ..rest] wanted := if key == wanted then Some value else find@i rest wanted
+
+parse_port@i text := case text of
+    | "http" => 80
+    | "https" => 443
+    | "" => Err $empty
+    | _ => Err ($unknown, text)
+
+connect@i (config: Config@i) := (
+    label := "$(config.host):$(config.port)";
+    port := parse_port@i "http" ?;
+    if config.retries > 3 and port != 0 then "$(label) retries $(config.retries)"
+    else if config.port == port then label
+    else "$(label) on $(port)"
+)
+
+counter@i := {
+    start := @i
+    step n := n + start
+    twice n := step (step n)
+    describe n := "$(n) after $(twice n)"
+}
+
+classify@i n := case n of
+    | 0 => "zero"
+    | 1..=9 => "digit"
+    | 10 | 20 | 30 => "round"
+    | n if n < 0 => "negative $(-n)"
+    | _ => counter@i.describe n
+
+pipeline@i xs :=
+    xs
+    |> map@i (_ * 2)
+    |> map@i (\x => (x, classify@i x))
+    |> fold@i 0 (\acc (n, _) => acc + n)
+
+total@i n := pipeline@i [n, n + 1, n + 2] + total@p (n - 1)
+
+settings@i: Config@i = { host = "localhost"; port = 8000 + @i; retries = @i % 5 }
+
+report@i () := (
+    shapes := [Circle@i 1.0, Rect@i 2.0 3.0, Group@i [Empty@i, Circle@i 2.0]];
+    areas := map@i shapes area@i;
+    found := find@i [("a", 1), ("b", 2)] "b" ?? 0;
+    for a in areas => println a;
+    println "$(connect@i settings@i ?? "nothing") $(found) $(total@i found)"
+)

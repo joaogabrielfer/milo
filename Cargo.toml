@@ -8,6 +8,7 @@ members = [
     "crates/milo-vm",
     "crates/milo-driver",
     "crates/milo-cli",
+    "crates/milo-bench",
 ]
 
 [workspace.package]

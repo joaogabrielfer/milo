@@ -1,0 +1,79 @@
+// A small interpreter: one `case` with many constructors, which is what a compiler written
+// in Milo would look like.
+// prints: 280000 66000
+Op ::=
+    | Push Int
+    | Load Int
+    | Store Int
+    | Add
+    | Sub
+    | Mul
+    | Dup
+    | Swap
+    | Drop
+    | Less
+    | Not
+    | JumpIf Int
+    | Halt
+
+State ::= State Int Int (List Int)
+
+/// The value of `op`, as a stack machine with two variables.
+step op state := case op of
+    | Push n => (push state n)
+    | Load i => (load state i)
+    | Store i => (store state i)
+    | Add => (two state (\a b => a + b))
+    | Sub => (two state (\a b => a - b))
+    | Mul => (two state (\a b => a * b))
+    | Dup => (dup state)
+    | Swap => (swap state)
+    | Drop => (drop state)
+    | Less => (two state (\a b => if a < b then 1 else 0))
+    | Not => (invert state)
+    | JumpIf _ => (drop state)
+    | Halt => state
+
+push (State a b s) n := State a b [n, ..s]
+load (State a b s) i := if i == 0 then State a b [a, ..s] else State a b [b, ..s]
+store (State a b [x, ..s]) i := if i == 0 then State x b s else State a x s
+store state _ := state
+two (State a b [y, x, ..s]) f := State a b [f x y, ..s]
+two state _ := state
+dup (State a b [x, ..s]) := State a b [x, x, ..s]
+dup state := state
+swap (State a b [x, y, ..s]) := State a b [y, x, ..s]
+swap state := state
+drop (State a b [_, ..s]) := State a b s
+drop state := state
+invert (State a b [x, ..s]) := State a b [1 - x, ..s]
+invert state := state
+
+run code whole state := case code of
+    | [] => state
+    | [Halt, .._] => state
+    | [JumpIf 0, ..rest] => (case state of
+        | State _ _ [0, .._] => run rest whole (drop state)
+        | _ => run whole whole (drop state))
+    | [op, ..rest] => run rest whole (step op state)
+
+program := [
+    Load 0, Push 1, Add, Store 0,
+    Load 1, Push 7, Add, Dup, Swap, Drop, Store 1,
+    Load 0, Push 40_000, Less, Not, Not,
+    JumpIf 0, Halt
+]
+
+count [] acc := acc
+count [op, ..rest] acc := count rest (case op of
+    | Push _ | Load _ | Store _ => acc + 2
+    | JumpIf _ => acc + 3
+    | _ => acc + 1)
+
+repeat 0 acc := acc
+repeat n acc := repeat (n - 1) (acc + count program 0)
+
+main () := (
+    State a b _ := run program program (State 0 0 []);
+    println "$(b) $(repeat (a / 20) 0 + 10_000)"
+)

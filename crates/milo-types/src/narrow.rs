@@ -8,7 +8,7 @@
 
 use crate::solve::{merge_records, Solver};
 use crate::types::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 /// An interned pattern set: a type with no inference variables.
@@ -409,26 +409,39 @@ impl Solver {
         if let Some(d) = shared.iter().find_map(|u| self.decides(u, ops)) {
             return Some(d);
         }
-        let mut seen = vec![v];
-        let mut i = 0;
-        while i < seen.len() {
-            for u in &self.vars[seen[i].0 as usize].upper {
+        self.each_known_upper(v, |u| self.decides(u, ops))
+    }
+
+    /// The upper bounds of `v` that have no variables.
+    pub fn known_uppers(&self, v: VarId) -> Vec<Ty> {
+        let mut out = Vec::new();
+        self.each_known_upper(v, |u| {
+            out.push(u.clone());
+            None::<()>
+        });
+        out
+    }
+
+    fn each_known_upper<T>(&self, v: VarId, mut f: impl FnMut(&Ty) -> Option<T>) -> Option<T> {
+        let mut seen = HashSet::from([v]);
+        let mut todo = VecDeque::from([v]);
+        while let Some(v) = todo.pop_front() {
+            for u in &self.vars[v.0 as usize].upper {
                 match &u.kind {
                     TyKind::Var(w) => {
-                        if !seen.contains(w) {
-                            seen.push(*w);
+                        if seen.insert(*w) {
+                            todo.push_back(*w);
                         }
                     }
                     TyKind::When(..) | TyKind::Filter(..) => {}
                     _ if is_open(u) => {}
                     _ => {
-                        if let Some(d) = self.decides(u, ops) {
+                        if let Some(d) = f(u) {
                             return Some(d);
                         }
                     }
                 }
             }
-            i += 1;
         }
         None
     }

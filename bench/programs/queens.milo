@@ -1,0 +1,12 @@
+// The N queens, as one would write it: recursion over lists, `and`, and arithmetic.
+// prints: 724
+safe _ _ [] := True
+safe q d [x, ..xs] := q != x and q != x + d and q != x - d and safe q (d + 1) xs
+
+place n row board := if row == 0 then 1 else try_from n 1 row board 0
+
+try_from n q row board acc :=
+    if q > n then acc
+    else try_from n (q + 1) row board (if safe q 1 board then acc + place n (row - 1) [q, ..board] else acc)
+
+main () := println "$(place 10 10 [])"

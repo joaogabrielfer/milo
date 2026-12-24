@@ -1,0 +1,21 @@
+// Interpolation, `<>`, comparing, and going through a string.
+// prints: 200000 40000 100000
+digits n acc := if n == 0 then acc else digits (n - 1) (check "$(n)" "$(n - 1)" acc)
+check a b acc := if a == b then acc else acc + 1
+
+join n acc := if n == 0 then acc else join (n - 1) (acc <> "ab")
+
+label n := "item-$(n % 10):$(n % 3)!"
+labels n acc := if n == 0 then acc else labels (n - 1) (if label n < "item-5" then acc + 1 else acc)
+
+see (c: String) := if c == "z" then println c else ()
+scan text n := if n == 0 then () else (
+    for c in text => see c;
+    scan text (n - 1)
+)
+
+main () := (
+    text := join 2_000 "";
+    scan text 100;
+    println "$(digits 200_000 0) $(labels 80_000 0) $(if text == "" then 0 else 100_000)"
+)

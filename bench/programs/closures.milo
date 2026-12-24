@@ -1,0 +1,23 @@
+// Functions as values: made in a loop, stored, composed, and called through a parameter.
+// prints: 1500001500000 1000000 12000000
+compose f g := \x => g (f x)
+adder n := \x => x + n
+twice f := \x => f (f x)
+
+sum_with f n acc := if n == 0 then acc else sum_with f (n - 1) (acc + f n)
+
+through n acc := if n == 0 then acc else through (n - 1) ((adder 1) acc)
+
+chain n f := if n == 0 then f else chain (n - 1) (compose f (adder 1))
+
+apply_all [] x := x
+apply_all [f, ..fs] x := apply_all fs (f x)
+
+rounds n fs x := if n == 0 then x else rounds (n - 1) fs (apply_all fs x)
+
+main () := (
+    a := sum_with (\x => x * 3) 1_000_000 0;
+    b := through 1_000_000 0;
+    c := rounds 100_000 [adder 1, twice (adder 2), chain 4 (adder 3), twice (twice (adder 27))] 0;
+    println "$(a) $(b) $(c)"
+)

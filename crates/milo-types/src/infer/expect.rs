@@ -38,7 +38,7 @@ impl Checker {
     fn compare_types(&mut self, te: &TypeExpr, scheme: &Scheme, printed: &str) -> TypeMatch {
         let (level, ty) = match scheme {
             Scheme::Mono(t) => (self.s.level, t.clone()),
-            Scheme::Poly { level, ty } => (*level, ty.clone()),
+            Scheme::Poly { level, compact, .. } => (*level, compact.clone()),
         };
         self.s.level += 1;
         let at = self.s.level;

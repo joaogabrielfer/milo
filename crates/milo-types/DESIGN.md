@@ -106,6 +106,23 @@ Constraining takes little time. What can take forever is reading a type back, si
 
 `a_loop_through_many_helpers_is_checked_quickly` is the program that made this necessary.
 
+## Compact types
+
+`compact.rs`. Inference leaves a function with a graph of variables: one for each step of its body, and those of everything it calls. Each use copies that graph. So a type grew with all the code below it, and a chain of functions that each use the last one twice took exponential time. A file of 8,000 lines took 55 s, and takes 60 ms now.
+
+**A definition keeps two types.** `Scheme::Poly` has the inferred one (`ty`), which displays, hovers and the definition's own checks use, and a smaller one (`compact`), which each use copies. The second says the same about everything that a use can see:
+
+- **A place is a variable seen from one side.** Where a value goes in, only upper bounds matter, and where it comes out, only lower bounds. Each place becomes one variable with those bounds, written out through the variables in between. Places that say the same thing are one.
+- **A variable that is on both sides links an input to an output,** and stays. Two that always come together are one (co-occurrence, as in [Fewer names](#fewer-names-slice-35)).
+- **Operators stay where inputs can reach them,** with one bound for each kind of value that they already hold. That is all that `$mixedOperands` looks at. An operator that another one covers (the same inputs and more) goes.
+- **A filter that nothing gets through goes.** After `y := x ?` there is no `Err` in `y`, so the `Err`s of `y` aren't part of the result. Without this, every `?` would add a variable to the type of the function, and to the types of all its callers.
+
+**Known bounds come first,** before the variables. An argument that doesn't fit then stops at the call, and isn't reported again wherever the result goes.
+
+**What can still grow is a type that really is that large.** If each function takes a pair of what the last one takes, the type doubles at every step.
+
+`types_stay_small_along_a_chain_of_calls` has the shapes that used to take forever.
+
 ## Exhaustiveness and reachability (slice 3.3)
 
 `infer/coverage.rs`. A match is checked by subtracting, with the filters above: start from the scrutinee's type, take each row away, and look at what is left.

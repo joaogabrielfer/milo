@@ -1,0 +1,40 @@
+// A red-black tree: nested patterns, constructors with several fields, and little else.
+// prints: 20000 19990 200125314
+Colour ::= Red | Black
+Tree ::= Leaf | Node Colour Tree Int Tree
+
+balance colour left x right := case (colour, left, x, right) of
+    | (Black, Node Red (Node Red a x b) y c, z, d) => Node Red (Node Black a x b) y (Node Black c z d)
+    | (Black, Node Red a x (Node Red b y c), z, d) => Node Red (Node Black a x b) y (Node Black c z d)
+    | (Black, a, x, Node Red (Node Red b y c) z d) => Node Red (Node Black a x b) y (Node Black c z d)
+    | (Black, a, x, Node Red b y (Node Red c z d)) => Node Red (Node Black a x b) y (Node Black c z d)
+    | (c, l, v, r) => Node c l v r
+
+insert_into tree x := case tree of
+    | Leaf => Node Red Leaf x Leaf
+    | Node c l v r =>
+        if x < v then balance c (insert_into l x) v r
+        else if x > v then balance c l v (insert_into r x)
+        else tree
+
+insert tree x := case insert_into tree x of
+    | Node _ l v r => Node Black l v r
+    | Leaf => Leaf
+
+size Leaf := 0
+size (Node _ l _ r) := size l + 1 + size r
+
+total Leaf := 0
+total (Node _ l v r) := total l + v + total r
+
+has Leaf _ := False
+has (Node _ l v r) x := if x < v then has l x else if x > v then has r x else True
+
+fill n tree := if n == 0 then tree else fill (n - 1) (insert tree ((n * 7919) % 20_011))
+
+found tree n acc := if n == 0 then acc else found tree (n - 1) (if has tree n then acc + 1 else acc)
+
+main () := (
+    tree := fill 20_000 Leaf;
+    println "$(size tree) $(found tree 20_000 0) $(total tree)"
+)

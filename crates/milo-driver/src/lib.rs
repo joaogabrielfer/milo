@@ -4,6 +4,7 @@ use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
 use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, ParseResult, Severity, Span};
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 mod load;
 pub use load::imported_files;
@@ -206,7 +207,7 @@ fn check_expect_error(
             detail: Some("`@expect_error` needs a diagnostic code, as in `@expect_error = $unboundName`".into()),
         };
     };
-    let diagnostics = analyze(db, with_only(file, groups, group)).diagnostics;
+    let diagnostics = analyze(db, with_only(file, groups, group), &mut Stages::default()).diagnostics;
     let inside = |d: &&Diagnostic| {
         d.severity == Severity::Error
             && d.span.file == group.span.file
@@ -242,6 +243,19 @@ pub fn parse_file(db: &dyn SourceDb, file: FileId) -> ParseResult {
     parse(file, db.source(file))
 }
 
+/// How long each stage of the compiler took.
+#[derive(Default)]
+struct Stages(Vec<(&'static str, Duration)>);
+
+impl Stages {
+    fn time<T>(&mut self, stage: &'static str, f: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = f();
+        self.0.push((stage, start.elapsed()));
+        result
+    }
+}
+
 /// A program whose names all mean something, unless there are errors.
 struct Resolved {
     /// All of its files as one.
@@ -264,33 +278,33 @@ impl Resolved {
 }
 
 /// Loads the files that `root` imports, makes one file of all of them, and resolves names.
-fn resolve(db: &dyn SourceDb, root: File) -> Resolved {
-    let loaded = load::load(db, root);
+fn resolve(db: &dyn SourceDb, root: File, stages: &mut Stages) -> Resolved {
+    let loaded = stages.time("load", || load::load(db, root));
     let mut before = loaded.diagnostics;
     if has_errors(&before) {
         let file = loaded.sources.into_iter().next_back().expect("the root is always loaded").file;
         return Resolved { file, program: None, before, lowering: Vec::new() };
     }
-    let linked = link(loaded.sources);
+    let linked = stages.time("link", || link(loaded.sources));
     before.extend(linked.diagnostics);
     if linked.broken {
         return Resolved { file: linked.file, program: None, before, lowering: Vec::new() };
     }
-    let lowered = lower_file(&linked.file);
+    let lowered = stages.time("names", || lower_file(&linked.file));
     Resolved { file: linked.file, program: Some(lowered.program), before, lowering: lowered.diagnostics }
 }
 
 /// Resolves names, checks types, and lowers. Each step runs only if the ones before it had
 /// no errors, so it can rely on them. The program can run only if there are none.
-fn analyze(db: &dyn SourceDb, root: File) -> Analysis {
-    let mut resolved = resolve(db, root);
+fn analyze(db: &dyn SourceDb, root: File, stages: &mut Stages) -> Analysis {
+    let mut resolved = resolve(db, root, stages);
     if resolved.failed() {
         return Analysis { program: None, diagnostics: resolved.diagnostics(), checked: None };
     }
-    let checked = milo_types::check_file(&resolved.file);
+    let checked = stages.time("types", || milo_types::check_file(&resolved.file));
     if !has_errors(&checked.diagnostics) {
         // Its diagnostics include those of the first time.
-        let LowerResult { program, diagnostics } = lower_checked(&resolved.file, &checked.facts);
+        let LowerResult { program, diagnostics } = stages.time("lower", || lower_checked(&resolved.file, &checked.facts));
         (resolved.program, resolved.lowering) = (Some(program), diagnostics);
     }
     let program = resolved.program.take();
@@ -314,7 +328,7 @@ pub fn infer_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<milo_types::Bi
         return Err(parsed.diagnostics);
     }
     let program_file = without_expect_errors(&parsed.file);
-    let analysis = analyze(db, program_file);
+    let analysis = analyze(db, program_file, &mut Stages::default());
     if has_errors(&analysis.diagnostics) {
         return Err(analysis.diagnostics);
     }
@@ -335,7 +349,7 @@ pub fn type_at(db: &dyn SourceDb, file: FileId, offset: u32) -> Option<TypeAt> {
         Some(g) => with_only(&parsed.file, &groups, g),
         None => program_file,
     };
-    let resolved = resolve(db, checked);
+    let resolved = resolve(db, checked, &mut Stages::default());
     if resolved.failed() {
         return None;
     }
@@ -350,7 +364,7 @@ pub fn all_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<TypeAt>, Vec<Dia
         return Err(parsed.diagnostics);
     }
     let program_file = without_expect_errors(&parsed.file);
-    let resolved = resolve(db, program_file);
+    let resolved = resolve(db, program_file, &mut Stages::default());
     if resolved.failed() {
         return Err(resolved.diagnostics());
     }
@@ -364,19 +378,26 @@ pub fn all_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<TypeAt>, Vec<Dia
 /// Parses and lowers `file`. `@expect_error` bindings are excluded from the program;
 /// `test_file` checks them.
 pub fn compile_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
-    compile(db, file).0
+    compile(db, file, &mut Stages::default()).0
+}
+
+/// `compile_file`, with how long each stage took, in order.
+pub fn compile_stages(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<(&'static str, Duration)>) {
+    let mut stages = Stages::default();
+    let out = compile(db, file, &mut stages).0;
+    (out, stages.0)
 }
 
 /// `compile_file`, with what `milo test` needs to check `@expect_type`.
-fn compile(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<milo_types::ExpectedType>) {
-    let parsed = parse(file, db.source(file));
+fn compile(db: &dyn SourceDb, file: FileId, stages: &mut Stages) -> (CompileOutput, Vec<milo_types::ExpectedType>) {
+    let parsed = stages.time("parse", || parse(file, db.source(file)));
     let mut diagnostics = parsed.diagnostics;
     if has_errors(&diagnostics) {
         return (CompileOutput { program: None, diagnostics }, Vec::new());
     }
 
     let program_file = without_expect_errors(&parsed.file);
-    let analysis = analyze(db, program_file);
+    let analysis = analyze(db, program_file, stages);
     diagnostics.extend(analysis.diagnostics);
     let program = analysis.program.filter(|_| !has_errors(&diagnostics));
     let expected_types = analysis.checked.map(|c| c.expected_types).unwrap_or_default();
@@ -453,7 +474,7 @@ pub fn exit_status(result: &Value) -> (i32, Option<String>) {
 /// Run all `@expect`, `@expect_type`, `@test` and `@expect_error` bindings in `file` against a fake
 /// captured IO root. Warnings are returned in `diagnostics` but don't fail the report.
 pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
-    let (compiled, expected_types) = compile(db, file);
+    let (compiled, expected_types) = compile(db, file, &mut Stages::default());
     let Some(program) = compiled.program else {
         return TestReport {
             results: Vec::new(),

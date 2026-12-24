@@ -1,0 +1,16 @@
+// Arithmetic on floats in a tight loop.
+// prints: 260189
+escape (cr: Float) (ci: Float) (x: Float) (y: Float) (n: Int) -> Int = (
+    x2 := x * x;
+    y2 := y * y;
+    if n == 0 or x2 + y2 > 4.0 then n
+    else escape cr ci (x2 - y2 + cr) (2.0 * x * y + ci) (n - 1)
+)
+
+row (y: Float) (i: Int) (x: Float) (acc: Int) -> Int =
+    if i == 0 then acc else row y (i - 1) (x + 0.02) (acc + 50 - escape x y 0.0 0.0 50)
+
+rows (j: Int) (y: Float) (acc: Int) -> Int =
+    if j == 0 then acc else rows (j - 1) (y + 0.02) (row y 150 (-2.0) acc)
+
+main () := println "$(rows 100 (-1.0) 0)"

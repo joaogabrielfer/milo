@@ -1,0 +1,9 @@
+// Calls that are not in tail position, with small integers.
+// prints: 196418 1003
+fib n := if n < 2 then n else fib (n - 1) + fib (n - 2)
+
+ack 0 n := n + 1
+ack m 0 := ack (m - 1) 1
+ack m n := ack (m - 1) (ack m (n - 1))
+
+main () := println "$(fib 27) $(ack 2 500)"

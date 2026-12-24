@@ -1,0 +1,17 @@
+// Errors as values: `?`, `??` and `with` on the way that works and on the one that doesn't.
+// prints: 250000 750000
+half n := if n % 2 == 0 then n / 2 else Err $odd
+
+quarter n := (
+    a := half n ?;
+    b := half a ?;
+    b
+)
+
+count n acc := if n == 0 then acc else count (n - 1) (acc + (case quarter n of
+    | Err _ => 0
+    | _ => 1))
+
+fallbacks n acc := if n == 0 then acc else fallbacks (n - 1) (acc + (if (quarter n ?? 0) == 0 then 1 else 0))
+
+main () := println "$(count 1_000_000 0) $(fallbacks 1_000_000 0)"

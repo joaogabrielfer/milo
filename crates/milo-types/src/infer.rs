@@ -25,7 +25,19 @@ use std::rc::Rc;
 pub enum Scheme {
     Mono(Ty),
     /// Generalized at `level`: variables above it are copied on each use.
-    Poly { level: u32, ty: Ty },
+    Poly {
+        level: u32,
+        ty: Ty,
+        /// `ty` for its uses, without what they can't see (see `compact.rs`).
+        compact: Ty,
+    },
+}
+
+impl Scheme {
+    /// A written type: there is nothing to leave out.
+    fn declared(level: u32, ty: Ty) -> Scheme {
+        Scheme::Poly { level, compact: ty.clone(), ty }
+    }
 }
 
 /// How type variables (`'T`) in a type expression are read.
@@ -763,6 +775,12 @@ impl Checker {
         }
     }
 
+    /// The scheme of a definition with the type `ty`, which was one level deeper.
+    fn generalize(&mut self, ty: &Ty) -> Scheme {
+        let level = self.s.level;
+        Scheme::Poly { level, ty: ty.clone(), compact: self.s.compact(ty, level) }
+    }
+
     fn lookup(&mut self, name: &str, span: Span) -> Ty {
         let found = self
             .scopes
@@ -773,7 +791,7 @@ impl Checker {
             .cloned();
         match found {
             Some(Scheme::Mono(t)) => t,
-            Some(Scheme::Poly { level, ty }) => self.s.instantiate(&ty, level, self.s.level, span),
+            Some(Scheme::Poly { level, compact, .. }) => self.s.instantiate(&compact, level, self.s.level, span),
             None => self.builtin(name, span),
         }
     }
@@ -1094,7 +1112,7 @@ impl Checker {
         self.s.level = outer;
         for id in bound_idents(p) {
             let Some((_, ty)) = binds.iter().find(|(n, _)| *n == id.name) else { continue };
-            let scheme = Scheme::Poly { level: outer, ty: ty.clone() };
+            let scheme = self.generalize(ty);
             self.globals.insert(id.name.clone(), scheme.clone());
             self.notes.push((id.span, Noted::Global(id.name.clone())));
             self.top.push(BindingInfo { name: id.name, span: id.span, scheme, shown: ty.clone() });
@@ -1110,7 +1128,7 @@ impl Checker {
             if let Some(te) = decls.get(name) {
                 let mut cx = TvCtx::flex(self.s.level);
                 let t = self.ty_of(te, &mut cx);
-                self.globals.insert(name.clone(), Scheme::Poly { level: outer, ty: t });
+                self.globals.insert(name.clone(), Scheme::declared(outer, t));
                 vars.push(None);
             } else {
                 let v = self.recursive_type(&groups[i].1, groups[i].1[0].0.span);
@@ -1148,7 +1166,7 @@ impl Checker {
                     let known = self.ascribed_def(clauses, &t, &rigid);
                     if let Some(known) = &known {
                         let known = self.opened_as(name, known);
-                        self.globals.insert(name.clone(), Scheme::Poly { level: outer, ty: known });
+                        self.globals.insert(name.clone(), Scheme::declared(outer, known));
                     }
                     shown.push(known.unwrap_or(rigid));
                 }
@@ -1185,7 +1203,7 @@ impl Checker {
             // The inferred type, not the recursion variable: it is at least as
             // constrained (`t <: v`), and a call can see that it's a function.
             let scheme = match &vars[k] {
-                Some(_) => Scheme::Poly { level: outer, ty: inferred[k].clone() },
+                Some(_) => self.generalize(&inferred[k]),
                 None => self.globals[name].clone(),
             };
             self.globals.insert(name.clone(), scheme.clone());
@@ -2371,7 +2389,7 @@ impl Checker {
             if !g.clauses[0].1.params.is_empty() || groups.len() > 1 {
                 let v = self.recursive_type(&g.clauses, g.id.span);
                 match &d {
-                    Some(t) => self.bind(&g.id.name, Scheme::Poly { level: outer, ty: t.clone() }),
+                    Some(t) => self.bind(&g.id.name, Scheme::declared(outer, t.clone())),
                     None => self.bind(&g.id.name, Scheme::Mono(v.clone())),
                 }
                 var = Some(v);
@@ -2413,7 +2431,8 @@ impl Checker {
         self.decide_failures(outer + 1);
         self.s.level = outer;
         for (g, ty) in groups.iter().zip(&types) {
-            self.bind(&g.id.name, Scheme::Poly { level: outer, ty: ty.clone() });
+            let scheme = self.generalize(ty);
+            self.bind(&g.id.name, scheme);
         }
         types
     }

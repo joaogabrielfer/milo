@@ -1,0 +1,12 @@
+[package]
+name = "milo-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+milo-driver = { path = "../milo-driver" }
+milo-vm = { path = "../milo-vm" }
+
+[lints]
+workspace = true

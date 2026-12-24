@@ -894,3 +894,78 @@ fn a_missing_branch_is_found_in_such_a_loop() {
     let src = machine(13, "top n := case run n (State 0 []) of\n    | State _ [x, .._] => x\n");
     assert_eq!(error_codes(&src), ["$nonExhaustiveMatch"]);
 }
+
+// ---- Compact types ----------------------------------------------------------------------------
+
+/// A chain of functions that each use the one before twice. `{i}` is the number of a function and
+/// `{p}` the one before it.
+fn chain(first: &str, next: &str, n: usize) -> String {
+    let line = |i: usize| next.replace("{i}", &i.to_string()).replace("{p}", &(i - 1).to_string());
+    std::iter::once(first.to_string()).chain((1..=n).map(line)).collect::<Vec<_>>().join("\n") + "\n"
+}
+
+/// Each use of a function used to copy the types of everything below it: 14 of these took 14 s in
+/// a release build, and each one more took five times as long.
+#[test]
+fn types_stay_small_along_a_chain_of_calls() {
+    let start = std::time::Instant::now();
+    let shapes = [
+        ("f0 n := n * 2", "f{i} n := f{p} n + f{p} (n - 1)", "('A & Number) -> 'A | Int"),
+        ("f0 g x := g x", "f{i} g x := f{p} (\\y => f{p} g y) x", "('A -> 'B, 'A) -> 'B"),
+        ("f0 xs := xs", "f{i} xs := case f{p} xs of\n    | [] => []\n    | [x, ..r] => [x, ..f{p} r]", ""),
+        ("f0 a b := a <> b", "f{i} a b := f{p} (f{p} a b) (f{p} b a)", "('A & (String | List Any), 'A & (String | List Any)) -> 'A"),
+        ("f0 x := if x == 0 then Err $zero else x", "f{i} x := (\n    y := f{p} x ?;\n    f{p} y ?\n)", ""),
+        ("f0 x := x", "f{i} x := (\n    go n := if n == 0 then f{p} x else go (n - 1);\n    go 3\n)", "'A -> 'A"),
+    ];
+    for (first, next, expected) in shapes {
+        let src = chain(first, next, 40);
+        assert_eq!(error_codes(&src), Vec::<String>::new(), "{src}");
+        if !expected.is_empty() {
+            let types = types_of(&src);
+            assert_eq!(types.last().map(|(_, t)| t.as_str()), Some(expected), "{next}");
+        }
+    }
+    assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
+
+/// What a caller can get wrong is still known at the far end of a chain.
+#[test]
+fn mistakes_are_found_through_a_chain_of_calls() {
+    let errors = |first: &str, next: &str, last: &str| error_codes(&(chain(first, next, 5) + last));
+    let sum = ("f0 a b := a + b", "f{i} a b := f{p} a b + f{p} b a");
+    assert_eq!(errors(sum.0, sum.1, "y := f5 1 2"), Vec::<String>::new());
+    assert_eq!(errors(sum.0, sum.1, "y := f5 1 2.5"), ["$mixedOperands"]);
+    assert_eq!(errors(sum.0, sum.1, "y := f5 1 \"a\""), ["$typeMismatch"]);
+    // One operand is known already.
+    let half = ("f0 a := a * 0.5", "f{i} a := f{p} (f{p} a)");
+    assert_eq!(errors(half.0, half.1, "y := f5 1.0"), Vec::<String>::new());
+    assert_eq!(errors(half.0, half.1, "y := f5 1"), ["$mixedOperands"]);
+    // The operator only sees a part of the argument.
+    let or = ("f0 a := (a ?? 1) + 1", "f{i} a := f{p} a");
+    assert_eq!(errors(or.0, or.1, "y := f5 (Err $none)"), Vec::<String>::new());
+    assert_eq!(errors(or.0, or.1, "y := f5 2.5"), ["$mixedOperands"]);
+    let fields = ("f0 r := r.x + r.y", "f{i} r := f{p} { x := r.x; y := r.y }");
+    assert_eq!(errors(fields.0, fields.1, "y := f5 { x := 1; y := 2.5 }"), ["$mixedOperands"]);
+    assert_eq!(errors(fields.0, fields.1, "y := f5 { x := 1 }"), ["$missingField"]);
+}
+
+/// The value in the module is a `Float`, and only the function next to it says so.
+#[test]
+fn an_operator_in_a_module_remembers_its_other_operand() {
+    let src = "circle := {\n    radius := 2.0\n    scaled n := { radius := radius * n }\n}\n";
+    assert_eq!(error_codes(&format!("{src}y := (circle.scaled 3.0).radius")), Vec::<String>::new());
+    assert_eq!(error_codes(&format!("{src}y := (circle.scaled 3).radius")), ["$mixedOperands"]);
+}
+
+/// An argument that doesn't fit is one mistake, not one for each place that its result reaches.
+#[test]
+fn a_wrong_argument_is_reported_once() {
+    assert_eq!(error_codes("double x := x * 2\ny := double (1, 2) + 1"), ["$typeMismatch"]);
+    assert_eq!(error_codes("inc x := x + 1\nmul a b := a * b\ny := inc (mul None 7)"), ["$typeMismatch"]);
+}
+
+#[test]
+fn a_constructor_defined_twice_is_no_reason_to_panic() {
+    let src = "Shape ::= Circle Float | Rect w Float\narea s := case s of\n    | r => 1\n    | Rect w h => 2\ny := [1.0] |> (Rect 2.0 _)\n";
+    assert!(!error_codes(src).is_empty());
+}

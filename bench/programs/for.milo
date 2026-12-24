@@ -1,0 +1,18 @@
+// `for` over ranges and lists, with patterns, and a body that can stop the loop.
+// prints: done
+limit := 5_000_000
+
+check (n: Int) -> Status $tooBig = if n > limit then Err $tooBig else ()
+
+nested n := for i in 0..<n => for j in 0..<n => check (i * j)
+
+build n acc := if n == 0 then acc else build (n - 1) [(n, n + 1), ..acc]
+
+pairs xs := for (a, b) in xs => check (a + b)
+
+main () := (
+    nested 1_500;
+    xs := build 200_000 [];
+    for _ in 1..=5 => pairs xs;
+    println "done"
+)
