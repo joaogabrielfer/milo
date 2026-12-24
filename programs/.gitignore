@@ -1,3 +1,5 @@
 out/
 data.milo
 __pycache__/
+6-bzip2/bzip2.milo
+7-sqlite/sqlite.milo

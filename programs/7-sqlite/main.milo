@@ -1,0 +1,24 @@
+// SQLite in Milo: runs query.sql in a database in memory, and prints the rows.
+use "../translated/memory.milo".*
+sqlite := import "./sqlite.milo"
+data := import "./data.milo"
+text := import "../std/text.milo"
+
+fill (mem: Memory) (at: Int) (words: List Int) -> Memory = case words of
+    | [] => mem
+    | [w, ..rest] => fill (store32 mem at w) (at + 4) rest
+
+started (words: List (Int * Int)) (mem: Memory) -> Memory = case words of
+    | [] => mem
+    | [(at, w), ..rest] => started rest (store32 mem at w)
+
+read (mem: Memory) (at: Int) (n: Int) (acc: String) -> String =
+    if n == 0 then acc else read mem (at + 1) (n - 1) (acc <> text.char (load8 mem at))
+
+main () := (
+    mem := started sqlite.start (make 8_000_000);
+    (mem, at) := sqlite.input_at mem;
+    (mem, n) := sqlite.query (fill mem at data.sql);
+    (mem, at) := sqlite.output_at mem;
+    println (read mem at n "")
+)

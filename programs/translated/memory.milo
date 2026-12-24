@@ -1,0 +1,83 @@
+// The memory of a translated program: 32-bit words, by the address of their first byte. It is a tree
+// with four parts at each step, and stores happen in place while nobody else has the old memory.
+
+Tree ::= Words Int Int Int Int | Fork Tree Tree Tree Tree
+/// `Memory step tree`: each part of `tree` has `step` words.
+Memory ::= Memory Int Tree
+
+/// Zeros, for at least `n` bytes.
+make (n: Int) -> Memory = (
+    go (step: Int) (tree: Tree) -> Memory = if step * 16 >= n then Memory step tree else go (step * 4) (Fork tree tree tree tree);
+    go 1 (Words 0 0 0 0)
+)
+
+find (tree: Tree) (step: Int) (i: Int) -> Int = case tree of
+    | Words a b c d => (
+        k := i % 4;
+        if k < 2 then (if k == 0 then a else b) else if k == 2 then c else d
+    )
+    | Fork a b c d => (
+        k := i / step % 4;
+        find (if k < 2 then (if k == 0 then a else b) else if k == 2 then c else d) (step / 4) i
+    )
+put (tree: Tree) (step: Int) (i: Int) (x: Int) -> Tree = case tree of
+    | Words a b c d => (
+        k := i % 4;
+        if k < 2 then (if k == 0 then Words x b c d else Words a x c d)
+        else if k == 2 then Words a b x d else Words a b c x
+    )
+    | Fork a b c d => (
+        k := i / step % 4;
+        if k < 2 then (if k == 0 then Fork (put a (step / 4) i x) b c d else Fork a (put b (step / 4) i x) c d)
+        else if k == 2 then Fork a b (put c (step / 4) i x) d else Fork a b c (put d (step / 4) i x)
+    )
+
+load_word (Memory step tree: Memory) (at: Int) -> Int = find tree step (at / 4)
+store_word (Memory step tree: Memory) (at: Int) (x: Int) -> Memory = Memory step (put tree step (at / 4) x)
+
+/// 2 to the power of 8 times the place of a byte in its word.
+unit (at: Int) -> Int = (
+    k := at % 4;
+    if k < 2 then (if k == 0 then 1 else 256) else if k == 2 then 65536 else 16777216
+)
+
+load8 (m: Memory) (at: Int) -> Int = load_word m at / unit at % 256
+load16 (m: Memory) (at: Int) -> Int = if at % 4 == 3 then load8 m at + load8 m (at + 1) * 256 else load_word m at / unit at % 65536
+load32 (m: Memory) (at: Int) -> Int = if at % 4 == 0 then load_word m at else load16 m at + load16 m (at + 2) * 65536
+
+store8 (m: Memory) (at: Int) (x: Int) -> Memory = (
+    old := load_word m at;
+    u := unit at;
+    store_word m at (old + (x % 256 - old / u % 256) * u)
+)
+store16 (m: Memory) (at: Int) (x: Int) -> Memory =
+    if at % 4 == 3 then store8 (store8 m at x) (at + 1) (x / 256)
+    else (
+        old := load_word m at;
+        u := unit at;
+        store_word m at (old + (x % 65536 - old / u % 65536) * u)
+    )
+store32 (m: Memory) (at: Int) (x: Int) -> Memory =
+    if at % 4 == 0 then store_word m at x else store16 (store16 m at x) (at + 2) (x / 65536)
+
+@expect = (0x44332211, 0x3322, 0x44, 0x99332211, 0xAB99, 0xCDAB99)
+bytes := (
+    m := store32 (make 1000) 8 0x44332211;
+    n := store16 (store8 m 11 0x99) 12 0xCDAB;
+    (load32 m 8, load16 m 9, load8 m 11, load32 n 8, load16 n 11, load32 n 11)
+)
+
+/// 64 bits, as an `Int`: from -2^63 to 2^63 - 1.
+load64 (m: Memory) (at: Int) -> Int = (
+    high := load32 m (at + 4);
+    (if high >= 2147483648 then high - 4294967296 else high) * 4294967296 + load32 m at
+)
+store64 (m: Memory) (at: Int) (x: Int) -> Memory = (
+    r := x % 4294967296;
+    low := if r < 0 then r + 4294967296 else r;
+    high := (x - r) / 4294967296 - (if r < 0 then 1 else 0);
+    store32 (store32 m at low) (at + 4) (if high < 0 then high + 4294967296 else high)
+)
+
+@expect = (-2, -9223372036854775807, 1234567890123456789)
+wide := (go x := load64 (store64 (make 100) 12 x) 12; (go (-2), go (-9223372036854775807), go 1234567890123456789))

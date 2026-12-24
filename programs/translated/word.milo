@@ -1,0 +1,101 @@
+// What 32-bit numbers do, as numbers from 0 to 2^32 - 1.
+
+signed (x: Int) -> Int = if x >= 2147483648 then x - 4294967296 else x
+unsigned (x: Int) -> Int = if x < 0 then x + 4294967296 else x
+
+mul (a: Int) (b: Int) -> Int = (a * (b / 65536) % 65536 * 65536 + a * (b % 65536)) % 4294967296
+div_s (a: Int) (b: Int) -> Int = unsigned (signed a / signed b)
+rem_s (a: Int) (b: Int) -> Int = unsigned (signed a % signed b)
+
+power (n: Int) -> Int = (
+    go (n: Int) (acc: Int) -> Int = if n == 0 then acc else if n >= 8 then go (n - 8) (acc * 256) else go (n - 1) (acc * 2);
+    go (n % 32) 1
+)
+shl (x: Int) (n: Int) -> Int = (p := power n; x % (4294967296 / p) * p)
+shr_u (x: Int) (n: Int) -> Int = x / power n
+shr_s (x: Int) (n: Int) -> Int =
+    if x < 2147483648 then x / power n else 4294967295 - (4294967295 - x) / power n
+rotl (x: Int) (n: Int) -> Int = (p := power n; q := 4294967296 / p; x % q * p + x / q)
+
+// Two bits at a time.
+both (a: Int) (b: Int) -> Int = if a == 3 then b else if b == 3 then a else if a == b then a else 0
+and_from (a: Int) (b: Int) (unit: Int) (acc: Int) -> Int =
+    if a == 0 or b == 0 then acc else and_from (a / 4) (b / 4) (unit * 4) (acc + both (a % 4) (b % 4) * unit)
+bit_and (a: Int) (b: Int) -> Int = and_from a b 1 0
+bit_or (a: Int) (b: Int) -> Int = a + b - and_from a b 1 0
+bit_xor (a: Int) (b: Int) -> Int = a + b - 2 * and_from a b 1 0
+
+@expect = (4294967295, 1, 0xFFFF_FFFE, 0x8000_0000, 0xFFFF_FFFF, 0x3456_7812)
+some := (mul 0xFFFF_FFFF 1, mul 0xFFFF_FFFF 0xFFFF_FFFF, div_s 0xFFFF_FFFC 2, shl 3 31, shr_s 0x8000_0000 31, rotl 0x1234_5678 8)
+@expect = (0x0204_0600, 0xF6F7_FEFF, 0xF4F3_F8FF)
+bitwise := (bit_and 0xF274_5678 0x0284_8687, bit_or 0xF234_5678 0x04D7_A8C7 , bit_xor 0xF234_5678 0x06C7_AE87)
+
+// ---- 64 bits, from -2^63 to 2^63 - 1. `Int` stops at an overflow, and C's unsigned numbers go on.
+
+least := -9223372036854775807 - 1
+
+low (x: Int) -> Int = (r := x % 4294967296; if r < 0 then r + 4294967296 else r)
+high (x: Int) -> Int = (h := x / 4294967296; h := if x % 4294967296 < 0 then h - 1 else h; if h < 0 then h + 4294967296 else h)
+join (h: Int) (l: Int) -> Int = signed h * 4294967296 + l
+
+add64 (a: Int) (b: Int) -> Int =
+    if b >= 0 then (if a > 9223372036854775807 - b then (a + least) + (b + least) else a + b)
+    else if a < least - b then (a - least) + (b - least) else a + b
+sub64 (a: Int) (b: Int) -> Int =
+    if b >= 0 then (if a < least + b then (a - least) - (b + least) else a - b)
+    else if a > 9223372036854775807 + b then (a + least) - (b - least) else a - b
+small (x: Int) -> Bool = x < 2147483648 and x > -2147483648
+mul64 (a: Int) (b: Int) -> Int =
+    if small a and small b then a * b
+    else (
+        (al, ah) := (low a, high a);
+        (bl, bh) := (low b, high b);
+        p := al * (bl % 65536);
+        q := al * (bl / 65536);
+        r := p + q % 65536 * 65536;
+        join ((r / 4294967296 + q / 65536 + mul al bh + mul ah bl) % 4294967296) (r % 4294967296)
+    )
+
+/// Bigger numbers without a sign are bigger after this.
+flip (x: Int) -> Int = if x < 0 then x - least else x + least
+less_u (a: Int) (b: Int) -> Bool = flip a < flip b
+div_u64 (a: Int) (b: Int) -> Int =
+    if a >= 0 and b > 0 then a / b
+    else if b < 0 then (if less_u a b then 0 else 1)
+    else (
+        q := shr_u64 a 1 / b * 2;
+        if less_u (sub64 a (mul64 q b)) b then q else q + 1
+    )
+rem_u64 (a: Int) (b: Int) -> Int = if a >= 0 and b > 0 then a % b else sub64 a (mul64 (div_u64 a b) b)
+
+and64 (a: Int) (b: Int) -> Int =
+    if a >= 0 and b >= 0 then bit_and a b else join (bit_and (high a) (high b)) (bit_and (low a) (low b))
+or64 (a: Int) (b: Int) -> Int = join (bit_or (high a) (high b)) (bit_or (low a) (low b))
+xor64 (a: Int) (b: Int) -> Int = join (bit_xor (high a) (high b)) (bit_xor (low a) (low b))
+
+/// 2 to the power of `n`, from 0 to 62.
+power64 (n: Int) -> Int = if n >= 32 then power (n - 32) * 4294967296 else power n
+shl64 (x: Int) (n: Int) -> Int = (
+    n := low n % 64;
+    if n >= 32 then join (shl (low x) (n - 32)) 0
+    else (l := low x; p := power n; join ((shl (high x) n + l / (4294967296 / p)) % 4294967296) (l % (4294967296 / p) * p))
+)
+shr_u64 (x: Int) (n: Int) -> Int = (
+    n := low n % 64;
+    if n == 0 then x
+    else if n == 63 then (if x < 0 then 1 else 0)
+    else if x >= 0 then x / power64 n
+    else (x - least) / power64 n + power64 (63 - n)
+)
+shr_s64 (x: Int) (n: Int) -> Int = (
+    n := low n % 64;
+    if n == 63 then (if x < 0 then -1 else 0)
+    else if x >= 0 then x / power64 n
+    else -1 - (-1 - x) / power64 n
+)
+rotl64 (x: Int) (n: Int) -> Int = (n := low n % 64; if n == 0 then x else or64 (shl64 x n) (shr_u64 x (64 - n)))
+clz64 (x: Int) -> Int = if x < 0 then 0 else (go (x: Int) (n: Int) -> Int = if x == 0 then n else go (x / 2) (n - 1); go x 64)
+popcnt64 (x: Int) -> Int = (go (x: Int) (n: Int) -> Int = if x == 0 then n else go (x / 2) (n + x % 2); go (low x) (go (high x) 0))
+rotr (x: Int) (n: Int) -> Int = (p := power n; q := 4294967296 / p; x % p * q + x / p)
+div_s64 (a: Int) (b: Int) -> Int = a / b
+rem_s64 (a: Int) (b: Int) -> Int = if b == -1 then 0 else a % b

@@ -43,6 +43,9 @@ def main():
             subprocess.run(c, cwd=where, shell=True, check=True)
         expected = None
         for name, c in {"milo": [str(MILO), "run", s["milo"]], **s.get("others", {})}.items():
+            same = s.get("same", True)
+            if isinstance(c, dict):
+                c, same = c["command"], c.get("same", True)
             ms, out, error = run(c, where, 5)
             if error is not None:
                 print(f"  {name:22} FAILED: {error}")
@@ -52,7 +55,7 @@ def main():
                 expected, first = out, ms
             elif expected is not None:
                 note = f"milo takes {first / ms:.1f}x"
-                if s.get("same", True) and out.split() != expected.split():
+                if same and out.split() != expected.split():
                     note += "  PRINTS SOMETHING ELSE"
             print(f"  {name:22} {ms:10.1f} ms  {note}")
         if "--no-superopt" not in sys.argv:

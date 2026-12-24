@@ -1,0 +1,33 @@
+// bzip2 in Milo: packs a text, and unpacks what the C program made of the same text. It prints the
+// size and a checksum of both results.
+use "../translated/memory.milo".*
+bzip2 := import "./bzip2.milo"
+data := import "./data.milo"
+
+fill (mem: Memory) (at: Int) (words: List Int) -> Memory = case words of
+    | [] => mem
+    | [w, ..rest] => fill (store32 mem at w) (at + 4) rest
+
+started (words: List (Int * Int)) (mem: Memory) -> Memory = case words of
+    | [] => mem
+    | [(at, w), ..rest] => started rest (store32 mem at w)
+
+checksum (mem: Memory) (at: Int) (n: Int) (sum: Int) -> Int =
+    if n == 0 then sum else checksum mem (at + 1) (n - 1) ((sum * 31 + load8 mem at) % 1000000007)
+
+ready (words: List Int) -> Memory = (
+    mem := started bzip2.start (make 3_000_000);
+    (mem, at) := bzip2.input_at mem;
+    fill mem at words
+)
+
+report (name: String) (state: Memory * Int) := (
+    (mem, n) := state;
+    (mem, at) := bzip2.output_at mem;
+    println "$(name) $(n) $(checksum mem at n 0)"
+)
+
+main () := (
+    _ := report "pack" (bzip2.pack (ready data.text) data.size);
+    report "unpack" (bzip2.unpack (ready data.packed) data.packed_size)
+)

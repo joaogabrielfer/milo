@@ -1,0 +1,8 @@
+{
+  "setup": ["python3 ../translated/wasm2milo.py bzip2.wasm bzip2.milo", "python3 gen.py"],
+  "milo": "main.milo",
+  "others": {
+    "Python (bz2)": "python3 reference.py",
+    "bzip2, 1 way each": { "command": "bzip2 -1c out/text > out/x.bz2 && bzip2 -dc out/text.bz2 > out/x", "same": false }
+  }
+}
