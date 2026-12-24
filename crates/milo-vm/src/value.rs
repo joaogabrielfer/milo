@@ -149,6 +149,8 @@ pub struct Shape {
     pub(crate) id: u32,
     /// In the order they are printed.
     pub(crate) names: Vec<Name>,
+    /// How many of them the source gave a name. The others are implicits, which don't show.
+    named: usize,
 }
 
 impl Shape {
@@ -158,7 +160,8 @@ impl Shape {
         }
         let id = LAST.get().checked_add(1).expect("fewer than 2^32 module shapes");
         LAST.set(id);
-        Self { id, names }
+        let named = names.iter().filter(|n| !n.text().starts_with(milo_syntax::IMPLICIT)).count();
+        Self { id, names, named }
     }
 
     pub(crate) fn index(&self, name: Name) -> Option<usize> {
@@ -179,6 +182,12 @@ impl ModuleObj {
 
     fn fields(&self) -> impl DoubleEndedIterator<Item = (Name, &Value)> + ExactSizeIterator {
         self.shape.names.iter().copied().zip(&self.values.0)
+    }
+
+    /// The fields that have a name in the source.
+    fn named(&self) -> impl DoubleEndedIterator<Item = (Name, &Value)> {
+        let all = self.shape.named == self.shape.names.len();
+        self.fields().filter(move |(n, _)| all || !n.text().starts_with(milo_syntax::IMPLICIT))
     }
 }
 
@@ -391,8 +400,8 @@ impl PartialEq for Value {
                 (Value::Atom(a), Value::Atom(b)) => a == b,
                 (Value::Unit, Value::Unit) => true,
                 (Value::Module(a), Value::Module(b)) => {
-                    let mut same = a.values.0.len() == b.values.0.len();
-                    for (n, v) in a.fields() {
+                    let mut same = a.shape.named == b.shape.named;
+                    for (n, v) in a.named() {
                         match b.get(n) {
                             Some(w) => more.push((v, w)),
                             None => same = false,
@@ -401,7 +410,7 @@ impl PartialEq for Value {
                     same
                 }
                 (Value::Module(m), r @ Value::Range(_)) | (r @ Value::Range(_), Value::Module(m)) => {
-                    m.values.0.len() == 2 && m.fields().all(|(n, v)| r.field(n).as_ref() == Some(v))
+                    m.shape.named == 2 && m.named().all(|(n, v)| r.field(n).as_ref() == Some(v))
                 }
                 (Value::Range(a), Value::Range(b)) => {
                     a.start == b.start && last(a.end, a.inclusive) == last(b.end, b.inclusive)
@@ -497,16 +506,16 @@ impl Value {
                 }
                 Value::CtorFn(tag, _) => write!(out, "<ctor:{}>", tag.name()),
                 Value::Range(r) => write!(out, "{}{}{}", r.start, if r.inclusive { "..=" } else { "..<" }, r.end),
-                Value::Module(m) if m.values.0.is_empty() => out.write_str("{}"),
+                Value::Module(m) if m.shape.named == 0 => out.write_str("{}"),
                 Value::Module(m) => {
                     left.push(Part::Text(" }"));
-                    for (i, (n, v)) in m.fields().enumerate().rev() {
-                        left.push(Part::Value(v));
-                        left.push(Part::Text(" = "));
-                        left.push(Part::Name(n));
+                    for (i, (n, v)) in m.named().rev().enumerate() {
                         if i > 0 {
                             left.push(Part::Text("; "));
                         }
+                        left.push(Part::Value(v));
+                        left.push(Part::Text(" = "));
+                        left.push(Part::Name(n));
                     }
                     out.write_str("{ ")
                 }

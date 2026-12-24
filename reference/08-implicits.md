@@ -299,6 +299,74 @@ received := (
 captures name := apply (\n => log n) name
 ```
 
+## Implicits of Other Modules
+
+`use` activates the implicits that a module exports, in the scope that it is in. `import` doesn't, since it only gives a value.
+
+```milo
+// showing.milo
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+// Only for this file.
+@private
+@implicit
+show_string: Showable String = { show s = s }
+
+quoted (s: String) := "<$(display s)>"
+
+loud := {
+    @implicit
+    loud_int: Showable Int = { show x = "$(x)!" }
+}
+```
+
+```milo
+use "./showing.milo" { display, quoted, loud }
+
+@expect = "1"
+from_the_file := display 1
+
+@expect = "<a>"
+inside_the_file := quoted "a"
+
+@expect_error = $unresolvedImplicit
+private_there := display "a"
+
+// A block is a scope of its own, so this one comes first.
+@expect = "1!"
+from_a_module := (
+    use loud;
+    display 1
+)
+```
+
+| Form | What it activates |
+|---|---|
+| `use m`, `use m as n`, `use m { a, b }`, `use m.*` | Every implicit that `m` exports |
+| `use m except implicit` | Nothing |
+| `use implicit m` | Every implicit, and it brings in no names |
+
+```milo
+use "./showing.milo" as s except implicit
+
+@expect_error = $unresolvedImplicit
+off := s.display 1
+
+@expect = "1"
+on := (
+    use implicit s;
+    s.display 1
+)
+```
+
+- **What a file uses, it doesn't export.** To pass an implicit on, register it again with `implicit s.show_int`. It is still the same module, so having it twice is not ambiguous.
+- **A signature can export implicits too,** with `@implicit` on a member: `Units :: { Unit: Type; @implicit show_unit: Showable Unit }`. That is how an abstract type comes with its instances.
+- **The compiler has to know what the module has:** it is a file, a module written out in braces, or it has a signature. For any other, `use implicit m` is `$unknownMembers`, and plain `use m` activates nothing.
+
 ## Functions as Values
 
 A function that needs implicits can be passed along. If the place that it goes to gives none, they are decided there and then:
@@ -400,7 +468,6 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **Implicits of another module.** `use` doesn't activate them yet. `use implicit m` and `except implicit` are accepted, and make no difference.
 - **The signatures of the standard library.** `Writes`, `Eq`, `Error` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
 - **Operators, `show` and `println`** are still built in, so they don't use implicits.
 - **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).

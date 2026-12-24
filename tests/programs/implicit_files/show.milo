@@ -1,0 +1,40 @@
+Showable T :: { show: T -> String }
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+@implicit
+show_int: Showable Int = { show x = "$(x)" }
+
+@implicit
+show_list .{S: Showable 'T} -> Showable (List 'T) = {
+    show xs = case xs of
+        | [] => "."
+        | [x, ..rest] => S.show x <> "," <> show rest
+}
+
+implicit Showable Bool = { show b = if b then "yes" else "no" }
+
+@private
+@implicit
+show_string: Showable String = { show s = s }
+quoted s := display "<$(s)>"
+
+loud := {
+    @implicit
+    loud_int: Showable Int = { show x = "$(x)!" }
+    implicit .{S: Showable 'T} -> Showable (Option 'T) = {
+        show = \
+            | Some x => "Some $(S.show x)"
+            | None => "None"
+    }
+    unit := "x"
+}
+Units :: { Unit: Type; new: Int -> Unit; @implicit show_unit: Showable Unit; plain: Showable Unit }
+units :> Units = {
+    Unit :: Int
+    new n = n
+    show_unit = { show n := "$(n)u" }
+    plain = { show n := "$(n)" }
+}
+
+// Forwards to whoever calls it, in any file.
+parens x := "($(display x))"

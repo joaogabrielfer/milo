@@ -4,7 +4,7 @@
 use crate::narrow::*;
 use crate::packages::{defines, Packages};
 use crate::types::*;
-use milo_syntax::Span;
+use milo_syntax::{Span, IMPLICIT};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use milo_syntax::hash::{HashMap, HashSet};
@@ -494,6 +494,12 @@ impl Solver {
         self.vars[v.0 as usize].upper.push(t);
     }
 
+    /// Whether what is recorded now will be undone. Then levels don't matter, and a copy of a frozen
+    /// variable on another level would let its bounds through.
+    fn in_trial(&self) -> bool {
+        !self.frozen.is_empty()
+    }
+
     /// Whether `t` can become a bound of `v`: anything can, unless a trial has frozen it.
     fn may_bound(&self, v: VarId, t: &Ty, lower: bool) -> bool {
         if self.frozen.is_empty() || !self.frozen.contains(&v) || is_void(t) {
@@ -714,7 +720,7 @@ impl Solver {
                 if !matches!(rhs.kind, TyKind::Var(_)) && !self.may_bound(a, rhs, false) {
                     return Err(Self::mismatch(lhs, rhs));
                 }
-                if self.level_of(rhs) <= a_level {
+                if self.in_trial() || self.level_of(rhs) <= a_level {
                     self.add_upper(a, rhs.clone());
                     for i in 0..self.vars[a.0 as usize].lower.len() {
                         let bound = self.vars[a.0 as usize].lower[i].clone();
@@ -732,7 +738,7 @@ impl Solver {
                 if !self.may_bound(b, lhs, true) {
                     return Err(Self::mismatch(lhs, rhs));
                 }
-                if self.level_of(lhs) <= b_level {
+                if self.in_trial() || self.level_of(lhs) <= b_level {
                     self.add_lower(b, lhs.clone());
                     for i in 0..self.vars[b.0 as usize].upper.len() {
                         let bound = self.vars[b.0 as usize].upper[i].clone();
@@ -1933,7 +1939,7 @@ impl Solver {
                 let n = self.shown_inside.borrow().len();
                 self.shown_inside.borrow_mut().extend(own);
                 // The types say what the constructors are.
-                let fields: Vec<String> = r.fields.iter().filter(|f| !is_type_name(&f.name)).map(field).collect();
+                let fields: Vec<String> = r.fields.iter().filter(|f| !is_type_name(&f.name) && !f.name.starts_with(IMPLICIT)).map(field).collect();
                 let mut all: Vec<String> = r.types.iter().filter(|t| !self.is_listed_variant(t, r)).map(|t| self.show_type_member(t)).collect();
                 all.extend(fields);
                 self.shown_inside.borrow_mut().truncate(n);

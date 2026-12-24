@@ -82,6 +82,9 @@ pub(crate) struct Module {
     pub private: HashMap<String, Rc<Module>>,
     /// Where its private names are defined.
     pub hidden: HashMap<String, Span>,
+    /// The implicits that `use` activates, each with its name in the whole program if it is at
+    /// the top of a file.
+    pub implicits: Vec<(String, Option<String>)>,
     /// It copies another module, so it has more than this.
     pub open: bool,
 }
@@ -193,12 +196,21 @@ impl Lift {
             return Known::Unknown;
         }
         // A signature decides what the outside sees.
-        if let Some(ty) = def.ret.as_ref().map(|(_, ty)| ty).or(declared) {
-            return self.signature(ty, base).map_or_else(|| Known::Typed(ty.clone()), |m| Known::Module(Rc::new(m)));
-        }
         let mut body = &def.body;
         while let ExprKind::Paren(inner) = &body.kind {
             body = inner;
+        }
+        if let Some(ty) = def.ret.as_ref().map(|(_, ty)| ty).or(declared) {
+            let Some(mut m) = self.signature(ty, base) else { return Known::Typed(ty.clone()) };
+            if let ExprKind::Module { members } = &body.kind {
+                let own = members.iter().filter_map(|m| if let ModuleMember::Item(item) = m { implicit_name(item) } else { None });
+                for name in own {
+                    if m.values.contains_key(&name) && !m.implicits.iter().any(|(n, _)| *n == name) {
+                        m.implicits.push((name, None));
+                    }
+                }
+            }
+            return Known::Module(Rc::new(m));
         }
         match &body.kind {
             ExprKind::Module { members } => Known::Module(Rc::new(self.declare(members, path))),
@@ -235,6 +247,9 @@ impl Lift {
                 ModuleMember::Pun { name, .. } => drop(module.values.insert(name.name.clone(), Value::default())),
                 ModuleMember::Type { .. } => {}
                 ModuleMember::Item(item) => {
+                    if let Some(name) = implicit_name(item).filter(|_| !is_private(item)) {
+                        module.implicits.push((name, None));
+                    }
                     self.name_types(item, if path.is_empty() { "module" } else { path }, &mut module);
                     for (name, value) in self.values_of(item, path) {
                         if is_private(item) {
@@ -334,6 +349,8 @@ impl Lift {
     /// A value that is read, by its name in the whole program.
     fn read(&mut self, id: &mut Ident) {
         match self.value(&id.name) {
+            // `use` found it in another file.
+            None if id.name.contains('~') => {}
             Some(Value { clash: Some(clash), .. }) => {
                 let clash = clash.clone();
                 self.report_clash(&id.name, clash, id.span);
@@ -514,7 +531,7 @@ impl Lift {
     /// An item at the top of a file, with its new name.
     pub fn top_item(&mut self, item: &mut Item) {
         let prefix = self.prefix.clone();
-        name_implicit(item, &prefix, false);
+        name_implicit(item, &prefix);
         let literal = match &item.kind {
             ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => self.values[0].get(&id.name).and_then(|v| v.module.clone()),
             _ => None,
@@ -635,7 +652,7 @@ impl Lift {
         let mut uses: Vec<UseStmt> = Vec::new();
         for m in members.iter_mut() {
             let ModuleMember::Item(item) = m else { continue };
-            name_implicit(item, "", true);
+            name_implicit(item, "");
             if let ItemKind::Use(u) = &item.kind {
                 uses.push(u.clone());
             }
@@ -724,7 +741,7 @@ impl Lift {
         self.values.push(HashMap::new());
         for mut s in std::mem::take(stmts) {
             if let Stmt::Item(item) = &mut s {
-                name_implicit(item, "", false);
+                name_implicit(item, "");
             }
             match &mut s {
                 Stmt::Expr(e) => self.expr(e, ""),
@@ -1049,17 +1066,14 @@ fn path_expr(path: &[Ident], span: Span) -> Expr {
 
 /// Gives `implicit T = …` and `implicit e` names that nobody can write, so they are definitions like
 /// any other from here on.
-fn name_implicit(item: &mut Item, prefix: &str, member: bool) {
-    let attr = |name: &str| {
-        let path = vec![Ident { name: name.into(), span: item.span }];
-        Attr { path, value: None, ty: None, is_doc_comment: false, span: item.span }
-    };
-    let (own, private) = (attr("implicit"), attr("private"));
+fn name_implicit(item: &mut Item, prefix: &str) {
+    let Some(own) = implicit_name(item) else { return };
+    let marker = marker("implicit", item.span);
     let nothing = ItemKind::ImplicitStmt(Expr { kind: ExprKind::Error, span: item.span });
-    let name = |start: &str, span: Span| DefLhs::Name(Ident { name: join(prefix, &format!("{start}{}", span.start)), span });
+    let name = |span: Span| DefLhs::Name(Ident { name: join(prefix, &own), span });
     item.kind = match std::mem::replace(&mut item.kind, nothing) {
         ItemKind::ImplicitDef { implicits, ty, body } => ItemKind::Def(Def {
-            lhs: name(IMPLICIT, ty.span),
+            lhs: name(ty.span),
             implicits,
             params: Vec::new(),
             op: DefOp::Check,
@@ -1068,7 +1082,7 @@ fn name_implicit(item: &mut Item, prefix: &str, member: bool) {
             body,
         }),
         ItemKind::ImplicitStmt(body) => ItemKind::Def(Def {
-            lhs: name(IMPLICIT_FROM, body.span),
+            lhs: name(body.span),
             implicits: Vec::new(),
             params: Vec::new(),
             ret: None,
@@ -1081,9 +1095,23 @@ fn name_implicit(item: &mut Item, prefix: &str, member: bool) {
             return;
         }
     };
-    item.attrs.push(own);
-    if member {
-        item.attrs.push(private);
+    item.attrs.push(marker);
+}
+
+/// `@name`
+pub(crate) fn marker(name: &str, span: Span) -> Attr {
+    Attr { path: vec![Ident { name: name.into(), span }], value: None, ty: None, is_doc_comment: false, span }
+}
+
+/// The name of the implicit that `item` defines, before `name_implicit` puts its file in front.
+pub(crate) fn implicit_name(item: &Item) -> Option<String> {
+    match &item.kind {
+        ItemKind::ImplicitDef { ty, .. } => Some(format!("{IMPLICIT}{}", ty.span.start)),
+        ItemKind::ImplicitStmt(body) => Some(format!("{IMPLICIT_FROM}{}", body.span.start)),
+        ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) | ItemKind::Decl { name: id, .. } if item.attrs.iter().any(|a| a.is("implicit")) => {
+            Some(id.name.clone())
+        }
+        _ => None,
     }
 }
 
@@ -1176,6 +1204,8 @@ mod tests {
         assert_eq!(defs.len(), 3);
         assert_eq!(defs[0], ("a".to_string(), false));
         assert!(defs[1].1 && defs[2].1 && defs[1].0 != defs[2].0);
+        let item = parse(FileId(0), "implicit log.Logs = { x = 1 }").file.items.remove(0);
+        assert!(matches!(item.kind, ItemKind::ImplicitDef { .. }), "{item:?}");
         assert!(!defs[1].0.chars().all(|c| c.is_alphanumeric() || c == '_'), "{}", defs[1].0);
     }
 

@@ -1,0 +1,8 @@
+// Exports what it registers itself, and nothing of what it only uses.
+use "./show.milo"
+
+implicit show.show_int
+
+implicit show.Showable () = { show _ = "unit" }
+
+pair x y := show.display x <> show.display y

@@ -567,8 +567,12 @@ impl Parser {
             };
         }
 
-        // Speculatively check if `implicit <Type> = <expr>`
-        if matches!(self.peek(), TokenKind::UpperIdent(_)) {
+        // Speculatively check if `implicit <Type> = <expr>`, where the type can be a path (`log.Logs`).
+        let mut last = 0;
+        while matches!(self.peek_at(last), TokenKind::Ident(_)) && matches!(self.peek_at(last + 1), TokenKind::Dot) {
+            last += 2;
+        }
+        if matches!(self.peek_at(last), TokenKind::UpperIdent(_)) {
             let saved_pos = self.pos;
             let saved_diags = self.diagnostics.len();
             let ty = self.parse_type();

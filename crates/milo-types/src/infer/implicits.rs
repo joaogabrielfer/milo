@@ -7,7 +7,7 @@
 use super::packages::{expr_path, applied_alias};
 use super::*;
 use crate::Evidence;
-use milo_syntax::{evidence_name, shown_name, FileId, IMPLICIT, IMPLICIT_FROM};
+use milo_syntax::{evidence_name, shown_name, FileId, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED};
 use std::cell::{Cell, RefCell};
 
 /// How deep producers can need each other (`Showable (List (List …))`).
@@ -323,11 +323,22 @@ impl Checker {
         }
     }
 
+    /// The candidate for a definition. `implicit e` and `use` are about the module that they name.
+    fn definition(&self, id: &Ident, body: &Expr, scheme: Option<Scheme>) -> Rc<Candidate> {
+        let from = id.name.contains(IMPLICIT_FROM);
+        let named = expr_path(body).filter(|_| from || id.name.contains(IMPLICIT_USED)).unwrap_or_else(|| id.name.clone());
+        // What it names can be another `implicit e`.
+        let same = self.implicits.globals.get(&named).map_or_else(|| Rc::from(named), |c| c.id.clone());
+        let key = Rc::from(evidence_name(&id.name, id.span));
+        let scheme = scheme.filter(|s| !matches!(s, Scheme::Mono(t) | Scheme::Poly { ty: t, .. } if matches!(t.kind, TyKind::Unknown)));
+        Rc::new(Candidate { key, id: same, span: id.span, after: from, scheme: RefCell::new(scheme), hidden: Cell::new(false) })
+    }
+
     /// Adds a definition of a block to the scope of the block, which started when `outer` was the
     /// scope.
     pub(super) fn add_implicit(&mut self, outer: &Rc<Scope>, id: &Ident, body: &Expr) {
         let scheme = self.scopes.iter().rev().find_map(|s| s.get(&id.name)).cloned();
-        let c = definition(id, body, scheme);
+        let c = self.definition(id, body, scheme);
         let own = if Rc::ptr_eq(&self.implicits.scope, outer) { Vec::new() } else { self.implicits.scope.own.clone() };
         let own = own.into_iter().chain([c]).collect();
         self.implicits.scope = Rc::new(Scope { own, outer: Some(outer.clone()) });
@@ -368,7 +379,7 @@ impl Checker {
                 continue;
             }
             let scheme = self.written_scheme(def, decls.get(&id.name).copied());
-            let c = definition(id, &def.body, scheme);
+            let c = self.definition(id, &def.body, scheme);
             self.implicits.globals.insert(id.name.clone(), c.clone());
             files.entry(id.span.file).or_default().push(c);
         }
@@ -416,7 +427,7 @@ impl Checker {
         for g in groups.iter().filter(|g| marked(&g.id.name)) {
             let def = g.clauses[0].1;
             let scheme = self.written_scheme(def, g.declared);
-            found.push((g.id.name.clone(), definition(g.id, &def.body, scheme)));
+            found.push((g.id.name.clone(), self.definition(g.id, &def.body, scheme)));
         }
         self.enter_scope(found.iter().map(|(_, c)| c.clone()).collect());
         found
@@ -1080,7 +1091,7 @@ impl Checker {
         if !determined {
             d = d.with_help("write the type of the value, so that only one fits");
         }
-        let named = cs.iter().find(|c| !c.key.contains(IMPLICIT));
+        let named = cs.iter().find(|c| !c.id.contains(IMPLICIT));
         d = match named {
             Some(c) => d.with_help(format!("choose one, as in `{}.{{{}}}`, or register one of them in a narrower scope", r.what, shown_name(&c.id))),
             None => d.with_help("give one of them a name to choose it with `.{…}`, or register it in a narrower scope"),
@@ -1143,15 +1154,6 @@ impl Checker {
 fn candidate(key: String, span: Span, scheme: Option<Scheme>) -> Rc<Candidate> {
     let key: Rc<str> = Rc::from(key);
     Rc::new(Candidate { id: key.clone(), key, span, after: false, scheme: RefCell::new(scheme), hidden: Cell::new(false) })
-}
-
-/// The candidate for a definition. `implicit e` is about the module that `e` names, if it is one.
-fn definition(id: &Ident, body: &Expr, scheme: Option<Scheme>) -> Rc<Candidate> {
-    let from = id.name.contains(IMPLICIT_FROM);
-    let named = expr_path(body).filter(|_| from).unwrap_or_else(|| id.name.clone());
-    let key = Rc::from(evidence_name(&id.name, id.span));
-    let scheme = scheme.filter(|s| !matches!(s, Scheme::Mono(t) | Scheme::Poly { ty: t, .. } if matches!(t.kind, TyKind::Unknown)));
-    Rc::new(Candidate { key, id: Rc::from(named), span: id.span, after: from, scheme: RefCell::new(scheme), hidden: Cell::new(false) })
 }
 
 /// What to call the thing that takes implicit arguments.

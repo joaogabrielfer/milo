@@ -64,6 +64,20 @@ disp .{S: Showable 'T} (x: 'T) := S.show x
 log .{L: Logs} (s: String) := L.log s
 ";
 
+/// A file with a type member keeps the types in a body apart from its parameters', which
+/// must not join two requirements.
+#[test]
+fn requirements_stay_apart_in_files_with_type_members() {
+    let both = "pair x y := disp x <> disp y\n@expect_type = .{S: Showable 'A; S2: Showable 'B} -> ('A, 'B) -> String\npair2 x y := pair x y\n";
+    for more in ["", "Packed :: { T: Type; it: T }\n"] {
+        let mut db = InMemoryDb::new();
+        let id = db.add_file("run.milo", format!("{SHOWABLE}{more}{both}"));
+        let report = test_file(&db, id);
+        assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+        assert!(report.results.iter().all(|r| r.passed), "{:?}", report.results.iter().map(|r| &r.detail).collect::<Vec<_>>());
+    }
+}
+
 /// A handler runs where its operation is called, and an instance is found again at each use.
 #[test]
 fn handlers_run_in_order() {

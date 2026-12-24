@@ -20,7 +20,7 @@ pub use free::{
 };
 pub use lexer::{lex, LexResult};
 pub use link::{is_name, link, stem_of, LinkResult, Source};
-pub use names::{declared_name, evidence_name, replace_names, shown_name, suggest_name, unbound_note, FileNames, Names, PRELUDE_TYPES, PRELUDE_VALUES, IMPLICIT, IMPLICIT_FROM, TOP};
+pub use names::{declared_name, evidence_name, replace_names, shown_name, suggest_name, unbound_note, FileNames, Names, PRELUDE_TYPES, PRELUDE_VALUES, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, TOP};
 pub use parser::{parse, ParseResult};
 pub use span::{FileId, LineCol, LineIndex, Span, Utf16Pos, Utf16Range};
 pub use token::{Token, TokenKind};

@@ -37,6 +37,9 @@ pub const IMPLICIT: &str = "implicit~";
 /// The same for `implicit e`, which only counts from where it is.
 pub const IMPLICIT_FROM: &str = "implicit~from~";
 
+/// The same for one that `use` activates.
+pub const IMPLICIT_USED: &str = "implicit~used~";
+
 /// A name for the definition of `name` at `span` that nothing else has. Evidence is passed by it,
 /// because another definition may hide `name` where it is needed.
 pub fn evidence_name(name: &str, span: Span) -> String {

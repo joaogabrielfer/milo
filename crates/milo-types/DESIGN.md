@@ -383,6 +383,8 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **A search must not decide a type that callers choose.** Before it, every parameter without a type, and every `'T`, gets a stand-in: a type that is nothing else (`assume_generic`). `restore` takes them away. The variables of the function itself are `frozen` during a search, so that trying a candidate can't bind them.
 
+**`use` is decided while linking.** It adds a private `@implicit` definition for each implicit of the module (`link.rs`, `activate`), so the checker only sees candidates of one file. The same module by two ways is one candidate, by its path.
+
 **Definitions with `@implicit` are inferred first,** with what they need (`implicits_first`), since a search has to know the types of the candidates.
 
 **Signatures that the prelude doesn't have yet** (`Writes`) are listed in `Facts::planned`. Nothing is passed for them, and reading from one is an error.
@@ -391,7 +393,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 |---|---|---|
 | **5.1** (done) | `.{…}` in definitions, types and calls; `@implicit`, `implicit T = …`, `implicit e`; the search, in one file | |
 | **5.2** (done) | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
-| **5.3** | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
+| **5.3** (`use` is done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
 | **5.4** | Result types that come from evidence (`S.R`); operators, `Showable`, `Eq` and `Ord` as signatures; derivation | 5.2, 5.3, and the `docs/` changes for `experiments/derivation` |
 | **5.5** | Effects: `Writes`, the root (`Interacts`), a fake root for `@test`, `Panics` | 5.3 |
 | **5.6** | `Pure` | 5.5 |
