@@ -1,0 +1,65 @@
+[
+ {
+  "idiom": "`map`, `filter` and `fold` in a row",
+  "clear_ns": 255.9,
+  "fast_ns": 122.0,
+  "extra_ns": 133.9,
+  "times": 2.1
+ },
+ {
+  "idiom": "A pair as a result",
+  "clear_ns": 103.8,
+  "fast_ns": 42.8,
+  "extra_ns": 61.0,
+  "times": 2.4
+ },
+ {
+  "idiom": "A record as the state of a loop",
+  "clear_ns": 75.2,
+  "fast_ns": 28.3,
+  "extra_ns": 46.9,
+  "times": 2.7
+ },
+ {
+  "idiom": "`list.fold` with a lambda",
+  "clear_ns": 132.1,
+  "fast_ns": 107.4,
+  "extra_ns": 24.8,
+  "times": 1.2
+ },
+ {
+  "idiom": "`Option` as a result",
+  "clear_ns": 80.4,
+  "fast_ns": 62.3,
+  "extra_ns": 18.1,
+  "times": 1.3
+ },
+ {
+  "idiom": "Constructors for a closed set",
+  "clear_ns": 59.8,
+  "fast_ns": 45.2,
+  "extra_ns": 14.6,
+  "times": 1.3
+ },
+ {
+  "idiom": "`Fallible` and `?` in a loop",
+  "clear_ns": 60.5,
+  "fast_ns": 62.5,
+  "extra_ns": -2.0,
+  "times": 1.0
+ },
+ {
+  "idiom": "A local function that reads what is around it",
+  "clear_ns": 24.3,
+  "fast_ns": 32.6,
+  "extra_ns": -8.2,
+  "times": 0.7
+ },
+ {
+  "idiom": "A table of 256 in `std/array`",
+  "clear_ns": 398.5,
+  "fast_ns": 725.6,
+  "extra_ns": -327.1,
+  "times": 0.5
+ }
+]
