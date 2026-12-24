@@ -5,6 +5,7 @@ members = [
     "crates/milo-hir",
     "crates/milo-types",
     "crates/milo-ir",
+    "crates/milo-opt",
     "crates/milo-vm",
     "crates/milo-driver",
     "crates/milo-cli",

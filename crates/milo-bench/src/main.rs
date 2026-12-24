@@ -65,7 +65,10 @@ fn compile(name: &str, src: &str) -> (Vec<(&'static str, Duration)>, Vm) {
     let mut db = InMemoryDb::new();
     let id = db.add_file(name, src);
     let (out, mut stages) = compile_stages(&db, id);
-    let program = out.program.unwrap_or_else(|| panic!("{}", render_diagnostics(&db, &out.diagnostics)));
+    let mut program = out.program.unwrap_or_else(|| panic!("{}", render_diagnostics(&db, &out.diagnostics)));
+    let start = Instant::now();
+    milo_opt::optimize(&mut program);
+    stages.push(("optimize", start.elapsed()));
     let start = Instant::now();
     let vm = Vm::compile(&program);
     stages.push(("bytecode", start.elapsed()));

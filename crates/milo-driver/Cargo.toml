@@ -9,6 +9,7 @@ milo-syntax = { path = "../milo-syntax" }
 milo-hir = { path = "../milo-hir" }
 milo-types = { path = "../milo-types" }
 milo-ir = { path = "../milo-ir" }
+milo-opt = { path = "../milo-opt" }
 milo-vm = { path = "../milo-vm" }
 
 [lints]

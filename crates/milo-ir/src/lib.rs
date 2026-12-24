@@ -425,9 +425,92 @@ impl IrExpr {
             }
         }
     }
+
+    /// `for_each_child`, to change them.
+    pub fn for_each_child_mut(&mut self, f: &mut dyn FnMut(&mut IrExpr)) {
+        match &mut self.kind {
+            IrExprKind::Int(_)
+            | IrExprKind::Float(_)
+            | IrExprKind::Bool(_)
+            | IrExprKind::String(_)
+            | IrExprKind::Atom(_)
+            | IrExprKind::Unit
+            | IrExprKind::Local(_)
+            | IrExprKind::Capture(_)
+            | IrExprKind::Sibling(_)
+            | IrExprKind::Global(_)
+            | IrExprKind::Builtin(_)
+            | IrExprKind::MakeClosure { .. }
+            | IrExprKind::CtorFn(_) => {}
+            IrExprKind::MakeCtor { args: es, .. }
+            | IrExprKind::ConcatAll(es)
+            | IrExprKind::Tuple(es) => es.iter_mut().for_each(f),
+            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } => {
+                f(a);
+                f(b);
+            }
+            IrExprKind::For { pat, source, body } => {
+                pat.for_each_expr_mut(f);
+                f(source);
+                f(body);
+            }
+            IrExprKind::Case { scrutinee, branches, .. } => {
+                f(scrutinee);
+                for b in branches {
+                    b.pat.for_each_expr_mut(f);
+                    if let Some(g) = &mut b.guard {
+                        f(g);
+                    }
+                    f(&mut b.body);
+                }
+            }
+            IrExprKind::MakeModule(fields) => fields.iter_mut().for_each(|x| f(&mut x.value)),
+            IrExprKind::TupleGet { tuple: e, .. }
+            | IrExprKind::GetField { module: e, .. }
+            | IrExprKind::Unary { expr: e, .. }
+            | IrExprKind::EarlyReturn { value: e, .. } => f(e),
+            IrExprKind::If { cond, then_branch, else_branch } => {
+                f(cond);
+                f(then_branch);
+                f(else_branch);
+            }
+            IrExprKind::Block { stmts, result, .. } => {
+                for s in stmts {
+                    match s {
+                        IrStmt::StoreLocal { value, .. } | IrStmt::Expr(value) => f(value),
+                    }
+                }
+                f(result);
+            }
+            IrExprKind::Call { callee, args, .. } => {
+                f(callee);
+                args.iter_mut().for_each(f);
+            }
+            IrExprKind::Todo(e) => {
+                if let Some(e) = e {
+                    f(e);
+                }
+            }
+        }
+    }
 }
 
 impl IrPat {
+    /// Visit the locals that the pattern binds.
+    pub fn for_each_slot_mut(&mut self, f: &mut dyn FnMut(&mut u16)) {
+        match self {
+            IrPat::Bind(s) => f(s),
+            IrPat::As { pat, slot } => {
+                pat.for_each_slot_mut(f);
+                f(slot);
+            }
+            IrPat::Tuple(ps) | IrPat::Or(ps) | IrPat::Ctor { args: ps, .. } => ps.iter_mut().for_each(|p| p.for_each_slot_mut(f)),
+            IrPat::TypeTest { pat, .. } => pat.for_each_slot_mut(f),
+            IrPat::Module(fields) => fields.iter_mut().for_each(|x| f(&mut x.slot)),
+            _ => {}
+        }
+    }
+
     /// Visit the expressions a pattern evaluates: range bounds and defaults.
     pub fn for_each_expr(&self, f: &mut dyn FnMut(&IrExpr)) {
         match self {
@@ -444,6 +527,37 @@ impl IrPat {
             IrPat::Module(fields) => {
                 for field in fields {
                     if let IrPatFieldKind::Default(e) = &field.kind {
+                        f(e);
+                    }
+                }
+            }
+            IrPat::Wild
+            | IrPat::Bind(_)
+            | IrPat::Int(_)
+            | IrPat::Float(_)
+            | IrPat::Bool(_)
+            | IrPat::String(_)
+            | IrPat::Atom(_)
+            | IrPat::Unit => {}
+        }
+    }
+
+    /// `for_each_expr`, to change them.
+    pub fn for_each_expr_mut(&mut self, f: &mut dyn FnMut(&mut IrExpr)) {
+        match self {
+            IrPat::Range { start, end, .. } => {
+                f(start);
+                f(end);
+            }
+            IrPat::Tuple(ps) | IrPat::Or(ps) | IrPat::Ctor { args: ps, .. } => {
+                for p in ps {
+                    p.for_each_expr_mut(f);
+                }
+            }
+            IrPat::TypeTest { pat, .. } | IrPat::As { pat, .. } => pat.for_each_expr_mut(f),
+            IrPat::Module(fields) => {
+                for field in fields {
+                    if let IrPatFieldKind::Default(e) = &mut field.kind {
                         f(e);
                     }
                 }

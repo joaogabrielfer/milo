@@ -239,8 +239,8 @@ main () := (parity 0).even 1_000_001
     let id = db.add_file("tail.milo", src);
     let out = run_file(&db, id, &mut BufferedIo::default()).unwrap();
     assert_eq!(out.value.show_text(), "False");
-    // `main` and the call that makes the module.
-    assert_eq!(out.max_frame_depth, 2);
+    // `main`: the call that makes the module is small enough to be a part of it.
+    assert_eq!(out.max_frame_depth, 1);
 }
 
 #[test]

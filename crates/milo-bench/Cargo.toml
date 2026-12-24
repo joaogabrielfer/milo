@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 milo-driver = { path = "../milo-driver" }
+milo-opt = { path = "../milo-opt" }
 milo-vm = { path = "../milo-vm" }
 
 [lints]

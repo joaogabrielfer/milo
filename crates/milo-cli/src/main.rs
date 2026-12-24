@@ -1,5 +1,5 @@
 use milo_driver::{
-    all_types, compile_file, exit_status, has_errors, imported_files, infer_types, lex_file, parse_file, render_diagnostics_with, run_program,
+    all_types, compile_file, exit_status, has_errors, imported_files, infer_types, optimized_file, lex_file, parse_file, render_diagnostics_with, run_program,
     test_file, type_at, InMemoryDb, RunFailure, SourceDb, TypeAt,
 };
 use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
@@ -64,7 +64,7 @@ fn run_command() {
                 process::exit(1);
             };
             let mut io = milo_vm::StdIo;
-            match run_program(&program, &mut io, Vec::new()) {
+            match run_program(program, &mut io, Vec::new()) {
                 Ok(out) => {
                     let (code, message) = exit_status(&out.value);
                     if let Some(message) = message {
@@ -136,7 +136,7 @@ fn run_command() {
         }
         "dump" => {
             if args.len() < 3 {
-                eprintln!("usage: milo dump <tokens|ast|ir|types|all-types> <file>");
+                eprintln!("usage: milo dump <tokens|ast|ir|optimized-ir|types|all-types> <file>");
                 process::exit(2);
             }
             let mode = args[1].as_str();
@@ -164,8 +164,8 @@ fn run_command() {
                         process::exit(1);
                     }
                 }
-                "ir" => {
-                    let res = compile_file(&db, file);
+                "ir" | "optimized-ir" => {
+                    let res = if mode == "ir" { compile_file(&db, file) } else { optimized_file(&db, file) };
                     if let Some(prog) = res.program {
                         print!("{}", prog.dump());
                     }
@@ -199,7 +199,7 @@ fn run_command() {
                     }
                 },
                 other => {
-                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, ir, types, or all-types)");
+                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, ir, optimized-ir, types, or all-types)");
                     process::exit(2);
                 }
             }
@@ -287,7 +287,7 @@ fn print_usage() {
     eprintln!("  milo run <file>                    Execute `main ()` on the Milo VM");
     eprintln!("  milo test <file...>                Run `@expect`, `@expect_type`, `@test` and `@expect_error` bindings");
     eprintln!("  milo type-at <file>:<line>:<col>   Show the type of what is at a position");
-    eprintln!("  milo dump <tokens|ast|ir|types|all-types> <file>   Inspect compiler representations");
+    eprintln!("  milo dump <tokens|ast|ir|optimized-ir|types|all-types> <file>   Inspect compiler representations");
 }
 
 #[cfg(test)]

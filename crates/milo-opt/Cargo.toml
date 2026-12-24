@@ -1,0 +1,12 @@
+[package]
+name = "milo-opt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+milo-ir = { path = "../milo-ir" }
+milo-syntax = { path = "../milo-syntax" }
+
+[lints]
+workspace = true

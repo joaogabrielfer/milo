@@ -390,6 +390,13 @@ pub fn compile_stages(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<(&
     (out, stages.0)
 }
 
+/// `compile_file`, with the program as it runs: after the passes of `milo-opt`.
+pub fn optimized_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
+    let mut out = compile_file(db, file);
+    out.program.iter_mut().for_each(milo_opt::optimize);
+    out
+}
+
 /// `compile_file`, with what `milo test` needs to check `@expect_type`.
 fn compile(db: &dyn SourceDb, file: FileId, stages: &mut Stages) -> (CompileOutput, Vec<milo_types::ExpectedType>) {
     let parsed = stages.time("parse", || parse(file, db.source(file)));
@@ -439,17 +446,18 @@ pub fn run_file(
     let Some(program) = compiled.program else {
         return Err(RunFailure::Compile(compiled.diagnostics));
     };
-    run_program(&program, io, compiled.diagnostics)
+    run_program(program, io, compiled.diagnostics)
 }
 
 /// Runs `main ()` of an already compiled program. `warnings` are passed through to the
 /// output, so a caller can report them before running (as `milo run` does).
 pub fn run_program(
-    program: &IrProgram,
+    mut program: IrProgram,
     io: &mut dyn RuntimeIo,
     warnings: Vec<Diagnostic>,
 ) -> Result<RunOutput, RunFailure> {
-    let mut vm = Vm::compile(program);
+    milo_opt::optimize(&mut program);
+    let mut vm = Vm::compile(&program);
     match vm.run_main(io) {
         Ok(value) => Ok(RunOutput {
             value,
@@ -477,7 +485,7 @@ pub fn exit_status(result: &Value) -> (i32, Option<String>) {
 /// captured IO root. Warnings are returned in `diagnostics` but don't fail the report.
 pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
     let (compiled, expected_types) = compile(db, file, &mut Stages::default());
-    let Some(program) = compiled.program else {
+    let Some(mut program) = compiled.program else {
         return TestReport {
             results: Vec::new(),
             diagnostics: compiled.diagnostics,
@@ -501,6 +509,7 @@ pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
     }));
     results.extend(expected_types.iter().map(|e| check_expect_type(db.source(file), e)));
 
+    milo_opt::optimize(&mut program);
     let mut vm = Vm::compile(&program);
     let mut io = BufferedIo::default();
     if let Err(err) = vm.initialize(&mut io) {

@@ -7,6 +7,7 @@ name = "milo-bench"
 version = "0.1.0"
 dependencies = [
  "milo-driver",
+ "milo-opt",
  "milo-vm",
 ]
 
@@ -25,6 +26,7 @@ version = "0.1.0"
 dependencies = [
  "milo-hir",
  "milo-ir",
+ "milo-opt",
  "milo-syntax",
  "milo-types",
  "milo-vm",
@@ -43,6 +45,14 @@ dependencies = [
 name = "milo-ir"
 version = "0.1.0"
 dependencies = [
+ "milo-syntax",
+]
+
+[[package]]
+name = "milo-opt"
+version = "0.1.0"
+dependencies = [
+ "milo-ir",
  "milo-syntax",
 ]
 
