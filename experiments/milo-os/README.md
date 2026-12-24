@@ -2,6 +2,8 @@
 
 **Status:** long-term North Star / design record (post-Phase 2). Not a Core v0 language proposal; nothing in `docs/` depends on it. Noted on the [roadmap](../../docs/05-roadmap.md#long-term-north-star-milos) (approved 2026-12-21).
 - **Start with [`plan.html`](./plan.html)** (open it in a browser): the illustrated plan, with the hard problems, feasibility, and the hosted version for Linux.
+- **One use of Milo, not its focus.** The language gets a feature only if ordinary programs want it too, and no compiler milestone waits for milOS.
+- **Memory:** [`memory.md`](./memory.md) proposes how the kernel and Milo's own memory design fit together (waiting for review).
 - Examples use **Core v0 syntax** from [`docs/`](../../docs/README.md), plus Phase 2 `LinearType`, `Cell`, `Drop`, and hypothetical `std.os` Door primitives.
 
 ## Summary
@@ -31,6 +33,8 @@ To get the Common Lisp / Smalltalk live-image experience without Symbolics Gener
 | **`Ring`** | Shared-memory async submission/completion ring (`io_uring`-style) | `Submit`, `Complete` |
 | **`Irq` / `Mmio`** | Hardware interrupt line or device register range (granted *only* to drivers) | `Wait`, `Ack`, `Map` |
 | **`Budget`** | Scheduling quantum + monotonic timer (seL4 MCS–style CPU capability) | `Read`, `Donate`, `Split` |
+
+[`memory.md`](./memory.md) proposes replacing `Frame` with `Memory` (pages you own) and `Region` (pages in use, at one fixed address), so that Milo programs can pass structures without encoding them.
 
 ### Syscall surface (7 total)
 
@@ -112,6 +116,7 @@ The version worth building first: a daily environment on Linux that mixes Neovim
 |---|---|
 | `README.md` | This design record |
 | `plan.html` | The illustrated plan: self-contained page with a demonstration shell, feasibility, and the Linux app |
+| `memory.md` | How the kernel's memory and `experiments/memory` fit together, and what that would ask of Milo |
 | `std/time.milo` | Opaque `Duration` (`seconds`, `ms`, `ns`) and `ByteSize` (`kib`, `mib`, `gib`) examples |
 | `examples/live_notes.milo` | End-to-end sandboxed plugin server using Doors, linear `Page` IPC, `Duration`/`ByteSize`, capability wrapping, and live REPL hot-reload |
 
