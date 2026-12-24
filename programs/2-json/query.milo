@@ -1,0 +1,216 @@
+// Query AST and evaluator over parsed Json values.
+
+list := import "../std/list.milo"
+m := import "../std/map.milo"
+use "./json.milo" { Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj, JField, jstr_plain, json_eq }
+
+Agg ::=
+    | AggCount String
+    | AggSum String Query
+    | AggMax String Query
+
+Pred ::=
+    | PEq Query Query
+    | PNeq Query Query
+    | PGt Query Query
+    | PGte Query Query
+    | PLt Query Query
+    | PLte Query Query
+    | PAnd Pred Pred
+    | POr Pred Pred
+    | PNot Pred
+
+Query ::=
+    | QId
+    | QLit Json
+    | QField String
+    | QIndex Int
+    | QPath (List String)
+    | QPipe Query Query
+    | QFilter Pred
+    | QMap Query
+    | QFlatMap Query
+    | QGroupBy Query (List Agg)
+    | QSortBy Query Bool
+    | QTake Int
+    | QObj (List (String * Query))
+    | QLen
+    | QAdd Query Query
+    | QMul Query Query
+
+lookup_field (fs: List JField) (name: String) -> Json = case fs of
+    | [] => JNull
+    | [JField k _ v, ..rest] => if k == name then v else lookup_field rest name
+
+lookup_index (xs: List Json) (i: Int) -> Json = case xs of
+    | [] => JNull
+    | [x, ..rest] => if i == 0 then x else if i < 0 then JNull else lookup_index rest (i - 1)
+
+walk_path (v: Json) (segs: List String) -> Json = case segs of
+    | [] => v
+    | [seg, ..rest] => case v of
+        | JObj fs => walk_path (lookup_field fs seg) rest
+        | _ => JNull
+
+json_lt (a: Json) (b: Json) -> Bool = case (a, b) of
+    | (JInt x, JInt y) => x < y
+    | (JFloat x, JFloat y) => x < y
+    | (JStr x _, JStr y _) => x < y
+    | (JBool False, JBool True) => True
+    | _ => False
+
+json_add (a: Json) (b: Json) -> Json = case (a, b) of
+    | (JInt x, JInt y) => JInt (x + y)
+    | (JFloat x, JFloat y) => JFloat (x + y)
+    | _ => JNull
+
+json_mul (a: Json) (b: Json) -> Json = case (a, b) of
+    | (JInt x, JInt y) => JInt (x * y)
+    | (JFloat x, JFloat y) => JFloat (x * y)
+    | _ => JNull
+
+key_string (v: Json) -> String = case v of
+    | JStr s _ => s
+    | JInt n => show n
+    | JFloat x => show x
+    | JBool True => "true"
+    | JBool False => "false"
+    | _ => "null"
+
+eval_pred (p: Pred) (v: Json) -> Bool = case p of
+    | PEq a b => json_eq (eval a v) (eval b v)
+    | PNeq a b => not (json_eq (eval a v) (eval b v))
+    | PGt a b => json_lt (eval b v) (eval a v)
+    | PGte a b => not (json_lt (eval a v) (eval b v))
+    | PLt a b => json_lt (eval a v) (eval b v)
+    | PLte a b => not (json_lt (eval b v) (eval a v))
+    | PAnd a b => eval_pred a v and eval_pred b v
+    | POr a b => eval_pred a v or eval_pred b v
+    | PNot a => not (eval_pred a v)
+
+eval_agg (agg: Agg) (items: List Json) -> JField = (
+    sum_ints (xs: List Json) (q: Query) (acc: Int) -> Int = case xs of
+        | [] => acc
+        | [x, ..rest] => case eval q x of
+            | JInt n => sum_ints rest q (acc + n)
+            | _ => sum_ints rest q acc;
+    sum_floats (xs: List Json) (q: Query) (acc: Float) -> Float = case xs of
+        | [] => acc
+        | [x, ..rest] => case eval q x of
+            | JFloat f => sum_floats rest q (acc + f)
+            | _ => sum_floats rest q acc;
+    sum_vals (xs: List Json) (q: Query) -> Json = case xs of
+        | [] => JInt 0
+        | [x, ..rest] => case eval q x of
+            | JInt n => JInt (sum_ints rest q n)
+            | JFloat f => JFloat (sum_floats rest q f)
+            | _ => sum_vals rest q;
+    max_vals (xs: List Json) (q: Query) (best: Json) -> Json = case xs of
+        | [] => best
+        | [x, ..rest] => (
+            cur := eval q x;
+            next_best := if json_lt best cur then cur else best;
+            max_vals rest q next_best
+        );
+    case agg of
+        | AggCount name => JField name [] (JInt (list.length items))
+        | AggSum name q => JField name [] (sum_vals items q)
+        | AggMax name q => case items of
+            | [] => JField name [] JNull
+            | [first, ..rest] => JField name [] (max_vals rest q (eval q first))
+)
+
+eval_aggs (aggs: List Agg) (items: List Json) -> List JField = case aggs of
+    | [] => []
+    | [a, ..rest] => [eval_agg a items, ..eval_aggs rest items]
+
+group_items (xs: List Json) (key_q: Query) -> List (String * List Json) = (
+    go (rest: List Json) (acc: m.Map String (List Json)) -> m.Map String (List Json) = case rest of
+        | [] => acc
+        | [x, ..xr] => (
+            k := key_string (eval key_q x);
+            prev := m.get_or acc k [];
+            go xr (m.insert acc k [x, ..prev])
+        );
+    m.entries (go xs m.Empty)
+)
+
+eval_group_by (xs: List Json) (key_q: Query) (aggs: List Agg) -> Json = (
+    groups := group_items xs key_q;
+    build (gs: List (String * List Json)) (acc: List Json) -> List Json = case gs of
+        | [] => list.reverse acc
+        | [(k, items), ..rest] => (
+            fields := [JField "key" [] (jstr_plain k), ..eval_aggs aggs items];
+            build rest [JObj fields, ..acc]
+        );
+    JArr (build groups [])
+)
+
+eval_sort_by (xs: List Json) (key_q: Query) (asc: Bool) -> Json = (
+    keyed := list.map xs (\(x: Json) => (eval key_q x, x));
+    before (a: Json * Json) (b: Json * Json) -> Bool = (
+        (ka, _) := a;
+        (kb, _) := b;
+        if asc then json_lt ka kb else json_lt kb ka
+    );
+    sorted := list.sort keyed before;
+    JArr (list.map sorted (\(pair: Json * Json) => ((_, v) := pair; v)))
+)
+
+eval_flat_map (xs: List Json) (sub: Query) -> Json = (
+    push_rev (ys: List Json) (acc: List Json) -> List Json = case ys of
+        | [] => acc
+        | [y, ..yr] => push_rev yr [y, ..acc];
+    go (rest: List Json) (acc: List Json) -> List Json = case rest of
+        | [] => list.reverse acc
+        | [x, ..xr] => case eval sub x of
+            | JArr ys => go xr (push_rev ys acc)
+            | other => go xr [other, ..acc];
+    JArr (go xs [])
+)
+
+eval_obj (pairs: List (String * Query)) (v: Json) -> Json = (
+    go (ps: List (String * Query)) (acc: List JField) -> List JField = case ps of
+        | [] => list.reverse acc
+        | [(name, q), ..rest] => go rest [JField name [] (eval q v), ..acc];
+    JObj (go pairs [])
+)
+
+/// Evaluate a Query tree against a Json value.
+eval (q: Query) (v: Json) -> Json = case q of
+    | QId => v
+    | QLit x => x
+    | QField name => (case v of
+        | JObj fs => lookup_field fs name
+        | _ => JNull)
+    | QIndex i => (case v of
+        | JArr xs => lookup_index xs i
+        | _ => JNull)
+    | QPath segs => walk_path v segs
+    | QPipe a b => eval b (eval a v)
+    | QFilter pred => (case v of
+        | JArr xs => JArr (list.filter xs (\(x: Json) => eval_pred pred x))
+        | _ => JNull)
+    | QMap sub => (case v of
+        | JArr xs => JArr (list.map xs (\(x: Json) => eval sub x))
+        | _ => JNull)
+    | QFlatMap sub => (case v of
+        | JArr xs => eval_flat_map xs sub
+        | _ => JNull)
+    | QGroupBy key_q aggs => (case v of
+        | JArr xs => eval_group_by xs key_q aggs
+        | _ => JNull)
+    | QSortBy key_q asc => (case v of
+        | JArr xs => eval_sort_by xs key_q asc
+        | _ => JNull)
+    | QTake n => (case v of
+        | JArr xs => JArr (list.take xs n)
+        | _ => JNull)
+    | QObj pairs => eval_obj pairs v
+    | QLen => (case v of
+        | JArr xs => JInt (list.length xs)
+        | JObj fs => JInt (list.length fs)
+        | JStr _ cs => JInt (list.length cs)
+        | _ => JInt 0)
+    | QAdd a b => json_add (eval a v) (eval b v)
+    | QMul a b => json_mul (eval a v) (eval b v)

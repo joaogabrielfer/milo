@@ -1,0 +1,10 @@
+{
+  "setup": ["python3 gen.py"],
+  "milo": "main.milo",
+  "same": false,
+  "others": {
+    "Python (zlib)": "python3 reference.py",
+    "gzip -dc": "gzip -dc out/input.gz > /dev/null",
+    "gzip -6": "gzip -6 -c out/input.txt > /dev/null"
+  }
+}

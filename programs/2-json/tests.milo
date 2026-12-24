@@ -1,0 +1,235 @@
+// Unit tests for the JSON parser, escapes, error handling, printers, and query evaluator.
+
+parser := import "./parser.milo"
+printer := import "./printer.milo"
+use "./json.milo" { Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj, JField, JsonError, jstr_plain }
+use "./query.milo" {
+    Query, Agg, Pred, eval,
+    QId, QLit, QField, QIndex, QPath, QPipe, QFilter, QMap, QFlatMap, QGroupBy, QSortBy, QTake, QObj, QLen, QAdd, QMul,
+    AggCount, AggSum, AggMax,
+    PEq, PNeq, PGt, PGte, PLt, PLte, PAnd, POr, PNot
+}
+
+is_err_at (res: Result Json JsonError) (expected_pos: Int) -> Bool = case res of
+    | Err (JsonError pos _) => pos == expected_pos
+    | Ok _ => False
+
+must_parse (bs: List Int) -> Json = case parser.parse bs of
+    | Ok v => v
+    | Err (JsonError pos msg) => panic "unexpected parse error at $(pos): $(msg)"
+
+// --- Primitives and whitespace ---
+
+// " \t\n\r null \n"
+@expect = Ok JNull
+t_null := parser.parse [32, 9, 10, 13, 110, 117, 108, 108, 32, 10]
+
+// "true" and "false"
+@expect = (Ok (JBool True), Ok (JBool False))
+t_bools := (parser.parse [116, 114, 117, 101], parser.parse [102, 97, 108, 115, 101])
+
+// Integers: "0", "-0", "42", "-9876543210"
+@expect = (Ok (JInt 0), Ok (JInt 0), Ok (JInt 42), Ok (JInt (-9876543210)))
+t_ints := (
+    parser.parse [48],
+    parser.parse [45, 48],
+    parser.parse [52, 50],
+    parser.parse [45, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48]
+)
+
+// Floats: "0.25", "-12.75", "1.5e2", "2.5E-1", "3e+2"
+@expect = (Ok (JFloat 0.25), Ok (JFloat (-12.75)), Ok (JFloat 150.0), Ok (JFloat 0.25), Ok (JFloat 300.0))
+t_floats := (
+    parser.parse [48, 46, 50, 53],
+    parser.parse [45, 49, 50, 46, 55, 53],
+    parser.parse [49, 46, 53, 101, 50],
+    parser.parse [50, 46, 53, 69, 45, 49],
+    parser.parse [51, 101, 43, 50]
+)
+
+// --- Strings and all escapes ---
+
+// "\"\\\/\b\f\n\r\t"
+@expect = Ok (JStr "\"\\/??\n\r\t" [34, 92, 47, 8, 12, 10, 13, 9])
+t_escapes := parser.parse [
+    34,
+    92, 34,
+    92, 92,
+    92, 47,
+    92, 98,
+    92, 102,
+    92, 110,
+    92, 114,
+    92, 116,
+    34
+]
+
+// "\u0041\u001f" -> 'A' (65) and 0x1f (31)
+@expect = Ok (JStr "A?" [65, 31])
+t_unicode_bmp := parser.parse [34, 92, 117, 48, 48, 52, 49, 92, 117, 48, 48, 49, 102, 34]
+
+// "\uD83D\uDE00" -> U+1F600 (128512)
+@expect = Ok (JStr "?" [128512])
+t_surrogate_pair := parser.parse [
+    34,
+    92, 117, 68, 56, 51, 68,
+    92, 117, 68, 69, 48, 48,
+    34
+]
+
+// --- Error handling (all return Err (JsonError pos msg), never panic) ---
+
+@expect = True
+t_err_empty := is_err_at (parser.parse []) 0
+
+// "1 2"
+@expect = True
+t_err_trailing := is_err_at (parser.parse [49, 32, 50]) 2
+
+// "01"
+@expect = True
+t_err_leading_zero := is_err_at (parser.parse [48, 49]) 1
+
+// "1."
+@expect = True
+t_err_trailing_dot := is_err_at (parser.parse [49, 46]) 2
+
+// "1e+"
+@expect = True
+t_err_bad_exp := is_err_at (parser.parse [49, 101, 43]) 3
+
+// "99999999999999999999999" (23 nines -> integer overflow)
+@expect = True
+t_err_overflow := is_err_at (parser.parse [57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57, 57]) 0
+
+// "\"abc"
+@expect = True
+t_err_unterm_str := is_err_at (parser.parse [34, 97, 98, 99]) 4
+
+// "\"\n\"" (unescaped newline)
+@expect = True
+t_err_ctrl_char := is_err_at (parser.parse [34, 10, 34]) 1
+
+// "\"\q\""
+@expect = True
+t_err_bad_escape := is_err_at (parser.parse [34, 92, 113, 34]) 2
+
+// "\"\u123g\""
+@expect = True
+t_err_bad_hex := is_err_at (parser.parse [34, 92, 117, 49, 50, 51, 103, 34]) 3
+
+// "\"\uDC00\"" (lone low surrogate)
+@expect = True
+t_err_lone_low := is_err_at (parser.parse [34, 92, 117, 68, 67, 48, 48, 34]) 3
+
+// "\"\uD83D\"" (missing low surrogate)
+@expect = True
+t_err_missing_low := is_err_at (parser.parse [34, 92, 117, 68, 56, 51, 68, 34]) 7
+
+// "[1,]"
+@expect = True
+t_err_arr_comma := is_err_at (parser.parse [91, 49, 44, 93]) 3
+
+// "{\"a\":1,}"
+@expect = True
+t_err_obj_comma := is_err_at (parser.parse [123, 34, 97, 34, 58, 49, 44, 125]) 7
+
+// "{\"a\" 1}"
+@expect = True
+t_err_obj_colon := is_err_at (parser.parse [123, 34, 97, 34, 32, 49, 125]) 5
+
+// "{1:2}"
+@expect = True
+t_err_obj_key := is_err_at (parser.parse [123, 49, 58, 50, 125]) 1
+
+// "tru"
+@expect = True
+t_err_bad_lit := is_err_at (parser.parse [116, 114, 117]) 0
+
+// --- Compact and pretty printers (matching `jq -c .` and `jq .`) ---
+
+sample_doc: Json = JObj [
+    JField "a" [97] (JInt 1),
+    JField "b" [98] (JArr [JBool True, JNull, JFloat 1.5]),
+    JField "c" [99] (JObj []),
+    JField "d" [100] (JArr []),
+    JField "e" [101] (JStr "" [34, 92, 10, 9, 8, 12, 31])
+]
+
+@expect = "{\"a\":1,\"b\":[true,null,1.5],\"c\":{},\"d\":[],\"e\":\"\\\"\\\\\\n\\t\\b\\f\\u001f\"}"
+t_compact := printer.to_compact sample_doc
+
+@expect = "{\n  \"a\": 1,\n  \"b\": [\n    true,\n    null,\n    1.5\n  ],\n  \"c\": {},\n  \"d\": [],\n  \"e\": \"\\\"\\\\\\n\\t\\b\\f\\u001f\"\n}"
+t_pretty := printer.to_pretty sample_doc
+
+// Checksum of "[1,2]" = [91, 49, 44, 50, 93]:
+// 91*1 + 49*2 + 44*3 + 50*4 + 93*5 = 91 + 98 + 132 + 200 + 465 = 986
+@expect = (5, 986)
+t_checksum := printer.compact_checksum (must_parse [91, 32, 49, 44, 32, 50, 32, 93])
+
+// --- Query evaluator ---
+
+sample_orders: Json = JObj [
+    JField "orders" [] (JArr [
+        JObj [
+            JField "id" [] (JInt 1),
+            JField "region" [] (jstr_plain "us"),
+            JField "ok" [] (JBool True),
+            JField "total" [] (JInt 100),
+            JField "meta" [] (JObj [JField "tier" [] (jstr_plain "gold")]),
+            JField "tags" [] (JArr [jstr_plain "a", jstr_plain "b"])
+        ],
+        JObj [
+            JField "id" [] (JInt 2),
+            JField "region" [] (jstr_plain "eu"),
+            JField "ok" [] (JBool False),
+            JField "total" [] (JInt 250),
+            JField "meta" [] (JObj [JField "tier" [] (jstr_plain "silver")]),
+            JField "tags" [] (JArr [jstr_plain "c"])
+        ],
+        JObj [
+            JField "id" [] (JInt 3),
+            JField "region" [] (jstr_plain "us"),
+            JField "ok" [] (JBool True),
+            JField "total" [] (JInt 300),
+            JField "meta" [] (JObj [JField "tier" [] (jstr_plain "gold")]),
+            JField "tags" [] (JArr [jstr_plain "d"])
+        ]
+    ])
+]
+
+@expect = "\"gold\""
+t_q_path := printer.to_compact (eval (QPipe (QPipe (QField "orders") (QIndex 0)) (QPath ["meta", "tier"])) sample_orders)
+
+@expect = "null"
+t_q_missing := printer.to_compact (eval (QPath ["orders", "nope"]) sample_orders)
+
+@expect = "[3,1]"
+t_q_filter_sort_map := printer.to_compact (eval (
+    QPipe (QField "orders") (
+        QPipe (QFilter (PAnd (PEq (QField "ok") (QLit (JBool True))) (PGte (QField "total") (QLit (JInt 100))))) (
+            QPipe (QSortBy (QField "total") False) (QMap (QField "id"))
+        )
+    )
+) sample_orders)
+
+@expect = "[{\"key\":\"eu\",\"n\":1,\"sum\":250,\"max\":250},{\"key\":\"us\",\"n\":2,\"sum\":400,\"max\":300}]"
+t_q_group := printer.to_compact (eval (
+    QPipe (QField "orders") (
+        QGroupBy (QField "region") [
+            AggCount "n",
+            AggSum "sum" (QField "total"),
+            AggMax "max" (QField "total")
+        ]
+    )
+) sample_orders)
+
+@expect = "[\"a\",\"b\",\"c\",\"d\"]"
+t_q_flatmap := printer.to_compact (eval (
+    QPipe (QField "orders") (QFlatMap (QField "tags"))
+) sample_orders)
+
+@expect = "500"
+t_q_arith := printer.to_compact (eval (
+    QPipe (QPipe (QField "orders") (QIndex 1)) (QMul (QAdd (QField "total") (QLit (JInt 0))) (QLit (JInt 2)))
+) sample_orders)

@@ -1,0 +1,138 @@
+// Negamax alpha-beta search with MVV-LVA move ordering and quiescence search.
+
+b := import "./board.milo"
+mv := import "./moves.milo"
+ev := import "./eval.milo"
+
+inf := 100000
+mate_score := 30000
+
+move_score (m: Int) -> Int = (
+    cap := b.move_cap m;
+    promo := b.move_promo m;
+    piece := b.move_piece m;
+    cap_s := if cap != 0 then 1000 + cap * 100 - piece * 10 else 0;
+    promo_s := if promo != 0 then 800 + promo * 50 else 0;
+    cap_s + promo_s
+)
+
+@private
+insert_tactical (m: Int) (s: Int) (sorted: List Int) -> List Int = case sorted of
+    | [] => [m]
+    | [x, ..xs] =>
+        if s > move_score x then [m, x, ..xs]
+        else [x, ..insert_tactical m s xs]
+
+@private
+reverse_onto (xs: List Int) (acc: List Int) -> List Int = case xs of
+    | [] => acc
+    | [x, ..rest] => reverse_onto rest [x, ..acc]
+
+@private
+append_list (xs: List Int) (ys: List Int) -> List Int =
+    reverse_onto (reverse_onto xs []) ys
+
+/// Order moves: captures and promotions first (by MVV-LVA), then quiet moves in generation order.
+order_moves (ms: List Int) -> List Int = (
+    go (left: List Int) (tacs: List Int) (quiets_rev: List Int) -> List Int = case left of
+        | [] => append_list tacs (reverse_onto quiets_rev [])
+        | [m, ..rest] => (
+            s := move_score m;
+            if s > 0 then go rest (insert_tactical m s tacs) quiets_rev
+            else go rest tacs [m, ..quiets_rev]
+        );
+    go ms [] []
+)
+
+/// Quiescence search over captures and promotions. Returns (score, nodes).
+qsearch (pos: b.Pos) (alpha: Int) (beta: Int) (nodes: Int) -> (Int * Int) = (
+    n1 := nodes + 1;
+    stand_pat := ev.evaluate pos;
+    if stand_pat >= beta then (beta, n1)
+    else (
+        a0 := if stand_pat > alpha then stand_pat else alpha;
+        caps := order_moves (mv.gen_pseudo pos True);
+        loop (ms: List Int) (a: Int) (n: Int) -> (Int * Int) = case ms of
+            | [] => (a, n)
+            | [m, ..rest] => (
+                next := mv.make_move pos m;
+                if mv.is_legal_after pos.side next then (
+                    (child_s, n2) := qsearch next (-beta) (-a) n;
+                    score := -child_s;
+                    if score >= beta then (beta, n2)
+                    else (
+                        a2 := if score > a then score else a;
+                        loop rest a2 n2
+                    )
+                ) else loop rest a n
+            );
+        loop caps a0 n1
+    )
+)
+
+/// Negamax alpha-beta search. Returns (best_move, best_score, nodes).
+negamax (pos: b.Pos) (depth: Int) (alpha: Int) (beta: Int) (ply: Int) (nodes: Int) -> (Int * Int * Int) =
+    if depth <= 0 then (
+        (s, n) := qsearch pos alpha beta nodes;
+        (0, s, n)
+    ) else (
+        n1 := nodes + 1;
+        moves := order_moves (mv.gen_pseudo pos False);
+        loop (ms: List Int) (a: Int) (best_m: Int) (best_s: Int) (legal: Int) (n: Int) -> (Int * Int * Int) =
+            case ms of
+                | [] =>
+                    if legal == 0 then
+                        if mv.in_check pos then (0, -mate_score + ply, n)
+                        else (0, 0, n)
+                    else (best_m, best_s, n)
+                | [m, ..rest] => (
+                    next := mv.make_move pos m;
+                    if mv.is_legal_after pos.side next then (
+                        (_, child_s, n2) := negamax next (depth - 1) (-beta) (-a) (ply + 1) n;
+                        score := -child_s;
+                        (bm2, bs2) := if score > best_s then (m, score) else (best_m, best_s);
+                        a2 := if score > a then score else a;
+                        if a2 >= beta then (bm2, bs2, n2)
+                        else loop rest a2 bm2 bs2 (legal + 1) n2
+                    ) else loop rest a best_m best_s legal n
+                );
+        loop moves alpha 0 (-inf) 0 n1
+    )
+
+/// Search `pos` to fixed `depth`. Returns (best_move, best_score, nodes).
+search (pos: b.Pos) (depth: Int) -> (Int * Int * Int) =
+    negamax pos depth (-inf) inf 0 0
+
+// 6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1  (Mate in 1: e1e8)
+@private
+fen_mate1 := [
+    54, 107, 49, 47,
+    53, 112, 112, 112, 47,
+    56, 47, 56, 47, 56, 47, 56, 47,
+    53, 80, 80, 80, 47,
+    52, 82, 49, 75, 49, 32,
+    119, 32, 45, 32, 45, 32, 48, 32, 49
+]
+
+// 3r2k1/5ppp/8/8/8/8/4QPPP/4R1K1 w - - 0 1  (Mate in 2: e2e8 Rxe8 Rxe8#)
+@private
+fen_mate2 := [
+    51, 114, 50, 107, 49, 47,
+    53, 112, 112, 112, 47,
+    56, 47, 56, 47, 56, 47, 56, 47,
+    52, 81, 80, 80, 80, 47,
+    52, 82, 49, 75, 49, 32,
+    119, 32, 45, 32, 45, 32, 48, 32, 49
+]
+
+@expect = ("e1e8", 29999)
+test_mate1 := (
+    (m, s, _) := search (b.parse_fen fen_mate1) 2;
+    (b.move_to_uci m, s)
+)
+
+@test
+test_mate2 () := (
+    (m, s, _) := search (b.parse_fen fen_mate2) 4;
+    b.move_to_uci m == "e2e8" and s == 29997
+)

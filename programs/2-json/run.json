@@ -1,0 +1,8 @@
+{
+  "setup": ["python3 gen.py"],
+  "milo": "main.milo",
+  "others": {
+    "Python (json)": "python3 reference.py out/data.json",
+    "jq": "jq -r -f query.jq out/data.json"
+  }
+}

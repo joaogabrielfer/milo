@@ -1,0 +1,341 @@
+// Canonical Huffman decoding (two-level lookup table) and length-limited encoding.
+
+use "../std/array.milo" as arr
+use "./bits.milo" { BitReader, pow2, rev_bits, ensure, drop_bits }
+
+// --- Entry packing ---
+
+pack_entry (sym: Int) (len: Int) -> Int = (sym + 1) * 16 + len
+entry_len (e: Int) -> Int = e % 16
+entry_sym (e: Int) -> Int = e / 16 - 1
+
+pack_code (rev_code: Int) (len: Int) -> Int = rev_code * 16 + len
+code_len (c: Int) -> Int = c % 16
+code_bits (c: Int) -> Int = c / 16
+
+// --- Decoder table ---
+
+HuffTable ::= HuffTable Int Int (arr.Array Int)
+
+@private
+count_bl (lens: arr.Array Int) (n: Int) -> arr.Array Int = (
+    go (i: Int) (bl: arr.Array Int) -> arr.Array Int =
+        if i == n then bl
+        else (
+            l := arr.get lens i;
+            if l > 0 then go (i + 1) (arr.set bl l (arr.get bl l + 1))
+            else go (i + 1) bl
+        );
+    go 0 (arr.make 16 0)
+)
+
+@private
+check_kraft (bl: arr.Array Int) -> Bool = (
+    go (bits: Int) (left: Int) -> Bool =
+        if bits == 16 then left >= 0
+        else (
+            next_left := left * 2 - arr.get bl bits;
+            if next_left < 0 then False else go (bits + 1) next_left
+        );
+    go 1 1
+)
+
+@private
+compute_next_code (bl: arr.Array Int) -> arr.Array Int = (
+    go (bits: Int) (code: Int) (nc: arr.Array Int) -> arr.Array Int =
+        if bits == 16 then nc
+        else (
+            c := (code + arr.get bl (bits - 1)) * 2;
+            go (bits + 1) c (arr.set nc bits c)
+        );
+    go 1 0 (arr.make 16 0)
+)
+
+@private
+fill_stride (t: arr.Array Int) (base: Int) (start: Int) (limit: Int) (stride: Int) (val: Int) -> arr.Array Int =
+    if start >= limit then t
+    else fill_stride (arr.set t (base + start) val) base (start + stride) limit stride val
+
+@private
+plan_subtables (lens: arr.Array Int) (n: Int) (nc: arr.Array Int) (pbits: Int) (pmask: Int) -> arr.Array Int * Int = (
+    go (i: Int) (nc: arr.Array Int) (smap: arr.Array Int) (next_off: Int) -> arr.Array Int * Int =
+        if i == n then (smap, next_off)
+        else (
+            l := arr.get lens i;
+            if l == 0 then go (i + 1) nc smap next_off
+            else (
+                c := arr.get nc l;
+                nc1 := arr.set nc l (c + 1);
+                if l <= pbits then go (i + 1) nc1 smap next_off
+                else (
+                    pref := rev_bits c l % pmask;
+                    if arr.get smap pref == 0 then
+                        go (i + 1) nc1 (arr.set smap pref next_off) (next_off + 64)
+                    else
+                        go (i + 1) nc1 smap next_off
+                )
+            )
+        );
+    go 0 nc (arr.make pmask 0) pmask
+)
+
+@private
+install_sub_ptrs (t: arr.Array Int) (smap: arr.Array Int) (i: Int) (pmask: Int) -> arr.Array Int =
+    if i == pmask then t
+    else (
+        off := arr.get smap i;
+        if off > 0 then install_sub_ptrs (arr.set t i (0 - off)) smap (i + 1) pmask
+        else install_sub_ptrs t smap (i + 1) pmask
+    )
+
+/// Build a two-level canonical Huffman lookup table (`primary_bits` <= 9).
+build_table (lens: arr.Array Int) (num_syms: Int) (primary_bits: Int) -> Fallible HuffTable Atom = (
+    bl := count_bl lens num_syms;
+    if not (check_kraft bl) then Err $badHuffman
+    else (
+        pmask := pow2 primary_bits;
+        nc0 := compute_next_code bl;
+        (smap, total_size) := plan_subtables lens num_syms nc0 primary_bits pmask;
+        t0 := install_sub_ptrs (arr.make total_size 0) smap 0 pmask;
+        nc1 := compute_next_code bl;
+        fill_all (i: Int) (nc: arr.Array Int) (t: arr.Array Int) -> arr.Array Int =
+            if i == num_syms then t
+            else (
+                l := arr.get lens i;
+                if l == 0 then fill_all (i + 1) nc t
+                else (
+                    c := arr.get nc l;
+                    nc2 := arr.set nc l (c + 1);
+                    rc := rev_bits c l;
+                    entry := pack_entry i l;
+                    t2 := if l <= primary_bits then
+                        fill_stride t 0 rc pmask (pow2 l) entry
+                    else (
+                        sub_base := arr.get smap (rc % pmask);
+                        fill_stride t sub_base (rc / pmask) 64 (pow2 (l - primary_bits)) entry
+                    );
+                    fill_all (i + 1) nc2 t2
+                )
+            );
+        HuffTable primary_bits pmask (fill_all 0 nc1 t0)
+    )
+)
+
+decode_huff (ht: HuffTable) (r: BitReader) -> Fallible (Int * BitReader) Atom = case ht of
+    | HuffTable pbits pmask table => (
+        r1 := ensure r 15;
+        case r1 of
+            | BitReader buf nbits _ => (
+                e := arr.get table (buf % pmask);
+                if e > 0 then (
+                    l := entry_len e;
+                    if nbits < l then Err $truncated
+                    else (entry_sym e, drop_bits r1 l)
+                ) else if e < 0 then (
+                    sub_base := 0 - e;
+                    se := arr.get table (sub_base + (buf / pmask) % 64);
+                    if se > 0 then (
+                        l := entry_len se;
+                        if nbits < l then Err $truncated
+                        else (entry_sym se, drop_bits r1 l)
+                    ) else if nbits <= pbits then Err $truncated
+                    else Err $badHuffman
+                ) else if nbits == 0 then Err $truncated
+                else Err $badHuffman
+            )
+    )
+
+// --- Fixed Huffman tables (RFC 1951 §3.2.6) ---
+
+@private
+make_fixed_litlen () -> HuffTable = (
+    go (i: Int) (a: arr.Array Int) -> arr.Array Int =
+        if i == 288 then a
+        else (
+            l := if i < 144 then 8 else if i < 256 then 9 else if i < 280 then 7 else 8;
+            go (i + 1) (arr.set a i l)
+        );
+    build_table (go 0 (arr.make 288 0)) 288 9 !!
+)
+
+@private
+make_fixed_dist () -> HuffTable = build_table (arr.make 32 5) 32 5 !!
+
+fixed_litlen_table: HuffTable = make_fixed_litlen ()
+fixed_dist_table: HuffTable = make_fixed_dist ()
+
+// --- Encoder: length-limited Huffman codes ---
+
+@private
+HNode ::= HLeaf Int Int | HBranch Int HNode HNode
+
+@private
+node_weight (n: HNode) -> Int = case n of
+    | HLeaf w _ => w
+    | HBranch w _ _ => w
+
+@private
+insert_node (n: HNode) (xs: List HNode) -> List HNode = case xs of
+    | [] => [n]
+    | [h, ..t] =>
+        if node_weight n <= node_weight h then [n, h, ..t]
+        else [h, ..insert_node n t]
+
+@private
+build_tree (xs: List HNode) -> HNode = case xs of
+    | [only] => only
+    | [a, b, ..rest] =>
+        build_tree (insert_node (HBranch (node_weight a + node_weight b) a b) rest)
+    | [] => HLeaf 0 0
+
+@private
+record_depths (node: HNode) (d: Int) (lens: arr.Array Int) -> arr.Array Int = case node of
+    | HLeaf _ sym => arr.set lens sym d
+    | HBranch _ l r => record_depths r (d + 1) (record_depths l (d + 1) lens)
+
+@private
+clamp_and_kraft (lens: arr.Array Int) (n: Int) (max_bits: Int) -> arr.Array Int * Int = (
+    go (i: Int) (a: arr.Array Int) (kraft: Int) -> arr.Array Int * Int =
+        if i == n then (a, kraft)
+        else (
+            l := arr.get a i;
+            if l == 0 then go (i + 1) a kraft
+            else if l > max_bits then
+                go (i + 1) (arr.set a i max_bits) (kraft + 1)
+            else
+                go (i + 1) a (kraft + pow2 (max_bits - l))
+        );
+    go 0 lens 0
+)
+
+@private
+find_max_below (lens: arr.Array Int) (n: Int) (max_bits: Int) -> Int = (
+    go (i: Int) (best_i: Int) (best_l: Int) -> Int =
+        if i == n then best_i
+        else (
+            l := arr.get lens i;
+            if l > 0 and l < max_bits and l > best_l then go (i + 1) i l
+            else go (i + 1) best_i best_l
+        );
+    go 0 (-1) 0
+)
+
+@private
+find_dec_cand (lens: arr.Array Int) (n: Int) (max_bits: Int) (room: Int) -> Int = (
+    go (i: Int) (best_i: Int) (best_l: Int) -> Int =
+        if i == n then best_i
+        else (
+            l := arr.get lens i;
+            if l > 1 and pow2 (max_bits - l) <= room and l > best_l then go (i + 1) i l
+            else go (i + 1) best_i best_l
+        );
+    go 0 (-1) 0
+)
+
+@private
+limit_lengths (lens: arr.Array Int) (n: Int) (max_bits: Int) -> arr.Array Int = (
+    limit := pow2 max_bits;
+    (a0, k0) := clamp_and_kraft lens n max_bits;
+    shrink (a: arr.Array Int) (k: Int) -> arr.Array Int * Int =
+        if k <= limit then (a, k)
+        else (
+            idx := find_max_below a n max_bits;
+            l := arr.get a idx;
+            shrink (arr.set a idx (l + 1)) (k - pow2 (max_bits - l - 1))
+        );
+    grow (a: arr.Array Int) (k: Int) -> arr.Array Int =
+        if k >= limit then a
+        else (
+            idx := find_dec_cand a n max_bits (limit - k);
+            if idx < 0 then a
+            else (
+                l := arr.get a idx;
+                grow (arr.set a idx (l - 1)) (k + pow2 (max_bits - l))
+            )
+        );
+    (a1, k1) := shrink a0 k0;
+    grow a1 k1
+)
+
+/// Build canonical code lengths (0 for unused, 1..max_bits for active symbols).
+build_code_lengths (freqs: arr.Array Int) (num_syms: Int) (max_bits: Int) -> arr.Array Int = (
+    collect (i: Int) (acc: List HNode) -> List HNode =
+        if i == num_syms then acc
+        else (
+            f := arr.get freqs i;
+            if f > 0 then collect (i + 1) (insert_node (HLeaf f i) acc)
+            else collect (i + 1) acc
+        );
+    nodes := collect 0 [];
+    lens0 := arr.make num_syms 0;
+    case nodes of
+        | [] => lens0
+        | [HLeaf _ sym] => arr.set lens0 sym 1
+        | _ => (
+            tree := build_tree nodes;
+            raw := record_depths tree 0 lens0;
+            limit_lengths raw num_syms max_bits
+        )
+)
+
+/// Build canonical encode table: entry = `rev_code * 16 + len` (0 if unused).
+build_encode_codes (lens: arr.Array Int) (num_syms: Int) -> arr.Array Int = (
+    bl := count_bl lens num_syms;
+    nc0 := compute_next_code bl;
+    go (i: Int) (nc: arr.Array Int) (out: arr.Array Int) -> arr.Array Int =
+        if i == num_syms then out
+        else (
+            l := arr.get lens i;
+            if l == 0 then go (i + 1) nc out
+            else (
+                c := arr.get nc l;
+                go (i + 1) (arr.set nc l (c + 1)) (arr.set out i (pack_code (rev_bits c l) l))
+            )
+        );
+    go 0 nc0 (arr.make num_syms 0)
+)
+
+// --- Tests ---
+
+@expect = (0, 1, 2, 3)
+t_huff_simple := (
+    use "./bits.milo" { BitWriter, reader_new, writer_new, write_bits, writer_finish };
+    lens := arr.from_list [2, 2, 2, 2] 0;
+    codes := build_encode_codes lens 4;
+    ht := build_table lens 4 9 !!;
+    w := writer_new ();
+    emit (w: BitWriter) (s: Int) -> BitWriter = (
+        c := arr.get codes s;
+        write_bits w (code_bits c) (code_len c)
+    );
+    bs := writer_finish (emit (emit (emit (emit w 0) 1) 2) 3);
+    r0 := reader_new bs;
+    (s0, r1) := decode_huff ht r0 !!;
+    (s1, r2) := decode_huff ht r1 !!;
+    (s2, r3) := decode_huff ht r2 !!;
+    (s3, _) := decode_huff ht r3 !!;
+    (s0, s1, s2, s3)
+)
+
+@expect = (True, 0, 18)
+t_huff_long_and_limit := (
+    // Fibonacci-like frequencies exceed 15 bits without length-limiting; verify <= 15 and secondary table (>9 bits).
+    use "./bits.milo" { reader_new, writer_new, write_bits, writer_finish };
+    mk_fib (i: Int) (a: Int) (b: Int) (f: arr.Array Int) -> arr.Array Int =
+        if i == 20 then f
+        else mk_fib (i + 1) b (a + b) (arr.set f i a);
+    freqs := mk_fib 0 1 1 (arr.make 20 0);
+    lens := build_code_lengths freqs 20 15;
+    ht := build_table lens 20 9 !!;
+    codes := build_encode_codes lens 20;
+    c0 := arr.get codes 0;
+    c18 := arr.get codes 18;
+    w := write_bits (write_bits (writer_new ()) (code_bits c0) (code_len c0)) (code_bits c18) (code_len c18);
+    bs := writer_finish w;
+    (s0, r1) := decode_huff ht (reader_new bs) !!;
+    (s18, _) := decode_huff ht r1 !!;
+    max_l (i: Int) (m: Int) -> Int =
+        if i == 20 then m
+        else (l := arr.get lens i; max_l (i + 1) (if l > m then l else m));
+    (max_l 0 0 <= 15, s0, s18)
+)

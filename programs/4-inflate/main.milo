@@ -1,0 +1,34 @@
+// Decompress data.gz_bytes, verify against data.raw_bytes, then compress data.raw_bytes,
+// decompress the result, verify byte-for-byte, and report sizes and CRCs.
+
+use "./data.milo" { raw_bytes, gz_bytes }
+use "./crc.milo" { crc32_list }
+use "./inflate.milo" { gunzip }
+use "./deflate.milo" { gzip_compress }
+
+@private
+bytes_equal (a: List Int) (b: List Int) -> Bool = case (a, b) of
+    | ([], []) => True
+    | ([x, ..xs], [y, ..ys]) => if x == y then bytes_equal xs ys else False
+    | _ => False
+
+@private
+list_len (xs: List Int) (acc: Int) -> Int = case xs of
+    | [] => acc
+    | [_, ..rest] => list_len rest (acc + 1)
+
+main () := (
+    (dec, dec_len, dec_crc) := gunzip gz_bytes !!;
+    if not (bytes_equal dec raw_bytes) then panic "gunzip mismatch against raw_bytes" else ();
+    println "inflate: $(dec_len) $(dec_crc)";
+
+    comp := gzip_compress raw_bytes;
+    comp_len := list_len comp 0;
+    comp_crc := crc32_list comp;
+
+    (dec2, dec2_len, dec2_crc) := gunzip comp !!;
+    if dec2_len != dec_len or dec2_crc != dec_crc or not (bytes_equal dec2 raw_bytes) then
+        panic "roundtrip mismatch"
+    else ();
+    println "deflate: $(comp_len) $(comp_crc)"
+)

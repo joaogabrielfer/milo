@@ -1,0 +1,89 @@
+// Parse generated order data, run four queries, print compact results and whole-document checksum.
+
+data := import "./data.milo"
+parser := import "./parser.milo"
+printer := import "./printer.milo"
+use "./json.milo" { Json, JBool, JsonError, jstr_plain }
+use "./query.milo" {
+    Query, Agg, Pred, eval,
+    QId, QLit, QField, QPath, QPipe, QFilter, QMap, QFlatMap, QGroupBy, QSortBy, QTake, QObj, QLen, QMul,
+    AggCount, AggSum, AggMax,
+    PEq, PNeq, PAnd, POr
+}
+
+pipe_all (qs: List Query) -> Query = case qs of
+    | [] => QId
+    | [q] => q
+    | [q, ..rest] => QPipe q (pipe_all rest)
+
+q_region_revenue: Query = pipe_all [
+    QField "orders",
+    QFilter (PEq (QField "status") (QLit (jstr_plain "paid"))),
+    QGroupBy (QField "region") [
+        AggCount "count",
+        AggSum "revenue" (QField "total_cents"),
+        AggMax "max_order" (QField "total_cents")
+    ],
+    QSortBy (QField "revenue") False
+]
+
+q_top_vip: Query = pipe_all [
+    QField "orders",
+    QFilter (PAnd
+        (PEq (QField "priority") (QLit (JBool True)))
+        (POr
+            (PEq (QPath ["customer", "tier"]) (QLit (jstr_plain "gold")))
+            (PEq (QPath ["customer", "tier"]) (QLit (jstr_plain "platinum")))
+        )
+    ),
+    QSortBy (QField "total_cents") False,
+    QTake 5,
+    QMap (QObj [
+        ("id", QField "id"),
+        ("customer", QPath ["customer", "name"]),
+        ("tier", QPath ["customer", "tier"]),
+        ("total_cents", QField "total_cents"),
+        ("item_count", QPipe (QField "items") QLen)
+    ])
+]
+
+q_category_sales: Query = pipe_all [
+    QField "orders",
+    QFilter (POr
+        (PEq (QField "status") (QLit (jstr_plain "paid")))
+        (PEq (QField "status") (QLit (jstr_plain "shipped")))
+    ),
+    QFlatMap (QField "items"),
+    QGroupBy (QField "category") [
+        AggCount "lines",
+        AggSum "units" (QField "qty"),
+        AggSum "sales_cents" (QMul (QField "qty") (QField "unit_cents")),
+        AggMax "max_weight" (QField "weight")
+    ],
+    QSortBy (QField "sales_cents") False
+]
+
+q_tier_summary: Query = pipe_all [
+    QField "orders",
+    QFilter (PAnd
+        (PNeq (QField "status") (QLit (jstr_plain "cancelled")))
+        (PNeq (QField "status") (QLit (jstr_plain "refunded")))
+    ),
+    QGroupBy (QPath ["customer", "tier"]) [
+        AggCount "orders",
+        AggSum "total_cents" (QField "total_cents")
+    ]
+]
+
+run_doc (doc: Json) := (
+    println (printer.to_compact (eval q_region_revenue doc));
+    println (printer.to_compact (eval q_top_vip doc));
+    println (printer.to_compact (eval q_category_sales doc));
+    println (printer.to_compact (eval q_tier_summary doc));
+    (len, hash) := printer.compact_checksum doc;
+    println "$(len) $(hash)"
+)
+
+main () := case parser.parse data.bytes of
+    | Ok doc => run_doc doc
+    | Err (JsonError pos msg) => println "parse error at $(pos): $(msg)"

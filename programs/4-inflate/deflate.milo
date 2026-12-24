@@ -1,0 +1,317 @@
+// RFC 1952 (gzip) + RFC 1951 (deflate) compressor:
+// LZ77 with 3-byte hash table + chain, and dynamic Huffman codes limited to 15 bits.
+
+use "../std/array.milo" as arr
+use "./bits.milo" { BitWriter, writer_new, write_bits, write_byte, write_u32_le, writer_align, writer_finish }
+use "./crc.milo" { crc32_array }
+use "./huffman.milo" { build_code_lengths, build_encode_codes, code_bits, code_len }
+use "./inflate.milo" { len_base, len_extra, dist_base, dist_extra, clen_order, gunzip }
+
+// --- Length / distance / hash arithmetic ---
+
+len_to_idx (len: Int) -> Int =
+    if len <= 10 then len - 3
+    else if len <= 18 then 8 + (len - 11) / 2
+    else if len <= 34 then 12 + (len - 19) / 4
+    else if len <= 66 then 16 + (len - 35) / 8
+    else if len <= 130 then 20 + (len - 67) / 16
+    else if len <= 257 then 24 + (len - 131) / 32
+    else 28
+
+dist_to_sym (d: Int) -> Int =
+    if d <= 256 then (
+        if d <= 16 then (
+            if d <= 4 then d - 1
+            else if d <= 8 then 4 + (d - 5) / 2
+            else 6 + (d - 9) / 4
+        ) else (
+            if d <= 32 then 8 + (d - 17) / 8
+            else if d <= 64 then 10 + (d - 33) / 16
+            else if d <= 128 then 12 + (d - 65) / 32
+            else 14 + (d - 129) / 64
+        )
+    ) else (
+        if d <= 4096 then (
+            if d <= 512 then 16 + (d - 257) / 128
+            else if d <= 1024 then 18 + (d - 513) / 256
+            else if d <= 2048 then 20 + (d - 1025) / 512
+            else 22 + (d - 2049) / 1024
+        ) else (
+            if d <= 8192 then 24 + (d - 4097) / 2048
+            else if d <= 16384 then 26 + (d - 8193) / 4096
+            else 28 + (d - 16385) / 8192
+        )
+    )
+
+hash3 (b0: Int) (b1: Int) (b2: Int) -> Int =
+    ((b0 * 32 + b1) * 32 + b2) % 8192
+
+win_slot (pos: Int) -> Int = pos % 32768
+
+// --- LZ77 ---
+
+Token ::= Lit Int | Match Int Int
+
+@private
+LzState ::= LzState (arr.Array Int) (arr.Array Int) (arr.Array Int) (arr.Array Int) (List Token)
+
+@private
+match_len (src: arr.Array Int) (p1: Int) (p2: Int) (limit: Int) (acc: Int) -> Int =
+    if acc == limit then acc
+    else if arr.get src (p1 + acc) == arr.get src (p2 + acc) then
+        match_len src p1 p2 limit (acc + 1)
+    else acc
+
+@private
+find_best (src: arr.Array Int) (prev: arr.Array Int) (pos: Int) (max_l: Int) (cand: Int) (steps: Int) (best_l: Int) (best_d: Int) -> Int * Int =
+    if cand < 0 or steps == 0 or pos - cand >= 32768 then (best_l, best_d)
+    else (
+        next_cand := arr.get prev (win_slot cand);
+        next_p := if next_cand < cand then next_cand else -1;
+        // Quick reject on byte at best_l and first 3 bytes.
+        ok := if best_l >= 3 and arr.get src (cand + best_l) != arr.get src (pos + best_l) then False
+            else arr.get src cand == arr.get src pos
+                and arr.get src (cand + 1) == arr.get src (pos + 1)
+                and arr.get src (cand + 2) == arr.get src (pos + 2);
+        if ok then (
+            ml := match_len src cand pos max_l 3;
+            if ml > best_l then (
+                if ml == max_l then (ml, pos - cand)
+                else find_best src prev pos max_l next_p (steps - 1) ml (pos - cand)
+            ) else
+                find_best src prev pos max_l next_p (steps - 1) best_l best_d
+        ) else
+            find_best src prev pos max_l next_p (steps - 1) best_l best_d
+    )
+
+@private
+insert_pos (src: arr.Array Int) (head: arr.Array Int) (prev: arr.Array Int) (pos: Int) -> arr.Array Int * arr.Array Int = (
+    h := hash3 (arr.get src pos) (arr.get src (pos + 1)) (arr.get src (pos + 2));
+    old := arr.get head h;
+    (arr.set head h pos, arr.set prev (win_slot pos) old)
+)
+
+@private
+insert_range (src: arr.Array Int) (head: arr.Array Int) (prev: arr.Array Int) (pos: Int) (end: Int) (n: Int) -> arr.Array Int * arr.Array Int =
+    if pos >= end or pos + 2 >= n then (head, prev)
+    else (
+        (h1, p1) := insert_pos src head prev pos;
+        insert_range src h1 p1 (pos + 1) end n
+    )
+
+@private
+inc_arr (a: arr.Array Int) (i: Int) -> arr.Array Int =
+    arr.set a i (arr.get a i + 1)
+
+@private
+rev_tokens (xs: List Token) (acc: List Token) -> List Token = case xs of
+    | [] => acc
+    | [x, ..rest] => rev_tokens rest [x, ..acc]
+
+@private
+lz77_compress (src: arr.Array Int) (n: Int) -> List Token * arr.Array Int * arr.Array Int = (
+    go (pos: Int) (st: LzState) -> LzState =
+        if pos >= n then st
+        else case st of
+            | LzState head prev lfreq dfreq toks =>
+                if pos + 2 >= n then (
+                    b := arr.get src pos;
+                    go (pos + 1) (LzState head prev (inc_arr lfreq b) dfreq [Lit b, ..toks])
+                ) else (
+                    h := hash3 (arr.get src pos) (arr.get src (pos + 1)) (arr.get src (pos + 2));
+                    cand := arr.get head h;
+                    rem := n - pos;
+                    max_l := if rem > 258 then 258 else rem;
+                    (best_l, best_d) := find_best src prev pos max_l cand 8 0 0;
+                    head1 := arr.set head h pos;
+                    prev1 := arr.set prev (win_slot pos) cand;
+                    if best_l >= 3 then (
+                        // Insert up to 3 interior positions to keep hash table fresh without slowing down long runs.
+                        ins_end := if best_l > 4 then pos + 4 else pos + best_l;
+                        (head2, prev2) := insert_range src head1 prev1 (pos + 1) ins_end n;
+                        lsym := 257 + len_to_idx best_l;
+                        dsym := dist_to_sym best_d;
+                        go (pos + best_l) (LzState head2 prev2 (inc_arr lfreq lsym) (inc_arr dfreq dsym) [Match best_l best_d, ..toks])
+                    ) else (
+                        b := arr.get src pos;
+                        go (pos + 1) (LzState head1 prev1 (inc_arr lfreq b) dfreq [Lit b, ..toks])
+                    )
+                );
+    lfreq0 := arr.set (arr.make 286 0) 256 1;
+    dfreq0 := arr.make 30 0;
+    st0 := LzState (arr.make 8192 (-1)) (arr.make 32768 (-1)) lfreq0 dfreq0 [];
+    case go 0 st0 of
+        | LzState _ _ lfreq dfreq toks => (rev_tokens toks [], lfreq, dfreq)
+)
+
+// --- Dynamic Huffman header RLE & emission ---
+
+@private
+RleItem ::= RleItem Int Int
+
+@private
+rev_rle (xs: List RleItem) (acc: List RleItem) -> List RleItem = case xs of
+    | [] => acc
+    | [x, ..rest] => rev_rle rest [x, ..acc]
+
+@private
+last_nonzero (a: arr.Array Int) (i: Int) (min_len: Int) -> Int =
+    if i < min_len then min_len
+    else if arr.get a i > 0 then i + 1
+    else last_nonzero a (i - 1) min_len
+
+@private
+concat_lens (a: arr.Array Int) (na: Int) (b: arr.Array Int) (nb: Int) -> arr.Array Int = (
+    copy_a (i: Int) (dst: arr.Array Int) -> arr.Array Int =
+        if i == na then dst else copy_a (i + 1) (arr.set dst i (arr.get a i));
+    copy_b (i: Int) (dst: arr.Array Int) -> arr.Array Int =
+        if i == nb then dst else copy_b (i + 1) (arr.set dst (na + i) (arr.get b i));
+    copy_b 0 (copy_a 0 (arr.make (na + nb) 0))
+)
+
+@private
+rle_encode (lens: arr.Array Int) (total: Int) -> List RleItem * arr.Array Int = (
+    count_run (i: Int) (v: Int) (acc: Int) -> Int =
+        if i == total or arr.get lens i != v then acc
+        else count_run (i + 1) v (acc + 1);
+    emit_zeros (run: Int) (items: List RleItem) (cf: arr.Array Int) -> List RleItem * arr.Array Int =
+        if run == 0 then (items, cf)
+        else if run >= 11 then (
+            take := if run > 138 then 138 else run;
+            emit_zeros (run - take) [RleItem 18 (take - 11), ..items] (inc_arr cf 18)
+        ) else if run >= 3 then
+            ([RleItem 17 (run - 3), ..items], inc_arr cf 17)
+        else
+            emit_zeros (run - 1) [RleItem 0 0, ..items] (inc_arr cf 0);
+    emit_repeats (v: Int) (run: Int) (items: List RleItem) (cf: arr.Array Int) -> List RleItem * arr.Array Int =
+        if run == 0 then (items, cf)
+        else if run >= 3 then (
+            take := if run > 6 then 6 else run;
+            emit_repeats v (run - take) [RleItem 16 (take - 3), ..items] (inc_arr cf 16)
+        ) else
+            emit_repeats v (run - 1) [RleItem v 0, ..items] (inc_arr cf v);
+    go (i: Int) (items: List RleItem) (cf: arr.Array Int) -> List RleItem * arr.Array Int =
+        if i == total then (rev_rle items [], cf)
+        else (
+            v := arr.get lens i;
+            run := count_run (i + 1) v 1;
+            (items1, cf1) := if v == 0 then emit_zeros run items cf
+                else emit_repeats v (run - 1) [RleItem v 0, ..items] (inc_arr cf v);
+            go (i + run) items1 cf1
+        );
+    go 0 [] (arr.make 19 0)
+)
+
+@private
+write_code (w: BitWriter) (codes: arr.Array Int) (sym: Int) -> BitWriter = (
+    c := arr.get codes sym;
+    write_bits w (code_bits c) (code_len c)
+)
+
+@private
+write_clen_lens (w: BitWriter) (clen_lens: arr.Array Int) (i: Int) (hclen: Int) -> BitWriter =
+    if i == hclen then w
+    else write_clen_lens (write_bits w (arr.get clen_lens (arr.get clen_order i)) 3) clen_lens (i + 1) hclen
+
+@private
+write_rle (w: BitWriter) (items: List RleItem) (clen_codes: arr.Array Int) -> BitWriter = case items of
+    | [] => w
+    | [RleItem sym ex, ..rest] => (
+        w1 := write_code w clen_codes sym;
+        w2 := if sym == 16 then write_bits w1 ex 2
+            else if sym == 17 then write_bits w1 ex 3
+            else if sym == 18 then write_bits w1 ex 7
+            else w1;
+        write_rle w2 rest clen_codes
+    )
+
+@private
+write_tokens (w: BitWriter) (toks: List Token) (lcodes: arr.Array Int) (dcodes: arr.Array Int) -> BitWriter = case toks of
+    | [] => write_code w lcodes 256
+    | [Lit b, ..rest] =>
+        write_tokens (write_code w lcodes b) rest lcodes dcodes
+    | [Match mlen dist, ..rest] => (
+        li := len_to_idx mlen;
+        w1 := write_code w lcodes (257 + li);
+        lex := arr.get len_extra li;
+        w2 := if lex > 0 then write_bits w1 (mlen - arr.get len_base li) lex else w1;
+        ds := dist_to_sym dist;
+        w3 := write_code w2 dcodes ds;
+        dex := arr.get dist_extra ds;
+        w4 := if dex > 0 then write_bits w3 (dist - arr.get dist_base ds) dex else w3;
+        write_tokens w4 rest lcodes dcodes
+    )
+
+@private
+write_gzip_header (w: BitWriter) -> BitWriter = (
+    w := write_byte w 31;
+    w := write_byte w 139;
+    w := write_byte w 8;
+    w := write_byte w 0;
+    w := write_u32_le w 0;
+    w := write_byte w 0;
+    write_byte w 3
+)
+
+@private
+find_hclen (clen_lens: arr.Array Int) (i: Int) -> Int =
+    if i < 4 then 4
+    else if arr.get clen_lens (arr.get clen_order i) > 0 then i + 1
+    else find_hclen clen_lens (i - 1)
+
+@private
+any_nonzero (a: arr.Array Int) (i: Int) (n: Int) -> Bool =
+    if i == n then False
+    else if arr.get a i > 0 then True
+    else any_nonzero a (i + 1) n
+
+/// Compress `input` bytes into a valid RFC 1952 gzip stream.
+gzip_compress (input: List Int) -> List Int = (
+    src := arr.from_list input 0;
+    n := arr.size src;
+    crc := crc32_array src n;
+    (toks, lfreq, dfreq0) := lz77_compress src n;
+    dfreq := if any_nonzero dfreq0 0 30 then dfreq0 else arr.set dfreq0 0 1;
+    llens := build_code_lengths lfreq 286 15;
+    dlens := build_code_lengths dfreq 30 15;
+    hlit := last_nonzero llens 285 257;
+    hdist := last_nonzero dlens 29 1;
+    all_lens := concat_lens llens hlit dlens hdist;
+    (rle_items, cf) := rle_encode all_lens (hlit + hdist);
+    clen_lens := build_code_lengths cf 19 7;
+    hclen := find_hclen clen_lens 18;
+    clen_codes := build_encode_codes clen_lens 19;
+    lcodes := build_encode_codes llens 286;
+    dcodes := build_encode_codes dlens 30;
+    w := write_gzip_header (writer_new ());
+    w := write_bits w 1 1;
+    w := write_bits w 2 2;
+    w := write_bits w (hlit - 257) 5;
+    w := write_bits w (hdist - 1) 5;
+    w := write_bits w (hclen - 4) 4;
+    w := write_clen_lens w clen_lens 0 hclen;
+    w := write_rle w rle_items clen_codes;
+    w := write_tokens w toks lcodes dcodes;
+    w := writer_align w;
+    w := write_u32_le w crc;
+    w := write_u32_le w (n % 4294967296);
+    writer_finish w
+)
+
+// --- Tests ---
+
+@expect = ([], 0, 0)
+t_roundtrip_empty := gunzip (gzip_compress [])
+
+@expect = ([65], 1, 3554254475)
+t_roundtrip_one := gunzip (gzip_compress [65])
+
+@expect = True
+t_roundtrip_rep := (
+    mk (n: Int) (acc: List Int) -> List Int =
+        if n == 0 then acc else mk (n - 1) [97, 98, 99, 100, ..acc];
+    orig := mk 30 [];
+    gz := gzip_compress orig;
+    (dec, len, _) := gunzip gz !!;
+    dec == orig and len == 120
+)

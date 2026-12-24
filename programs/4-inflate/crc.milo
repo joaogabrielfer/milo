@@ -1,0 +1,60 @@
+// IEEE 802.3 CRC-32 (polynomial 0xEDB88320).
+
+use "../std/array.milo" as arr
+use "./bits.milo" { xor8, xor24, xor32 }
+
+@private
+poly := 3988292384
+
+@private
+crc_entry (n: Int) -> Int = (
+    go (c: Int) (k: Int) -> Int =
+        if k == 0 then c
+        else if c % 2 == 1 then go (xor32 (c / 2) poly) (k - 1)
+        else go (c / 2) (k - 1);
+    go n 8
+)
+
+@private
+build_table () -> arr.Array Int = (
+    go (t: arr.Array Int) (i: Int) -> arr.Array Int =
+        if i == 256 then t
+        else go (arr.set t i (crc_entry i)) (i + 1);
+    go (arr.make 256 0) 0
+)
+
+@private
+table: arr.Array Int = build_table ()
+
+crc_init := 4294967295
+
+crc_final (crc: Int) -> Int = 4294967295 - crc
+
+/// Advance CRC-32 by one byte. Top byte of `crc / 256` is 0, so only 24-bit XOR is needed.
+crc_step (crc: Int) (b: Int) -> Int = (
+    idx := xor8 (crc % 256) b;
+    e := arr.get table idx;
+    xor24 (crc / 256) (e % 16777216) + (e / 16777216) * 16777216
+)
+
+crc32_list (bs: List Int) -> Int = (
+    go (xs: List Int) (c: Int) -> Int = case xs of
+        | [] => crc_final c
+        | [b, ..rest] => go rest (crc_step c b);
+    go bs crc_init
+)
+
+crc32_array (a: arr.Array Int) (len: Int) -> Int = (
+    go (i: Int) (c: Int) -> Int =
+        if i == len then crc_final c
+        else go (i + 1) (crc_step c (arr.get a i));
+    go 0 crc_init
+)
+
+// --- Tests ---
+
+@expect = 0
+t_crc_empty := crc32_list []
+
+@expect = 3421780262
+t_crc_check := crc32_list [49, 50, 51, 52, 53, 54, 55, 56, 57]

@@ -1,0 +1,289 @@
+// Tapered integer chess evaluation.
+// Written as small functions with annotated Int parameters for superoptimization.
+
+b := import "./board.milo"
+
+// --- Integer math primitives ---
+
+abs_i (x: Int) -> Int = if x < 0 then -x else x
+
+min_i (a: Int) (b: Int) -> Int = if a < b then a else b
+
+max_i (a: Int) (b: Int) -> Int = if a > b then a else b
+
+clamp_i (x: Int) (lo: Int) (hi: Int) -> Int = min_i hi (max_i lo x)
+
+// --- Board geometry ---
+
+center_file_dist (file: Int) -> Int = max_i (3 - file) (file - 4)
+
+center_rank_dist (rank: Int) -> Int = max_i (3 - rank) (rank - 4)
+
+center_manhattan (file: Int) (rank: Int) -> Int =
+    center_file_dist file + center_rank_dist rank
+
+edge_dist (file: Int) (rank: Int) -> Int =
+    min_i (min_i file (7 - file)) (min_i rank (7 - rank))
+
+king_dist (sq1: Int) (sq2: Int) -> Int =
+    max_i (abs_i (sq1 % 8 - sq2 % 8)) (abs_i (sq1 / 8 - sq2 / 8))
+
+rel_rank (rank: Int) (side: Int) -> Int =
+    if side == 1 then rank else 7 - rank
+
+// --- Material and game phase ---
+
+material_mg (pt: Int) -> Int =
+    if pt == 1 then 100
+    else if pt == 2 then 320
+    else if pt == 3 then 330
+    else if pt == 4 then 500
+    else if pt == 5 then 900
+    else 0
+
+material_eg (pt: Int) -> Int =
+    if pt == 1 then 120
+    else if pt == 2 then 300
+    else if pt == 3 then 320
+    else if pt == 4 then 520
+    else if pt == 5 then 920
+    else 0
+
+piece_phase (pt: Int) -> Int =
+    if pt == 2 or pt == 3 then 1
+    else if pt == 4 then 2
+    else if pt == 5 then 4
+    else 0
+
+taper (mg: Int) (eg: Int) (phase: Int) -> Int = (
+    p := clamp_i phase 0 24;
+    (mg * p + eg * (24 - p)) / 24
+)
+
+// --- Piece-square formulas (file 0..7, relative rank 0..7) ---
+
+pawn_mg (file: Int) (rank: Int) -> Int = (
+    adv := max_i 0 (rank - 1);
+    center := 3 - center_file_dist file;
+    center_bonus := if rank >= 2 and rank <= 5 then center * 6 else center * 2;
+    clamp_i (adv * adv * 2 + center_bonus - 8) (-20) 60
+)
+
+pawn_eg (file: Int) (rank: Int) -> Int = (
+    adv := max_i 0 (rank - 1);
+    edge := center_file_dist file;
+    clamp_i (adv * adv * 4 + edge * 3 - 5) (-10) 110
+)
+
+knight_mg (file: Int) (rank: Int) -> Int = (
+    cd := center_manhattan file rank;
+    ed := edge_dist file rank;
+    outpost := if rank >= 3 and rank <= 5 and center_file_dist file <= 1 then 10 else 0;
+    clamp_i (28 - cd * 9 + ed * 4 + outpost) (-50) 35
+)
+
+knight_eg (file: Int) (rank: Int) -> Int = (
+    cd := center_manhattan file rank;
+    clamp_i (20 - cd * 7) (-35) 25
+)
+
+bishop_mg (file: Int) (rank: Int) -> Int = (
+    cd := center_manhattan file rank;
+    diag := 7 - abs_i (file - rank);
+    adiag := 7 - abs_i (file + rank - 7);
+    long_diag := max_i diag adiag;
+    back := if rank == 0 then -10 else 0;
+    clamp_i (10 - cd * 4 + (long_diag - 4) * 3 + back) (-25) 25
+)
+
+bishop_eg (file: Int) (rank: Int) -> Int = (
+    cd := center_manhattan file rank;
+    clamp_i (12 - cd * 4) (-20) 16
+)
+
+rook_mg (file: Int) (rank: Int) -> Int = (
+    cf := 3 - center_file_dist file;
+    seventh := if rank == 6 then 24 else 0;
+    clamp_i (cf * 4 + seventh - 6) (-10) 35
+)
+
+rook_eg (file: Int) (rank: Int) -> Int = (
+    seventh := if rank == 6 then 20 else 0;
+    active := if rank >= 4 then 6 else 0;
+    clamp_i (seventh + active - 4) (-10) 30
+)
+
+queen_mg (file: Int) (rank: Int) -> Int = (
+    cd := center_manhattan file rank;
+    early := if rank >= 5 then -6 else 0;
+    clamp_i (8 - cd * 3 + early) (-20) 15
+)
+
+queen_eg (file: Int) (rank: Int) -> Int = (
+    cd := center_manhattan file rank;
+    clamp_i (16 - cd * 5) (-25) 20
+)
+
+king_mg (file: Int) (rank: Int) -> Int = (
+    corner := center_file_dist file;
+    back := if rank == 0 then 16 else if rank == 1 then 4 else -14 * rank;
+    clamp_i (back + corner * 8 - 10) (-70) 35
+)
+
+king_eg (file: Int) (rank: Int) -> Int = (
+    cd := center_manhattan file rank;
+    clamp_i (32 - cd * 10) (-40) 35
+)
+
+pst_mg (pt: Int) (file: Int) (rank: Int) -> Int =
+    if pt == 1 then pawn_mg file rank
+    else if pt == 2 then knight_mg file rank
+    else if pt == 3 then bishop_mg file rank
+    else if pt == 4 then rook_mg file rank
+    else if pt == 5 then queen_mg file rank
+    else king_mg file rank
+
+pst_eg (pt: Int) (file: Int) (rank: Int) -> Int =
+    if pt == 1 then pawn_eg file rank
+    else if pt == 2 then knight_eg file rank
+    else if pt == 3 then bishop_eg file rank
+    else if pt == 4 then rook_eg file rank
+    else if pt == 5 then queen_eg file rank
+    else king_eg file rank
+
+// --- Positional bonuses ---
+
+king_tropism (pt: Int) (dist: Int) -> Int = (
+    w := if pt == 5 then 5 else if pt == 4 then 3 else if pt == 2 or pt == 3 then 2 else 0;
+    w * clamp_i (7 - dist) 0 6
+)
+
+pawn_struct_mg (rel_r: Int) (is_passed: Int) (is_isolated: Int) (is_doubled: Int) (is_defended: Int) -> Int = (
+    passed_b := if is_passed != 0 then 8 + rel_r * rel_r * 2 else 0;
+    iso_p := if is_isolated != 0 then -14 else 0;
+    dbl_p := if is_doubled != 0 then -12 else 0;
+    def_b := if is_defended != 0 then 6 + rel_r * 2 else 0;
+    passed_b + iso_p + dbl_p + def_b
+)
+
+pawn_struct_eg (rel_r: Int) (is_passed: Int) (is_isolated: Int) (is_doubled: Int) (my_kd: Int) (enemy_kd: Int) -> Int = (
+    passed_b := if is_passed != 0 then
+            15 + rel_r * rel_r * 5 + clamp_i (enemy_kd * 4 - my_kd * 2) (-12) 24
+        else 0;
+    iso_p := if is_isolated != 0 then -16 else 0;
+    dbl_p := if is_doubled != 0 then -16 else 0;
+    passed_b + iso_p + dbl_p
+)
+
+bishop_pair_mg (count: Int) -> Int = if count >= 2 then 30 else 0
+bishop_pair_eg (count: Int) -> Int = if count >= 2 then 50 else 0
+
+// --- Board queries for pawn structure ---
+
+@private
+has_pawn_in_file (pos: b.Pos) (file: Int) (pawn_val: Int) (skip_rank: Int) -> Bool = (
+    go (r: Int) -> Bool =
+        if r > 6 then False
+        else if r != skip_rank and b.board_get pos (r * 8 + file) == pawn_val then True
+        else go (r + 1);
+    if file < 0 or file > 7 then False else go 1
+)
+
+@private
+has_enemy_pawn_ahead (pos: b.Pos) (file: Int) (rank: Int) (side: Int) -> Bool = (
+    enemy_pawn := -side;
+    go (r: Int) -> Bool =
+        if r < 1 or r > 6 then False
+        else if b.board_get pos (r * 8 + file) == enemy_pawn then True
+        else go (r + side);
+    if file < 0 or file > 7 then False else go (rank + side)
+)
+
+@private
+pawn_is_passed (pos: b.Pos) (file: Int) (rank: Int) (side: Int) -> Int =
+    if has_enemy_pawn_ahead pos file rank side
+        or has_enemy_pawn_ahead pos (file - 1) rank side
+        or has_enemy_pawn_ahead pos (file + 1) rank side then 0
+    else 1
+
+@private
+pawn_is_isolated (pos: b.Pos) (file: Int) (side: Int) -> Int =
+    if has_pawn_in_file pos (file - 1) side (-1)
+        or has_pawn_in_file pos (file + 1) side (-1) then 0
+    else 1
+
+@private
+pawn_is_doubled (pos: b.Pos) (file: Int) (rank: Int) (side: Int) -> Int =
+    if has_pawn_in_file pos file side rank then 1 else 0
+
+@private
+pawn_is_defended (pos: b.Pos) (file: Int) (rank: Int) (side: Int) -> Int = (
+    br := rank - side;
+    if br < 1 or br > 6 then 0
+    else (
+        left := file > 0 and b.board_get pos (br * 8 + file - 1) == side;
+        right := file < 7 and b.board_get pos (br * 8 + file + 1) == side;
+        if left or right then 1 else 0
+    )
+)
+
+/// Static evaluation of `pos` from the side-to-move's perspective (in centipawns).
+evaluate (pos: b.Pos) -> Int = (
+    go (sq: Int) (mg: Int) (eg: Int) (phase: Int) (wb: Int) (bb: Int) -> Int =
+        if sq >= 64 then (
+            mg_final := mg + bishop_pair_mg wb - bishop_pair_mg bb;
+            eg_final := eg + bishop_pair_eg wb - bishop_pair_eg bb;
+            score_white := taper mg_final eg_final phase;
+            score_white * pos.side
+        ) else (
+            p := b.board_get pos sq;
+            if p == 0 then go (sq + 1) mg eg phase wb bb
+            else (
+                s := if p > 0 then 1 else -1;
+                pt := if p > 0 then p else -p;
+                file := sq % 8;
+                rank := sq / 8;
+                rr := rel_rank rank s;
+                enemy_king := if s == 1 then pos.bk else pos.wk;
+                my_king := if s == 1 then pos.wk else pos.bk;
+
+                val_mg := material_mg pt + pst_mg pt file rr + king_tropism pt (king_dist sq enemy_king);
+                val_eg := material_eg pt + pst_eg pt file rr;
+
+                (pmg, peg) := if pt == 1 then (
+                    passed := pawn_is_passed pos file rank s;
+                    iso := pawn_is_isolated pos file s;
+                    dbl := pawn_is_doubled pos file rank s;
+                    def := pawn_is_defended pos file rank s;
+                    (
+                        pawn_struct_mg rr passed iso dbl def,
+                        pawn_struct_eg rr passed iso dbl (king_dist sq my_king) (king_dist sq enemy_king)
+                    )
+                ) else (0, 0);
+
+                wb2 := if p == 3 then wb + 1 else wb;
+                bb2 := if p == -3 then bb + 1 else bb;
+                go (sq + 1)
+                    (mg + s * (val_mg + pmg))
+                    (eg + s * (val_eg + peg))
+                    (phase + piece_phase pt)
+                    wb2
+                    bb2
+            )
+        );
+    go 0 0 0 0 0 0
+)
+
+@expect = (0, 6, 3, 24)
+test_geom := (
+    center_manhattan 3 3,
+    center_manhattan 0 0,
+    king_dist 0 27,
+    taper 24 0 24
+)
+
+@expect = 0
+test_start_symmetric := evaluate (b.parse_fen b.fen_start)
+
+@expect = True
+test_knight_center_better := knight_mg 3 3 > knight_mg 0 0 and king_eg 3 3 > king_eg 0 0 and king_mg 6 0 > king_mg 4 3

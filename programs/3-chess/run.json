@@ -1,0 +1,5 @@
+{
+  "setup": ["mkdir -p out && gcc -O2 -o out/chess reference.c"],
+  "milo": "main.milo",
+  "others": { "C (gcc -O2)": "out/chess" }
+}

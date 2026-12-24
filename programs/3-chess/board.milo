@@ -1,0 +1,227 @@
+// Chess board representation, move encoding, and FEN parser.
+
+array := import "../std/array.milo"
+text := import "../std/text.milo"
+
+// Piece types: 0 = empty, 1 = pawn, 2 = knight, 3 = bishop, 4 = rook, 5 = queen, 6 = king.
+// Signed piece values: positive = white (+1..+6), negative = black (-1..-6).
+empty := 0
+pawn := 1
+knight := 2
+bishop := 3
+rook := 4
+queen := 5
+king := 6
+
+white := 1
+black := -1
+
+// Move flags.
+flag_normal := 0
+flag_double := 1
+flag_ep := 2
+flag_castle_k := 3
+flag_castle_q := 4
+
+Pos :: {
+    board: array.Array Int
+    side: Int
+    c_wk: Bool
+    c_wq: Bool
+    c_bk: Bool
+    c_bq: Bool
+    ep: Int
+    halfmove: Int
+    fullmove: Int
+    wk: Int
+    bk: Int
+}
+
+sq_file (sq: Int) -> Int = sq % 8
+sq_rank (sq: Int) -> Int = sq / 8
+make_sq (file: Int) (rank: Int) -> Int = rank * 8 + file
+
+piece_type (p: Int) -> Int = if p < 0 then -p else p
+piece_side (p: Int) -> Int = if p > 0 then 1 else if p < 0 then -1 else 0
+make_piece (side: Int) (pt: Int) -> Int = side * pt
+
+board_get (pos: Pos) (sq: Int) -> Int = array.get pos.board sq
+board_set (b: array.Array Int) (sq: Int) (p: Int) -> array.Array Int = array.set b sq p
+
+// Move packed into a single 64-bit Int:
+// bits 0..5:   from (0..63)
+// bits 6..11:  to (0..63)
+// bits 12..14: promo (0..5)
+// bits 15..17: flag (0..4)
+// bits 18..20: captured piece type (0..6)
+// bits 21..23: moved piece type (1..6)
+pack_move (from: Int) (to: Int) (promo: Int) (flag: Int) (cap: Int) (moved: Int) -> Int =
+    from + to * 64 + promo * 4096 + flag * 32768 + cap * 262144 + moved * 2097152
+
+move_from (m: Int) -> Int = m % 64
+move_to (m: Int) -> Int = (m / 64) % 64
+move_promo (m: Int) -> Int = (m / 4096) % 8
+move_flag (m: Int) -> Int = (m / 32768) % 8
+move_cap (m: Int) -> Int = (m / 262144) % 8
+move_piece (m: Int) -> Int = (m / 2097152) % 8
+
+sq_name (sq: Int) -> String =
+    text.char (97 + sq_file sq) <> text.char (49 + sq_rank sq)
+
+promo_str (promo: Int) -> String =
+    if promo == queen then "q"
+    else if promo == rook then "r"
+    else if promo == bishop then "b"
+    else if promo == knight then "n"
+    else ""
+
+move_to_uci (m: Int) -> String =
+    if m == 0 then "0000"
+    else sq_name (move_from m) <> sq_name (move_to m) <> promo_str (move_promo m)
+
+// FEN parsing from ASCII character codes.
+@private
+fen_piece (c: Int) -> Int =
+    if c == 80 then pawn
+    else if c == 78 then knight
+    else if c == 66 then bishop
+    else if c == 82 then rook
+    else if c == 81 then queen
+    else if c == 75 then king
+    else if c == 112 then -pawn
+    else if c == 110 then -knight
+    else if c == 98 then -bishop
+    else if c == 114 then -rook
+    else if c == 113 then -queen
+    else if c == 107 then -king
+    else 0
+
+@private
+skip_spaces (codes: List Int) -> List Int = case codes of
+    | [c, ..rest] if c == 32 => skip_spaces rest
+    | _ => codes
+
+@private
+parse_board (codes: List Int) (file: Int) (rank: Int) (b: array.Array Int) (wk: Int) (bk: Int) -> (array.Array Int * Int * Int * List Int) =
+    case codes of
+        | [] => (b, wk, bk, [])
+        | [c, ..rest] =>
+            if c == 32 then (b, wk, bk, rest)
+            else if c == 47 then parse_board rest 0 (rank - 1) b wk bk
+            else if c >= 49 and c <= 56 then parse_board rest (file + c - 48) rank b wk bk
+            else (
+                p := fen_piece c;
+                sq := make_sq file rank;
+                wk2 := if p == king then sq else wk;
+                bk2 := if p == -king then sq else bk;
+                parse_board rest (file + 1) rank (array.set b sq p) wk2 bk2
+            )
+
+@private
+parse_side (codes: List Int) -> (Int * List Int) = case skip_spaces codes of
+    | [c, ..rest] => (if c == 119 then white else black, rest)
+    | [] => (white, [])
+
+@private
+parse_castling (codes: List Int) (wk: Bool) (wq: Bool) (bk: Bool) (bq: Bool) -> (Bool * Bool * Bool * Bool * List Int) =
+    case codes of
+        | [] => (wk, wq, bk, bq, [])
+        | [c, ..rest] =>
+            if c == 32 then (wk, wq, bk, bq, rest)
+            else if c == 45 then parse_castling rest wk wq bk bq
+            else if c == 75 then parse_castling rest True wq bk bq
+            else if c == 81 then parse_castling rest wk True bk bq
+            else if c == 107 then parse_castling rest wk wq True bq
+            else if c == 113 then parse_castling rest wk wq bk True
+            else parse_castling rest wk wq bk bq
+
+@private
+parse_ep (codes: List Int) -> (Int * List Int) = case skip_spaces codes of
+    | [c, ..rest] if c == 45 => (-1, rest)
+    | [f, r, ..rest] if f >= 97 and f <= 104 and r >= 49 and r <= 56 =>
+        (make_sq (f - 97) (r - 49), rest)
+    | rest => (-1, rest)
+
+@private
+parse_int_opt (codes: List Int) (default_val: Int) -> (Int * List Int) = case skip_spaces codes of
+    | [c, .._] as all if c >= 48 and c <= 57 => text.number all
+    | rest => (default_val, rest)
+
+parse_fen (codes: List Int) -> Pos = (
+    empty_board := array.make 64 0;
+    (b, wk, bk, r1) := parse_board codes 0 7 empty_board 4 60;
+    (side, r2) := parse_side r1;
+    (c_wk, c_wq, c_bk, c_bq, r3) := parse_castling (skip_spaces r2) False False False False;
+    (ep, r4) := parse_ep r3;
+    (halfmove, r5) := parse_int_opt r4 0;
+    (fullmove, _) := parse_int_opt r5 1;
+    {
+        board := b
+        =side
+        =c_wk
+        =c_wq
+        =c_bk
+        =c_bq
+        =ep
+        =halfmove
+        =fullmove
+        =wk
+        =bk
+    }
+)
+
+// Standard perft FENs as ASCII code lists.
+// rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1
+fen_start := [
+    114, 110, 98, 113, 107, 98, 110, 114, 47,
+    112, 112, 112, 112, 112, 112, 112, 112, 47,
+    56, 47, 56, 47, 56, 47, 56, 47,
+    80, 80, 80, 80, 80, 80, 80, 80, 47,
+    82, 78, 66, 81, 75, 66, 78, 82, 32,
+    119, 32, 75, 81, 107, 113, 32, 45, 32, 48, 32, 49
+]
+
+// r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -
+fen_kiwipete := [
+    114, 51, 107, 50, 114, 47,
+    112, 49, 112, 112, 113, 112, 98, 49, 47,
+    98, 110, 50, 112, 110, 112, 49, 47,
+    51, 80, 78, 51, 47,
+    49, 112, 50, 80, 51, 47,
+    50, 78, 50, 81, 49, 112, 47,
+    80, 80, 80, 66, 66, 80, 80, 80, 47,
+    82, 51, 75, 50, 82, 32,
+    119, 32, 75, 81, 107, 113, 32, 45
+]
+
+// 8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -
+fen_pos3 := [
+    56, 47,
+    50, 112, 53, 47,
+    51, 112, 52, 47,
+    75, 80, 53, 114, 47,
+    49, 82, 51, 112, 49, 107, 47,
+    56, 47,
+    52, 80, 49, 80, 49, 47,
+    56, 32,
+    119, 32, 45, 32, 45
+]
+
+@expect = (4, 60, 1, True, True, True, True, -1)
+test_start_fen := (
+    p := parse_fen fen_start;
+    (p.wk, p.bk, p.side, p.c_wk, p.c_wq, p.c_bk, p.c_bq, p.ep)
+)
+
+@expect = (4, -4, 6, -6, 1, -1)
+test_start_pieces := (
+    p := parse_fen fen_start;
+    (board_get p 0, board_get p 56, board_get p 4, board_get p 60, board_get p 8, board_get p 48)
+)
+
+@expect = ("e2e4", "e7e8q", 12, 28, 0, 1, 0, 1)
+test_moves_pack := (
+    m1 := pack_move 12 28 0 flag_double 0 pawn;
+    m2 := pack_move 52 60 queen flag_normal 0 pawn;
+    (move_to_uci m1, move_to_uci m2, move_from m1, move_to m1, move_promo m1, move_flag m1, move_cap m1, move_piece m1)
+)
