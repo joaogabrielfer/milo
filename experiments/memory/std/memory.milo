@@ -54,7 +54,8 @@ typed: Blocks -> Allocates
 @builtin
 system_blocks: Blocks
 
-/// Used when a file doesn't choose. A file with `@module.memory = $manual` doesn't have it.
+/// Used when a file doesn't choose. A file can shadow it, or leave it out:
+/// `use std.prelude except implicit { Allocates }`.
 @implicit
 system_memory :> Allocates = typed system_blocks
 

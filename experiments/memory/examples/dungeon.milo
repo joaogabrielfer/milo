@@ -1,0 +1,149 @@
+/// One program, both kinds of memory: the monsters of a small dungeon walk towards the player.
+///
+/// - **Everyday Milo** for what is small and changes shape: the level's text, the monsters with
+///   their own behaviour, the messages.
+/// - **Memory by hand** for what runs over every tile on every turn: how far each one is from the
+///   player. It is behind `steps_to`, so the rest of the program can't tell.
+///
+/// Run it with `milo test`. The array is a list for now: `std.memory` replaces `arrays`.
+
+// ---- Everyday ------------------------------------------------------------------------------------
+
+Level :: { width: Int; tiles: List String }
+
+Monster :: { name: String; place: Int; act: Int -> Option String }
+
+level: Level = {
+    width = 7
+    tiles = [
+        "#", "#", "#", "#", "#", "#", "#",
+        "#", ".", ".", "#", ".", ".", "#",
+        "#", ".", ".", "#", ".", ".", "#",
+        "#", ".", ".", ".", ".", ".", "#",
+        "#", "#", "#", "#", "#", "#", "#"
+    ]
+}
+
+monsters: List Monster = [
+    { name := "rat"; place := 11; act := \steps => if steps <= 2 then Some "bites" else None },
+    { name := "ghost"; place := 12; act := \steps => Some "howls, $(steps) steps away" }
+]
+
+/// Moves every monster one tile closer, and collects what they do. Closures, lists and strings:
+/// nobody thinks about memory here.
+turn (l: Level) (player: Int) (ms: List Monster) -> List Monster * List String = (
+    steps := steps_to l player;
+    go (rest: List Monster) (moved: List Monster) (said: List String) := case rest of
+        | [] => (moved, said)
+        | [m, ..rest] => (
+            place := closest steps l.width m.place;
+            said := case m.act (distance steps place) of
+                | Some what => ["$(m.name) $(what)", ..said]
+                | None => said;
+            go rest [{ ..m; =place }, ..moved] said
+        );
+    (moved, said) := go ms [] [];
+    (reverse moved, reverse said)
+)
+
+closest (steps: List Int) (width: Int) (from: Int) -> Int = (
+    better a b := if distance steps b < distance steps a then b else a;
+    from |> better (from + 1) |> better (from - 1) |> better (from + width) |> better (from - width)
+)
+
+/// Walls and tiles that can't be reached are far away.
+distance (steps: List Int) (tile: Int) -> Int = case nth steps tile of
+    | Some n if n >= 0 => n
+    | _ => 1000000
+
+// ---- By hand -------------------------------------------------------------------------------------
+
+/// The part of `Allocates` that this needs.
+Arrays :: {
+    Array: Type                     // `Type -> LinearType` in the design
+    from_list: List Int -> Array
+    at: (Array, Int) -> Array * Option Int
+    put: (Array, Int, Int) -> Array
+    to_list: Array -> List Int
+}
+
+wall: Int = -2
+unseen: Int = -1
+
+/// How many steps each tile is from `player`. Two arrays that are changed in place: the steps, and
+/// a queue of the tiles whose neighbours are next.
+steps_to (l: Level) (player: Int) -> List Int = (
+    a := arrays ();
+
+    // Writes down `n` steps for `tile` and puts it in the queue, unless it was seen already.
+    reach steps queue tail tile n := (
+        (steps, old) := a.at steps tile;
+        if old != Some unseen then (steps, queue, tail)
+        else (a.put steps tile n, a.put queue tail tile, tail + 1)
+    );
+    spread steps queue head tail :=
+        if head == tail then steps
+        else (
+            (queue, next) := a.at queue head;
+            tile := next ?? 0;
+            (steps, here) := a.at steps tile;
+            n := (here ?? 0) + 1;
+            (steps, queue, tail) := reach steps queue tail (tile + 1) n;
+            (steps, queue, tail) := reach steps queue tail (tile - 1) n;
+            (steps, queue, tail) := reach steps queue tail (tile + l.width) n;
+            (steps, queue, tail) := reach steps queue tail (tile - l.width) n;
+            spread steps queue (head + 1) tail
+        );
+
+    steps := a.from_list (map l.tiles (\tile -> Int => if tile == "#" then wall else unseen));
+    queue := a.from_list (map l.tiles (\_ -> Int => 0));
+    (steps, queue, tail) := reach steps queue 0 player 0;
+    a.to_list (spread steps queue 0 tail)
+)
+
+arrays () :> Arrays = {
+    Array :: List Int
+    from_list xs = xs
+    at xs i = (xs, nth xs i)
+    put xs i x = set xs i x
+    to_list xs = xs
+}
+
+// ---- Until there is a standard library ---------------------------------------------------------------
+
+nth (xs: List 'T) (i: Int) -> Option 'T = case xs of
+    | [] => None
+    | [x, ..rest] => if i == 0 then Some x else nth rest (i - 1)
+
+set (xs: List 'T) (i: Int) (y: 'T) -> List 'T = case xs of
+    | [] => []
+    | [x, ..rest] => if i == 0 then [y, ..rest] else [x, ..set rest (i - 1) y]
+
+map (xs: List 'A) (f: 'A -> 'B) -> List 'B = case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..map rest f]
+
+reverse (xs: List 'T) -> List 'T = (
+    go rest acc := case rest of
+        | [] => acc
+        | [x, ..rest] => go rest [x, ..acc];
+    go xs []
+)
+
+// ---- Checks --------------------------------------------------------------------------------------------
+
+/// The player is at 8, in the room on the left. The way out is at the bottom.
+@expect = [
+    -2, -2, -2, -2, -2, -2, -2,
+    -2, 0, 1, -2, 7, 8, -2,
+    -2, 1, 2, -2, 6, 7, -2,
+    -2, 2, 3, 4, 5, 6, -2,
+    -2, -2, -2, -2, -2, -2, -2
+]
+flooded := steps_to level 8
+
+@expect = ([18, 11], ["ghost howls, 7 steps away"])
+first_turn := (
+    (ms, said) := turn level 8 monsters;
+    (map ms (\m => m.place), said)
+)

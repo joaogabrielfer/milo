@@ -17,8 +17,13 @@ Explicit mutable handles without making ordinary values or modules mutable:
 Usage kinds separated from mutable cells:
 - **Two kinds only:** `Type` (copy + discard freely; every Core v0 value) and `LinearType` (must be consumed exactly once). There is no separate `AffineType` kind: an affine type is simply a `LinearType` with a `Drop` implicit in scope.
 - **Kinds are inferred** for generic type variables and declared only in signatures (`File: LinearType`). Implicit candidates must be `Type`.
-- **`Drop` promotion:** `Drop T :: { drop: T -> () }`. When a linear value reaches a scope exit unconsumed (end of block, or early exit via `?`, `?!`, `!!`, loose propagation, or `with`) and a `Drop` resolves **where the value was bound**, the compiler inserts `D.drop x` at that exit (in reverse binding order, last bound first). `Drop` lookups are **never forwarded**—if no `Drop` is in scope, forgetting to consume the value is a compile error.
+- **`Drop` promotion:** `Drop T :: { drop: T -> () }`. When a linear value reaches a scope exit unconsumed (end of block, or early exit via `?`, `?!`, loose propagation, or `with`) and a `Drop` resolves **where the value was bound**, the compiler inserts `D.drop x` at that exit (in reverse binding order, last bound first). `Drop` lookups are **never forwarded**—if no `Drop` is in scope, forgetting to consume the value is a compile error.
 - **`std.fs` exports `close_on_drop` as an implicit,** so `use std.fs` closes files automatically at scope exit (and a second `Drop File` from another library is an ambiguity error rather than a silent override). Inserted drops appear in `std.milo` elaborations, and `@module.lints.implicit_drop = $deny` is the strict-file opt-out (preserving `std.fs`'s other implicits such as `Error IoError`). Close explicitly when you need the close error, since `drop` returns `()`.
+- **Nothing may forget a linear value:** width subtyping, `:>`, `{ ..m }` and `Any` can't hide one.
+- **Inserted drops run after the last call,** so that call isn't a tail call (lint `drop_after_tail_call`).
+- **`Once (A -> B)`** is a function that captured a linear value, and can be called only once. `A -> B <: Once (A -> B)`.
+- **`panic` and `!!` run no drops.**
+- **`&x` passes a value and binds it again:** `n := next_int &rng` is `(rng, n) := next_int rng`. It is shadowing, not a reference.
 - **`Slot` for non-threaded linear values:** linear handles that outlive a single call (such as a file inside a `Writes` handler) live in a `Slot` created with `std.slot.guarded`, which takes a `Drop` and drops its contents if collected while full.
 
 ### 3. Views (`@view`)
@@ -121,7 +126,7 @@ These ideas were evaluated and intentionally excluded to keep the language cohes
 | One-shot algebraic effects (`perform`) | Replaced by effects through ordinary implicit forwarding. |
 | Effect bundles in parameter lists (`.{..Console}`) | Use intersections: `.{C: Terminal & Reads}`. |
 | Three usage kinds (`AffineType`) | Replaced by two kinds (`Type`, `LinearType`) plus `Drop` promotion. |
-| Borrowing (`&File`) | Threading by shadowing and `Slot`; borrowing is too big for the gain. |
+| Borrowing (`&File`) | Threading by shadowing (`&x` for short, Phase 2 §2) and `Slot`; borrowing is too big for the gain. |
 | `Clone` for linear types | Nothing needs it. |
 | Dedicated named-parameter kind | Covered by option modules (`?:`, defaults, trailing omission, `=name` punning). |
 | Semicolon-free `( … )` blocks | Keep `;` in `( … )` blocks so parentheses stay layout-free, whitespace application never depends on indentation, and grouping vs. block `?` scoping stays purely syntactic. |

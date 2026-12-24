@@ -1,9 +1,10 @@
 # Memory You Manage
 
-**Status:** partly accepted (2026-12-24). Nothing in `docs/` has changed yet.
+**Status:** partly accepted (2026-12-24).
 
-- **Accepted:** the four rules for linear types, `&x`, panicking when memory runs out (with `try_` versions), and a separate pool for freeing single cells.
-- **Proposed, waiting for review:** memory as something you ask for (`Blocks`, `Allocates`), `$manual` files, mixing with managed memory, `c.&heap` and `&c.heap`, and `unreachable`.
+- **Accepted and in `docs/05`:** the four rules for linear types, and `&x`.
+- **Accepted, not in `docs/` yet:** `c.&heap` and `&c.heap`, panicking when memory runs out (with `try_` versions), and a separate pool for freeing single cells.
+- **Proposed, waiting for review:** `Allocates` and `Collects` as effects with a default, and `Panics` as an effect. The second should be settled **before M5**, which is where effects get built.
 
 It builds on Phase 2's `LinearType` and `Drop` ([`docs/05`](../../docs/05-roadmap.md#2-two-usage-kinds-type-lineartype-and-drop-promotion), details in [`experiments/affine`](../affine/README.md)) and on M5, so none of it can be built before those. What runs today is in [Files](#files). Syntax is Core v0's, except for [`&x`](#x-accepted).
 
@@ -20,7 +21,7 @@ It builds on Phase 2's `LinearType` and `Drop` ([`docs/05`](../../docs/05-roadma
 
 **Not at all, unless you ask.** Lists, strings, closures and modules stay managed. There are no annotations, and types don't mention memory.
 
-| | Everyday file | Code that uses `std.memory` | File with `@module.memory = $manual` |
+| | Everyday file | Code that uses `std.memory` | File without the defaults ([see below](#allocating-as-an-effect)) |
 |---|---|---|---|
 | Values | Managed | Managed, next to boxes, arrays and arenas | Only what fits in place, or in memory you asked for |
 | Who frees | The runtime | `Drop` at the end of the scope, or you | The same |
@@ -240,11 +241,31 @@ parse_config.{A = typed no_blocks} text                       // shows that it n
 
 **It differs in one way: there is a default.** Allocating is the effect that nearly every function has. If it showed up like `Writes` does, every type would mention it and nobody would read it. So `system_memory` is an ordinary implicit in the prelude, and an everyday file finds it there.
 
-**`@module.memory = $manual` takes the default away,** for a kernel, a driver or an audio loop:
+**Managed memory is a second effect, `Collects`,** which lists, closures that are kept, and strings built at run time ask for:
 
-- **Allocating shows in types again.** No `.{A: Allocates}` in the signature means that the function doesn't allocate.
-- **Managed memory is an error there.** The compiler reports a closure that has to be kept, a list, or a string built at run time. It also reports calls to functions that use any of these, with the path that leads there.
-- **The function doing the calling is checked, not the one passed in.** In `each &xs f`, the memory that `f` uses belongs to whoever wrote `f`. In a kernel every file is `$manual`, so there is no such function.
+| | `Allocates` | `Collects` |
+|---|---|---|
+| Gives you | A box or an array, with one owner | A value that anyone may copy and keep |
+| Who frees it | The owner, or `Drop` | The runtime, when nobody holds it |
+| Can you provide your own? | Yes | No. A list may be kept anywhere, so memory that you free yourself would be gone under it. |
+
+So the runtime's `Allocates` isn't the garbage collector: a box is freed at a known point whoever provides the memory.
+
+**Changing the default needs nothing new.** A file's implicits already shadow the prelude's:
+
+```text
+implicit typed (limited system_blocks 65536);     // all of this file allocates from 64 kB
+```
+
+**Leaving it out is the one addition,** for a kernel, a driver or an audio loop. It works like `import Prelude hiding (…)` in Haskell:
+
+```text
+use std.prelude except implicit { Allocates, Collects };
+```
+
+- **What a function needs is in its type again.** Without `.{A: Allocates}`, it doesn't allocate. `[x, ..xs]` is an error, because nothing provides `Collects`.
+- **Functions from other files count too.** `sort` finds the default in *its* file, so its type doesn't say that it allocates. The compiler remembers which defaults a function used, and a file that left one out can't call it. The error shows the path that leads there.
+- **The function doing the calling is checked, not the one passed in.** In `each &xs f`, the memory that `f` uses belongs to whoever wrote `f`. In a kernel, no file has the defaults, so there is no such function.
 
 ## Managed and manual together
 
@@ -273,6 +294,35 @@ sort_range .{A: Allocates; O: Ord 'T} (xs: A.Array 'T) (from: Int) (to: Int) -> 
 - **People who don't care see `sort: List 'T -> List 'T`.** It doesn't ask for anything, because `std` found the default allocator itself.
 - **People who do care get the second one,** where they choose the memory. `std` should offer both wherever the inside is manual.
 - **Should all of `std` be manual inside?** No. It pays off for sorting, building strings, parsing, hashing and buffers: work with a clear end. Lists and maps should stay managed, because sharing their parts is the reason they exist. For those, reuse in place is the better tool. Either way, measure first.
+
+### An example
+
+[`dungeon.milo`](./examples/dungeon.milo) is one turn of a small game, and runs today:
+
+| Part | Memory | Why |
+|---|---|---|
+| The level's text, the monsters, what they do (closures), the messages | Managed | Small, changes shape, written once by a person |
+| How far every tile is from the player, every turn | Two arrays, inside `steps_to` | Touches everything, many times, and is thrown away |
+
+`steps_to` takes a level and returns a list. The rest of the game can't tell what happens inside.
+
+**A whole game** would use every tool here: a pool for things that appear and die, an arena for each frame, arrays for tiles and pixels, a `Cell` for state that survives a reload, and everyday Milo for menus, saved games, dialogue and scripts. A database, a text editor and a web server split the same way: a small part that touches all the data, and a large part that decides what to do.
+
+## Is it worth it?
+
+[`bench/`](./bench/) compares ways to hold the same data. It is Rust that does what compiled Milo would do, since there is no native backend yet. The best of five runs, on a busy 12-thread machine:
+
+| | New managed values | Managed, reused in place | By hand |
+|---|---|---|---|
+| Move 100,000 particles 50 times | 250 ms | 22 ms (11x) | 6 ms, array (40x) |
+| Change 1,000,000 random numbers out of 1,048,576 | 580 ms | 16 ms (36x) | 3 ms, array (about 180x) |
+| Build a tree of 2 million nodes, walk it, free it | 95 ms | — | 21 ms, arena (4.5x) |
+
+- **Yes, for code that goes over much data.** Values next to each other are what processors are fast at, and that is what a high-level language otherwise can't give you.
+- **Reuse in place gets most of it,** and needs no change to the program. That is the strongest reason to do it first.
+- **Not on today's VM.** Moving a particle takes it about 1 µs, 20 times more than the slowest row above. There, the time goes into running bytecode. The gains arrive with a native backend.
+- **Not for most code.** Where a program waits for files, the network or a person, none of this shows.
+- **Speed isn't the only gain:** no pauses, a known limit on memory, and programs that can run where there is no runtime at all.
 
 ## Is it sound?
 
@@ -320,7 +370,7 @@ Threading is the cost of having no borrowing. `&x` is short for passing a value 
 
 `&File` as *borrowing* stays excluded, as `docs/05` says.
 
-### When the heap is inside a module (proposed)
+### When the heap is inside a module (accepted)
 
 `&` binds the name right after it, so its place says which name that is:
 
@@ -349,26 +399,45 @@ bump (c: Counter) -> Counter = (
 - **Both expansions run today,** with the types of a sealed module ([`threading.milo`](./examples/threading.milo)).
 - **`c.&heap` leaves a hole in `c`:** its heap is gone. With linear types, all you may do with `c` as a whole is `{ ..c; =heap }`, which fills the hole. Its other fields stay readable. `&c.heap` never leaves a hole, so I expect it to be the common one.
 
-## `panic` and `unreachable` (proposed)
+## Panics as an effect (proposed)
 
-**`panic` shouldn't be an effect.** An effect is something a caller can provide differently, and nobody can provide a panic: it never returns. It would also be in nearly every type, because `!!`, running out of memory and `todo` all panic. A failure that the caller should see already has a type: `Err`.
+```text
+Panics :: Pure { panic: String -> Void }
 
-**But a kernel needs to know where it can stop,** so the difference between the two words is worth having:
+first (xs: List 'T) -> Option 'T = …
+first_or_stop .{P: Panics} (xs: List 'T) -> 'T = first xs !!
+```
 
-| | Says | Counted by `@module.panics = $forbidden` |
+An earlier version of this file said that `panic` can't be an effect, because nobody can handle it differently. That was wrong in two ways:
+
+- **Telling the caller is worth it by itself.** The type of a function should say that it may stop the program.
+- **Panics that people write are rare.** In this repository, about 13 lines in 1,170 definitions have a `panic` or `!!`. So unlike `Allocates`, it needs no default: it can show up in types like `Writes` does.
+
+How it would work:
+
+- **`panic` and `!!` ask for it.** Inferred functions pass it on, and checked ones list it.
+- **It is a `Pure` effect,** like the operators. A function that may panic can still be cached or run in parallel.
+- **The root provides it,** also for top-level values, so `config := load path !!` stays fine.
+- **A provider chooses how to stop,** not whether to: print and exit, restart the service, or fail the test. `panic` returns `Void`, so there is no way back into the code.
+- **`Showable`, `Eq`, `Ord` and the operators can't panic,** since their signatures don't list it. Printing or comparing a value then never stops a program.
+
+**Three things stop a program and aren't in the type:**
+
+| | Why not | What strict code does |
 |---|---|---|
-| `panic "no config file"` | "This can happen, and I choose to stop" | Yes: an error, with the path that leads there |
-| `unreachable "a pointer fits its heap"` | "This can't happen, and this is why" | No: it is listed for review |
+| `x + 1` too large, `x / 0` | Every function with a `+` would list it, and the word would mean nothing | Shadows the operators, for example with ones that wrap around |
+| No memory left, stack full | The same | `try_`, a limited allocator |
+| `unreachable "a pointer fits its heap"` | The author says that it can't happen, and why | Reviews the list that the compiler prints |
 
-- **`unreachable` still stops the program if it was wrong.** Skipping the check and going on would break every promise in [Is it sound?](#is-it-sound), for a gain of one comparison. A version without the check belongs with the `@builtin`s.
-- **What happens on a panic** is chosen once, at the root: print and exit, or restart the service.
+- **So the type means "this code doesn't decide to stop",** not "this never stops". That has to be said clearly in the docs.
+- **`unreachable` still stops the program if it was wrong.** Going on would break every promise in [Is it sound?](#is-it-sound), to save one comparison.
 
 ## What it doesn't do
 
 - **Pointers into the middle of a value.** A `Ptr` points to a whole cell. For a field, `read` and `write` the cell.
 - **Reading from several threads while one of them will write again.** `freeze` is one-way. A temporary version would have to stop the frozen view from being kept, which is what lifetimes do.
 - **Exact layout.** Systems code also needs `U8` to `U64`, packed fields and known sizes. That is a proposal of its own, and `Array` is worth much less without it.
-- **Prove how much memory is used.** `$manual` shows who allocates, not how much. A limited allocator finds out when it runs.
+- **Prove how much memory is used.** A type shows who allocates, not how much. A limited allocator finds out when it runs.
 
 ## What the compiler needs
 
@@ -379,11 +448,11 @@ In order: M5, `LinearType` and `Drop` with the four rules above, then `std.memor
 
 ## What changes in `docs/`
 
-Each needs its own approval, after a diff:
+The four rules and `&x` are in `docs/05`, Phase 2 §2. Each of these still needs its own diff and approval:
 
-- **`docs/05`, Phase 2 §2:** the four rules.
-- **`docs/05`, Phase 2:** a new item, `&x`, and a pointer to it from the "Borrowing" row of the exclusions.
+- **`docs/05`, Phase 2 §2:** `c.&heap` and `&c.heap`, next to `&x`.
 - **`docs/05`, Phase 2:** a new item, "Managed by hand: `std.memory`", once the open parts are settled.
+- **If `Panics` is accepted:** `panic` in the prelude (§2), the list of effects and the root (§3), and `!!` (§4).
 
 ## Files
 
@@ -392,6 +461,8 @@ Each needs its own approval, after a diff:
 | [`examples/typed_heap.milo`](./examples/typed_heap.milo) | The pointer above | Yes, 5 checks |
 | [`examples/arena_types.milo`](./examples/arena_types.milo) | An arena over a list, a queue that owns its memory, and the ring. Nothing checks that a heap is used once. | Yes, 6 checks |
 | [`examples/threading.milo`](./examples/threading.milo) | What `&x`, `c.&heap` and `&c.heap` stand for | Yes, 3 checks |
+| [`examples/dungeon.milo`](./examples/dungeon.milo) | Everyday code with arrays inside one function | Yes, 2 checks |
+| [`bench/`](./bench/) | The measurements | `./run.sh`, with rustc |
 | [`examples/pool.milo`](./examples/pool.milo) | A pool over a list: old handles find nothing | Yes, 3 checks |
 | [`examples/ring.milo`](./examples/ring.milo) | The ring in the final syntax | Parses |
 | [`std/memory.milo`](./std/memory.milo), [`std/pool.milo`](./std/pool.milo) | The library. They are written without `&`, which the parser doesn't know yet. | Parse |
@@ -399,8 +470,10 @@ Each needs its own approval, after a diff:
 
 ## Open questions
 
-1. **Is a default allocator right,** with `$manual` files that don't have it? The other choice is a real effect that shows everywhere.
-2. **`c.&heap`, `&c.heap`, or both?** I'd take both, since one rule explains them.
-3. **`unreachable`:** a second word that still stops the program, and a check that forbids `panic`?
-4. **Reuse in place first, arenas later?** It helps everyday code too.
-5. **Freezing memory from a limited allocator:** the frozen value may outlive the allocator. Copy it, or allow `freeze` only with the default one? I'd copy.
+1. **`Panics` in types, without a default?** I'd say yes, and before M5.
+2. **Should division by zero be in `Panics`,** though overflow isn't? It is rarer and easier to get wrong. I'd leave it out, so that all of arithmetic works the same way.
+3. **`Allocates` and `Collects` with a default in the prelude,** which a file can shadow or leave out?
+4. **Is `Collects` a good name?**
+5. **Reuse in place first, arenas later?** The measurements say so.
+6. **Freezing memory from a limited allocator:** the frozen value may outlive the allocator. Copy it, or allow `freeze` only with the default one? I'd copy.
+7. **May a program survive a panic,** for example one request of a server? Drops don't run, so what the request held would be lost. I'd allow it only where a whole process or service restarts.

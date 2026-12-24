@@ -487,6 +487,7 @@ fn memory_experiment_types_run_today() {
     assert_program_passes("experiments/memory/examples/typed_heap.milo", 5);
     assert_program_passes("experiments/memory/examples/arena_types.milo", 6);
     assert_program_passes("experiments/memory/examples/pool.milo", 3);
+    assert_program_passes("experiments/memory/examples/dungeon.milo", 2);
     assert_program_passes("experiments/memory/examples/threading.milo", 3);
 }
 
