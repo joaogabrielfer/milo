@@ -1,0 +1,236 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="freeform">
+<style>
+.mb{display:flex;flex-direction:column;gap:40px;max-width:980px;margin:0 auto}
+.mb h1{font-family:var(--font-anthropic-serif);font-weight:400;font-size:34px;line-height:1.15;margin:0 0 10px;text-wrap:balance}
+.mb h2{font-size:var(--cds-font-size-title);font-weight:var(--cds-font-weight-medium);margin:0 0 6px;text-wrap:balance}
+.mb p{margin:0;max-width:66ch;color:var(--color-fg-muted);line-height:1.5}
+.mb .mb-lead{color:var(--color-fg);font-size:var(--cds-font-size-heading)}
+.mb b{color:var(--color-fg);font-variant-numeric:tabular-nums}
+.mb-sec{display:flex;flex-direction:column;gap:16px}
+.mb-card{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-lg);display:flex;flex-direction:column;gap:12px;min-width:0}
+.mb-key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:var(--cds-font-size-caption);color:var(--cds-text-secondary)}
+.mb-key span{display:inline-flex;align-items:center;gap:7px}
+.mb-key i{width:10px;height:10px;border-radius:50%;display:inline-block}
+.mb-plot{position:relative;min-height:220px}
+.mb-plot svg{display:block;overflow:visible}
+.mb-plot text{font-size:var(--cds-font-size-caption);fill:var(--cds-text-secondary);font-family:var(--font-anthropic-sans)}
+.mb-plot text.mb-name{fill:var(--color-fg);font-weight:var(--cds-font-weight-medium)}
+.mb-tip{position:absolute;pointer-events:none;background:var(--cds-surface-popover);border:1px solid var(--cds-border);box-shadow:var(--cds-shadow-popover);border-radius:6px;padding:7px 10px;font-size:var(--cds-font-size-caption);color:var(--color-fg);max-width:220px;visibility:hidden;z-index:2}
+.mb-scroll{overflow-x:auto}
+.mb table{border-collapse:collapse;width:100%;font-size:var(--cds-font-size-body);font-variant-numeric:tabular-nums}
+.mb th{font-weight:var(--cds-font-weight-medium);font-size:var(--cds-font-size-caption);color:var(--cds-text-secondary);text-align:left;padding:6px 10px;border-bottom:1px solid var(--color-border-line);white-space:nowrap}
+.mb td{padding:7px 10px;border-bottom:1px solid var(--color-border-line);white-space:nowrap}
+.mb .mb-n{text-align:right}
+</style>
+<div class="mb">
+  <header>
+    <h1 id="top">Milo runs real programs, and most are still far slower than native tools</h1>
+    <p class="mb-lead">The bytecode VM takes from <b data-draw="least" data-source="range" data-field="least" data-row="0">—</b> to <b data-draw="most" data-source="range" data-field="most" data-row="0">—</b> times as long as the fastest tool for the same job. Lower is better everywhere on this page.</p>
+  </header>
+
+  <section class="mb-sec">
+    <div><h2 id="speed">Time for the same work</h2>
+    <p>Whole process, from start to exit, best of several runs. Milo's time includes checking and compiling the program each time. The scale is logarithmic: each line is ten times the one before.</p></div>
+    <div class="mb-card" id="speed-chart" data-embeddable data-source="times">
+      <div class="mb-key"><span><i style="background:var(--mb-1)"></i>Milo</span><span><i style="background:var(--mb-2)"></i>Native tool</span><span><i style="background:var(--mb-3)"></i>Python</span></div>
+      <div class="mb-plot" data-draw="speed" data-source="times"></div>
+    </div>
+    <div class="mb-scroll"><table id="speed-table" data-source="times" data-row-key="program,tool">
+      <thead><tr><th data-field="program">Program</th><th data-field="tool">Tool</th><th class="mb-n" data-field="ms">Time, ms</th><th class="mb-n" data-field="slower">Milo takes</th></tr></thead>
+      <tbody data-draw="rows"></tbody></table></div>
+    <p>N-body, JSON, chess, inflate and the Milo compiler are written by hand. bzip2 and SQLite are translated from C through WebAssembly. In SQLite, most of Milo's time goes to compiling the program. “Milo in Milo” is a compiler for a subset of the language that compiles and runs a small program inside itself. The native tool there is the Rust compiler with its VM.</p>
+  </section>
+
+  <section class="mb-sec">
+    <div><h2 id="fast">What the way of writing costs</h2>
+    <p>The same work in clear Milo and in Milo written only for speed: state in parameters, tables as <code>case</code>, few records, closures or lists. The compiler could do part of this by itself.</p></div>
+    <div class="mb-card" id="fast-chart" data-embeddable data-source="fast">
+      <div class="mb-key"><span><i style="background:var(--mb-1)"></i>Clear Milo</span><span><i style="background:var(--mb-4)"></i>Milo for speed</span><span><i style="background:var(--mb-2)"></i>Fastest native tool</span></div>
+      <div class="mb-plot" data-draw="fast" data-source="fast"></div>
+    </div>
+    <div class="mb-scroll"><table id="fast-table" data-source="fast" data-row-key="program">
+      <thead><tr><th data-field="program">Program</th><th class="mb-n" data-field="clear_ms">Clear, ms</th><th class="mb-n" data-field="fast_ms">For speed, ms</th><th class="mb-n" data-field="gain">Gain</th><th class="mb-n" data-field="native_ms">Native, ms</th><th class="mb-n" data-field="slower">For speed against native</th></tr></thead>
+      <tbody data-draw="fastrows"></tbody></table></div>
+  </section>
+
+  <section class="mb-sec">
+    <div><h2 id="vms">Against other interpreters</h2>
+    <p>Small programs with the same algorithm, whole process, no JIT anywhere. Left of the line is faster than Milo, right is slower. In n-body, Milo works out its square roots by hand, because it has no <code>sqrt</code> yet.</p></div>
+    <div class="mb-card" id="vms-chart" data-embeddable data-source="vms">
+      <div class="mb-key"><span><i style="background:var(--mb-1)"></i>LuaJIT's interpreter</span><span><i style="background:var(--mb-2)"></i>Lua</span><span><i style="background:var(--mb-3)"></i>Python</span><span><i style="background:var(--mb-4)"></i>Node, no JIT</span></div>
+      <div class="mb-plot" data-draw="vms" data-source="vms"></div>
+    </div>
+    <div class="mb-scroll"><table id="vms-table" data-source="vms" data-row-key="program,vm">
+      <thead><tr><th data-field="program">Program</th><th data-field="vm">Interpreter</th><th class="mb-n" data-field="ms">Time, ms</th><th class="mb-n" data-field="against_milo">Times Milo's</th></tr></thead>
+      <tbody data-draw="vmrows"></tbody></table></div>
+  </section>
+
+  <section class="mb-sec">
+    <div><h2 id="superopt">The superoptimizer changes nothing measurable yet</h2>
+    <p>Change in running time on the VM against no superoptimizer. Negative is faster, and anything inside the shaded band, 1% either way, is noise.</p></div>
+    <div class="mb-card" id="superopt-chart" data-embeddable data-source="superopt">
+      <div class="mb-key"><span><i style="background:var(--mb-1)"></i>egg + Z3</span><span><i style="background:var(--mb-2)"></i>Hybrid, with the model</span></div>
+      <div class="mb-plot" data-draw="superopt" data-source="superopt"></div>
+    </div>
+    <div class="mb-scroll"><table id="superopt-table" data-source="superopt" data-row-key="program">
+      <thead><tr><th data-field="program">Program</th><th class="mb-n" data-field="regions">Regions</th><th class="mb-n" data-field="egg_better">Improved by egg</th><th class="mb-n" data-field="hybrid_better">Improved by hybrid</th><th class="mb-n" data-field="none_ms">None, ms</th><th class="mb-n" data-field="egg_ms">egg + Z3, ms</th><th class="mb-n" data-field="hybrid_ms">Hybrid, ms</th></tr></thead>
+      <tbody data-draw="superrows"></tbody></table></div>
+    <p>It only looks at pure arithmetic, and these programs spend their time in calls, allocation and walks through trees. SQLite isn't here because its search doesn't finish in 100 seconds.</p>
+  </section>
+
+  <section class="mb-sec">
+    <div><h2 id="check">How checking grows with the program</h2>
+    <p>Time for <code>milo check</code> against the lines it reads, imports included. Both scales are logarithmic, and the dashed line is growth in step with the number of lines. Fixing two quadratic steps took SQLite's check from <b data-draw="before" data-source="fix" data-field="before_s">—</b> s to <b data-draw="after" data-source="fix" data-field="after_s">—</b> s.</p></div>
+    <div class="mb-card" id="check-chart" data-embeddable data-source="check"><div class="mb-plot" data-draw="check" data-source="check"></div></div>
+    <div class="mb-scroll"><table id="check-table" data-source="check" data-row-key="program">
+      <thead><tr><th data-field="program">Program</th><th class="mb-n" data-field="lines">Lines</th><th class="mb-n" data-field="check_ms">Check, ms</th></tr></thead>
+      <tbody data-draw="checkrows"></tbody></table></div>
+  </section>
+</div>
+<script>
+const C = dash.colors, root = document.querySelectorAll('.mb');
+root.forEach((e) => [0, 1, 2, 3].forEach((i) => e.style.setProperty('--mb-' + (i + 1), C[i])));
+const num = d3.format(',.1f'), whole = d3.format(',d');
+const time = (ms) => ms >= 1000 ? d3.format('.1f')(ms / 1000) + ' s' : d3.format(ms < 10 ? '.1f' : ',.0f')(ms) + ' ms';
+const ready = (id) => { const s = dash.data(id); return s.status === 'ok' ? s.data : null; };
+const COLOR = {milo: 0, native: 1, python: 2};
+
+dash.calc('range', {title: 'Slowdown against the fastest tool', description: 'The smallest and the largest, over the programs that have another tool to compare with.', inputs: ['times'],
+  fn: (times) => { const by = {}; for (const r of times) if (r.kind !== 'milo') by[r.program] = Math.max(by[r.program] || 0, Number(r.slower)); const v = Object.values(by); return [{least: Math.min(...v), most: Math.max(...v)}]; }});
+for (const k of ['least', 'most']) dash.draw(k, (el) => {
+  const d = ready('range');
+  el.textContent = d && d.length ? (d[0][k] < 10 ? d3.format('.1f')(d[0][k]) : d3.format(',.0f')(d[0][k])) : '—';
+});
+for (const [k, f] of [['before', 'before_s'], ['after', 'after_s']]) dash.draw(k, (el) => { const d = ready('fix'); el.textContent = d ? d[0][f] : '—'; });
+
+function plot(el, id, height, label) {
+  el.replaceChildren();
+  const s = dash.data(id);
+  if (s.status === 'error') { el.textContent = 'This chart could not load its data.'; return null; }
+  if (s.status !== 'ok' || !s.data.length) return null;
+  const w = el.clientWidth, h = height(s.data);
+  const svg = d3.select(el).append('svg').attr('width', w).attr('height', h).attr('role', 'img').attr('aria-label', label);
+  const tip = d3.select(el).append('div').attr('class', 'mb-tip');
+  const hover = (sel, text) => sel.on('pointerenter pointerdown', (e, d) => {
+    tip.text(text(d)).style('visibility', 'visible');
+    const t = tip.node(), b = el.getBoundingClientRect(), x = e.clientX - b.left, y = e.clientY - b.top;
+    tip.style('left', Math.max(0, Math.min(w - t.offsetWidth, x + 12)) + 'px').style('top', (y - t.offsetHeight - 10 < 0 ? y + 16 : y - t.offsetHeight - 10) + 'px');
+  }).on('pointerleave', () => tip.style('visibility', 'hidden'));
+  return {svg, w, h, data: s.data, hover};
+}
+const dot = (sel, i) => sel.attr('r', 5.5).style('fill', C[i]).style('stroke', 'var(--color-panel)').style('stroke-width', 2);
+
+dash.draw('speed', (el) => {
+  const rowH = 46, top = 8;
+  const p = plot(el, 'times', (d) => new Set(d.map((r) => r.program)).size * rowH + top + 26, 'Time of each program in Milo and in other tools, on a logarithmic scale. The table below has every value.');
+  if (!p) return;
+  const names = [...new Set(p.data.map((r) => r.program))];
+  const x = d3.scaleLog().domain([1, Math.max(20000, d3.max(p.data, (r) => +r.ms) * 1.2)]).range([14, p.w - 14]);
+  const base = names.length * rowH + top;
+  for (const t of [1, 10, 100, 1000, 10000]) {
+    p.svg.append('line').attr('x1', x(t)).attr('x2', x(t)).attr('y1', top).attr('y2', base).style('stroke', 'var(--cds-chart-grid)');
+    p.svg.append('text').attr('x', x(t)).attr('y', base + 18).attr('text-anchor', 'middle').text(t < 1000 ? t + ' ms' : t / 1000 + ' s');
+  }
+  names.forEach((name, i) => {
+    const rows = p.data.filter((r) => r.program === name), y = top + i * rowH + 32, e = d3.extent(rows, (r) => +r.ms);
+    p.svg.append('text').attr('class', 'mb-name').attr('x', 0).attr('y', y - 15).text(name);
+    p.svg.append('line').attr('x1', x(e[0])).attr('x2', x(e[1])).attr('y1', y).attr('y2', y).style('stroke', 'var(--cds-chart-axis)').style('stroke-width', 2);
+    const g = p.svg.append('g').selectAll('g').data(rows).join('g');
+    dot(g.append('circle').attr('cx', (r) => x(+r.ms)).attr('cy', y), 0).style('fill', (r) => C[COLOR[r.kind]]);
+    p.hover(g.append('circle').attr('cx', (r) => x(+r.ms)).attr('cy', y).attr('r', 13).attr('fill', 'transparent'), (r) => `${name}, ${r.tool}: ${time(+r.ms)}` + (r.kind === 'milo' ? '' : `. Milo takes ${num(+r.slower)}x`));
+    p.svg.append('text').attr('x', p.w).attr('y', y - 15).attr('text-anchor', 'end').text(time(+rows.find((r) => r.kind === 'milo').ms) + ' in Milo');
+  });
+});
+
+function rows(p, names, rowH, top, x, ticks, label, dots, note) {
+  const base = names.length * rowH + top;
+  for (const t of ticks) {
+    p.svg.append('line').attr('x1', x(t)).attr('x2', x(t)).attr('y1', top).attr('y2', base).style('stroke', t === note ? 'var(--cds-chart-reference)' : 'var(--cds-chart-grid)');
+    p.svg.append('text').attr('x', x(t)).attr('y', base + 18).attr('text-anchor', 'middle').text(label(t));
+  }
+  names.forEach((name, i) => {
+    const y = top + i * rowH + 32, ds = dots(name), e = d3.extent(ds, (d) => d.v);
+    p.svg.append('text').attr('class', 'mb-name').attr('x', 0).attr('y', y - 15).text(name);
+    p.svg.append('line').attr('x1', x(e[0])).attr('x2', x(e[1])).attr('y1', y).attr('y2', y).style('stroke', 'var(--cds-chart-axis)').style('stroke-width', 2);
+    const g = p.svg.append('g').selectAll('g').data(ds).join('g');
+    dot(g.append('circle').attr('cx', (d) => x(d.v)).attr('cy', y), 0).style('fill', (d) => C[d.c]);
+    p.hover(g.append('circle').attr('cx', (d) => x(d.v)).attr('cy', y).attr('r', 13).attr('fill', 'transparent'), (d) => d.tip);
+  });
+}
+
+dash.draw('fast', (el) => {
+  const p = plot(el, 'fast', (d) => d.length * 46 + 34, 'Clear Milo, Milo for speed, and the fastest native tool, on a logarithmic scale. The table below has every value.');
+  if (!p) return;
+  const x = d3.scaleLog().domain([1, 20000]).range([14, p.w - 14]);
+  rows(p, p.data.map((r) => r.program), 46, 8, x, [1, 10, 100, 1000, 10000], (t) => t < 1000 ? t + ' ms' : t / 1000 + ' s', (name) => {
+    const r = p.data.find((d) => d.program === name);
+    return [{v: +r.clear_ms, c: 0, tip: `${name}, clear Milo: ${time(+r.clear_ms)}`}, {v: +r.fast_ms, c: 3, tip: `${name}, for speed: ${time(+r.fast_ms)}, ${num(+r.gain)}x faster`},
+      {v: +r.native_ms, c: 1, tip: `${name}, ${r.native}: ${time(+r.native_ms)}`}];
+  });
+});
+
+const VM = ['LuaJIT, interpreter', 'Lua', 'Python', 'Node, no JIT'];
+dash.draw('vms', (el) => {
+  const p = plot(el, 'vms', (d) => new Set(d.map((r) => r.program)).size * 46 + 34, 'Time of other interpreters as a multiple of the time of Milo, on a logarithmic scale. The table below has every value.');
+  if (!p) return;
+  const x = d3.scaleLog().domain([0.15, 6]).range([14, p.w - 14]);
+  rows(p, [...new Set(p.data.map((r) => r.program))], 46, 8, x, [0.2, 0.5, 1, 2, 5], (t) => t === 1 ? 'Milo' : t + 'x', (name) =>
+    p.data.filter((r) => r.program === name && r.vm !== 'Milo').map((r) => ({v: +r.against_milo, c: VM.indexOf(r.vm), tip: `${name}, ${r.vm}: ${time(+r.ms)}, ${r.against_milo} times Milo's`})), 1);
+});
+
+dash.draw('superopt', (el) => {
+  const rowH = 40, top = 8;
+  const p = plot(el, 'superopt', (d) => d.length * rowH + top + 26, 'Change in running time with the superoptimizer, in percent. The table below has the times.');
+  if (!p) return;
+  const pct = (r, k) => (+r[k] / +r.none_ms - 1) * 100;
+  const m = Math.max(2, 1.1 * d3.max(p.data, (r) => Math.max(Math.abs(pct(r, 'egg_ms')), Math.abs(pct(r, 'hybrid_ms')))));
+  const x = d3.scaleLinear().domain([-m, m]).range([16, p.w - 16]), base = p.data.length * rowH + top;
+  p.svg.append('rect').attr('x', x(-1)).attr('width', x(1) - x(-1)).attr('y', top).attr('height', base - top).style('fill', 'var(--cds-chart-muted)').style('opacity', .18);
+  for (const t of x.ticks(4)) {
+    p.svg.append('line').attr('x1', x(t)).attr('x2', x(t)).attr('y1', top).attr('y2', base).style('stroke', t ? 'var(--cds-chart-grid)' : 'var(--cds-chart-reference)');
+    p.svg.append('text').attr('x', x(t)).attr('y', base + 18).attr('text-anchor', 'middle').text((t > 0 ? '+' : '') + t + '%');
+  }
+  p.data.forEach((r, i) => {
+    const y = top + i * rowH + 26;
+    p.svg.append('text').attr('class', 'mb-name').attr('x', 0).attr('y', y - 8).text(r.program);
+    [['egg_ms', 'egg + Z3', -4], ['hybrid_ms', 'Hybrid', 6]].forEach(([k, n, dy], j) => {
+      dot(p.svg.append('circle').attr('cx', x(pct(r, k))).attr('cy', y + dy), j);
+      p.hover(p.svg.append('circle').datum(r).attr('cx', x(pct(r, k))).attr('cy', y + dy).attr('r', 9).attr('fill', 'transparent'), () => `${r.program}, ${n}: ${d3.format('+.1f')(pct(r, k))}%, ${num(+r[k])} ms`);
+    });
+  });
+});
+
+dash.draw('check', (el) => {
+  const p = plot(el, 'check', () => 340, 'Time to check each program against its number of lines, both on logarithmic scales. The table below has the values.');
+  if (!p) return;
+  const L = 52, B = 300, ds = p.data;
+  const x = d3.scaleLog().domain([100, 1e6]).range([L, p.w - 12]);
+  const y = d3.scaleLog().domain([Math.min(1, d3.min(ds, (r) => +r.check_ms)), 20000]).range([B, 10]);
+  for (const t of [100, 1000, 10000, 100000, 1e6]) p.svg.append('text').attr('x', x(t)).attr('y', B + 18).attr('text-anchor', t === 1e6 ? 'end' : 'middle').text(t < 1000 ? t : t < 1e6 ? t / 1000 + 'K' : '1M');
+  p.svg.append('text').attr('x', p.w - 12).attr('y', B + 36).attr('text-anchor', 'end').text('lines');
+  for (const t of [1, 10, 100, 1000, 10000]) {
+    p.svg.append('line').attr('x1', L).attr('x2', p.w - 12).attr('y1', y(t)).attr('y2', y(t)).style('stroke', 'var(--cds-chart-grid)');
+    p.svg.append('text').attr('x', L - 8).attr('y', y(t) + 4).attr('text-anchor', 'end').text(t < 1000 ? t + ' ms' : t / 1000 + ' s');
+  }
+  const big = d3.greatest(ds, (r) => +r.lines), k = big.check_ms / big.lines, x0 = Math.max(100, y.domain()[0] / k);
+  p.svg.append('line').attr('x1', x(x0)).attr('y1', y(x0 * k)).attr('x2', x(1e6)).attr('y2', y(Math.min(20000, 1e6 * k))).style('stroke', 'var(--cds-chart-reference)').style('stroke-dasharray', '4 4');
+  dot(p.svg.append('g').selectAll('circle').data(ds).join('circle').attr('cx', (r) => x(+r.lines)).attr('cy', (r) => y(+r.check_ms)), 0);
+  const placed = [];
+  for (const r of d3.sort(ds, (r) => -r.lines)) {
+    const t = p.svg.append('text').attr('class', 'mb-name').text(r.program), w = t.node().getComputedTextLength(), cx = x(+r.lines), cy = y(+r.check_ms);
+    const spot = [[cx - w - 10, cy + 4], [cx + 10, cy + 4], [cx - w / 2, cy - 12], [cx - w / 2, cy + 20], [cx - w - 8, cy - 10], [cx + 8, cy + 18]].find(([a, b]) => a > L && a + w < p.w &&
+      !placed.some((q) => a < q[0] + q[2] + 4 && a + w + 4 > q[0] && Math.abs(b - q[1]) < 15) && !ds.some((o) => o !== r && x(+o.lines) > a - 7 && x(+o.lines) < a + w + 7 && Math.abs(y(+o.check_ms) - b + 4) < 12));
+    if (spot) { t.attr('x', spot[0]).attr('y', spot[1]); placed.push([spot[0], spot[1], w]); } else t.remove();
+  }
+  p.hover(p.svg.append('g').selectAll('circle').data(ds).join('circle').attr('cx', (r) => x(+r.lines)).attr('cy', (r) => y(+r.check_ms)).attr('r', 13).attr('fill', 'transparent'), (r) => `${r.program}: ${whole(+r.lines)} lines in ${time(+r.check_ms)}`);
+});
+
+const table = (name, id, cols, key) => dash.draw(name, (el) => d3.select(el).selectAll('tr').data(ready(id) || []).join('tr').attr('data-key', key).selectAll('td').data((r) => cols.map((f) => f(r))).join('td').attr('class', (_, i, n) => i > (n.length === 4 ? 1 : 0) ? 'mb-n' : null).text((v) => v));
+const enc = encodeURIComponent;
+table('rows', 'times', [(r) => r.program, (r) => r.tool, (r) => num(+r.ms), (r) => r.kind === 'milo' ? '' : num(+r.slower) + 'x'], (r) => enc(r.program) + ',' + enc(r.tool));
+table('fastrows', 'fast', [(r) => r.program, (r) => num(+r.clear_ms), (r) => num(+r.fast_ms), (r) => num(+r.gain) + 'x', (r) => num(+r.native_ms), (r) => num(+r.slower) + 'x'], (r) => r.program);
+table('vmrows', 'vms', [(r) => r.program, (r) => r.vm, (r) => num(+r.ms), (r) => r.vm === 'Milo' ? '' : r.against_milo + 'x'], (r) => enc(r.program) + ',' + enc(r.vm));
+table('superrows', 'superopt', [(r) => r.program, (r) => whole(+r.regions), (r) => r.egg_better, (r) => r.hybrid_better, (r) => num(+r.none_ms), (r) => num(+r.egg_ms), (r) => num(+r.hybrid_ms)], (r) => r.program);
+table('checkrows', 'check', [(r) => r.program, (r) => whole(+r.lines), (r) => num(+r.check_ms)], (r) => r.program);
+</script>

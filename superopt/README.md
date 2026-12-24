@@ -7,7 +7,7 @@ milo-superopt run <file> --superopt[=egg|hybrid]   run with what is proven alrea
 milo-superopt optimize <file> [--no-model]         look for better code and prove it
 milo-superopt bench <file> [--rounds n]            no-opt, egg + Z3 and hybrid, in time on the VM
 milo-superopt report <file>                        the parts, and what changed
-milo-superopt --dump-pure-ir <out.json> <file>…    those parts, to train on
+milo-superopt --dump-pure-ir <out.json> <file>…    run them, and write what to train on: see data/
 ```
 
 `ISONET_JEPA` says where that repository is, when building and when running `optimize`. `proven.jsonl` has every result, so `run` and `bench` need neither the GPU nor Python.

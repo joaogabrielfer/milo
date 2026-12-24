@@ -21,7 +21,7 @@ def run(command, where, rounds):
     best, out = float("inf"), None
     for _ in range(rounds):
         start = time.perf_counter()
-        r = subprocess.run(command, cwd=where, shell=isinstance(command, str), capture_output=True, text=True, timeout=600, preexec_fn=limited)
+        r = subprocess.run(command, cwd=where, shell=isinstance(command, str), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600, preexec_fn=limited)
         best = min(best, time.perf_counter() - start)
         out = r.stdout
         if r.returncode:

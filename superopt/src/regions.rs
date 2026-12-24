@@ -7,12 +7,13 @@
 //! functions wouldn't allow dropping one.
 
 use crate::flow::{self, FnFlow, Seen};
+use crate::harvest::MARK;
 use core_lang::Type;
 use milo_bridge::{
     eval_milo_fn, lift_core_to_milo, lower_milo_fn, LoweredMilo, MiloBinOp, MiloBranch, MiloExpr, MiloFn, MiloParam, MiloPat, MiloStmt,
     MiloTarget, MiloUnaryOp, MiloValue,
 };
-use milo_ir::{BlockId, CtorId, IrBinOp, IrBranch, IrExpr, IrExprKind, IrFn, IrPat, IrProgram, IrStmt, IrUnaryOp, CTOR_NONE, CTOR_SOME};
+use milo_ir::{BlockId, BuiltinId, CtorId, IrBinOp, IrBranch, IrExpr, IrExprKind, IrFn, IrPat, IrProgram, IrStmt, IrUnaryOp, CTOR_NONE, CTOR_SOME};
 use milo_syntax::Span;
 use std::collections::HashMap;
 
@@ -406,6 +407,105 @@ pub fn find(program: &IrProgram, types: &Types) -> Vec<Region> {
         });
     }
     found
+}
+
+/// The regions inside of regions, down to the smallest: real code too, for training.
+pub fn inside(program: &IrProgram, types: &Types) -> Vec<Region> {
+    fn go(e: &IrExpr, types: &Types, flow: &FnFlow, name: &str, within: bool, found: &mut Vec<Region>) {
+        let r = region(e, types, flow, name.to_string());
+        let here = r.is_some();
+        found.extend(r.filter(|_| within));
+        e.for_each_child(&mut |c| go(c, types, flow, name, within || here, found));
+    }
+    let mut found = Vec::new();
+    let flows = flow::find(program, types);
+    for f in &program.functions {
+        go(&f.body, types, &flows[f.id.0 as usize], &f.name, false, &mut found);
+    }
+    found
+}
+
+/// The program with a line on the error output each time that a region ran: its number in `find`,
+/// its arguments and its value.
+pub fn watch(program: &IrProgram, types: &Types) -> IrProgram {
+    let mut out = program.clone();
+    let mut blocks = first_free_block(program);
+    let flows = flow::find(program, types);
+    let mut n = 0;
+    for f in &mut out.functions {
+        let IrFn { id, name, num_locals, body, .. } = f;
+        outermost(body, &mut |e| {
+            let r = region(e, types, &flows[id.0 as usize], name.clone())?;
+            let at = |k: IrExprKind| k.at(r.span);
+            let call = |f: BuiltinId, x: IrExpr| at(IrExprKind::Call { callee: Box::new(at(IrExprKind::Builtin(f))), args: vec![x], is_tail: false });
+            let slot = *num_locals;
+            *num_locals += 1;
+            blocks += 1;
+            let mut line = vec![at(IrExprKind::String(format!("{MARK}{n}")))];
+            n += 1;
+            for x in r.leaves.iter().map(|l| l.expr.0.clone()).chain([at(IrExprKind::Local(slot))]) {
+                line.push(at(IrExprKind::String(MARK.to_string())));
+                line.push(call(BuiltinId::Show, x));
+            }
+            let stmts = vec![IrStmt::StoreLocal { slot, value: e.clone() }, IrStmt::Expr(call(BuiltinId::Eprintln, at(IrExprKind::ConcatAll(line))))];
+            Some(Some(at(IrExprKind::Block { id: BlockId(blocks - 1), stmts, result: Box::new(at(IrExprKind::Local(slot))) })))
+        });
+    }
+    out
+}
+
+/// The same place before and after the passes, where the code changed and means the same on its
+/// own. A pass can also use what it knows from around it, and such a pair would be wrong. The
+/// second is given as text and as tokens, with the arguments of the first.
+pub fn pair<'a>(before: &'a [Region], after: &[Region]) -> Vec<(&'a Region, String, Vec<u8>)> {
+    let mut places: HashMap<Span, Vec<&Region>> = HashMap::new();
+    after.iter().for_each(|r| places.entry(r.span).or_default().push(r));
+    let mut out = Vec::new();
+    let mut had = std::collections::HashSet::new();
+    for a in before {
+        for b in places.get(&a.span).into_iter().flatten() {
+            let slots: Option<HashMap<u16, u16>> = b
+                .milo
+                .params
+                .iter()
+                .map(|p| a.milo.params.iter().find(|q| q.name == p.name && q.ty == p.ty).map(|q| (p.slot, q.slot)))
+                .collect();
+            let Some(slots) = slots else { continue };
+            let mut f = b.milo.clone();
+            rename(&mut f.body, &slots);
+            f.params = a.milo.params.clone();
+            let Ok(lowered) = lower_milo_fn(&f) else { continue };
+            if lowered.core_tokens == a.lowered.core_tokens || lowered.type_tokens != a.lowered.type_tokens {
+                continue;
+            }
+            let inputs = inputs(&f.params);
+            let answers = |f: &MiloFn| run(f, &inputs).map(|all| all.into_iter().map(|(v, _)| v).collect::<Vec<_>>());
+            if answers(&f).is_some_and(|x| Some(x) == answers(&a.milo)) && had.insert((a.lowered.core_tokens.clone(), lowered.core_tokens.clone())) {
+                out.push((a, show(&f.body), lowered.core_tokens));
+            }
+        }
+    }
+    out
+}
+
+/// Gives arguments other slots. Names defined inside keep theirs.
+fn rename(e: &mut MiloExpr, slots: &HashMap<u16, u16>) {
+    match e {
+        MiloExpr::Local(s) => *s = slots.get(s).copied().unwrap_or(*s),
+        MiloExpr::Int(_) | MiloExpr::Bool(_) => {}
+        MiloExpr::OpaqueCall { arg: x, .. } | MiloExpr::Unary { expr: x, .. } | MiloExpr::TupleGet { tuple: x, .. } => rename(x, slots),
+        MiloExpr::Binary { lhs, rhs, .. } => [lhs, rhs].into_iter().for_each(|x| rename(x, slots)),
+        MiloExpr::If { cond, then_branch, else_branch } => [cond, then_branch, else_branch].into_iter().for_each(|x| rename(x, slots)),
+        MiloExpr::Tuple(es) | MiloExpr::MakeCtor { args: es, .. } => es.iter_mut().for_each(|x| rename(x, slots)),
+        MiloExpr::Case { scrutinee, branches } => {
+            rename(scrutinee, slots);
+            branches.iter_mut().for_each(|b| rename(&mut b.body, slots));
+        }
+        MiloExpr::Block { stmts, result } => {
+            stmts.iter_mut().for_each(|MiloStmt::StoreLocal { value, .. }| rename(value, slots));
+            rename(result, slots);
+        }
+    }
 }
 
 /// How much was found and changed.

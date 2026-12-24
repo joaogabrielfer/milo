@@ -1,6 +1,7 @@
 //! `milo-superopt`: the opt-in superoptimizer of Milo programs. See `../README.md`.
 
 mod flow;
+mod harvest;
 mod regions;
 
 use core_lang::Type;
@@ -19,7 +20,7 @@ milo-superopt run <file> [--superopt[=egg|hybrid]] [--cache <file>]   run, with 
 milo-superopt optimize <file> [--no-model]                            look for better code and prove it
 milo-superopt bench <file> [--rounds <n>]                             time no-opt, egg and hybrid on the VM
 milo-superopt report <file>                                           list the regions and the changes
-milo-superopt --dump-pure-ir <out.json> <file>...                     pure IR, to train on";
+milo-superopt --dump-pure-ir <out.json> <file>... [--limit <s>]       run each and write what to train on";
 
 fn main() {
     let run = std::thread::Builder::new().stack_size(1 << 30).spawn(command).expect("a thread can start");
@@ -43,7 +44,7 @@ fn args() -> Args {
     let mut rest = std::env::args().skip(1).peekable();
     while let Some(a) = rest.next() {
         match a.strip_prefix("--") {
-            Some(o) if ["dump-pure-ir", "cache", "rounds"].contains(&o) => {
+            Some(o) if ["dump-pure-ir", "cache", "rounds", "limit"].contains(&o) => {
                 options.insert(o.to_string(), rest.next().unwrap_or_else(|| fail(format!("--{o} needs a value"))));
             }
             Some(o) => {
@@ -59,7 +60,8 @@ fn args() -> Args {
 fn command() {
     let mut a = args();
     if let Some(out) = a.options.get("dump-pure-ir") {
-        return dump(&a.files, out);
+        let limit = a.options.get("limit").map_or(60, |n| n.parse().unwrap_or(60));
+        return dump(&a.files, out, Duration::from_secs(limit));
     }
     if a.files.len() < 2 {
         fail(format!("usage:\n{USAGE}"));
@@ -67,7 +69,7 @@ fn command() {
     let what = a.files.remove(0);
     let path = a.files[0].clone();
     let cache = a.options.get("cache").map_or_else(|| home().join("proven.jsonl"), PathBuf::from);
-    let (mut program, types) = load(&path);
+    let (_, mut program, types) = load(&path).unwrap_or_else(|| exit(1));
     match what.as_str() {
         "run" => {
             if let Some(mode) = a.options.get("superopt") {
@@ -120,8 +122,8 @@ fn home() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The program as it would run, and what the checker says about the types in it.
-fn load(path: &str) -> (IrProgram, Types) {
+/// The program before the compiler's passes, as it would run, and what the checker says about the types in it.
+fn load(path: &str) -> Option<(IrProgram, IrProgram, Types)> {
     let read = |p: &str| std::fs::read_to_string(p);
     let mut db = InMemoryDb::new();
     let root = db.add_file(path, read(path).unwrap_or_else(|e| fail(format!("could not read `{path}`: {e}"))));
@@ -143,10 +145,11 @@ fn load(path: &str) -> (IrProgram, Types) {
     let out = compile_file(&db, root);
     let Some(mut program) = out.program.filter(|_| !has_errors(&out.diagnostics)) else {
         eprint!("{}", render_diagnostics(&db, &out.diagnostics));
-        exit(1);
+        return None;
     };
+    let raw = program.clone();
     milo_opt::optimize(&mut program);
-    (program, types(&db, &files))
+    Some((raw, program, types(&db, &files)))
 }
 
 fn types(db: &InMemoryDb, files: &[FileId]) -> Types {
@@ -220,21 +223,20 @@ fn write_regions(found: &[regions::Region], out: &PathBuf) -> usize {
     list.len()
 }
 
-fn dump(files: &[String], out: &str) {
-    let mut seen = HashSet::new();
-    let mut all = Vec::new();
+/// Two files: `out`, in the form that `data-gen --milo-kernels` reads, and `out` with `.pairs`.
+fn dump(files: &[String], out: &str, limit: Duration) {
+    let mut h = harvest::Harvest::default();
     for path in files {
-        let (program, types) = load(path);
-        let stem = path.trim_end_matches(".milo").replace('/', ".");
-        for mut r in find(&program, &types) {
-            if seen.insert(r.lowered.core_tokens.clone()) {
-                r.milo.name = format!("{stem}:{}", r.milo.name);
-                all.push(r.milo);
-            }
-        }
+        let Some((raw, program, types)) = load(path) else { continue };
+        h.read(path.trim_end_matches(".milo"), &raw, &program, &types, limit);
     }
-    std::fs::write(out, serde_json::to_string_pretty(&all).expect("it is plain data")).unwrap_or_else(|e| fail(e));
-    println!("{} pure functions in {out}", all.len());
+    let write = |to: String, all: Vec<serde_json::Value>| {
+        let text = all.iter().map(ToString::to_string).collect::<Vec<_>>().join(",\n");
+        std::fs::write(&to, format!("[\n{text}\n]\n")).unwrap_or_else(|e| fail(e));
+        println!("{} in {to}", all.len());
+    };
+    write(out.to_string(), h.functions());
+    write(format!("{}.pairs.json", out.trim_end_matches(".json")), h.pairs);
 }
 
 fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {

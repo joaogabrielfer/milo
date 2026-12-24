@@ -1,0 +1,149 @@
+// Written by fast/gen.py. The same as main.milo, for speed only: see ../FAST.md.
+slow := import "./main.milo"
+
+run (n: Int) (x0: Float) (x1: Float) (x2: Float) (x3: Float) (x4: Float) (y0: Float) (y1: Float) (y2: Float) (y3: Float) (y4: Float) (z0: Float) (z1: Float) (z2: Float) (z3: Float) (z4: Float) (vx0: Float) (vx1: Float) (vx2: Float) (vx3: Float) (vx4: Float) (vy0: Float) (vy1: Float) (vy2: Float) (vy3: Float) (vy4: Float) (vz0: Float) (vz1: Float) (vz2: Float) (vz3: Float) (vz4: Float) (d01: Float) (d02: Float) (d03: Float) (d04: Float) (d12: Float) (d13: Float) (d14: Float) (d23: Float) (d24: Float) (d34: Float) -> List slow.Body =
+    if n == 0 then [
+        { x := x0; y := y0; z := z0; vx := vx0; vy := vy0; vz := vz0; mass := 39.47841760435743 },
+        { x := x1; y := y1; z := z1; vx := vx1; vy := vy1; vz := vz1; mass := 0.03769367487038949 },
+        { x := x2; y := y2; z := z2; vx := vx2; vy := vy2; vz := vz2; mass := 0.011286326131968767 },
+        { x := x3; y := y3; z := z3; vx := vx3; vy := vy3; vz := vz3; mass := 0.0017237240570597112 },
+        { x := x4; y := y4; z := z4; vx := vx4; vy := vy4; vz := vz4; mass := 0.0020336868699246304 },
+    ] else (
+        dx01 := x0 - x1;
+        dy01 := y0 - y1;
+        dz01 := z0 - z1;
+        q01 := dx01 * dx01 + dy01 * dy01 + dz01 * dz01;
+        r01 := 0.5 * (d01 + q01 / d01);
+        s01 := 0.5 * (r01 + q01 / r01);
+        t01 := 0.5 * (s01 + q01 / s01);
+        by01 := 0.01 / (q01 * t01);
+        a01 := by01 * 0.03769367487038949;
+        b01 := by01 * 39.47841760435743;
+        dx02 := x0 - x2;
+        dy02 := y0 - y2;
+        dz02 := z0 - z2;
+        q02 := dx02 * dx02 + dy02 * dy02 + dz02 * dz02;
+        r02 := 0.5 * (d02 + q02 / d02);
+        s02 := 0.5 * (r02 + q02 / r02);
+        t02 := 0.5 * (s02 + q02 / s02);
+        by02 := 0.01 / (q02 * t02);
+        a02 := by02 * 0.011286326131968767;
+        b02 := by02 * 39.47841760435743;
+        dx03 := x0 - x3;
+        dy03 := y0 - y3;
+        dz03 := z0 - z3;
+        q03 := dx03 * dx03 + dy03 * dy03 + dz03 * dz03;
+        r03 := 0.5 * (d03 + q03 / d03);
+        s03 := 0.5 * (r03 + q03 / r03);
+        t03 := 0.5 * (s03 + q03 / s03);
+        by03 := 0.01 / (q03 * t03);
+        a03 := by03 * 0.0017237240570597112;
+        b03 := by03 * 39.47841760435743;
+        dx04 := x0 - x4;
+        dy04 := y0 - y4;
+        dz04 := z0 - z4;
+        q04 := dx04 * dx04 + dy04 * dy04 + dz04 * dz04;
+        r04 := 0.5 * (d04 + q04 / d04);
+        s04 := 0.5 * (r04 + q04 / r04);
+        t04 := 0.5 * (s04 + q04 / s04);
+        by04 := 0.01 / (q04 * t04);
+        a04 := by04 * 0.0020336868699246304;
+        b04 := by04 * 39.47841760435743;
+        dx12 := x1 - x2;
+        dy12 := y1 - y2;
+        dz12 := z1 - z2;
+        q12 := dx12 * dx12 + dy12 * dy12 + dz12 * dz12;
+        r12 := 0.5 * (d12 + q12 / d12);
+        s12 := 0.5 * (r12 + q12 / r12);
+        t12 := 0.5 * (s12 + q12 / s12);
+        by12 := 0.01 / (q12 * t12);
+        a12 := by12 * 0.011286326131968767;
+        b12 := by12 * 0.03769367487038949;
+        dx13 := x1 - x3;
+        dy13 := y1 - y3;
+        dz13 := z1 - z3;
+        q13 := dx13 * dx13 + dy13 * dy13 + dz13 * dz13;
+        r13 := 0.5 * (d13 + q13 / d13);
+        s13 := 0.5 * (r13 + q13 / r13);
+        t13 := 0.5 * (s13 + q13 / s13);
+        by13 := 0.01 / (q13 * t13);
+        a13 := by13 * 0.0017237240570597112;
+        b13 := by13 * 0.03769367487038949;
+        dx14 := x1 - x4;
+        dy14 := y1 - y4;
+        dz14 := z1 - z4;
+        q14 := dx14 * dx14 + dy14 * dy14 + dz14 * dz14;
+        r14 := 0.5 * (d14 + q14 / d14);
+        s14 := 0.5 * (r14 + q14 / r14);
+        t14 := 0.5 * (s14 + q14 / s14);
+        by14 := 0.01 / (q14 * t14);
+        a14 := by14 * 0.0020336868699246304;
+        b14 := by14 * 0.03769367487038949;
+        dx23 := x2 - x3;
+        dy23 := y2 - y3;
+        dz23 := z2 - z3;
+        q23 := dx23 * dx23 + dy23 * dy23 + dz23 * dz23;
+        r23 := 0.5 * (d23 + q23 / d23);
+        s23 := 0.5 * (r23 + q23 / r23);
+        t23 := 0.5 * (s23 + q23 / s23);
+        by23 := 0.01 / (q23 * t23);
+        a23 := by23 * 0.0017237240570597112;
+        b23 := by23 * 0.011286326131968767;
+        dx24 := x2 - x4;
+        dy24 := y2 - y4;
+        dz24 := z2 - z4;
+        q24 := dx24 * dx24 + dy24 * dy24 + dz24 * dz24;
+        r24 := 0.5 * (d24 + q24 / d24);
+        s24 := 0.5 * (r24 + q24 / r24);
+        t24 := 0.5 * (s24 + q24 / s24);
+        by24 := 0.01 / (q24 * t24);
+        a24 := by24 * 0.0020336868699246304;
+        b24 := by24 * 0.011286326131968767;
+        dx34 := x3 - x4;
+        dy34 := y3 - y4;
+        dz34 := z3 - z4;
+        q34 := dx34 * dx34 + dy34 * dy34 + dz34 * dz34;
+        r34 := 0.5 * (d34 + q34 / d34);
+        s34 := 0.5 * (r34 + q34 / r34);
+        t34 := 0.5 * (s34 + q34 / s34);
+        by34 := 0.01 / (q34 * t34);
+        a34 := by34 * 0.0020336868699246304;
+        b34 := by34 * 0.0017237240570597112;
+        wx0 := vx0 - dx01 * a01 - dx02 * a02 - dx03 * a03 - dx04 * a04;
+        wy0 := vy0 - dy01 * a01 - dy02 * a02 - dy03 * a03 - dy04 * a04;
+        wz0 := vz0 - dz01 * a01 - dz02 * a02 - dz03 * a03 - dz04 * a04;
+        wx1 := vx1 + dx01 * b01 - dx12 * a12 - dx13 * a13 - dx14 * a14;
+        wy1 := vy1 + dy01 * b01 - dy12 * a12 - dy13 * a13 - dy14 * a14;
+        wz1 := vz1 + dz01 * b01 - dz12 * a12 - dz13 * a13 - dz14 * a14;
+        wx2 := vx2 + dx02 * b02 + dx12 * b12 - dx23 * a23 - dx24 * a24;
+        wy2 := vy2 + dy02 * b02 + dy12 * b12 - dy23 * a23 - dy24 * a24;
+        wz2 := vz2 + dz02 * b02 + dz12 * b12 - dz23 * a23 - dz24 * a24;
+        wx3 := vx3 + dx03 * b03 + dx13 * b13 + dx23 * b23 - dx34 * a34;
+        wy3 := vy3 + dy03 * b03 + dy13 * b13 + dy23 * b23 - dy34 * a34;
+        wz3 := vz3 + dz03 * b03 + dz13 * b13 + dz23 * b23 - dz34 * a34;
+        wx4 := vx4 + dx04 * b04 + dx14 * b14 + dx24 * b24 + dx34 * b34;
+        wy4 := vy4 + dy04 * b04 + dy14 * b14 + dy24 * b24 + dy34 * b34;
+        wz4 := vz4 + dz04 * b04 + dz14 * b14 + dz24 * b24 + dz34 * b34;
+        run (n - 1) (x0 + 0.01 * wx0) (x1 + 0.01 * wx1) (x2 + 0.01 * wx2) (x3 + 0.01 * wx3) (x4 + 0.01 * wx4) (y0 + 0.01 * wy0) (y1 + 0.01 * wy1) (y2 + 0.01 * wy2) (y3 + 0.01 * wy3) (y4 + 0.01 * wy4) (z0 + 0.01 * wz0) (z1 + 0.01 * wz1) (z2 + 0.01 * wz2) (z3 + 0.01 * wz3) (z4 + 0.01 * wz4) wx0 wx1 wx2 wx3 wx4 wy0 wy1 wy2 wy3 wy4 wz0 wz1 wz2 wz3 wz4 t01 t02 t03 t04 t12 t13 t14 t23 t24 t34
+    )
+
+main () := (
+    all := slow.at_rest slow.bodies;
+    println "$(slow.energy all)";
+    case all of
+        | [p0, p1, p2, p3, p4] => (
+            distance01 := slow.sqrt ((p0.x - p1.x) * (p0.x - p1.x) + (p0.y - p1.y) * (p0.y - p1.y) + (p0.z - p1.z) * (p0.z - p1.z));
+            distance02 := slow.sqrt ((p0.x - p2.x) * (p0.x - p2.x) + (p0.y - p2.y) * (p0.y - p2.y) + (p0.z - p2.z) * (p0.z - p2.z));
+            distance03 := slow.sqrt ((p0.x - p3.x) * (p0.x - p3.x) + (p0.y - p3.y) * (p0.y - p3.y) + (p0.z - p3.z) * (p0.z - p3.z));
+            distance04 := slow.sqrt ((p0.x - p4.x) * (p0.x - p4.x) + (p0.y - p4.y) * (p0.y - p4.y) + (p0.z - p4.z) * (p0.z - p4.z));
+            distance12 := slow.sqrt ((p1.x - p2.x) * (p1.x - p2.x) + (p1.y - p2.y) * (p1.y - p2.y) + (p1.z - p2.z) * (p1.z - p2.z));
+            distance13 := slow.sqrt ((p1.x - p3.x) * (p1.x - p3.x) + (p1.y - p3.y) * (p1.y - p3.y) + (p1.z - p3.z) * (p1.z - p3.z));
+            distance14 := slow.sqrt ((p1.x - p4.x) * (p1.x - p4.x) + (p1.y - p4.y) * (p1.y - p4.y) + (p1.z - p4.z) * (p1.z - p4.z));
+            distance23 := slow.sqrt ((p2.x - p3.x) * (p2.x - p3.x) + (p2.y - p3.y) * (p2.y - p3.y) + (p2.z - p3.z) * (p2.z - p3.z));
+            distance24 := slow.sqrt ((p2.x - p4.x) * (p2.x - p4.x) + (p2.y - p4.y) * (p2.y - p4.y) + (p2.z - p4.z) * (p2.z - p4.z));
+            distance34 := slow.sqrt ((p3.x - p4.x) * (p3.x - p4.x) + (p3.y - p4.y) * (p3.y - p4.y) + (p3.z - p4.z) * (p3.z - p4.z));
+            end := run 20_000 p0.x p1.x p2.x p3.x p4.x p0.y p1.y p2.y p3.y p4.y p0.z p1.z p2.z p3.z p4.z p0.vx p1.vx p2.vx p3.vx p4.vx p0.vy p1.vy p2.vy p3.vy p4.vy p0.vz p1.vz p2.vz p3.vz p4.vz distance01 distance02 distance03 distance04 distance12 distance13 distance14 distance23 distance24 distance34;
+            println "$(slow.energy end)"
+        )
+        | _ => println "there are five bodies"
+)
