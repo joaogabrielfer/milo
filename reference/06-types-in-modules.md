@@ -461,7 +461,18 @@ Mapper (F: Type -> Type) :: { map: (F 'A, 'A -> 'B) -> F 'B }
 applied (m: Mapper (List Int)) := m
 ```
 
-A `::=` type can't have such a parameter yet (`$unsupportedKind`).
+Two things don't work yet, and both are `$unsupportedKind`: a `::=` type can't have such a parameter, and a `::` type that has one can't contain itself. Take the whole type instead:
+
+```milo
+@expect_error = $unsupportedKind
+Node (P: Type -> Type) :: { value: Int; next: P (Node P) }
+
+Cell P :: { value: Int; next: P }
+last: Cell (Option Int) = { value = 1; next = None }
+
+@expect = 1
+value := last.value
+```
 
 ## Mistakes in Signatures
 

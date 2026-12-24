@@ -330,6 +330,10 @@ f (x: List) := x
 Stack :: List
 g (x: Stack) := x
 h: Functor List = { map xs f = xs }
+Node (P: Type -> Type) :: { value: Int; next: P (Node P) }
+Left (P: Type -> Type) :: { right: P (Right P) }
+Right (P: Type -> Type) :: { left: P (Left P) }
+i (x: Node List) := x.next
 ";
     assert_golden("diag_kinds.golden", &diagnostics("kinds.milo", src));
 }

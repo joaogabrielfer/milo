@@ -312,6 +312,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - A type of one parameter can't be used by another (`f (w: Widget) (s: w.State)`). That needs dependent function types for modules, which come with implicits (M5).
 - The arguments of an abstract type are invariant, since nobody knows what it does with them.
 - A `::=` type can't have a parameter that takes types (`$unsupportedKind`).
+- A `::` type with such a parameter can't contain itself (`Node (P: Type -> Type) :: { next: P (Node P) }`), because it is always replaced by its right side. `find_recursive` reports a cycle made only of such types. One that passes through another recursive type is fine, since that one stays a name.
 
 ## Several files (slice 4.4)
 
@@ -367,7 +368,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | `$notASignature` | The right side of `:>` isn't the type of a module. |
 | `$notAKind` | What follows `T:` in a signature, or in a parameter, isn't `Type` or `Type -> Type`. |
 | `$optionalType` | A type member has `?:`. |
-| `$unsupportedKind` | A `::=` type has a parameter that takes types. |
+| `$unsupportedKind` | A `::=` type has a parameter that takes types, or a `::` type with one contains itself. |
 | `$localConstructor` | A constructor is declared in a function (reported by lifting). |
 | `$unboundConstructor` | A module has no such constructor, or it is private. |
 | `$defaultNeverUsed` | A pattern has a default, or `?:`, for a field that is always there. |

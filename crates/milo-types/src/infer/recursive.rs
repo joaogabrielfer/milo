@@ -97,8 +97,29 @@ impl Checker {
                 out
             })
             .collect();
+        // A type with a parameter that takes types is always replaced by its right side, so one
+        // that comes back to itself through such types only would never end.
+        let takes_types = |i: usize| self.alias_kinds.contains_key(&names[i]);
+        let expanded: Vec<Vec<usize>> = deps
+            .iter()
+            .enumerate()
+            .map(|(i, ds)| ds.iter().copied().filter(|d| takes_types(i) && takes_types(*d)).collect())
+            .collect();
+        let endless: Vec<usize> = strongly_connected(&expanded)
+            .into_iter()
+            .filter(|g| g.len() > 1 || expanded[g[0]].contains(&g[0]))
+            .flatten()
+            .collect();
+        for &i in &endless {
+            self.report_endless(&names[i]);
+            self.forget(&names[i]);
+        }
         let mut recursive: Vec<String> = Vec::new();
         for group in strongly_connected(&deps) {
+            let group: Vec<usize> = group.into_iter().filter(|i| !endless.contains(i)).collect();
+            if group.is_empty() {
+                continue;
+            }
             if group.len() == 1 && !deps[group[0]].contains(&group[0]) {
                 continue;
             }
@@ -106,7 +127,8 @@ impl Checker {
             for n in &group {
                 if self.reject_growing(n, &group) {
                     self.forget(n);
-                } else {
+                } else if !self.alias_kinds.contains_key(n) {
+                    // The others are replaced by their right side, which reaches a name in here.
                     recursive.push(n.clone());
                 }
             }
@@ -250,6 +272,25 @@ impl Checker {
         self.diags.push(
             d.with_note("a type can contain itself inside a module, a constructor, a tuple or a function type")
                 .with_help(format!("put it inside something, as in `List {name}` or `{{ next: {name} | None }}`")),
+        );
+    }
+
+    /// Reports `Node (P: Type -> Type) :: { next: P (Node P) }`.
+    fn report_endless(&mut self, name: &str) {
+        let (params, body) = &self.aliases[name];
+        let mut inner: Option<(String, Span)> = None;
+        self.each_alias(body, params, &mut |id, _| {
+            if self.alias_kinds.contains_key(&id.name) {
+                inner.get_or_insert((id.name.clone(), id.span));
+            }
+        });
+        let Some((inner, span)) = inner else { return };
+        let p = self.alias_kinds[name].iter().position(|n| *n > 0).map_or("F", |i| params[i].as_str());
+        let label = if inner == name { format!("`{name}` again") } else { format!("`{inner}` contains `{name}`") };
+        self.diags.push(
+            Diagnostic::error("$unsupportedKind", "a type with a parameter that takes types can't contain itself yet", span)
+                .with_label(label)
+                .with_help(format!("take the whole type instead: `{p}` for `{p} ({inner} {p})`")),
         );
     }
 

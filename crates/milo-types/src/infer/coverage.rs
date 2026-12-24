@@ -727,7 +727,8 @@ impl Checker {
     fn check_tests(&mut self, pat: &Pat, t: &Ty) {
         match &pat.kind {
             PatKind::Typed { pat: inner, ty } => {
-                self.check_test(ty, t, is_irrefutable(inner) || is_structural(inner));
+                let binder = is_irrefutable(inner) || is_structural(inner) || self.always_has_shape(ty, t);
+                self.check_test(ty, t, binder);
                 self.check_tests(inner, t);
             }
             PatKind::Ctor { path, .. } if self.pattern_ctor(path).is_none() => {
@@ -804,6 +805,14 @@ impl Checker {
             Some(at) => d.with_secondary(at, format!("`{name}` comes from here")),
             None => d,
         });
+    }
+
+    /// Whether every `t` has the shape of `te`, as in `f ((a, b): 'A * 'B)`: there is nothing to
+    /// test, and the rest of the type is checked statically.
+    fn always_has_shape(&mut self, te: &TypeExpr, t: &Ty) -> bool {
+        let target = self.ty_of(te, &mut TvCtx::flex(self.s.level));
+        let shape = self.s.testable(&target);
+        is_void(&self.s.without(t, &shape))
     }
 
     /// `binder`: the test is a typed binder, so a part that can't be tested is checked

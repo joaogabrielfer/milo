@@ -87,3 +87,27 @@ error[$typeMismatch]: mismatched types in the field `map`
    |                     ^^^ expected `(List 'A, 'A -> 'B) -> List 'B`, found `('A & List 'B, Any) -> 'A | List 'A`
    |
    = note: `'A` is not a `'B`
+
+error[$unsupportedKind]: a type with a parameter that takes types can't contain itself yet
+   --> kinds.milo:14:50
+   |
+14 | Node (P: Type -> Type) :: { value: Int; next: P (Node P) }
+   |                                                  ^^^^ `Node` again
+   |
+   = help: take the whole type instead: `P` for `P (Node P)`
+
+error[$unsupportedKind]: a type with a parameter that takes types can't contain itself yet
+   --> kinds.milo:15:39
+   |
+15 | Left (P: Type -> Type) :: { right: P (Right P) }
+   |                                       ^^^^^ `Right` contains `Left`
+   |
+   = help: take the whole type instead: `P` for `P (Right P)`
+
+error[$unsupportedKind]: a type with a parameter that takes types can't contain itself yet
+   --> kinds.milo:16:39
+   |
+16 | Right (P: Type -> Type) :: { left: P (Left P) }
+   |                                       ^^^^ `Left` contains `Right`
+   |
+   = help: take the whole type instead: `P` for `P (Left P)`

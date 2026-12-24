@@ -156,3 +156,19 @@ clause None _ := 2
 clause (_: String) _ := 3
 @expect = [1, 2, 3]
 clauses := [clause None $loud, clause None 0, clause "a" 0]
+
+// ---- Destructuring a parameter whose type is written -------------------------------------------
+
+// The parameter always has this type, so nothing has to be tested at run time.
+first_of ((a, _): 'A * 'B) -> 'A = a
+call_it ((n, f): Int * (Int -> Int)) -> Int = f n
+@expect = ("a", 3)
+taken_apart := (first_of ("a", 1), call_it (1, \n => n + 2))
+
+// Here it may be something else, and a function type can't tell.
+@expect_error = $untestableType
+maybe_a_pair (v: Int * (Int -> Int) | String) := case v of
+    | ((n, f): Int * (Int -> Int)) => f n
+    | _ => 0
+@expect_error = $typeMismatch
+other_function (v: Int * (Int -> Int)) := case v of | ((n, f): Int * (Int -> String)) => f n

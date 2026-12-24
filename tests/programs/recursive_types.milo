@@ -66,3 +66,16 @@ Flip T :: { put: T -> Int; next: Flip T | None }
 narrower (f: Flip Number) -> Flip Int = f
 @expect = 2
 w4 := (narrower { put n = 2; next = None }).put 1
+
+// `Holder` takes a type that takes types, and `Stacked` contains itself through it.
+Holder (F: Type -> Type) :: { items: F Stacked }
+Stacked :: { value: Int; kids: Holder List }
+depth (s: Stacked) -> Int = case s.kids.items of
+    | [] => 1
+    | [k, .._] => 1 + depth k
+@expect = 2
+w5 := depth { value = 1; kids = { items := [{ value := 2; kids := { items := [] } }] } }
+
+// But such a type can't contain itself directly.
+@expect_error = $unsupportedKind
+Node (P: Type -> Type) :: { value: Int; next: P (Node P) }

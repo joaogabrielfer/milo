@@ -327,7 +327,7 @@ fn narrowed_programs_check_and_run() {
 /// Matches that are complete, and type tests whose answer depends on payloads.
 #[test]
 fn covered_programs_check_and_run() {
-    assert_program_passes("tests/programs/coverage.milo", 23);
+    assert_program_passes("tests/programs/coverage.milo", 26);
 }
 
 /// What fails depends on the static type, and `Err` leaves a block at a loose statement.

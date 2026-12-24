@@ -60,7 +60,7 @@ fn signature_programs_check_and_run() {
 
 #[test]
 fn recursive_types_check_and_run() {
-    assert_program_passes("tests/programs/recursive_types.milo", 9);
+    assert_program_passes("tests/programs/recursive_types.milo", 11);
 }
 
 #[test]
