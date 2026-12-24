@@ -391,7 +391,6 @@ Showable T :: Pure {
 | The signature can't be derived | `deriving Error`: a person should write the message |
 | `Hash` without a derived `Eq` | `Name ::= Name String deriving Hash` next to a hand-written `Eq Name` |
 | There are no parts to build from | An abstract type, `Int`, or a union |
-| The type never ends | `Nest T ::= Nest (Nest (List T))` |
 
 **An abstract type exports what it shares,** with `@implicit` on a member of its signature. `derive` builds it from the hidden type. If that type already has one, `summon .{S: 'S} -> 'S = S` gives what the search finds:
 
