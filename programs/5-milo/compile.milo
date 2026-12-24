@@ -26,84 +26,86 @@ Scope ::= Scope (List String) Names (map.Map String Names) (map.Map String (Int 
 
 wrong (what: String) (v: Value) := panic "expected $(what), found $(show_value v False)"
 
-show_value (v: Value) (small: Bool) -> String = case v of
-    | I n => if small and n < 0 then "($(n))" else "$(n)"
-    | F x => "$(x)"
-    | B b => "$(b)"
-    | S s => if small then show [s] else s
-    | U => "()"
-    | Con _ "Nil" _ => "[]"
-    | Con _ "Cons" [x, rest] => "[" <> show_value x False <> show_rest rest
-    | Con _ name [] => name
-    | Con _ name args => (
-        text := list.fold args name (\acc v => acc <> " " <> show_value v True);
-        if small then "(" <> text <> ")" else text
-    )
-    | T (vs) => (
-        text := list.fold vs "" (\acc v => (if acc == "" then "" else acc <> ", ") <> show_value v False);
-        "(" <> text <> ")"
-    )
-    | Fn _ => "<function>"
-    | Mod _ => "{ … }"
-show_rest (v: Value) -> String = case v of
-    | Con _ "Cons" [x, rest] => ", " <> show_value x False <> show_rest rest
-    | _ => "]"
+/// `small` puts parentheses around what needs them as an argument, and quotes around text.
+show_value: (Value, Bool) -> String
+show_value (I n) small = if small and n < 0 then "($(n))" else "$(n)"
+show_value (F x) _ = "$(x)"
+show_value (B b) _ = "$(b)"
+show_value (S s) small = if small then show [s] else s
+show_value U _ = "()"
+show_value (Con _ "Nil" _) _ = "[]"
+show_value (Con _ "Cons" [x, rest]) _ = "[" <> show_value x False <> show_rest rest
+show_value (Con _ name []) _ = name
+show_value (Con _ name args) small = (
+    text := list.fold args name (\acc v => acc <> " " <> show_value v True);
+    if small then "($(text))" else text
+)
+show_value (T vs) _ = (
+    inside := list.fold vs "" (\acc v => (if acc == "" then "" else acc <> ", ") <> show_value v False);
+    "($(inside))"
+)
+show_value (Fn _) _ = "<function>"
+show_value (Mod _) _ = "{ … }"
 
-equal (a: Value) (b: Value) -> Bool = case a of
-    | I x => (case b of | I y => x == y | _ => False)
-    | F x => (case b of | F y => x == y | _ => False)
-    | S x => (case b of | S y => x == y | _ => False)
-    | B x => (case b of | B y => x == y | _ => False)
-    | U => (case b of | U => True | _ => False)
-    | Con t _ xs => (case b of | Con u _ ys => t == u and all_equal xs ys | _ => False)
-    | T xs => (case b of | T ys => all_equal xs ys | _ => False)
-    | _ => wrong "something with `==`" a
-all_equal (a: List Value) (b: List Value) -> Bool = case a of
-    | [] => True
-    | [x, ..xs] => (case b of | [y, ..ys] => equal x y and all_equal xs ys | [] => False)
+show_rest: Value -> String
+show_rest (Con _ "Cons" [x, rest]) = ", " <> show_value x False <> show_rest rest
+show_rest _ = "]"
 
-less (a: Value) (b: Value) -> Bool = case a of
-    | I x => (case b of | I y => x < y | _ => wrong "an Int" b)
-    | F x => (case b of | F y => x < y | _ => wrong "a Float" b)
-    | S x => (case b of | S y => x < y | _ => wrong "a String" b)
-    | _ => wrong "something with `<`" a
+equal: (Value, Value) -> Bool
+equal (I x) (I y) = x == y
+equal (F x) (F y) = x == y
+equal (S x) (S y) = x == y
+equal (B x) (B y) = x == y
+equal U U = True
+equal (Con t _ xs) (Con u _ ys) = t == u and all_equal xs ys
+equal (T xs) (T ys) = all_equal xs ys
+equal a _ = wrong "two values that `==` can compare" a
+all_equal: (List Value, List Value) -> Bool
+all_equal [x, ..xs] [y, ..ys] = equal x y and all_equal xs ys
+all_equal _ _ = True
 
-add (a: Value) (b: Value) -> Value = case a of
-    | I x => (case b of | I y => I (x + y) | _ => wrong "an Int" b)
-    | F x => (case b of | F y => F (x + y) | _ => wrong "a Float" b)
-    | _ => wrong "a number" a
-subtract (a: Value) (b: Value) -> Value = case a of
-    | I x => (case b of | I y => I (x - y) | _ => wrong "an Int" b)
-    | F x => (case b of | F y => F (x - y) | _ => wrong "a Float" b)
-    | _ => wrong "a number" a
-multiply (a: Value) (b: Value) -> Value = case a of
-    | I x => (case b of | I y => I (x * y) | _ => wrong "an Int" b)
-    | F x => (case b of | F y => F (x * y) | _ => wrong "a Float" b)
-    | _ => wrong "a number" a
-divide (a: Value) (b: Value) -> Value = case a of
-    | I x => (case b of | I y => I (x / y) | _ => wrong "an Int" b)
-    | F x => (case b of | F y => F (x / y) | _ => wrong "a Float" b)
-    | _ => wrong "a number" a
-remainder (a: Value) (b: Value) -> Value = case a of
-    | I x => (case b of | I y => I (x % y) | _ => wrong "an Int" b)
-    | _ => wrong "an Int" a
-append (a: Value) (b: Value) -> Value = case a of
-    | S x => (case b of | S y => S (x <> y) | _ => wrong "a String" b)
-    | _ => wrong "a String" a
+less: (Value, Value) -> Bool
+less (I x) (I y) = x < y
+less (F x) (F y) = x < y
+less (S x) (S y) = x < y
+less a _ = wrong "two values that `<` can compare" a
 
-nth (env: Env) (i: Int) -> Value = case env of
-    | [v, ..rest] => if i == 0 then v else nth rest (i - 1)
-    | [] => panic "no variable $(i)"
+add: (Value, Value) -> Value
+add (I x) (I y) = I (x + y)
+add (F x) (F y) = F (x + y)
+add a _ = wrong "two numbers" a
+subtract: (Value, Value) -> Value
+subtract (I x) (I y) = I (x - y)
+subtract (F x) (F y) = F (x - y)
+subtract a _ = wrong "two numbers" a
+multiply: (Value, Value) -> Value
+multiply (I x) (I y) = I (x * y)
+multiply (F x) (F y) = F (x * y)
+multiply a _ = wrong "two numbers" a
+divide: (Value, Value) -> Value
+divide (I x) (I y) = I (x / y)
+divide (F x) (F y) = F (x / y)
+divide a _ = wrong "two numbers" a
+remainder: (Value, Value) -> Value
+remainder (I x) (I y) = I (x % y)
+remainder a _ = wrong "two `Int`s" a
+append: (Value, Value) -> Value
+append (S x) (S y) = S (x <> y)
+append a _ = wrong "two texts" a
 
-call (f: Value) (g: Globals) (args: List Value) -> Value = case f of
-    | Fn run => run g args
-    | _ => wrong "a function" f
+nth: (Env, Int) -> Value
+nth [v, ..rest] i = if i == 0 then v else nth rest (i - 1)
+nth [] i = panic "no variable $(i)"
+
+call: (Value, Globals, List Value) -> Value
+call (Fn run) g args = run g args
+call f _ _ = wrong "a function" f
 
 // ---- Names
 
-index (names: List String) (name: String) (i: Int) -> Option Int = case names of
-    | [] => None
-    | [x, ..rest] => if x == name then Some i else index rest name (i + 1)
+index: (List String, String, Int) -> Option Int
+index [] _ _ = None
+index [x, ..rest] name i = if x == name then Some i else index rest name (i + 1)
 
 bind (Scope locals globals modules made: Scope) (names: List String) -> Scope =
     Scope (list.fold names locals (\ls n => [n, ..ls])) globals modules made
@@ -125,9 +127,9 @@ builtin (name: String) -> Code = case name of
     | "println" => constant (Fn (\_ args => (_ := println (shown args); U)))
     | "panic" => constant (Fn (\_ args => panic (shown args)))
     | _ => panic "unbound name `$(name)`"
-shown (args: List Value) -> String = case args of
-    | [v, .._] => show_value v False
-    | [] => ""
+shown: List Value -> String
+shown [v, .._] = show_value v False
+shown [] = ""
 
 constant (v: Value) -> Code = \_ _ => v
 
@@ -141,11 +143,11 @@ constructor (name: String) (scope: Scope) -> Int * Int = (
 // ---- Patterns
 
 /// The names that a pattern gives, in the order that matching puts them in the environment.
-names (p: Pat) (acc: List String) -> List String = case p of
-    | Name name => [name, ..acc]
-    | Tuple ps | Made _ ps => list.fold ps acc (\acc p => names p acc)
-    | Either [p, .._] => names p acc
-    | _ => acc
+names: (Pat, List String) -> List String
+names (Name name) acc = [name, ..acc]
+names (Tuple ps | Made _ ps) acc = list.fold ps acc (\acc p => names p acc)
+names (Either [p, .._]) acc = names p acc
+names _ acc = acc
 names_of (ps: List Pat) -> List String = list.reverse (list.fold ps [] (\acc p => names p acc))
 
 when (ok: Bool) (env: Env) -> Found = if ok then Found env else Missed
@@ -173,14 +175,13 @@ matcher (p: Pat) (scope: Scope) -> Matcher = case p of
     )
 matchers (ps: List Pat) (scope: Scope) -> List Matcher = list.map ps (\p => matcher p scope)
 
-match_all (ms: List Matcher) (vs: List Value) (env: Env) -> Found = case ms of
-    | [] => Found env
-    | [m, ..ms] => (case vs of
-        | [v, ..vs] => (case m v env of | Found env => match_all ms vs env | Missed => Missed)
-        | [] => Missed)
-match_any (ms: List Matcher) (v: Value) (env: Env) -> Found = case ms of
-    | [] => Missed
-    | [m, ..ms] => (case m v env of | Found env => Found env | Missed => match_any ms v env)
+match_all: (List Matcher, List Value, Env) -> Found
+match_all [m, ..ms] [v, ..vs] env = m v env with Found env => match_all ms vs env
+match_all [] _ env = Found env
+match_all _ [] _ = Missed
+match_any: (List Matcher, Value, Env) -> Found
+match_any [] _ _ = Missed
+match_any [m, ..ms] v env = m v env with Missed => match_any ms v env
 
 // ---- Expressions
 
@@ -257,16 +258,16 @@ compile (e: Expr) (scope: Scope) -> Code = case e of
 
 compile_all (es: List Expr) (scope: Scope) -> List Code = list.map es (\e => compile e scope)
 
-joined (es: List Code) (g: Globals) (env: Env) (acc: String) -> String = case es of
-    | [] => acc
-    | [e, ..es] => joined es g env (acc <> show_value (e g env) False)
+joined: (List Code, Globals, Env, String) -> String
+joined [] _ _ acc = acc
+joined [e, ..es] g env acc = joined es g env (acc <> show_value (e g env) False)
 
 field_code (e: Code) (field: String) -> Code = \g env => (case e g env of
     | Mod fields => find fields field
     | v => wrong "a module with `$(field)`" v)
-find (fields: List (String * Value)) (field: String) -> Value = case fields of
-    | [] => panic "no field `$(field)`"
-    | [(name, v), ..rest] => if name == field then v else find rest field
+find: (List (String * Value), String) -> Value
+find [] field = panic "no field `$(field)`"
+find [(name, v), ..rest] field = if name == field then v else find rest field
 
 /// Runs `es`, and `f` with what they give. Few are the most common.
 make (es: List Code) (f: List Value -> Value) -> Code = case es of
@@ -274,9 +275,7 @@ make (es: List Code) (f: List Value -> Value) -> Code = case es of
     | [a, b] => \g env => f [a g env, b g env]
     | [a, b, c] => \g env => f [a g env, b g env, c g env]
     | _ => \g env => f (run_all es g env)
-run_all (es: List Code) (g: Globals) (env: Env) -> List Value = case es of
-    | [] => []
-    | [e, ..es] => (v := e g env; [v, ..run_all es g env])
+run_all (es: List Code) (g: Globals) (env: Env) -> List Value = es |> list.map (\e => e g env)
 
 call_code (f: Code) (args: List Code) -> Code = case args of
     | [a] => \g env => call (f g env) g [a g env]
@@ -378,13 +377,18 @@ Step ::= Step (List Int) Matcher Code
 /// constructors, functions, and values in order.
 Program ::= Program Int (map.Map String Names) (map.Map String (Int * Int)) (List (Int * Value)) (List Step)
 
-built_in := map.insert (map.insert (map.insert (map.insert (map.insert map.Empty "Nil" (0, 0)) "Cons" (1, 2)) "None" (2, 0)) "Some" (3, 1)) "Err" (4, 1)
+built_in := map.Empty
+    |> map.insert "Nil" (0, 0)
+    |> map.insert "Cons" (1, 2)
+    |> map.insert "None" (2, 0)
+    |> map.insert "Some" (3, 1)
+    |> map.insert "Err" (4, 1)
 empty_program := Program 0 map.Empty built_in [] []
 
-defined (s: Stmt) -> List String = case s of
-    | Functions fs => list.map fs (\(Function name _) => name)
-    | Let p _ => names_of [p]
-    | Do _ => []
+defined: Stmt -> List String
+defined (Functions fs) = fs |> list.map (\(Function name _) => name)
+defined (Let p _) = names_of [p]
+defined (Do _) = []
 
 merge (a: Names) (b: Names) -> Names = map.fold b a (\acc name i => map.insert acc name i)
 

@@ -14,9 +14,6 @@ Token ::= Token Kind Int Int
 
 is_word (c: Int) -> Bool = text.is_letter c or text.is_digit c
 
-/// The position after `c`.
-next_line (c: Int) (line: Int) -> Int = if c == 10 then line + 1 else line
-
 skip_line (codes: List Int) -> List Int = case codes of
     | [c, ..rest] if c != 10 => skip_line rest
     | _ => codes
@@ -46,11 +43,11 @@ real (codes: List Int) (value: Float) (n: Int) -> Float * Int * List Int = case 
 
 fail (message: String) (line: Int) := panic "line $(line): $(message)"
 
-escaped (c: Int) -> Int = case c of
-    | 110 => 10
-    | 116 => 9
-    | 114 => 13
-    | _ => c
+escaped: Int -> Int
+escaped 110 = 10
+escaped 116 = 9
+escaped 114 = 13
+escaped c = c
 
 /// The parts of a text, from after its first quote to after its last.
 quoted (codes: List Int) (acc: String) (parts: List Part) (line: Int) (column: Int) -> List Part * Int * List Int = case codes of

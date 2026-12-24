@@ -1,0 +1,5 @@
+// Prints `60 1 9`.
+checked n := if n > 1_000_000 then panic "too much" else n
+twice (n: Int) -> Int = (n + n + 0) * 2 - checked n * 0
+both_ways x := x * x + x * x - x * x
+main () := println "$(twice 15) $(if both_ways 1.0 > 0.5 then 1 else 0) $(both_ways 3)"

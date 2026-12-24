@@ -5,12 +5,12 @@ list := import "../std/list.milo"
 
 Tokens :: List Token
 
-show_kind (kind: Kind) -> String = case kind of
-    | Lower name | Upper name | Sym name => "`$(name)`"
-    | Whole n => "`$(n)`"
-    | Real _ => "a number"
-    | Quoted _ => "a text"
-    | End => "the end"
+show_kind: Kind -> String
+show_kind (Lower name | Upper name | Sym name) = "`$(name)`"
+show_kind (Whole n) = "`$(n)`"
+show_kind (Real _) = "a number"
+show_kind (Quoted _) = "a text"
+show_kind End = "the end"
 
 wrong (expected: String) (ts: Tokens) := case ts of
     | [Token kind line column, .._] => panic "$(line):$(column): expected $(expected), found $(show_kind kind)"
@@ -31,16 +31,16 @@ at_item (ts: Tokens) -> Bool = case ts of
     | [Token _ _ column, .._] => column == 1
     | [] => True
 
-opens (name: String) -> Bool = name == "(" or name == "[" or name == "{"
-closes (name: String) -> Bool = name == ")" or name == "]" or name == "}"
+opens (name: String) -> Bool = name is "(" | "[" | "{"
+closes (name: String) -> Bool = name is ")" | "]" | "}"
 
-/// Skips a type: everything up to one of `ends` that isn't in parentheses.
+/// Skips a type: everything up to one of `ends` that isn't in parentheses, or the next definition.
 skip_type (ts: Tokens) (ends: String -> Bool) (depth: Int) -> Tokens = case ts of
     | [Token (Sym name) _ _, ..rest] => (
         if depth == 0 and ends name then ts
         else skip_type rest ends (if opens name then depth + 1 else if closes name then depth - 1 else depth)
     )
-    | [Token End _ _, .._] => ts
+    | [Token End _ _, .._] | [Token _ _ 1, .._] => ts
     | [_, ..rest] => skip_type rest ends depth
     | [] => []
 
@@ -65,7 +65,7 @@ list_pattern (ts: Tokens) -> Pat * Tokens =
 
 starts_pattern (ts: Tokens) -> Bool = case ts of
     | [Token (Sym name) _ _, .._] => name == "(" or name == "["
-    | [Token (Lower name) _ _, .._] => not (name == "if" or name == "is" or name == "then" or name == "else" or name == "and" or name == "or" or name == "as" or name == "of")
+    | [Token (Lower name) _ _, .._] => not (is_keyword name)
     | [Token End _ _, .._] => False
     | _ => True
 
@@ -125,7 +125,7 @@ strength (name: String) -> Int = case name of
     | _ => 0
 
 is_keyword (name: String) -> Bool =
-    name == "if" or name == "then" or name == "else" or name == "and" or name == "or" or name == "of" or name == "is" or name == "case" or name == "not"
+    name is "if" | "then" | "else" | "and" | "or" | "of" | "is" | "case" | "not" | "with"
 
 starts_argument (ts: Tokens) -> Bool = case ts of
     | [Token End _ _, .._] => False
@@ -151,7 +151,15 @@ expr (ts: Tokens) -> Expr * Tokens = case ts of
         (e, ts) := expr (expect ts "=>");
         (Lambda ps e, ts)
     )
-    | _ => binary ts 1
+    | _ => (
+        (e, ts) := binary ts 1;
+        if at ts "with" then (
+            ts := expect ts "with";
+            // The first `|` can be left out.
+            (bs, ts) := branches (if at ts "|" then ts else [Token (Sym "|") 0 0, ..ts]) [];
+            (Case e (bs <> [Branch (Name "other") None (Var "other")]), ts)
+        ) else (e, ts)
+    )
 
 branches (ts: Tokens) (acc: List Branch) -> List Branch * Tokens =
     if at ts "|" and not (at_item ts) then (
@@ -172,7 +180,7 @@ binary (ts: Tokens) (least: Int) -> Expr * Tokens = (
 more (left: Expr) (ts: Tokens) (least: Int) -> Expr * Tokens = case ts of
     | [Token _ _ 1, .._] => (left, ts)
     | [Token (Lower "is") _ _, ..rest] if least <= 4 => (
-        (p, ts) := one_pattern rest;
+        (p, ts) := pattern rest;
         more (Is left p) ts least
     )
     | [Token (Sym name | Lower name) _ _, ..rest] => (
@@ -190,7 +198,18 @@ operation (name: String) (a: Expr) (b: Expr) -> Expr = case name of
     | "and" => If a b (Bool_ False)
     | "or" => If a (Bool_ True) b
     | "|>" => (case b of | Call f args => Call f [a, ..args] | _ => Call b [a])
-    | _ => Op name a b
+    | _ => with_holes [a, b] (\es => case es of | [a, b] => Op name a b | _ => Unit_)
+
+/// `make es`, or a function of what is missing if some of `es` are `_`.
+with_holes (es: List Expr) (make: List Expr -> Expr) -> Expr = (
+    fill := \(params, es) e => if e is Var "_" then (
+        name := "hole $(list.length params)";
+        ([Name name, ..params], [Var name, ..es])
+    ) else (params, [e, ..es]);
+    case list.fold es ([], []) fill of
+        | ([], _) => make es
+        | (params, es) => Lambda (list.reverse params) (make (list.reverse es))
+)
 
 prefix (ts: Tokens) -> Expr * Tokens = case ts of
     | [Token (Lower "not") _ _, ..rest] => (
@@ -205,7 +224,7 @@ prefix (ts: Tokens) -> Expr * Tokens = case ts of
         (f, ts) := primary ts;
         if starts_argument ts then (
             (args, ts) := operands ts [];
-            (Call f args, ts)
+            (with_holes args (Call f _), ts)
         ) else (f, ts)
     )
 
@@ -363,12 +382,9 @@ count_parts (ts: Tokens) (n: Int) -> Int * Tokens = case ts of
     | [Token End _ _, .._] => (n, ts)
     | [Token _ _ 1, .._] => (n, ts)
     | [Token (Sym "|") _ _, .._] => (n, ts)
-    | [Token (Sym name) _ _, ..rest] if opens name => count_parts (expect_close (skip_type rest closes 0)) (n + 1)
+    | [Token (Sym name) _ _, ..rest] if opens name => count_parts (list.drop (skip_type rest closes 0) 1) (n + 1)
     | [_, ..rest] => count_parts rest (n + 1)
     | [] => (n, [])
-expect_close (ts: Tokens) -> Tokens = case ts of
-    | [_, ..rest] => rest
-    | [] => []
 
 constructors (ts: Tokens) (acc: List (String * Int)) -> List (String * Int) * Tokens =
     if at_item ts then (acc, ts)
@@ -380,9 +396,12 @@ constructors (ts: Tokens) (acc: List (String * Int)) -> List (String * Int) * To
         )
         | _ => wrong "a constructor" ts
 
-skip_item (ts: Tokens) -> Tokens = if at_item ts then ts else case ts of
-    | [_, ..rest] => skip_item rest
-    | [] => []
+skip_item (ts: Tokens) -> Tokens = if at_item ts then ts else skip_item (list.drop ts 1)
+
+/// Whether this is `f: A -> B` alone, which says the type of what comes next.
+declares: Tokens -> Bool
+declares [Token (Lower _) _ _, Token (Sym ":") _ _, ..rest] = at_item (skip_type rest (_ == "=") 0)
+declares _ = False
 
 /// The name of a file without its directory, which is all that this compiler looks at.
 file (ts: Tokens) -> String * Tokens = case ts of
@@ -410,6 +429,7 @@ go (ts: Tokens) (imports: List Import) (made: List (String * Int)) (acc: List St
             go ts imports made acc
         ) else go (skip_item ts) imports made acc
     )
+    | [_, ..rest] if declares ts => go (skip_item rest) imports made acc
     | _ => (
         (s, ts) := definition ts;
         if at_item ts then go ts imports made [s, ..acc] else wrong "the end of a definition" ts
