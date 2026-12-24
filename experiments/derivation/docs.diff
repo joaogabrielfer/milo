@@ -1,0 +1,160 @@
+diff --git a/docs/02-types-and-modules.md b/docs/02-types-and-modules.md
+index 660806f..2813807 100644
+--- a/docs/02-types-and-modules.md
++++ b/docs/02-types-and-modules.md
+@@ -394,7 +394,7 @@ from_list xs := std.list.fold xs empty push
+ - A small **prelude** (`std/prelude.milo`) is in scope in every file:
+   - the standard constructors and types `Bool` (`True`, `False`), `Option` (`Some`, `None`), `Nullable`, `List` (`Nil`, `Cons`), `Range`, `Status`, `Fallible`, `Result` (`Ok`, `Err`), `Continue`, `Break`, `Less`, `Equal`, `Greater`;
+   - the standard signatures `Showable`, `Error`, `Eq`, `Ord`, `Hash`, `Sequence`, `Functor`, `Applicative`, `Try`, the operator signatures `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Concat`, and the base/common effect signatures (`Writes`, `Reads`, `Args`, `Clock`, `Entropy`, `Terminal`, `Files`, `Logs`, `Panics`, `Interacts`);
+-  - their forwarding functions and operators (`show`, `map`, `pure`, `map_err`, `==`, `+`, …);
++  - their forwarding functions and operators (`show`, `map`, `pure`, `map_err`, `summon`, `==`, `+`, …);
+   - basic I/O operations (`println` and `eprintln`, requiring `Showable` and `Writes`, returning `Status IoError`), default effect handlers derived from the root `Interacts`, `panic .{P: Panics} (message: String) -> Void`, and `unreachable: String -> Void`;
+   - the standard implicits for built-in types (`show_int`, `int_add`, `list_sequence`, …).
+ - The prelude sits in a scope **outside** every file, so definitions and implicits in a file shadow it rather than conflicting with it.
+@@ -422,7 +422,7 @@ from_list xs := std.list.fold xs empty push
+ - **Contextual `self`:** inside `use … { … }`, `self` binds the module itself alongside the picked members (`use std.queue { self, Queue }`). Outside a `use` pick list, `self` is not a keyword.
+ - **Invalid identifier filenames:** `use "./my-file.milo"` (without `as` or a `{ … }` pick list) is a compile error whose diagnostic suggests an `import` binding (`my_file := import "./my-file.milo"`) or `as` renaming.
+ - **No `except` shorthand:** `use foo.bar except { f }` is rejected; always write `use foo.bar.* except { f }` so excluding members cannot be misread as excluding the module.
+-- **Implicits and shadowing:** nested modules manage their own implicit exports (`use foo.bar` activates `bar`'s exports, not `foo`'s), and `use` does not automatically re-export implicits. Shadowing a module name introduced by `use` does **not** deactivate the implicits it activated ([§3](./03-implicits.md#resolution-rules)).
++- **Implicits and shadowing:** nested modules manage their own implicit exports (`use foo.bar` activates `bar`'s exports, not `foo`'s), and `use` does not automatically re-export implicits. A signature exports one with `@implicit` on a member (`Clock :: { Time: Type; @implicit eq_time: Eq Time }`). Shadowing a module name introduced by `use` does **not** deactivate the implicits it activated ([§3](./03-implicits.md#resolution-rules)).
+ - **What `.*` accepts:** a file, a module literal, or a value with a signature. Anything else is an error (`$unknownMembers`), because nothing says which names it brings in. Optional members (`port?: Int`) are left out, since they may be missing.
+ - **Name clashes in one scope:**
+   - Your own definitions and names you pick explicitly win over names from `.*`.
+diff --git a/docs/03-implicits.md b/docs/03-implicits.md
+index a2eecff..2e30858 100644
+--- a/docs/03-implicits.md
++++ b/docs/03-implicits.md
+@@ -75,15 +75,18 @@ show.{showable_list.{alt_show_int}} [1, 2, 3]
+ - **An explicit argument is a module literal** that implements part of that signature. Names refer to declared parameters, so they use `=` (and support `=name` punning): `logged_store.{S = postgres_users}`.
+ - **The positional form** `.{m1, m2}` fills parameters in order.
+ - **Parameters you leave out** are resolved implicitly as usual.
++- **With several clauses,** only the first has to write `.{…}`. Its names are in scope in all of them.
+ 
+ ## Resolution Rules
+ 
+ 1. **Structural subsumption:** A candidate `C` is eligible for required signature `Req` if `C`'s signature is a structural subtype of `Req` (`Sig(C) <: Req`).
+    - Example: registering `option_ops: Applicative Option` automatically satisfies `Functor Option`, since `Applicative Option <: Functor Option`.
+    - **Intersection requirements:** an intersection requirement (such as `.{C: Terminal & Reads}`) must be satisfied by a **single** candidate; the compiler never stitches two separate candidates together.
+-2. **Recursive derivation:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., deriving `Showable (List (List Int))` from `showable_list` and `show_int`). Search detects cycles and terminates.
++2. **Recursive search:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., building `Showable (List (List Int))` from `showable_list` and `show_int`). Search detects cycles and terminates.
++   - **A producer that needs what it gives wraps the one outside it.** With `indented .{L: Logs} -> Logs`, `implicit indented` adds to the handler that was active.
++   - **Derivation comes last** ([below](#derivation)): only when nothing in any scope fits.
+ 3. **Ambiguity & shadowing:**
+-   - **Same lexical level:** Two distinct eligible candidates are always a compile-time ambiguity error (`$ambiguousImplicit`). There is no ranking by specificity, and a direct implementation does not beat a producer. Resolve with an explicit `.{...}` or by moving one candidate into a narrower scope.
++   - **Same lexical level:** Two distinct eligible candidates are always a compile-time ambiguity error (`$ambiguousImplicit`). There is no ranking by specificity, and a direct implementation does not beat a producer. Resolve with an explicit `.{...}` or by moving one candidate into a narrower scope. Two `implicit e` in one block are at the same level, so replacing a handler takes a nested block.
+    - **Inner lexical scope:** A candidate registered in an inner scope shadows outer candidates matching the same requirement.
+    - **The prelude is the outermost scope,** so any candidate in a file shadows a prelude candidate instead of conflicting with it.
+    - **Idempotency:** Using the same module more than once does not create duplicate conflicting candidates (tracked by module identity; each evaluation of a `:>` seal is a new identity, [§2](./02-types-and-modules.md#sealing-and-constructor-identity-are-generative)).
+@@ -307,9 +310,74 @@ Ord T  :: Eq T & Pure { compare: (T, T) -> Ordering }
+ Hash T :: Eq T & Pure { hash: T -> Int }
+ ```
+ 
+-- `==` is structural. The compiler derives `Eq`, `Ord`, and `Hash` for primitives, atoms, tuples, constructors, lists, and modules whose fields all have them, comparing component by component. Ints and floats order numerically; strings, atoms (by name), tuples, and lists order lexicographically.
+-- Functions have no `Eq`, so comparing them is a compile error.
+-- An abstract type sealed with `:>` only has `Eq`, `Ord`, or `Hash` if its signature exports an implementation, so sealing never leaks the representation through comparisons.
++- **`==` is structural.** `Eq`, `Ord`, and `Hash` are written for primitives and lists, and [derived](#derivation) for other types. Ints and floats order numerically; strings, tuples, and lists order lexicographically.
++- **`==` compares the fields that the type shows.** Fields that a signature leaves out don't count.
++- **Constructors of one `::=` are ordered as written:** `Priority ::= Low | Mid Int | Urgent` gives `Low < Mid 1`.
++- **Modules, atoms, and other unions have no derived `Ord`,** because nobody wrote an order for them. Write one, or compare tuples: `(a.year, a.month) < (b.year, b.month)`.
++- **Functions have no `Eq`,** so comparing them is a compile error (`$cannotDerive`).
++- **Comparing two types with no value in common is an error** (`$neverEqual`): `port == "80"` with `port: Int` would always be `False`.
++- An abstract type sealed with `:>` only has `Eq`, `Ord`, `Hash`, or `Showable` if its signature exports an implementation, so sealing never leaks the representation through comparisons.
++
++### Derivation
++
++Most types don't need their own `Eq` or `Showable`. When a search for `S T` finds nothing, the compiler derives it from the shape of `T`:
++
++```milo
++Server :: { host: String; port: Int }
++
++db: Server = { host = "db"; port = 80 }
++
++main () := println db                       // { host = "db"; port = 80 }
++```
++
++1. **Anything found wins.** Derivation is the outermost scope, outside the prelude, so it never makes a search ambiguous.
++2. **Each part goes through the whole search.** A hand-written `Eq Name` is used inside `(Name, Int)` too.
++3. **A type can contain itself.** That part uses the evidence being built.
++4. **A type variable is asked from the caller.** `Eq (Option 'A)` needs an `Eq 'A`, which is declared or forwarded as usual. Any other part without evidence is an error here, and is not forwarded.
++
++**The author of a signature decides which shapes can be derived:**
++
++| Signature | Constructors, tuples, atoms | Modules | Constructors of one `::=` | Other unions |
++|---|---|---|---|---|
++| `Eq`, `Hash`, `Showable` | yes | yes | yes | yes |
++| `Ord` | yes, except atoms | no | yes, as written | no |
++| `Error` | no | no | if each has one | if each has one |
++
++- **They write it once, as ordinary code,** in a `Derivable S`: a function from the description of a shape to its evidence. `Derivable` is private to `std` for now ([§5](./05-roadmap.md)).
++- **A derived `Showable` looks like source code:** `Some (Mid (-1))`, `{ host = "db"; port = 80 }`. `show "db"` is `db`, and inside a value it has quotes. For this, `Showable` has an optional member that most implementations leave out:
++
++```milo
++Place :: $item | $argument                  // between commas, or after a constructor
++Showable T :: Pure {
++    show: T -> String
++    inside?: (T, Place) -> String
++}
++```
++
++**When it can't, the error is `$cannotDerive`,** and names the part that fails:
++
++| Reason | Example |
++|---|---|
++| A part has no evidence | A function, a `Cell`, an `Any` |
++| The signature leaves the shape out | `Ord` of a module |
++| The type is sealed | An abstract type whose signature doesn't export one |
++| Two cases overlap | `{ a: Int } \| { a: Int; b: Int }` |
++| It would disagree with a hand-written one | `Hash Name` next to a hand-written `Eq Name` |
++| The type never ends | `Nest T ::= Nest (Nest (List T))` |
++
++- **An abstract type exports what it shares,** with `@implicit` on a member of its signature. `use` activates that member like any other export. `summon .{S: 'S} -> 'S = S` fills it in with what the search finds inside:
++
++```milo
++Clock :: { Time: Type; @implicit eq_time: Eq Time; at: (Int, Int) -> Time }
++
++clock :> Clock = {
++    Time :: Int
++    eq_time = summon
++    at hours minutes = hours * 60 + minutes
++}
++```
++
++- **A forgotten `use` is reported.** If the module that declares `Name` has an `Eq Name` that isn't active, deriving another one is the warning `derived_instead`. A type that must never be compared by its parts should be sealed.
+ 
+ ### Coherence: Store the Evidence
+ 
+diff --git a/docs/04-patterns-and-errors.md b/docs/04-patterns-and-errors.md
+index 41bfc70..3a0aec0 100644
+--- a/docs/04-patterns-and-errors.md
++++ b/docs/04-patterns-and-errors.md
+@@ -374,7 +374,7 @@ An `Error E` implementation formats payloads only—it never causes a bare `Foo`
+ 
+ ### Errors From Several Sources
+ 
+-Errors widen into unions (`FileError | ParseError`). When every member of a union has an `Error` implementation and their values don't overlap, the compiler derives `Error` for the union by dispatching on the value at runtime. Because constructors are disjoint by declaration identity, unions of constructor error types across libraries never collide. If two members can produce the same value, derivation fails and you write the union's implementation yourself.
++Errors widen into unions (`FileError | ParseError`). When every member of a union has an `Error` implementation and their values don't overlap, `Error` is [derived](./03-implicits.md#derivation) for the union by dispatching on the value at runtime. A single constructor or module gets none, because a person should write the message. Because constructors are disjoint by declaration identity, unions of constructor error types across libraries never collide. If two members can produce the same value, derivation fails and you write the union's implementation yourself.
+ 
+ ### Program Entry Point
+ 
+@@ -394,6 +394,6 @@ Its result may be any subtype of `() | True | False | Err Any`:
+ | `()`, `True` | Success (exit code 0). |
+ | `False` | Failure (exit code 1), no message. |
+ | `Err ()` | Failure (exit code 1) with a generic `error` message. |
+-| `Err e` | Failure (exit code 1). The message comes from `e`'s `Error` implementation (derived for unions); without one, the default rendering of the value is shown (`error: Foo` or `error: $fooBar`). |
++| `Err e` | Failure (exit code 1). The message comes from `e`'s `Error` implementation (derived for unions); without one, the value's `Showable` is used (`error: Foo` or `error: $fooBar`). |
+ 
+ Tests marked `@test` ([§1](./01-syntax-and-basics.md#built-in-attributes)) follow the same result protocol and are always resolved against a **fake** root scope so they never touch the real machine.
+diff --git a/docs/05-roadmap.md b/docs/05-roadmap.md
+index 2cf845c..c617c68 100644
+--- a/docs/05-roadmap.md
++++ b/docs/05-roadmap.md
+@@ -56,7 +56,8 @@ Everything tools need is a general, default part of the toolchain, available to
+ - **`std.milo` (the compiler as a library):** load and check programs, and query them for semantic tokens, hovers (types, docs, implicit resolutions), elaborations (source with every inserted `.{…}` and drop), diagnostics, and facts about spans (inferred types, propagation points). It is the same incremental query engine used by the CLI and the language server.
+ - **`std.trace` (dev-mode tracing):** probes, value provenance (the source span that produced a value), effect logs, error trails, and evaluation steps. In release builds it compiles to nothing.
+ - **`std.html`, `std.css`, and `std.web`:** HTML as plain data, Tailwind-style utility styling as single-arity constructors (`std.css`, resolving conflicts by type and emitting only styles used by the page; base styles and syntax highlighting stay in CSS), plus a browser runtime that mounts the same values on WebAssembly.
+-- **`Inspect T`:** a standard signature for displaying values in the REPL, debugger, and live environment, derived structurally by default and implementable for custom views.
++- **`Inspect T`:** a standard signature for displaying values in the REPL, debugger, and live environment, [derived](./03-implicits.md#derivation) by default and implementable for custom views. It returns a view for tools, and `Showable` returns text.
++- **`Derivable S`** in public, so that libraries can derive their own signatures (`Json`). It stays inside `std` until `Json` and `Inspect` have used it ([`experiments/derivation`](../experiments/derivation/README.md)).
+ 
+ ### 8. Memory
+ In this order (design in [`experiments/memory`](../experiments/memory/README.md)):
