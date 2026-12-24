@@ -819,6 +819,11 @@ impl Solver {
         self.ctors.get(ctor).and_then(|i| i.owner.as_ref()) == Some(sum)
     }
 
+    /// The `::=` that declares a constructor.
+    pub fn sum_of(&self, ctor: &Rc<str>) -> Option<Rc<str>> {
+        self.ctors.get(ctor)?.owner.clone()
+    }
+
     /// Whether values of a sum can contain values of the same sum (`List`, `Tree`).
     pub fn is_recursive(&self, sum: &Rc<str>) -> bool {
         let mut stack = vec![sum.clone()];

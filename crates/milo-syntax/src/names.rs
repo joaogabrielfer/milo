@@ -13,7 +13,7 @@ use crate::span::{FileId, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The functions that every file sees.
-pub const PRELUDE_VALUES: &[&str] = &["println", "eprintln", "panic", "show"];
+pub const PRELUDE_VALUES: &[&str] = &["println", "eprintln", "panic", "show", "derive"];
 
 /// What the names of the prelude's own values start with. Nothing is shown for it.
 pub const PRELUDE: &str = "~prelude";
@@ -23,9 +23,13 @@ pub const PRELUDE_TYPES: &[&str] = &[
     "Add", "Any", "Applicative", "Args", "Atom", "Bool", "Break", "Clock", "Concat", "Cons", "Continue", "ControlFlow",
     "Div", "Entropy", "Eq", "Equal", "Err", "Error", "F64", "Fallible", "False", "Files", "Float", "Functor", "Greater",
     "Hash", "I64", "Int", "Interacts", "IoError", "Less", "List", "Logs", "Mul", "Neg", "Nil", "None", "Nullable",
-    "Number", "Ok", "Option", "Ord", "Ordering", "Pure", "Range", "Reads", "Rem", "Result", "Sequence", "Showable",
+    "Number", "Ok", "Option", "Ord", "Ordering", "Place", "Pure", "Range", "Reads", "Rem", "Result", "Sequence", "Showable",
     "Some", "Status", "String", "Sub", "Terminal", "True", "Try", "Type", "Void", "Writes",
 ];
+
+/// The body of the implicits that `deriving` stands for, and what `derive` is once it is known to
+/// be the prelude's. `derive.rs` replaces it.
+pub const DERIVE: &str = "~derive";
 
 /// The end of a name that means nothing in its file. No definition has such a name, so another
 /// file's can't be taken for it.

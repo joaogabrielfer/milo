@@ -723,7 +723,48 @@ fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<Valu
                 _ => Value::string(arg.show_text()),
             });
         }
+        BuiltinId::Quoted => {
+            let Value::String(s) = arg else { return fail(format!("`quoted` expects a string, got {arg}")) };
+            return Ok(Value::string(quoted(s)));
+        }
+        BuiltinId::HashOf => return hash_of(arg),
         BuiltinId::Panic => return fail(format!("panic: {arg}")),
     }
     Ok(Value::Unit)
+}
+
+/// `s` as the source writes it: `"a\"b"`.
+fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut rest = s.chars().peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            // `$(` would start an interpolation.
+            '$' if rest.peek() == Some(&'(') => out.push_str("\\$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The same for the same value in every run.
+fn hash_of(v: &Value) -> Result<Value> {
+    // FNV-1a.
+    let of = |bytes: &[u8]| bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    let n = match v {
+        Value::Int(n) => of(&n.to_le_bytes()),
+        // `0.0 == -0.0`.
+        Value::Float(x) => of(&if *x == 0.0 { 0.0f64 } else { *x }.to_bits().to_le_bytes()),
+        Value::String(s) => of(s.as_bytes()),
+        Value::Atom(a) => of(a.text().as_bytes()),
+        other => return fail(format!("`{other}` can't be hashed")),
+    };
+    Ok(Value::Int((n >> 33) as i64))
 }

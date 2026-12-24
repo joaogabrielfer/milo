@@ -4,10 +4,11 @@
 //! program without implicits pays nothing for it. Its types and constructors have plain names,
 //! as the built-in ones do. Its values start with `~prelude`.
 
-use crate::ast::{Attr, CtorParam, Def, DefLhs, Item, ItemKind};
+use crate::ast::{Attr, CtorParam, Def, DefLhs, Item, ItemKind, TypeKind};
 use crate::free::{free_names, reads_of_def, reads_of_types};
-use crate::lift::declared;
+use crate::lift::{declared, is_private};
 use crate::link::link_prelude;
+use crate::derive::{DERIVABLE, DERIVED_PRELUDE_FILE, DERIVED_TUPLES_FILE, PARTS};
 use crate::names::{PRELUDE, PRELUDE_VALUES};
 use crate::parser::parse;
 use crate::span::FileId;
@@ -16,8 +17,21 @@ use std::rc::Rc;
 
 /// The file that the spans of the prelude are in.
 pub const PRELUDE_FILE: FileId = FileId(u32::MAX - 1);
+/// The same for its instances of tuples, which are made for the sizes that a program has.
+pub const TUPLES_FILE: FileId = FileId(u32::MAX - 5);
 pub const PRELUDE_PATH: &str = "std/prelude.milo";
 pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
+
+/// The signatures that it has implicits of, each with a member that only it has.
+const SIGNATURES: &[(&str, &str)] = &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error")];
+
+/// The functions that what is derived for `signature` uses, by their names in a program.
+fn parts(signature: &str) -> impl Iterator<Item = String> {
+    PARTS.iter().filter(move |(s, _)| *s == signature).flat_map(|(_, names)| *names).map(|n| format!("{PRELUDE}.{n}"))
+}
+
+/// Functions of the runtime that only the prelude uses.
+pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted"];
 
 struct Prelude {
     items: Vec<Item>,
@@ -25,9 +39,12 @@ struct Prelude {
     by_name: HashMap<String, Vec<usize>>,
     /// The names that each item needs.
     reads: Vec<Vec<String>>,
-    implicits: Vec<usize>,
+    /// The implicits of each signature.
+    implicits: HashMap<String, Vec<usize>>,
     /// Whether an item takes implicit arguments.
     takes: Vec<bool>,
+    /// The names that programs can't use, because they are `@private`.
+    private: HashSet<String>,
 }
 
 fn prelude() -> Rc<Prelude> {
@@ -41,7 +58,7 @@ impl Prelude {
     fn read() -> Self {
         let parsed = parse(PRELUDE_FILE, PRELUDE_SOURCE);
         assert!(parsed.diagnostics.is_empty(), "the prelude has mistakes: {:?}", parsed.diagnostics);
-        let mut items = link_prelude(parsed.file);
+        let mut items = link_prelude(parsed.file, DERIVED_PRELUDE_FILE);
         items.iter_mut().for_each(|i| i.attrs.retain(|a| !a.is_doc_comment));
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, item) in items.iter().enumerate() {
@@ -55,10 +72,16 @@ impl Prelude {
         }
         let is_implicit = |i: &&usize| items[**i].attrs.iter().any(|a: &Attr| a.is("implicit"));
         let all: Vec<usize> = (0..items.len()).collect();
-        let implicits = all.iter().filter(is_implicit).copied().collect();
+        let mut implicits: HashMap<String, Vec<usize>> = HashMap::new();
+        for i in all.iter().filter(is_implicit) {
+            let ItemKind::Def(Def { ret: Some((_, ty)), .. }) = &items[*i].kind else { panic!("an implicit without a type") };
+            let TypeKind::Named { path, .. } = &ty.kind else { panic!("an implicit for no signature") };
+            implicits.entry(path[0].name.clone()).or_default().push(*i);
+        }
         let takes = items.iter().map(|i| matches!(&i.kind, ItemKind::Def(d) if !d.implicits.is_empty())).collect();
         let reads = items.iter().map(reads_of_item).collect();
-        Self { items, by_name, reads, implicits, takes }
+        let private = by_name.iter().filter(|(_, of)| of.iter().any(|i| is_private(&items[*i]))).map(|(n, _)| n.clone()).collect();
+        Self { private, items, by_name, reads, implicits, takes }
     }
 }
 
@@ -79,13 +102,15 @@ fn reads_of_item(item: &Item) -> Vec<String> {
 /// What `name` of the prelude is called in a program, if it is a value that is written in Milo.
 pub(crate) fn prelude_value(name: &str) -> Option<String> {
     let global = format!("{PRELUDE}.{name}");
-    prelude().by_name.contains_key(&global).then_some(global)
+    let p = prelude();
+    (p.by_name.contains_key(&global) && !p.private.contains(&global)).then_some(global)
 }
 
 /// The functions that every file sees, as a file writes them.
 pub fn prelude_values() -> Vec<String> {
     let start = format!("{PRELUDE}.");
-    let written = prelude().by_name.keys().filter_map(|n| n.strip_prefix(&start)).map(str::to_string).collect::<Vec<_>>();
+    let p = prelude();
+    let written = p.by_name.keys().filter(|n| !p.private.contains(*n)).filter_map(|n| n.strip_prefix(&start)).map(str::to_string).collect::<Vec<_>>();
     PRELUDE_VALUES.iter().map(|n| n.to_string()).chain(written).collect()
 }
 
@@ -98,9 +123,28 @@ pub(crate) struct Wanted {
     pub names: HashSet<String>,
     /// Something takes implicit arguments, so any implicit may be what fits.
     pub implicits: bool,
+    /// The sizes of its tuples, as bits.
+    tuples: u128,
 }
 
 impl Wanted {
+    pub fn tuple(&mut self, size: usize) {
+        self.tuples |= 1u128.checked_shl(size as u32).unwrap_or(0);
+    }
+
+    /// What is derived for `signature` uses the prelude.
+    pub fn derived(&mut self, signature: &str) {
+        self.implicits = true;
+        self.names.extend(parts(signature));
+    }
+
+    /// Notes a member of a signature, because one of the prelude's fits any with the same members.
+    pub fn member(&mut self, name: &str) {
+        if let Some((signature, _)) = SIGNATURES.iter().find(|(_, member)| *member == name) {
+            self.names.insert(signature.to_string());
+        }
+    }
+
     /// The items to put before the ones of the program.
     pub fn items(&self) -> Vec<Item> {
         if self.names.is_empty() && !self.implicits {
@@ -108,20 +152,51 @@ impl Wanted {
         }
         let p = prelude();
         let mut needed = vec![false; p.items.len()];
-        let mut waiting: Vec<usize> = self.names.iter().filter_map(|n| p.by_name.get(n)).flatten().copied().collect();
+        let of = |name: &str| p.by_name.get(name).into_iter().flatten().copied();
+        let mut waiting: Vec<usize> = self.names.iter().flat_map(|n| of(n)).collect();
         let mut implicits = self.implicits;
-        if implicits {
-            waiting.extend(&p.implicits);
-        }
-        while let Some(i) = waiting.pop() {
-            if std::mem::replace(&mut needed[i], true) {
-                continue;
+        // Only what mentions a signature can need a module of it.
+        let mut signatures: Vec<&str> = Vec::new();
+        loop {
+            while let Some(i) = waiting.pop() {
+                if !std::mem::replace(&mut needed[i], true) {
+                    waiting.extend(p.reads[i].iter().flat_map(|n| of(n)));
+                    implicits |= p.takes[i];
+                }
             }
-            waiting.extend(p.reads[i].iter().filter_map(|n| p.by_name.get(n)).flatten());
-            if p.takes[i] && !std::mem::replace(&mut implicits, true) {
-                waiting.extend(&p.implicits);
+            for (name, _) in SIGNATURES {
+                if implicits && !signatures.contains(name) && of(name).any(|i| needed[i]) {
+                    signatures.push(name);
+                    waiting.extend(p.implicits.get(*name).into_iter().flatten());
+                    if self.tuples != 0 && DERIVABLE.contains(name) {
+                        waiting.extend(parts(name).flat_map(|n| of(&n).collect::<Vec<_>>()));
+                    }
+                }
+            }
+            if waiting.is_empty() {
+                break;
             }
         }
-        p.items.iter().zip(needed).filter(|(_, needed)| *needed).map(|(item, _)| item.clone()).collect()
+        let mut items: Vec<Item> = p.items.iter().zip(needed).filter(|(_, needed)| *needed).map(|(item, _)| item.clone()).collect();
+        signatures.retain(|s| DERIVABLE.contains(s));
+        if self.tuples != 0 && !signatures.is_empty() {
+            items.extend(tuple_instances((2..128).filter(|n| self.tuples >> n & 1 == 1), &signatures));
+        }
+        items
     }
+}
+
+/// `Eq ('A * 'B)` and the others, for tuples of these sizes.
+fn tuple_instances(sizes: impl Iterator<Item = usize>, signatures: &[&str]) -> Vec<Item> {
+    let mut text = String::new();
+    for n in sizes {
+        for signature in signatures {
+            let asked = (1..=n).map(|i| format!("S{i}: {signature} 'T{i}")).collect::<Vec<_>>().join("; ");
+            let of = (1..=n).map(|i| format!("'T{i}")).collect::<Vec<_>>().join(" * ");
+            text += &format!("@implicit tuple{n}_{} .{{{asked}}} -> {signature} ({of}) = derive\n", signature.to_lowercase());
+        }
+    }
+    let parsed = parse(TUPLES_FILE, &text);
+    assert!(parsed.diagnostics.is_empty(), "the tuples have mistakes: {:?}", parsed.diagnostics);
+    link_prelude(parsed.file, DERIVED_TUPLES_FILE)
 }

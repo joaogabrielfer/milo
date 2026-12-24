@@ -10,7 +10,7 @@ mod table;
 mod types;
 
 use milo_syntax::ast::{File, TypeExpr};
-use milo_syntax::{Diagnostic, Span};
+use milo_syntax::{about_source, Diagnostic, Span};
 use milo_syntax::hash::{HashMap, HashSet};
 
 pub use table::{TypeAt, TypeTable};
@@ -82,13 +82,24 @@ pub struct Facts {
 }
 
 /// A module for an implicit parameter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Evidence {
     /// The argument of `f.{…}` at this place.
     Given(usize),
     /// A definition or a parameter, by its `evidence_name`, with the implicit arguments that it
     /// takes itself.
     Name(String, Vec<Evidence>),
+    /// A module for a union, made from the ones of its cases.
+    Cases(Cases, Vec<Evidence>),
+}
+
+/// How to tell the cases of a union apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cases {
+    /// `Eq`, `Hash`, `Showable` or `Error`. `Ord` only for a type without values.
+    pub signature: &'static str,
+    /// The run-time test of each case. The last one is what is left.
+    pub tests: Vec<TypeExpr>,
 }
 
 impl Evidence {
@@ -96,6 +107,7 @@ impl Evidence {
     pub fn names(&self) -> Vec<&str> {
         match self {
             Evidence::Given(_) => Vec::new(),
+            Evidence::Cases(_, args) => args.iter().flat_map(Evidence::names).collect(),
             Evidence::Name(n, args) => std::iter::once(n.as_str()).chain(args.iter().flat_map(Evidence::names)).collect(),
         }
     }
@@ -177,7 +189,7 @@ pub fn check_file(file: &File) -> CheckResult {
         .map(|b| (b.name.clone(), b.span, b.shown.clone()))
         .collect();
     let globals = c.top.iter().map(|b| (b.name.clone(), b.shown.clone())).collect();
-    let mut diagnostics = c.diags;
+    let mut diagnostics: Vec<Diagnostic> = c.diags.into_iter().map(|d| about_source(&file.derived, d)).collect();
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
     diagnostics.iter_mut().for_each(|d| file.names.show_in(d));
     for e in &mut c.expected {

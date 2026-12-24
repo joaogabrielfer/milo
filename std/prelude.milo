@@ -3,19 +3,32 @@
 ///
 /// The compiler has this file inside it, and a program gets the parts that it uses. The types and
 /// functions that aren't here yet are built in: `Bool`, `Option`, `List`, `Range`, `Fallible`,
-/// `Ordering`, …, `show`, `println` and `panic`. `later/prelude.milo` has drafts of the next ones.
+/// `Ordering`, …, `show`, `println`, `panic` and `derive`. `later/prelude.milo` has drafts of the
+/// next ones.
 
 // ---- Signatures ----------------------------------------------------------------
 
-/// How a value looks as text.
-Showable T :: { show: T -> String }
+/// Where a value is inside another: between commas, or after a constructor.
+Place :: $item | $argument
+
+/// How a value looks as text. `inside` is for when it looks different inside another value:
+/// strings get quotes there. Most don't need it.
+Showable T :: {
+    show: T -> String
+    inside?: (T, Place) -> String
+}
 
 /// The message of an error.
 Error E :: { error: E -> String }
 
 Eq T :: { eq: (T, T) -> Bool }
 
-Ord T :: Eq T & { compare: (T, T) -> Ordering }
+/// Which of two values comes first. `Equal` means that neither does, which can be true of values
+/// that aren't equal.
+Ord T :: { compare: (T, T) -> Ordering }
+
+/// Values that are equal by `equality` have the same `hash`.
+Hash T :: { equality: Eq T; hash: T -> Int }
 
 // ---- Errors --------------------------------------------------------------------
 
@@ -26,53 +39,99 @@ map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
 /// Marks a place that is never reached, and says why.
 unreachable (why: String) -> Void = panic "this was reached: $(why)"
 
+// ---- Implicits -----------------------------------------------------------------
+
+/// The module that the search finds: `eq_time = summon`.
+summon .{S: 'S} -> 'S = S
+
 // ---- `Showable` ----------------------------------------------------------------
 
 @implicit
-show_int: Showable Int = { show x = "$(x)" }
+show_int: Showable Int = {
+    show x = "$(x)"
+    inside x place = if x < 0 then in_parentheses place (show x) else show x
+}
 
 @implicit
-show_float: Showable Float = { show x = "$(x)" }
+show_float: Showable Float = {
+    show x = "$(x)"
+    inside x place = if x < 0.0 then in_parentheses place (show x) else show x
+}
 
 @implicit
-show_bool: Showable Bool = { show b = if b then "True" else "False" }
+show_string: Showable String = {
+    show s = s
+    inside s _ = quoted s
+}
 
 @implicit
-show_string: Showable String = { show s = s }
+show_atom: Showable Atom = { show a = "$(a)" }
+
+implicit Showable () = derive
+
+implicit Showable Bool = derive
+
+implicit Showable Ordering = derive
+
+implicit .{S: Showable 'T} -> Showable (Option 'T) = derive
+
+implicit .{S: Showable 'T} -> Showable (Ok 'T) = derive
+
+implicit .{S: Showable 'E} -> Showable (Err 'E) = derive
 
 @implicit
 showable_list .{S: Showable 'Item} -> Showable (List 'Item) = {
     show xs = "[" <> items xs "" <> "]"
     items xs before := case xs of
         | [] => before
-        | [x] => before <> S.show x
-        | [x, ..rest] => items rest (before <> S.show x <> ", ")
+        | [x] => before <> shown_part x $item
+        | [x, ..rest] => items rest (before <> shown_part x $item <> ", ")
 }
 
-// ---- `Eq` and `Ord` ------------------------------------------------------------
+@private
+shown_part .{S: Showable 'T} (x: 'T) (place: Place) -> String = shown_by S x place
+
+@private
+shown_by (module: Showable 'T) (x: 'T) (place: Place) -> String = case module of
+    | { inside?: ('T, Place) -> String } => (case inside of
+        | Some shown => shown x place
+        | None => module.show x)
+
+@private
+in_parentheses (place: Place) (text: String) -> String = case place of
+    | $argument => "(" <> text <> ")"
+    | $item => text
+
+/// The fields of a module with optional ones, each with a `; ` before it.
+@private
+in_braces (fields: String) -> String = if fields == "" then "{}" else "{" <> fields <> " }"
+
+// ---- `Eq` ----------------------------------------------------------------------
 
 @implicit
-ord_int: Ord Int = {
-    eq a b = a == b
-    compare a b = if a < b then Less else if a == b then Equal else Greater
-}
+eq_int: Eq Int = { eq a b = a == b }
 
 @implicit
-ord_float: Ord Float = {
-    eq a b = a == b
-    compare a b = if a < b then Less else if a == b then Equal else Greater
-}
+eq_float: Eq Float = { eq a b = a == b }
 
 @implicit
-ord_string: Ord String = {
-    eq a b = a == b
-    compare a b = if a < b then Less else if a == b then Equal else Greater
-}
+eq_string: Eq String = { eq a b = a == b }
 
 @implicit
-eq_bool: Eq Bool = { eq a b = a == b }
+eq_atom: Eq Atom = { eq a b = a == b }
 
-// Lists have no `Ord` yet: it includes `Eq`, so there would be two for a list.
+implicit Eq () = derive
+
+implicit Eq Bool = derive
+
+implicit Eq Ordering = derive
+
+implicit .{E: Eq 'T} -> Eq (Option 'T) = derive
+
+implicit .{E: Eq 'T} -> Eq (Ok 'T) = derive
+
+implicit .{E: Eq 'E} -> Eq (Err 'E) = derive
+
 @implicit
 eq_list .{E: Eq 'Item} -> Eq (List 'Item) = {
     eq xs ys = case (xs, ys) of
@@ -80,3 +139,80 @@ eq_list .{E: Eq 'Item} -> Eq (List 'Item) = {
         | ([x, ..more_xs], [y, ..more_ys]) => E.eq x y and eq more_xs more_ys
         | _ => False
 }
+
+@private
+eq_part .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b
+
+// ---- `Ord` ---------------------------------------------------------------------
+
+@implicit
+ord_int: Ord Int = { compare a b = compare_places a b }
+
+@implicit
+ord_float: Ord Float = { compare a b = if a < b then Less else if a == b then Equal else Greater }
+
+@implicit
+ord_string: Ord String = { compare a b = if a < b then Less else if a == b then Equal else Greater }
+
+implicit Ord () = derive
+
+/// The first items that differ decide, and a list comes after the ones that it starts with.
+@implicit
+ord_list .{O: Ord 'Item} -> Ord (List 'Item) = {
+    compare xs ys = case (xs, ys) of
+        | ([], []) => Equal
+        | ([], _) => Less
+        | (_, []) => Greater
+        | ([x, ..more_xs], [y, ..more_ys]) => (case O.compare x y of
+            | Equal => compare more_xs more_ys
+            | other => other)
+}
+
+@private
+compare_part .{O: Ord 'T} (a: 'T) (b: 'T) -> Ordering = O.compare a b
+
+@private
+compare_places (a: Int) (b: Int) -> Ordering = if a < b then Less else if a == b then Equal else Greater
+
+// ---- `Hash` --------------------------------------------------------------------
+
+@implicit
+hash_int: Hash Int = { equality = eq_int; hash x = hash_of x }
+
+@implicit
+hash_float: Hash Float = { equality = eq_float; hash x = hash_of x }
+
+@implicit
+hash_string: Hash String = { equality = eq_string; hash x = hash_of x }
+
+@implicit
+hash_atom: Hash Atom = { equality = eq_atom; hash x = hash_of x }
+
+implicit Hash () = derive
+
+implicit Hash Bool = derive
+
+implicit Hash Ordering = derive
+
+implicit .{H: Hash 'T} -> Hash (Option 'T) = derive
+
+implicit .{H: Hash 'T} -> Hash (Ok 'T) = derive
+
+implicit .{H: Hash 'E} -> Hash (Err 'E) = derive
+
+@implicit
+hash_list .{H: Hash 'Item} -> Hash (List 'Item) = {
+    equality = eq_list.{H.equality}
+    hash xs = items xs 17
+    items xs before := case xs of
+        | [] => before
+        | [x, ..rest] => items rest (mix before (H.hash x))
+}
+
+@private
+hash_part .{H: Hash 'T} (x: 'T) -> Int = H.hash x
+
+/// Puts another hash into one. Both can be any `Int`, and this never overflows.
+@private
+mix (before: Int) (hash: Int) -> Int =
+    (before % 2_147_483_647 * 1_000_003 + hash % 2_147_483_647) % 2_147_483_647

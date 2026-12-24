@@ -20,7 +20,7 @@ use implicits::{is_implicit, Implicits, Settling, Unmet};
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Diagnostic, Names, Span, TOP};
+use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
 use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -158,6 +158,8 @@ struct CondNames {
 
 pub struct Checker {
     pub s: Solver,
+    /// What each piece of the text that `derive` made is for.
+    derived: Vec<Derived>,
     scopes: Vec<HashMap<String, Scheme>>,
     globals: HashMap<String, Scheme>,
     aliases: HashMap<String, (Vec<String>, TypeExpr)>,
@@ -277,6 +279,7 @@ impl Checker {
             locals: Vec::new(),
             expected: Vec::new(),
             names: Names::default(),
+            derived: Vec::new(),
             body_level: 0,
             paths: HashMap::default(),
             unknown_paths: HashSet::default(),
@@ -849,6 +852,11 @@ impl Checker {
                 let t = self.fresh(span);
                 mk(TyKind::Fn(vec![t], prim(Prim::String, span)), span)
             }
+            "~quoted" => mk(TyKind::Fn(vec![prim(Prim::String, span)], prim(Prim::String, span)), span),
+            "~hash_of" => {
+                let takes = [Prim::Int, Prim::Float, Prim::String, Prim::Atom].map(|p| prim(p, span)).to_vec();
+                mk(TyKind::Fn(vec![mk(TyKind::Union(takes), span)], prim(Prim::Int, span)), span)
+            }
             "panic" => mk(TyKind::Fn(vec![prim(Prim::String, span)], mk(TyKind::Void, span)), span),
             _ => unknown(),
         }
@@ -1036,6 +1044,7 @@ impl Checker {
     pub fn check_file(&mut self, file: &File) {
         self.s.packages.used = file.hides_types;
         self.names = file.names.clone();
+        self.derived = file.derived.clone();
         self.type_reads = Rc::new(TypeReads::new(&file.items));
         self.declaring = true;
         self.register_types(&file.items);

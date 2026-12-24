@@ -122,6 +122,15 @@ fn use_activates_implicits() {
 }
 
 #[test]
+fn derived_instances_go_across_files() {
+    let (db, main) = program("tests/programs/deriving_files/main.milo");
+    let report = test_file(&db, main);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), 4);
+    assert!(report.results.iter().all(|r| r.passed), "{:?}", report.results.iter().map(|r| &r.detail).collect::<Vec<_>>());
+}
+
+#[test]
 fn golden_diagnostics_of_used_implicits() {
     let show = "--- show.milo
 Shown T :: { shown: T -> String }

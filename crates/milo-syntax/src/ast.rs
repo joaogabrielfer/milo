@@ -18,6 +18,8 @@ pub struct File {
     pub imports: Vec<(String, Span)>,
     /// What each file calls the names of the program.
     pub names: Names,
+    /// What `derive.rs` built, whose text is in a file that nobody wrote.
+    pub derived: Vec<crate::derive::Derived>,
     pub span: Span,
 }
 
@@ -458,6 +460,58 @@ pub enum TypeKind {
     },
     Sig(Vec<SigMember>),
     Error,
+}
+
+impl TypeExpr {
+    /// The types that it is written with.
+    pub fn children(&self) -> Vec<&TypeExpr> {
+        match &self.kind {
+            TypeKind::Named { args, .. } | TypeKind::Var { args, .. } => args.iter().collect(),
+            TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => xs.iter().collect(),
+            TypeKind::Diff(a, b) => vec![a, b],
+            TypeKind::Fn { implicits, params, ret } => implicit_params(implicits).map(|(_, t)| t).chain(params).chain([&**ret]).collect(),
+            TypeKind::Sig(members) => implicit_params(members).map(|(_, t)| t).collect(),
+            TypeKind::Atom(_)
+            | TypeKind::IntLit(_)
+            | TypeKind::FloatLit(_)
+            | TypeKind::StringLit(_)
+            | TypeKind::Unit
+            | TypeKind::Error => Vec::new(),
+        }
+    }
+
+    /// Whether `name` or `'name` is in it, by itself: `T` in `List T`, but not in `T Int`.
+    pub fn mentions(&self, name: &str) -> bool {
+        let here = match &self.kind {
+            TypeKind::Named { path, args } => args.is_empty() && matches!(&path[..], [id] if id.name == name),
+            TypeKind::Var { name: v, args } => args.is_empty() && v == name,
+            _ => false,
+        };
+        here || self.children().into_iter().any(|t| t.mentions(name))
+    }
+
+    /// Its variables, each once: `T` for `'T`.
+    pub fn type_vars(&self) -> Vec<&str> {
+        let mut found = match &self.kind {
+            TypeKind::Var { name, .. } => vec![name.as_str()],
+            _ => Vec::new(),
+        };
+        for v in self.children().into_iter().flat_map(|t| t.type_vars()) {
+            if !found.contains(&v) {
+                found.push(v);
+            }
+        }
+        found
+    }
+}
+
+/// The types in the payloads of constructors.
+pub fn payloads<'a>(decls: impl IntoIterator<Item = &'a CtorDecl>) -> Vec<&'a TypeExpr> {
+    let of = |p: &'a CtorParam| match p {
+        CtorParam::Type(ty) | CtorParam::Named { ty, .. } => Some(ty),
+        CtorParam::Untyped(_) => None,
+    };
+    decls.into_iter().flat_map(|d| &d.params).filter_map(of).collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]

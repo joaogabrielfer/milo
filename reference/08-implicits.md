@@ -405,6 +405,109 @@ pretty .{P: Pretty 'T} (x: 'T) := P.show x
 fits := pretty 42
 ```
 
+## Deriving Instances
+
+`deriving` after a type gives it instances made from its parts, for `Eq`, `Ord`, `Hash` and `Showable`:
+
+```milo
+same .{E: Eq 'T} (a: 'T) (b: 'T) := E.eq a b
+order .{O: Ord 'T} (a: 'T) (b: 'T) := O.compare a b
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+Server :: { host: String; port: Int } deriving Eq, Showable
+Priority ::= Low | Mid Int | Urgent deriving Eq, Ord, Showable
+Tree T ::= Leaf | Node (Tree T) T (Tree T) deriving Eq
+
+db: Server = { host = "db"; port = 80 }
+
+@expect = "{ host = \"db\"; port = 80 }"
+shown := display db
+
+@expect = "Some (Mid (-1))"
+nested := display (Some (Mid (-1)))
+
+// Constructors and fields go in the order that they are written.
+@expect = (Less, Less)
+ordered := (order Low (Mid 9), order (Mid 1) (Mid 2))
+
+@expect = (True, False)
+trees := (same (Node Leaf 1 Leaf) (Node Leaf 1 Leaf), same Leaf (Node Leaf 1 Leaf))
+```
+
+**It is short for `implicit Eq Server = derive`.** Write that for a type of another file, or to make an instance that a signature asks for. The instances are ordinary implicits: `use` activates those of another file.
+
+```milo
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+Password ::= Password String
+implicit Showable Password = { show _ = "***" }
+
+// What a part has by hand is used.
+Login :: { user: String; password: Password }
+implicit Showable Login = derive
+ann: Login = { user = "ann"; password = Password "secret" }
+
+@expect = "{ user = \"ann\"; password = *** }"
+shown := display ann
+```
+
+**Tuples, atoms and unions don't ask.** They have instances when their parts do. Unions and atoms have no `Ord`:
+
+```milo
+display .{S: Showable 'T} (x: 'T) := S.show x
+id: Int | String = "a"
+
+@expect = ("(1, $on)", "a", "[1, \"b\", None]", "[]")
+shown := (display (1, $on), display id, display [1, "b", None], display [])
+```
+
+**When a part has no instance, the error is at the `deriving`:**
+
+```milo
+@expect_error = $cannotDerive
+Handler :: { name: String; run: () -> () } deriving Eq
+
+// The message has to be written by a person.
+@expect_error = $cannotDerive
+NotFound ::= NotFound String deriving Error
+
+// Equal values must have the same hash.
+@expect_error = $cannotDerive
+Name ::= Name String deriving Hash
+```
+
+**A derived instance is only for modules with exactly its fields.** Otherwise a `Point`'s `Eq` would compare two `Point3` and ignore `z`:
+
+```milo
+same .{E: Eq 'T} (a: 'T) (b: 'T) := E.eq a b
+Point :: { x: Int; y: Int } deriving Eq
+Point3 :: { x: Int; y: Int; z: Int }
+p: Point3 = { x = 1; y = 2; z = 3 }
+
+@expect_error = $unresolvedImplicit
+compared := same p p
+```
+
+**A sealed type exports its instances** as `@implicit` members of its signature. `summon` gives what the search finds:
+
+```milo
+same .{E: Eq 'T} (a: 'T) (b: 'T) := E.eq a b
+Clock :: { Time: Type; @implicit eq_time: Eq Time; at: (Int, Int) -> Time }
+
+clock :> Clock = {
+    Time :: Int
+    eq_time = summon
+    at hours minutes = hours * 60 + minutes
+}
+use implicit clock
+
+@expect = True
+equal := same (clock.at 1 30) (clock.at 0 90)
+```
+
+- **`Option` has no `Ord`,** so a module with optional fields can't derive one.
+- **A recursive `::` union** (`Json :: None | Int | List Json`) gets no instance. With `::=` it can derive one.
+
 ## Functions as Values
 
 A function that needs implicits can be passed along. If the place that it goes to gives none, they are decided there and then:
@@ -503,8 +606,7 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **The other signatures of the standard library.** `Writes`, `Hash`, `Sequence` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
+- **The other signatures of the standard library.** `Writes`, `Sequence` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
 - **Operators, `show` and `println`** are still built in, so they don't use implicits.
-- **`Showable`, `Eq` and `Ord` for your own types** have to be written by hand, and also for tuples and `Option`.
 - **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).
-- **Derivation, `Interacts`, and `Pure`.**
+- **`Interacts` and `Pure`.**

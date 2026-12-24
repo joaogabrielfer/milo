@@ -152,6 +152,12 @@ fn split_expect_errors(file: &File) -> (File, Vec<ExpectErrorGroup>) {
         };
         excluded[i] = true;
         i += 1;
+        // The instances that `deriving` makes for a type.
+        while file.items.get(i).is_some_and(|it| group.span.start <= it.span.start && it.span.end <= group.span.end) {
+            excluded[i] = true;
+            group.items.push(i);
+            i += 1;
+        }
         while i < file.items.len()
             && matches!(file.items[i].kind, ItemKind::Def(_))
             && item_def_name(&file.items[i]) == Some(name.as_str())
@@ -178,6 +184,7 @@ fn keep_items(file: &File, keep: impl Fn(usize) -> bool) -> File {
         hides_types: file.hides_types,
         imports: file.imports.iter().filter(|(_, span)| !is_left(span)).cloned().collect(),
         names: file.names.clone(),
+        derived: file.derived.clone(),
         span: file.span,
     }
 }

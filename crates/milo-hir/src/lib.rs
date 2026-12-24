@@ -3237,6 +3237,8 @@ impl Lowerer {
             "eprintln" => Some(BuiltinId::Eprintln),
             "panic" => Some(BuiltinId::Panic),
             "show" => Some(BuiltinId::Show),
+            "~quoted" => Some(BuiltinId::Quoted),
+            "~hash_of" => Some(BuiltinId::HashOf),
             _ => None,
         } {
             return IrExpr {

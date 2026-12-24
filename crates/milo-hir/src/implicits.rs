@@ -10,7 +10,7 @@
 use crate::{sources, FnCtx, Lowerer};
 use milo_ir::{FnId, IrExpr, IrExprKind, IrFn, IrStmt};
 use milo_syntax::ast::*;
-use milo_syntax::{evidence_name, pun_expr, Span};
+use milo_syntax::{evidence_name, pun_expr, union_module, Span};
 use milo_types::Evidence;
 
 /// How many arguments a definition takes.
@@ -153,6 +153,10 @@ impl Lowerer {
                 let evidence = Some(args).filter(|a| !a.is_empty());
                 self.lower_name(key, evidence, None, span)
             }
+            Evidence::Cases(cases, args) => {
+                let args = args.iter().map(|a| self.lower_evidence(a, given, span)).collect();
+                self.with_evidence(args, span, |l, names| l.lower_expr(&union_module(cases.signature, &cases.tests, names), false))
+            }
         }
     }
 
@@ -217,28 +221,35 @@ impl Lowerer {
             None if takes.params == 0 => call(self.resolve_ident(name, span), evidence, false, span),
             args => {
                 // The evidence is made once, however often the function is called.
-                let id = self.fresh_block();
-                self.fn_stack.last_mut().expect("inside a context").scopes.push(Default::default());
-                let mut stmts = Vec::new();
-                let mut names = Vec::new();
-                for value in evidence {
-                    let n = self.fresh_name("evidence~");
-                    let slot = self.fn_stack.last_mut().expect("still there").alloc_local(Some(n.clone()));
-                    stmts.push(IrStmt::StoreLocal { slot, value });
-                    names.push(n);
-                }
-                let value = self.closure(takes.params, span, |l, args| {
-                    let all = names.iter().chain(args).map(|n| l.resolve_ident(n, span)).collect();
-                    call(l.resolve_ident(name, span), all, true, span)
+                let value = self.with_evidence(evidence, span, |l, names| {
+                    l.closure(takes.params, span, |l, args| {
+                        let all = names.iter().chain(args).map(|n| l.resolve_ident(n, span)).collect();
+                        call(l.resolve_ident(name, span), all, true, span)
+                    })
                 });
-                self.fn_stack.last_mut().expect("still there").scopes.pop();
-                let value = IrExprKind::Block { id, stmts, result: Box::new(value) }.at(span);
                 match args {
                     Some(c) => call(value, c.args, c.is_tail, c.span),
                     None => value,
                 }
             }
         }
+    }
+
+    /// What `body` makes where the evidence has the names that it gets.
+    fn with_evidence(&mut self, evidence: Vec<IrExpr>, span: Span, body: impl FnOnce(&mut Self, &[String]) -> IrExpr) -> IrExpr {
+        let id = self.fresh_block();
+        self.fn_stack.last_mut().expect("inside a context").scopes.push(Default::default());
+        let mut stmts = Vec::new();
+        let mut names = Vec::new();
+        for value in evidence {
+            let n = self.fresh_name("evidence~");
+            let slot = self.fn_stack.last_mut().expect("still there").alloc_local(Some(n.clone()));
+            stmts.push(IrStmt::StoreLocal { slot, value });
+            names.push(n);
+        }
+        let value = body(self, &names);
+        self.fn_stack.last_mut().expect("still there").scopes.pop();
+        IrExprKind::Block { id, stmts, result: Box::new(value) }.at(span)
     }
 
     /// Calls a value with its implicit arguments, and then with the others.

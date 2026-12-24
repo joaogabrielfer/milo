@@ -15,8 +15,8 @@ use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::free::{bound_names, pun_expr};
 use crate::link::defined;
-use crate::names::{shown_name, Names, IMPLICIT, IMPLICIT_FROM, PRELUDE_TYPES, PRELUDE_VALUES, TOP, UNBOUND};
-use crate::prelude::{prelude_value, Wanted};
+use crate::names::{shown_name, Names, DERIVE, IMPLICIT, IMPLICIT_FROM, PRELUDE_TYPES, PRELUDE_VALUES, TOP, UNBOUND};
+use crate::prelude::{prelude_value, Wanted, PRIMITIVE_PARTS};
 use crate::span::{FileId, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -118,6 +118,9 @@ pub(crate) struct Lift {
 
     /// What the program needs of the prelude.
     pub wanted: Wanted,
+    /// How many `derive`s there have been, and the items at the top of a file that have some.
+    derives: usize,
+    pub derive_in: HashSet<Span>,
 
     // ---- The file being linked ---------------------------------------------------------
     pub file: FileId,
@@ -354,6 +357,11 @@ impl Lift {
     fn read(&mut self, id: &mut Ident) {
         match self.value(&id.name) {
             // `use` found it in another file.
+            None if id.name == "derive" || id.name == DERIVE => {
+                id.name = DERIVE.to_string();
+                self.derives += 1;
+            }
+            None if self.wanted.is_prelude && PRIMITIVE_PARTS.contains(&id.name.as_str()) => id.name.insert(0, '~'),
             None if id.name.contains('~') => {}
             Some(Value { clash: Some(clash), .. }) => {
                 let clash = clash.clone();
@@ -547,7 +555,11 @@ impl Lift {
             ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) => self.values[0].get(&id.name).and_then(|v| v.module.clone()),
             _ => None,
         };
+        let derives = self.derives;
         self.with_literal(literal, |l| l.item(item, &prefix));
+        if self.derives > derives {
+            self.derive_in.insert(item.span);
+        }
         let global = |l: &Self, id: &mut Ident| {
             if let Some(Value { global: Some(name), .. }) = l.values[0].get(&id.name) {
                 id.name = name.clone();
@@ -784,6 +796,11 @@ impl Lift {
     }
 
     fn sig(&mut self, members: &mut [SigMember]) {
+        for m in members.iter() {
+            if let SigMemberKind::Value { name, .. } = &m.kind {
+                self.wanted.member(&name.name);
+            }
+        }
         self.hides_types |= members.iter().any(|m| match &m.kind {
             SigMemberKind::Value { name, .. } => is_upper(&name.name),
             SigMemberKind::TypeMember { .. } => false,
@@ -821,12 +838,16 @@ impl Lift {
     }
 
     fn ty(&mut self, t: &mut TypeExpr) {
+        let is_tuple = matches!(t.kind, TypeKind::Tuple(_));
         match &mut t.kind {
             TypeKind::Named { path, args } => {
                 self.type_path(path, Kind::Type);
                 args.iter_mut().for_each(|a| self.ty(a));
             }
             TypeKind::Var { args: xs, .. } | TypeKind::Tuple(xs) | TypeKind::Union(xs) | TypeKind::Inter(xs) => {
+                if is_tuple {
+                    self.wanted.tuple(xs.len());
+                }
                 xs.iter_mut().for_each(|x| self.ty(x));
             }
             TypeKind::Diff(a, b) => {
@@ -988,7 +1009,10 @@ impl Lift {
                     }
                 }
             }
-            ExprKind::Tuple(xs) => xs.iter_mut().for_each(|x| self.expr(x, "")),
+            ExprKind::Tuple(xs) => {
+                self.wanted.tuple(xs.len());
+                xs.iter_mut().for_each(|x| self.expr(x, ""));
+            }
             ExprKind::List { items, rest } => {
                 items.iter_mut().for_each(|x| self.expr(x, ""));
                 rest.iter_mut().for_each(|x| self.expr(x, ""));
@@ -1079,7 +1103,7 @@ fn path_expr(path: &[Ident], span: Span) -> Expr {
 
 /// Gives `implicit T = …` and `implicit e` names that nobody can write, so they are definitions like
 /// any other from here on.
-fn name_implicit(item: &mut Item, prefix: &str) {
+pub(crate) fn name_implicit(item: &mut Item, prefix: &str) {
     let Some(own) = implicit_name(item) else { return };
     let marker = marker("implicit", item.span);
     let nothing = ItemKind::ImplicitStmt(Expr { kind: ExprKind::Error, span: item.span });

@@ -7,7 +7,7 @@ display .{S: Showable 'T} (x: 'T) := S.show x
 @expect = "7 -2.5 True ana"
 primitives := "$(display 7) $(display (-2.5)) $(display True) $(display "ana")"
 
-@expect = ["[]", "[1]", "[1, 2, 3]", "[[a], []]"]
+@expect = ["[]", "[1]", "[1, 2, 3]", "[[\"a\"], []]"]
 lists := [display ([]: List Int), display [1], display [1, 2, 3], display [["a"], []]]
 
 @expect_error = $unresolvedImplicit
@@ -42,13 +42,20 @@ floats := [order 1.0 2.0, order 2.0 2.0, order 3.0 2.0]
 @expect = [Less, Equal, Greater]
 strings := [order "a" "b", order "b" "b", order "c" "b"]
 
-@expect_error = $unresolvedImplicit
-no_order := order [1] [2]
+@expect = [Less, Less, Equal, Greater]
+lists_in_order := [order [1] [2], order [] [1], order [1, 2] [1, 2], order [1, 2] [1]]
 
-// An `Ord` is an `Eq` too.
-both .{O: Ord 'T} (x: 'T) (y: 'T) := same x y
+// `Option` says nothing about which comes first.
+@expect_error = $unresolvedImplicit
+no_order := order (Some 1) None
+
+// An `Ord` says nothing about which values are equal.
+@expect_error = $unresolvedImplicit
+order_is_not_eq .{O: Ord 'T} (x: 'T) (y: 'T) -> Bool = same x y
+@expect_type = .{O: Ord 'A; E: Eq 'A} -> ('A, 'A) -> Bool
+both .{O: Ord 'T} (x: 'T) (y: 'T) := same x y and O.compare x y == Equal
 @expect = True
-from_the_order := both 2 2
+from_both := both 2 2
 
 // ---- `Error`, `map_err` and `unreachable` ----
 

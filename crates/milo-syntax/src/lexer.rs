@@ -235,6 +235,7 @@ impl<'a> Lexer<'a> {
                     "use" => TokenKind::Use,
                     "import" => TokenKind::Import,
                     "implicit" => TokenKind::Implicit,
+                    "deriving" => TokenKind::Deriving,
                     "except" => TokenKind::Except,
                     "as" => TokenKind::As,
                     "and" => TokenKind::And,

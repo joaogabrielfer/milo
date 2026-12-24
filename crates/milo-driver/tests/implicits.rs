@@ -52,7 +52,8 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/implicits.milo", 16);
     assert_program_passes("tests/programs/effects.milo", 28);
     assert_program_passes("tests/programs/instances.milo", 14);
-    assert_program_passes("tests/programs/prelude.milo", 19);
+    assert_program_passes("tests/programs/prelude.milo", 22);
+    assert_program_passes("tests/programs/deriving.milo", 12);
 }
 
 /// The definitions in the IR, by the names that a file writes.
@@ -67,10 +68,10 @@ fn globals(files: &[(&str, &str)]) -> Vec<String> {
 }
 
 #[test]
-fn the_prelude_is_correct_by_itself() {
-    let mut db = InMemoryDb::new();
-    let id = db.add_file(milo_syntax::PRELUDE_PATH, milo_syntax::PRELUDE_SOURCE);
-    assert_eq!(render_diagnostics(&db, &compile_file(&db, id).diagnostics), "");
+fn all_of_the_prelude_is_correct() {
+    let src = "all := (map_err, unreachable)\nf .{E: Eq 'T; H: Hash 'T} (x: 'T) -> 'T = x\ntuple := (1, 2, 3, 4, 5)\n\
+               D :: { x: Int } deriving Eq, Ord, Hash, Showable\n";
+    assert_eq!(diagnostics("main.milo", src), "");
 }
 
 #[test]
@@ -100,9 +101,94 @@ fn golden_prelude_diagnostics() {
         of("x := map_er\ny: Showabel Int = 1\n"),
         of("implicit Showable Int = { shows x = \"a\" }\n"),
         // A list of something without an instance.
-        of("f .{S: Showable 'T} (x: 'T) := S.show x\nx := f [(1, 2)]\n"),
+        of("f .{S: Showable 'T} (x: 'T) := S.show x\nx := f [\\x => x]\n"),
     ];
     assert_golden("diag_prelude.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_deriving_diagnostics() {
+    // Mistakes in the declarations are found before types are checked.
+    let declared = r#"// Not these signatures.
+MyError ::= MyError String deriving Error
+Shows T :: { shows: T -> String }
+Point :: { x: Int } deriving Shows
+
+// No parts.
+Number2 :: Int deriving Eq
+Either :: Int | String deriving Ord
+Run :: Int -> Int deriving Eq
+HasType :: { T: Type; x: T } deriving Eq
+implicit Eq Int = derive
+
+// Nothing says what to build.
+nothing := derive
+y := [derive]
+"#;
+    let checked = r#"same .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b
+
+// A part without an instance.
+Button :: { label: String; on_click: () -> () } deriving Eq
+Address ::= Address String
+Person :: { name: String; home: Address } deriving Eq, Showable
+Both ::= Both Address Address deriving Eq
+Shape ::= Dot | Named Address deriving Ord
+Box T ::= Box (List Address) deriving Showable
+Typo ::= Typo deriving Eqq
+
+// `Hash` without a derived `Eq`.
+Name ::= Name String deriving Hash
+Other ::= Other String deriving Hash
+implicit Eq Other = { eq a b = True }
+
+// Other fields.
+Flat :: { x: Int; y: Int } deriving Eq
+Solid :: { x: Int; y: Int; z: Int }
+solid: Solid = { x = 1; y = 2; z = 3 }
+a := same solid solid
+b := same (Some solid) None
+Line :: { from: Solid } deriving Eq
+c := same (Address "a") (Address "b")
+d := same (\x => x + 1) (\x => x + 1)
+
+// Orders of `Option`.
+Opt :: { a?: Int } deriving Ord
+
+// A union with a case that has none.
+display .{S: Showable 'T} (x: 'T) -> String = S.show x
+e := display [1, \x => x]
+f (x: Address | Int) -> String = display x
+"#;
+    let syntax = "A ::= A deriving\nB ::= B deriving Eq,\nderiving := 1\n";
+    let mut db = InMemoryDb::new();
+    let main = db.add_file("main.milo", "shapes := import \"./shapes.milo\"\nsame .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b\nx := same shapes.Dot shapes.Dot\n");
+    db.add_file("shapes.milo", "Shape ::= Circle Float | Dot deriving Eq\n");
+    let not_used = render_diagnostics(&db, &compile_file(&db, main).diagnostics);
+    let of = |src| diagnostics("main.milo", src);
+    assert_golden("diag_deriving.golden", &[of(declared), of(checked), of(syntax), not_used].join("\n"));
+}
+
+/// The text that instances are made of is nobody's code, so a message never shows it.
+#[test]
+fn derived_code_is_never_shown() {
+    // `x + 1` stops at a part's hand-written instance, called from a derived one.
+    let src = "Big ::= Big Int\nimplicit Eq Big = { eq (Big a) (Big b) = a + 1 == b }\nBox :: { it: Big } deriving Eq\n\
+               same .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b\nbox: Box = { it = Big 9223372036854775807 }\nmain () := println (same box box)\n";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", src);
+    assert!(run_file(&db, id, &mut BufferedIo::default()).is_err());
+    let types = milo_driver::infer_types(&db, id).unwrap();
+    assert!(types.iter().all(|b| !b.name.contains('~') && !b.ty.contains('~')));
+}
+
+/// Checking what is derived for a long enum was cubic once.
+#[test]
+fn a_long_enum_is_derived_quickly() {
+    let variants: Vec<String> = (0..200).map(|i| format!("C{i} Int")).collect();
+    let src = format!("Long ::= {} deriving Eq, Ord, Hash, Showable\n", variants.join(" | "));
+    let start = std::time::Instant::now();
+    assert_eq!(diagnostics("main.milo", &src), "");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::diag::Diagnostic;
 use crate::lexer::lex;
-use crate::names::Names;
+use crate::names::{Names, DERIVE};
 use crate::span::{FileId, Span};
 use crate::token::{Token, TokenKind};
 
@@ -28,6 +28,8 @@ struct Parser {
     /// When `Some(col)`, a token preceded by a newline at column `<= col` ends
     /// the current expression / item instead of continuing it.
     layout_stack: Vec<Option<u32>>,
+    /// The implicits that `deriving` stands for, to add after the type.
+    derived: Vec<Item>,
 }
 
 impl Parser {
@@ -37,6 +39,7 @@ impl Parser {
             pos: 0,
             diagnostics,
             layout_stack: Vec::new(),
+            derived: Vec::new(),
         }
     }
 
@@ -180,6 +183,7 @@ impl Parser {
                 let before = p.pos;
                 if let Some(item) = p.parse_item() {
                     items.push(item);
+                    items.append(&mut p.derived);
                 }
                 if p.pos == before {
                     let bad = p.bump();
@@ -200,6 +204,7 @@ impl Parser {
             hides_types: false,
             imports: self.imports(),
             names: Names::default(),
+            derived: Vec::new(),
             span: start.merge(end),
         }
     }
@@ -623,7 +628,9 @@ impl Parser {
 
         if self.eat(&TokenKind::ColonColon).is_some() {
             let body = self.parse_type();
-            let span = start.merge(body.span);
+            let args = type_params.iter().map(applied_param).collect();
+            let end = self.parse_deriving(&attrs, &name, args, &[&body]);
+            let span = start.merge(end.unwrap_or(body.span));
             return Item {
                 attrs,
                 kind: ItemKind::TypeDef {
@@ -649,6 +656,8 @@ impl Parser {
                 }
             }
             let end = variants.last().map(|v| v.span).unwrap_or(name.span);
+            let args = type_params.iter().map(applied_param).collect();
+            let end = self.parse_deriving(&attrs, &name, args, &payloads(&variants)).unwrap_or(end);
             return Item {
                 attrs,
                 kind: ItemKind::QuickEnum {
@@ -666,15 +675,77 @@ impl Parser {
         let params = self.parse_ctor_params();
         let end = params.last().map(|p| ctor_param_span(p)).unwrap_or(name.span);
         let cspan = name.span.merge(end);
-        Item {
-            attrs,
-            kind: ItemKind::CtorHead(CtorDecl {
-                name,
-                params,
-                span: cspan,
-            }),
-            span: start.merge(end),
+        let decl = CtorDecl { name, params, span: cspan };
+        // Its type has a parameter for each part: `Some (value: 'T)` makes a `Some 'T`.
+        let untyped = |id: &Ident| TypeExpr { kind: TypeKind::Var { name: id.name.clone(), args: Vec::new() }, span: id.span };
+        let args: Vec<TypeExpr> = decl
+            .params
+            .iter()
+            .map(|p| match p {
+                CtorParam::Type(ty) | CtorParam::Named { ty, .. } => ty.clone(),
+                CtorParam::Untyped(id) => untyped(id),
+            })
+            .collect();
+        let end = self.parse_deriving(&attrs, &decl.name, args.clone(), &args.iter().collect::<Vec<_>>()).unwrap_or(end);
+        Item { attrs, kind: ItemKind::CtorHead(decl), span: start.merge(end) }
+    }
+
+    /// `deriving Eq, Ord` after a type. Each is short for an `implicit Eq T = derive` after it.
+    /// `parts` are what the type is made of. Returns where it ends.
+    fn parse_deriving(&mut self, attrs: &[Attr], name: &Ident, args: Vec<TypeExpr>, parts: &[&TypeExpr]) -> Option<Span> {
+        if self.at_layout_break() || !self.at(&TokenKind::Deriving) {
+            return None;
         }
+        let mut end = self.bump().span;
+        // What the type takes is asked from the caller, if any part of it has some.
+        let mut asked: Vec<String> = Vec::new();
+        for arg in &args {
+            for v in arg.type_vars() {
+                if !asked.iter().any(|a| a == v) && parts.iter().any(|p| p.mentions(v)) {
+                    asked.push(v.to_string());
+                }
+            }
+        }
+        loop {
+            let mut path = Vec::new();
+            while let Some(id) = self.parse_any_ident() {
+                end = id.span;
+                path.push(id);
+                if self.eat(&TokenKind::Dot).is_none() {
+                    break;
+                }
+            }
+            let Some(last) = path.last().cloned() else {
+                let cur = self.cur().clone();
+                self.error("$syntaxError", format!("expected a signature after `deriving`, found {}", cur.kind), cur.span);
+                break;
+            };
+            let at = last.span;
+            let signature = |of: TypeExpr| TypeExpr { kind: TypeKind::Named { path: path.clone(), args: vec![of] }, span: at };
+            let var = |v: &String| TypeExpr { kind: TypeKind::Var { name: v.clone(), args: Vec::new() }, span: at };
+            let implicits = asked
+                .iter()
+                .map(|v| SigMember {
+                    attrs: Vec::new(),
+                    kind: SigMemberKind::Value {
+                        name: Ident { name: format!("{}{v}", last.name), span: at },
+                        optional: false,
+                        ty: signature(var(v)),
+                    },
+                    span: at,
+                })
+                .collect();
+            let of = TypeExpr { kind: TypeKind::Named { path: vec![name.clone()], args: args.clone() }, span: name.span };
+            self.derived.push(Item {
+                attrs: attrs.iter().filter(|a| a.is("private")).cloned().collect(),
+                kind: ItemKind::ImplicitDef { implicits, ty: signature(of), body: Expr { kind: ExprKind::Ident(DERIVE.into()), span: at } },
+                span: at,
+            });
+            if self.eat(&TokenKind::Comma).is_none() {
+                break;
+            }
+        }
+        Some(end)
     }
 
     fn parse_ctor_decl(&mut self) -> Option<CtorDecl> {
@@ -1846,6 +1917,7 @@ impl Parser {
             if self.looks_like_block_item() {
                 if let Some(item) = self.parse_item() {
                     stmts.push(Stmt::Item(item));
+                    stmts.extend(std::mem::take(&mut self.derived).into_iter().map(Stmt::Item));
                 }
             } else {
                 let expr = self.parse_expr();
@@ -2062,6 +2134,7 @@ impl Parser {
                     let before = p.pos;
                     if let Some(item) = p.parse_item() {
                         members.push(ModuleMember::Item(item));
+                        members.extend(std::mem::take(&mut p.derived).into_iter().map(ModuleMember::Item));
                     }
                     if p.pos == before {
                         let bad = p.bump();
@@ -3096,6 +3169,11 @@ impl Parser {
             _ => None,
         }
     }
+}
+
+/// A parameter of a type as an argument of it: `'T` for `T`.
+fn applied_param(p: &TypeParam) -> TypeExpr {
+    TypeExpr { kind: TypeKind::Var { name: p.name.name.clone(), args: Vec::new() }, span: p.name.span }
 }
 
 fn ctor_param_span(p: &CtorParam) -> Span {

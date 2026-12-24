@@ -391,6 +391,10 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **The closest producer shadows, also when something is missing.** If only producers with something missing fit, the ones of the innermost scope that has any count, so a file's `show_list` comes before the prelude's.
 
+**What is derived is Milo text.** `milo-syntax/src/derive.rs` writes a module for each `derive` after linking, from the declaration of the type, and it is checked as if it were in the file. An error inside it becomes `$cannotDerive` at the `deriving` (`about_source`). Only the instances of unions are made by the search (`search_cases`, `Evidence::Cases`), since a union has no declaration. A candidate that is derived only fits modules with exactly its fields.
+
+**A requirement whose type is settled skips the stand-ins** (`is_settled`): nothing that a caller chooses reaches it. Without this, a derived enum took cubic time.
+
 **Signatures that the prelude doesn't have yet** (`Writes`) are listed in `Facts::planned`. Nothing is passed for them, and reading from one is an error.
 
 | Slice | What | Needs |
@@ -398,7 +402,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.1** (done) | `.{…}` in definitions, types and calls; `@implicit`, `implicit T = …`, `implicit e`; the search, in one file | |
 | **5.2** (done) | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
 | **5.3** (done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
-| **5.4** | Result types that come from evidence (`S.R`); operators, `Showable`, `Eq` and `Ord` as signatures; derivation | 5.2, 5.3, and the `docs/` changes for `experiments/derivation` |
+| **5.4** (started) | Done: derivation. Next: result types that come from evidence (`S.R`); operators and `show` through signatures | 5.2, 5.3 |
 | **5.5** | Effects: `Writes`, the root (`Interacts`), a fake root for `@test`, `Panics` | 5.3 |
 | **5.6** | `Pure` | 5.5 |
 | **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |

@@ -1,0 +1,31 @@
+// Instances that `deriving` makes in another file come with `use`.
+use "./shapes.milo" { Shape, Circle, Dot }
+use "./shapes.milo"
+
+Less ::= Less Int deriving Eq, Showable
+
+// For a type of another file.
+implicit Eq shapes.Pack = derive
+
+same .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b
+display .{S: Showable 'T} (x: 'T) -> String = S.show x
+
+@expect = (True, "Circle 1.5", True)
+x := (same (Circle 1.5) (Circle 1.5), display (Circle 1.5), shapes.same_secret 1)
+
+@expect = ("Less 1", True)
+y := (display (Less 1), same (Less 1) (Less 1))
+
+pack: shapes.Pack = { name = "a" }
+
+@expect = True
+z := same pack pack
+
+// A type of one block.
+local (n: Int) := (
+    Point :: { x: Int } deriving Showable;
+    p: Point = { x = n };
+    display p
+)
+@expect = "{ x = 3 }"
+w := local 3

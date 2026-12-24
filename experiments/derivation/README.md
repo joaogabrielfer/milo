@@ -1,6 +1,6 @@
 # Derivation
 
-**Status:** accepted and merged into [`docs/03`](../../docs/03-implicits.md#derivation) (2026-12-24). Being built in M5. What is still open is [deriving any signature](#later-deriving-any-signature).
+**Status:** accepted and merged into [`docs/03`](../../docs/03-implicits.md#derivation) (2026-12-24). Built, except that operators and `show` don't use implicits yet. What is still open is [deriving any signature](#later-deriving-any-signature).
 
 ## Summary
 
@@ -90,5 +90,5 @@ same_parts (parts: List (Part Eq 'T)) (a: 'T) (b: 'T) -> Bool = case parts of
 
 | File | What |
 |---|---|
-| [`examples/derivation.milo`](./examples/derivation.milo) | How programs look with it. `deriving` doesn't parse yet. |
+| [`examples/derivation.milo`](./examples/derivation.milo) | How programs look with it, once operators and `show` use implicits. |
 | [`examples/by_hand.milo`](./examples/by_hand.milo) | Descriptions of types, and what is written with them, on today's compiler. Run it with `milo test`. |

@@ -1,0 +1,262 @@
+error[$cannotDerive]: `Error` can't be derived
+  --> main.milo:2:37
+  |
+2 | MyError ::= MyError String deriving Error
+  |                                     ^^^^^ a type doesn't say how to do this one
+  |
+  = help: write the module, as in `implicit Error … = { … }`. `Eq`, `Ord`, `Hash` and `Showable` can be derived
+
+error[$cannotDerive]: `Shows` can't be derived
+  --> main.milo:4:30
+  |
+4 | Point :: { x: Int } deriving Shows
+  |                              ^^^^^ a type doesn't say how to do this one
+  |
+  = help: write the module, as in `implicit Shows … = { … }`. `Eq`, `Ord`, `Hash` and `Showable` can be derived
+
+error[$cannotDerive]: `Eq` can't be derived for `Number2`
+  --> main.milo:7:25
+  |
+7 | Number2 :: Int deriving Eq
+  |                         ^^ it is built in, so it has no parts
+
+error[$cannotDerive]: `Ord` can't be derived for `Either`
+  --> main.milo:8:33
+  |
+8 | Either :: Int | String deriving Ord
+  |                                 ^^^ it is a union, which has no parts of its own
+  |
+  = help: a union gets its `Eq`, `Hash` and `Showable` from those of its cases, without `deriving`
+
+error[$cannotDerive]: `Eq` can't be derived for `Run`
+  --> main.milo:9:28
+  |
+9 | Run :: Int -> Int deriving Eq
+  |                            ^^ it is a function
+
+error[$cannotDerive]: `Eq` can't be derived for `HasType`
+   --> main.milo:10:39
+   |
+10 | HasType :: { T: Type; x: T } deriving Eq
+   |                                       ^^ a module with types of its own has more in it than values
+
+error[$cannotDerive]: `Eq` can't be derived for `Int`
+   --> main.milo:11:19
+   |
+11 | implicit Eq Int = derive
+   |                   ^^^^^^ it is built in, so it has no parts
+
+error[$cannotDerive]: nothing says what `derive` should build
+   --> main.milo:14:12
+   |
+14 | nothing := derive
+   |            ^^^^^^ its type isn't written here
+   |
+   = help: say what it is for, as in `implicit Eq Point = derive`
+
+error[$cannotDerive]: nothing says what `derive` should build
+   --> main.milo:15:7
+   |
+15 | y := [derive]
+   |       ^^^^^^ its type isn't written here
+   |
+   = help: say what it is for, as in `implicit Eq Point = derive`
+
+error[$cannotDerive]: `Eq` can't be derived for `Button`
+  --> main.milo:4:58
+  |
+4 | Button :: { label: String; on_click: () -> () } deriving Eq
+  |                                      -------- nothing gives `Eq (() -> ())`
+  |                                                          ^^ the field `on_click` has no `Eq`
+  |
+  = help: give it one with `implicit Eq (() -> ()) = { … }`
+
+error[$cannotDerive]: `Eq` can't be derived for `Person`
+  --> main.milo:6:52
+  |
+6 | Person :: { name: String; home: Address } deriving Eq, Showable
+  |                                 ------- nothing gives `Eq Address`
+  |                                                    ^^ the field `home` has no `Eq`
+  |
+  = help: add `deriving Eq` to `Address`
+
+error[$cannotDerive]: `Showable` can't be derived for `Person`
+  --> main.milo:6:56
+  |
+6 | Person :: { name: String; home: Address } deriving Eq, Showable
+  |                                 ------- nothing gives `Showable Address`
+  |                                                        ^^^^^^^^ the field `home` has no `Showable`
+  |
+  = help: add `deriving Showable` to `Address`
+
+error[$cannotDerive]: `Eq` can't be derived for `Both`
+  --> main.milo:7:40
+  |
+7 | Both ::= Both Address Address deriving Eq
+  |               ------- nothing gives `Eq Address`
+  |                                        ^^ the first value of `Both` has no `Eq`
+  |
+  = help: add `deriving Eq` to `Address`
+
+error[$cannotDerive]: `Ord` can't be derived for `Shape`
+  --> main.milo:8:40
+  |
+8 | Shape ::= Dot | Named Address deriving Ord
+  |                       ------- nothing gives `Ord Address`
+  |                                        ^^^ the value of `Named` has no `Ord`
+  |
+  = help: add `deriving Ord` to `Address`
+
+error[$cannotDerive]: `Showable` can't be derived for `Box`
+  --> main.milo:9:39
+  |
+9 | Box T ::= Box (List Address) deriving Showable
+  |               -------------- nothing gives `Showable Address`
+  |                                       ^^^^^^^^ the value of `Box` has no `Showable`
+  |
+  = help: add `deriving Showable` to `Address`
+
+error[$unknownType]: unknown type `Eqq`
+   --> main.milo:10:24
+   |
+10 | Typo ::= Typo deriving Eqq
+   |                        ^^^ not found in this scope
+   |
+   = help: did you mean `Eq`?
+   |
+10 | Typo ::= Typo deriving Eq
+   |                        ~~
+
+error[$cannotDerive]: `Hash` can't be derived for `Name`
+   --> main.milo:13:31
+   |
+13 | Name ::= Name String deriving Hash
+   |                               ^^^^ `Name` has no `Eq`
+   |
+   = help: equal values must have the same hash, so derive `Eq` too
+
+error[$cannotDerive]: `Hash` can't be derived for `Other`
+   --> main.milo:14:33
+   |
+14 | Other ::= Other String deriving Hash
+   |                                 ^^^^ its `Eq` isn't derived
+15 | implicit Eq Other = { eq a b = True }
+   |          -------- this one may say that values with different hashes are equal
+   |
+   = help: derive both, or write both
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq { x: Int; y: Int; z: Int }`
+   --> main.milo:21:6
+   |
+18 | Flat :: { x: Int; y: Int } deriving Eq
+   |                                     -- a derived module is only for a type with exactly these fields
+...
+21 | a := same solid solid
+   |      ^^^^ `same` needs it
+   |
+   = help: add `deriving Eq` to `Solid`
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq { x: Int; y: Int; z: Int }`
+   --> main.milo:22:6
+   |
+18 | Flat :: { x: Int; y: Int } deriving Eq
+   |                                     -- a derived module is only for a type with exactly these fields
+...
+22 | b := same (Some solid) None
+   |      ^^^^ `same` needs it
+   |
+   = help: add `deriving Eq` to `Solid`
+
+error[$cannotDerive]: `Eq` can't be derived for `Line`
+   --> main.milo:23:34
+   |
+18 | Flat :: { x: Int; y: Int } deriving Eq
+   |                                     -- a derived module is only for a type with exactly these fields
+...
+23 | Line :: { from: Solid } deriving Eq
+   |                 ----- nothing gives `Eq { x: Int; y: Int; z: Int }`
+   |                                  ^^ the field `from` has no `Eq`
+   |
+   = help: add `deriving Eq` to `Solid`
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq Address`
+   --> main.milo:24:6
+   |
+24 | c := same (Address "a") (Address "b")
+   |      ^^^^ `same` needs it
+   |
+   = help: add `deriving Eq` to `Address`
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq ((('A & Number) -> 'A | Int) | (('B & Number) -> 'B | Int))`
+   --> main.milo:25:6
+   |
+25 | d := same (\x => x + 1) (\x => x + 1)
+   |      ^^^^ `same` needs it
+   |
+   = help: define one with `@implicit`, or pass one, as in `same.{…}`
+   = note: this is a union with cases that can't be told apart when the program runs
+
+error[$cannotDerive]: `Ord` can't be derived for `Opt`
+   --> main.milo:28:29
+   |
+28 | Opt :: { a?: Int } deriving Ord
+   |              --- nothing gives `Ord (Option Int)`
+   |                             ^^^ the field `a` has no `Ord`
+   |
+   = help: give it one with `implicit Ord (Option Int) = { … }`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable (('A -> 'A) | Int)`
+   --> main.milo:32:6
+   |
+32 | e := display [1, \x => x]
+   |      ^^^^^^^ `display` needs it
+   |
+   = help: define one with `@implicit`, or pass one, as in `display.{…}`
+   = note: this is a union, and nothing gives `Showable ('A -> 'A | 'D)` for one of its cases
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable (Address | Int)`
+   --> main.milo:33:34
+   |
+33 | f (x: Address | Int) -> String = display x
+   |                                  ^^^^^^^ `display` needs it
+   |
+   = help: add `deriving Showable` to `Address`
+   = note: this is a union, and nothing gives `Showable Address` for one of its cases
+
+error[$syntaxError]: unexpected `::=` at top level
+  --> main.milo:2:3
+  |
+2 | B ::= B deriving Eq,
+  |   ^^^
+
+error[$syntaxError]: expected a signature after `deriving`, found `deriving`
+  --> main.milo:3:1
+  |
+3 | deriving := 1
+  | ^^^^^^^^
+
+error[$syntaxError]: unexpected `deriving` at top level
+  --> main.milo:3:1
+  |
+3 | deriving := 1
+  | ^^^^^^^^
+
+error[$syntaxError]: unexpected `:=` at top level
+  --> main.milo:3:10
+  |
+3 | deriving := 1
+  |          ^^
+
+error[$syntaxError]: unexpected integer `1` at top level
+  --> main.milo:3:13
+  |
+3 | deriving := 1
+  |             ^
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq shapes.Dot`
+  --> main.milo:3:6
+  |
+3 | x := same shapes.Dot shapes.Dot
+  |      ^^^^ `same` needs it
+  |
+  = help: another file has one, which `use` activates: `use "…"` or `use implicit "…"` with its path

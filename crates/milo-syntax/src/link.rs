@@ -13,7 +13,8 @@ use crate::diag::{closest_match, Diagnostic};
 use crate::free::{free_names, pun_expr, reads_of_def, reads_of_types};
 use crate::lift::*;
 use crate::names::{shown_name, unbound_note, FileNames, Names, IMPLICIT, IMPLICIT_USED, PRELUDE, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
-use crate::span::Span;
+use crate::derive::{expand, DERIVED_FILE};
+use crate::span::{FileId, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -46,7 +47,7 @@ pub fn is_name(s: &str) -> bool {
     let mut chars = s.chars();
     let keyword = matches!(
         s,
-        "case" | "of" | "with" | "if" | "then" | "else" | "is" | "for" | "in" | "use" | "import" | "implicit" | "except" | "as" | "and"
+        "case" | "of" | "with" | "if" | "then" | "else" | "is" | "for" | "in" | "use" | "import" | "implicit" | "deriving" | "except" | "as" | "and"
             | "or" | "not" | "todo"
     );
     !keyword && chars.next().is_some_and(|c| c.is_ascii_lowercase()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -70,7 +71,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     let Some(root) = sources.last() else { panic!("a program has a file") };
     let (module_attrs, span, several) = (Vec::new(), root.file.span, sources.len() > 1);
     let last = sources.len() - 1;
-    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, imports: Vec::new(), names: Names::default(), span };
+    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
     for (i, source) in sources.into_iter().enumerate() {
         file.module_attrs.extend(source.file.module_attrs.iter().cloned());
         let items = l.file(source, i == last, several);
@@ -80,6 +81,10 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     if several {
         drop_unread(&mut file.items);
     }
+    let (derived, cannot) = expand(&mut file.items, &l.derive_in, DERIVED_FILE);
+    derived.iter().for_each(|d| l.wanted.derived(&d.signature));
+    file.derived = derived;
+    l.diagnostics.extend(cannot);
     file.items.splice(0..0, l.wanted.items());
     file.hides_types = l.hides_types;
     file.names = l.names;
@@ -89,13 +94,15 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
 }
 
 /// The items of the prelude, with their names in a program.
-pub(crate) fn link_prelude(file: File) -> Vec<Item> {
+pub(crate) fn link_prelude(file: File, derived: FileId) -> Vec<Item> {
     let mut l = Lift::default();
     l.wanted.is_prelude = true;
     let span = file.span;
     let mut items = l.file(Source { file, stem: "prelude".into(), imports: HashMap::new() }, false, false);
     items.append(&mut l.lifted);
     assert!(l.diagnostics.is_empty() && !l.hides_types, "the prelude has mistakes: {:?}", l.diagnostics);
+    let (_, cannot) = expand(&mut items, &l.derive_in, derived);
+    assert!(cannot.is_empty(), "the prelude derives what it can't: {cannot:?}");
     // Nothing can read it as a module.
     items.retain(|i| i.span != span);
     items
@@ -1005,7 +1012,6 @@ fn shown_target(u: &UseStmt) -> String {
 mod tests {
     use super::*;
     use crate::parser::parse;
-    use crate::span::FileId;
 
     /// Links files that each come after the ones they import.
     fn linked(files: &[(&str, &str)]) -> LinkResult {

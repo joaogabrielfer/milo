@@ -1,4 +1,4 @@
-/// How derivation looks in a program. `deriving` doesn't parse yet.
+/// How derivation looks in a program, once operators and `show` use implicits.
 
 // ---- Asking for instances -----------------------------------------------------------------------
 
