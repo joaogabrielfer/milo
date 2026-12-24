@@ -1,0 +1,73 @@
+/// How a pool notices a value that is gone, on today's compiler. Run it with `milo test`.
+/// The memory is a list, and nothing checks that a pool is used once: that needs `LinearType`.
+
+/// Each cell counts how often it was reused.
+Cell T ::= Used Int T | Free Int
+
+Pool T :: {
+    Pool: Type                      // `LinearType` in the design
+    Handle: Type
+    empty: Pool
+    insert: (Pool, T) -> Pool * Handle
+    get: (Pool, Handle) -> Option T
+    remove: (Pool, Handle) -> Pool
+}
+
+pool_of_strings () :> Pool String = {
+    Pool :: List (Cell String)
+    Handle :: { place: Int; reuse: Int }
+    empty = []
+    insert cells x = insert_from cells x 0
+    get cells h = case nth cells h.place of
+        | Some (Used reuse x) if reuse == h.reuse => Some x
+        | _ => None
+    remove cells h = clear cells h.place h.reuse
+}
+
+/// Takes the first free cell, or a new one at the end.
+insert_from (cells: List (Cell 'T)) (x: 'T) (i: Int) -> List (Cell 'T) * { place: Int; reuse: Int } =
+    case cells of
+        | [] => ([Used 0 x], { place := i; reuse := 0 })
+        | [Free reuse, ..rest] => ([Used (reuse + 1) x, ..rest], { place := i; reuse := reuse + 1 })
+        | [cell, ..rest] => (
+            (rest, handle) := insert_from rest x (i + 1);
+            ([cell, ..rest], handle)
+        )
+
+/// Does nothing if the cell already belongs to another value.
+clear (cells: List (Cell 'T)) (i: Int) (expected: Int) -> List (Cell 'T) = case cells of
+    | [] => []
+    | [Used reuse x, ..rest] if i == 0 =>
+        if reuse == expected then [Free reuse, ..rest] else [Used reuse x, ..rest]
+    | [cell, ..rest] => if i == 0 then [cell, ..rest] else [cell, ..clear rest (i - 1) expected]
+
+nth (xs: List 'T) (i: Int) -> Option 'T = case xs of
+    | [] => None
+    | [x, ..rest] => if i == 0 then Some x else nth rest (i - 1)
+
+@expect = (Some "ana", None, Some "bia")
+old_handles_find_nothing := (
+    p := pool_of_strings ();
+    (cells, ana) := p.insert p.empty "ana";
+    before := p.get cells ana;
+    cells := p.remove cells ana;
+    (cells, bia) := p.insert cells "bia";     // reuses the cell of "ana"
+    (before, p.get cells ana, p.get cells bia)
+)
+
+@expect = Some "bia"
+removing_twice_is_harmless := (
+    p := pool_of_strings ();
+    (cells, ana) := p.insert p.empty "ana";
+    cells := p.remove cells ana;
+    (cells, bia) := p.insert cells "bia";
+    p.get (p.remove cells ana) bia
+)
+
+@expect_error = $typeMismatch
+handle_of_another_pool := (
+    p := pool_of_strings ();
+    q := pool_of_strings ();
+    (cells, ana) := p.insert p.empty "ana";
+    q.get q.empty ana
+)

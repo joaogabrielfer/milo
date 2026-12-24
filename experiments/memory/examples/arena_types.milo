@@ -18,7 +18,7 @@ nth (xs: List 'T) (i: Int) -> 'T = case xs of
     | [] => panic "can't happen: a pointer always points into its own heap"
 
 set (xs: List 'T) (i: Int) (y: 'T) -> List 'T = case xs of
-    | [x, ..rest] => if i == 0 then [y, ..rest] else [x, ..set rest (i - 1) y]
+    | [x, ..rest] => if i == 0 then [y, ..rest] else [x, ..(set rest (i - 1) y)]
     | [] => []
 
 length (xs: List 'T) -> Int = case xs of
@@ -68,36 +68,6 @@ made_up_pointer := (
     a.read h 7
 )
 
-/// A structure that owns its memory, with a pointer into it. From outside, nobody can take the
-/// two apart, so the pointer always fits.
-Counter :: {
-    Heap: Type
-    Ptr: Type
-    heap: Heap
-    count: Ptr
-    read: (Heap, Ptr) -> Heap * Int
-    write: (Heap, Ptr, Int) -> Heap
-}
-
-new_counter (start: Int) :> Counter = (
-    a := int_arena ();
-    (heap, count) := a.alloc a.empty start;
-    { ..a; heap := heap; count := count }
-)
-
-bump (c: Counter) -> Counter = (
-    (heap, n) := c.read c.heap c.count;
-    { ..c; heap := c.write heap c.count (n + 1) }
-)
-
-count_of (c: Counter) -> Int = (
-    (_, n) := c.read c.heap c.count;
-    n
-)
-
-@expect = (2, 11)
-owns_its_memory := (count_of (bump (bump (new_counter 0))), count_of (bump (new_counter 10)))
-
 // ---- Cells that point at each other --------------------------------------------------------------
 
 /// Memory for values that hold pointers into the same memory: `Cell` takes the pointer type.
@@ -111,6 +81,72 @@ Graph (Cell: Type -> Type) :: {
     read: (Heap, Ptr) -> Heap * Cell Ptr
     write: (Heap, Ptr, Cell Ptr) -> Heap
 }
+
+// ---- A structure that owns its memory ------------------------------------------------------------
+
+/// A cell of the queue. The last one is always `Empty`: it waits for the next value.
+Link P ::= Empty | Full Int P
+
+links () :> Graph Link = {
+    Heap :: List (Link Int)
+    Ptr :: Int
+    empty = []
+    alloc h x = (push h x, length h)
+    alloc_self h f = (push h (f (length h)), length h)
+    read h p = (h, nth h p)
+    write h p x = set h p x
+}
+
+/// First in, first out. The memory and the two pointers into it travel as one value, so they
+/// always belong together. An ordinary list can't add at the back without copying itself, and in
+/// Rust this is the "self-referential struct" that needs `unsafe` or a pool of indexes.
+Queue :: {
+    Heap: Type
+    Ptr: Type
+    heap: Heap
+    front: Ptr
+    back: Ptr
+    alloc: (Heap, Link Ptr) -> Heap * Ptr
+    read: (Heap, Ptr) -> Heap * Link Ptr
+    write: (Heap, Ptr, Link Ptr) -> Heap
+}
+
+new_queue () :> Queue = (
+    a := links ();
+    (heap, only) := a.alloc a.empty Empty;
+    { ..a; =heap; front := only; back := only }
+)
+
+/// Fills the empty cell at the back, and puts a new empty one after it. Nothing is copied.
+add (q: Queue) (x: Int) -> Queue = (
+    (heap, last) := q.alloc q.heap Empty;
+    { ..q; heap := q.write heap q.back (Full x last); back := last }
+)
+
+take (q: Queue) -> Queue * Option Int = (
+    (heap, link) := q.read q.heap q.front;
+    case link of
+        | Empty => ({ ..q; =heap }, None)
+        | Full x next => ({ ..q; =heap; front := next }, Some x)
+)
+
+@expect = (Some 1, Some 2, None)
+owns_its_memory := (
+    (q, a) := new_queue () |> add 1 |> add 2 |> take;
+    (q, b) := take q;
+    (_, c) := take q;
+    (a, b, c)
+)
+
+/// Two queues have the same type and different memory. Their pointers don't fit each other.
+@expect_error = $typeMismatch
+mixed_queues := (
+    p := new_queue ();
+    q := new_queue ();
+    q.read q.heap p.front
+)
+
+// ---- A ring --------------------------------------------------------------------------------------
 
 Player P :: { number: Int; next: P }
 

@@ -1,0 +1,23 @@
+/// (Memory experiment: see experiments/memory/README.md. Needs `LinearType` and M5.)
+/// Values with many holders that are freed one at a time, such as the entities of a game or the
+/// processes of a kernel. An arena can't do that, because its types don't say which cells are gone.
+/// A pool finds out when it runs, so `get` gives an `Option`. `examples/pool.milo` runs today.
+@module.doc = "Values that are freed one at a time, found by a numbered handle"
+use std.memory { Allocates }
+
+Pools :: {
+    Pool: Type -> LinearType
+    /// A place and the number of times it was reused, so an old handle never finds a new value.
+    Handle: Type -> Type
+
+    empty: () -> Pool 'T
+    insert: (Pool 'T, 'T) -> Pool 'T * Handle 'T
+    /// `None` if the value was removed.
+    get: (Pool 'T, Handle 'T) -> Pool 'T * Option 'T
+    replace: (Pool 'T, Handle 'T, 'T) -> Pool 'T * Option 'T
+    remove: (Pool 'T, Handle 'T) -> Pool 'T * Option 'T
+    free: Pool 'T -> ()
+}
+
+/// A library over `A.Array`: nothing in it has to be trusted.
+pools .{A: Allocates} () :> Pools = todo "an array of cells and a list of the free ones"

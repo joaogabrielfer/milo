@@ -1,0 +1,77 @@
+/// What `&x` stands for, written out. The short form is in the comments, because the parser doesn't
+/// know it yet. Run it with `milo test`.
+
+/// A number in memory of its own.
+Counter :: {
+    Heap: Type                      // `LinearType` in the design
+    Ptr: Type
+    heap: Heap
+    count: Ptr
+    read: (Heap, Ptr) -> Heap * Int
+    write: (Heap, Ptr, Int) -> Heap
+}
+
+new_counter (start: Int) :> Counter = {
+    Heap :: List Int
+    Ptr :: ()
+    heap = [start]
+    count = ()
+    read h _ = case h of
+        | [n, .._] => (h, n)
+        | [] => panic "a counter always has its number"
+    write _ _ n = [n]
+}
+
+count_of (c: Counter) -> Int = (
+    (_, n) := c.read c.heap c.count;
+    n
+)
+
+/// `c.&heap` takes the heap out of `c`, and binds the name `heap`.
+bump_apart (c: Counter) -> Counter = (
+    (heap, n) := c.read c.heap c.count;         // n := c.read c.&heap c.count;
+    heap := c.write heap c.count (n + 1);       // c.write &heap c.count (n + 1);
+    { ..c; =heap }
+)
+
+/// `&c.heap` binds `c` again, with the new heap in its place.
+bump_in_place (c: Counter) -> Counter = (
+    (h, n) := c.read c.heap c.count;            // n := c.read &c.heap c.count;
+    c := { ..c; heap := h };
+    c := { ..c; heap := c.write c.heap c.count (n + 1) };   // c.write &c.heap c.count (n + 1);
+    c
+)
+
+@expect = (7, 7)
+both_count := (
+    count_of (bump_apart (bump_apart (new_counter 5))),
+    count_of (bump_in_place (bump_in_place (new_counter 5)))
+)
+
+/// Plain `&x` works for anything that is passed along, such as the state of a random generator.
+next_int (seed: Int) -> Int * Int = (
+    seed := (seed * 1103515245 + 12345) % 2147483648;
+    (seed, seed % 6 + 1)
+)
+
+@expect = True
+three_dice := (
+    rng := 42;
+    (rng, a) := next_int rng;                   // a := next_int &rng;
+    (rng, b) := next_int rng;                   // b := next_int &rng;
+    (_, c) := next_int rng;
+    [a, b, c] == (
+        (r1, x) := next_int 42;
+        (r2, y) := next_int r1;
+        (_, z) := next_int r2;
+        [x, y, z]
+    )
+)
+
+/// The heap still belongs to its own counter.
+@expect_error = $typeMismatch
+heap_of_another := (
+    a := new_counter 1;
+    b := new_counter 2;
+    a.read b.heap a.count
+)

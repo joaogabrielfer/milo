@@ -5,27 +5,76 @@
 /// operation takes the permission and hands it back, except the one that frees.
 @module.doc = "Memory that you manage, checked by the compiler"
 
-// ---- One owner ------------------------------------------------------------------------------
+// ---- Where memory comes from --------------------------------------------------------------------
 
-/// Somewhere to put single values. An allocator is a module, and `Box` is one of its types, so
-/// a box can't be given back to an allocator that it didn't come from.
+/// Raw memory: the only thing that a machine has to provide. The operating system implements it
+/// with `mmap`, a kernel with its free pages, and a test with whatever it wants to check.
+Blocks :: {
+    /// Some bytes, and the permission to use them.
+    Block: LinearType
+    allocate: Layout -> Fallible Block OutOfMemory
+    release: Block -> ()
+}
+
+/// How much memory a value takes, and what its address must be a multiple of.
+Layout :: { size: Int; align: Int }
+
+OutOfMemory
+
+/// What programs ask for: typed memory. It works like an effect. A function that allocates needs
+/// one, and the caller can choose which.
 Allocates :: {
     /// One value in memory of its own. The box is the pointer and the permission in one.
     Box: LinearType -> LinearType
-
-    box: 'T -> Box 'T
+    /// Hands the value back if there is no memory for it.
+    try_box: 'T -> Fallible (Box 'T) 'T
     /// Moves the value out and frees the box.
     unbox: Box 'T -> 'T
     /// Puts a value in and hands you the old one.
     swap: (Box 'T, 'T) -> Box 'T * 'T
     /// Changes the value in place. `f` also returns a result for you.
     update: (Box 'T, 'T -> 'T * 'R) -> Box 'T * 'R
+
+    /// Values of one type next to each other, with nothing in between.
+    Array: Type -> LinearType
+    try_array: (Int, 'T) -> Fallible (Array 'T) OutOfMemory
+    length: Array 'T -> Array 'T * Int
+    /// `None` if the index is outside. The array comes back either way.
+    at: (Array 'T, Int) -> Array 'T * Option 'T
+    /// `False` if the index is outside, and then nothing is written.
+    put: (Array 'T, Int, 'T) -> Array 'T * Bool
+    free_array: Array 'T -> ()
 }
 
-/// The memory of the process, for files that don't choose another.
+/// The one place where bytes become values. Everything above it is ordinary, checked code.
 @builtin
+typed: Blocks -> Allocates
+
+/// The memory of the process.
+@builtin
+system_blocks: Blocks
+
+/// Used when a file doesn't choose. A file with `@module.memory = $manual` doesn't have it.
 @implicit
-system_memory: Allocates
+system_memory :> Allocates = typed system_blocks
+
+/// No memory at all: whatever runs with it is shown not to need any.
+no_blocks :> Blocks = {
+    Block :: ()
+    allocate _ = Err OutOfMemory
+    release _ = ()
+}
+
+// ---- One owner ------------------------------------------------------------------------------
+
+/// Panics when memory runs out. `A.try_box` is for code that has to go on.
+box .{A: Allocates} (x: 'T) -> A.Box 'T = case A.try_box x of
+    | Err _ => panic "out of memory"
+    | b => b
+
+array .{A: Allocates} (length: Int) (x: 'T) -> A.Array 'T = case A.try_array length x of
+    | Err _ => panic "out of memory"
+    | xs => xs
 
 /// Copies the value out. The body uses `x` twice, so this is only for values that may be
 /// copied. Nobody has to write that down: the kind of `'T` is inferred.
@@ -34,6 +83,10 @@ peek .{A: Allocates} (b: A.Box 'T) := A.update b (\x => (x, x))
 /// A box left at the end of a scope is freed, and so is what's in it.
 implicit .{A: Allocates; D: Drop 'T} -> Drop (A.Box 'T) = {
     drop b = D.drop (A.unbox b)
+}
+
+implicit .{A: Allocates} -> Drop (A.Array 'T) = {
+    drop xs = A.free_array xs
 }
 
 // ---- Many pointers, freed together ------------------------------------------------------------
@@ -47,7 +100,9 @@ Arena :: {
     /// What a heap becomes when nobody will write to it again.
     Frozen: Type
 
+    /// Panics when memory runs out. `try_alloc` hands the value back instead.
     alloc: (Heap, 'T) -> Heap * Ptr 'T
+    try_alloc: (Heap, 'T) -> Heap * Fallible (Ptr 'T) 'T
     /// Allocates a value that knows its own address, for cycles. `f` can't read through the
     /// pointer it gets, because it has no permission.
     alloc_self: (Heap, Ptr 'T -> 'T) -> Heap * Ptr 'T
@@ -60,39 +115,12 @@ Arena :: {
     get: (Frozen, Ptr 'T) -> 'T
 }
 
-/// Runs `body` with memory of its own. `A` is new in every call, so its pointers fit no other
+/// Runs `body` with memory of its own, taken from `M` in large pieces. `A` is new in every call, so its pointers fit no other
 /// arena, and the result can't be one of them.
 @builtin
-with_arena: (.{A: Arena} -> A.Heap -> 'R) -> 'R
+with_arena: .{M: Allocates} -> Once (.{A: Arena} -> A.Heap -> 'R) -> 'R
 
 /// An arena left at the end of a scope is freed.
 implicit .{A: Arena} -> Drop A.Heap = {
     drop heap = A.free heap
-}
-
-// ---- Many values in a row -----------------------------------------------------------------------
-
-/// Values of one type next to each other, with nothing in between.
-@builtin
-Array: Type -> LinearType
-
-@builtin
-array: (Int, 'T) -> Array 'T
-
-@builtin
-length: Array 'T -> Array 'T * Int
-
-/// `None` if `i` is outside. The array comes back either way.
-@builtin
-at: (Array 'T, Int) -> Array 'T * Option 'T
-
-/// `False` if `i` is outside, and then nothing is written.
-@builtin
-put: (Array 'T, Int, 'T) -> Array 'T * Bool
-
-@builtin
-free_array: Array 'T -> ()
-
-implicit Drop (Array 'T) = {
-    drop xs = free_array xs
 }
