@@ -11,8 +11,10 @@ has what C knows about its numbers: the names, the signs, and which operations c
   C code can wrap around, or reads the same bits with another sign.
 """
 
+import gzip
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 from llvm import Module, Unsupported, up
@@ -27,6 +29,9 @@ ATOM, CALL, MUL, ADD, CMP, NOT, AND, OR, IF = range(9)
 class V:
     """A value: its text and what binds it, and the smallest and largest number that it can be. Only
     that number modulo 2^bits is what LLVM means, until `Writer.signed` or `unsigned` is asked."""
+
+    # Another value that is 0 when this one is.
+    zero = None
 
     def __init__(self, text, level=ATOM, lo=0, hi=0, reads=False, bool=False, const=False):
         self.text, self.level, self.lo, self.hi, self.reads, self.bool, self.const = text, level, lo, hi, reads, bool, const
@@ -47,12 +52,23 @@ def truth(text, level, *vs):
     return V(text, level, 0, 1, any(v.reads for v in vs), True)
 
 
+def fraction(x):
+    if x != x or x in (float("inf"), float("-inf")):
+        raise Unsupported(str(x))
+    text = format(Decimal(repr(x)), "f")
+    return V(text if "." in text else text + ".0", ADD if text[0] == "-" else ATOM, const=True)
+
+
 def bits(ty):
     if ty == "ptr":
         return 32
     if ty in (1, 8, 16, 32, 64):
         return ty
     raise Unsupported(f"i{ty}" if isinstance(ty, int) else ty if isinstance(ty, str) else "a struct as a value")
+
+
+def typed(ty):
+    return "Bool" if ty == 1 else "Float" if ty == "double" else "Int"
 
 
 def passed(ty):
@@ -346,6 +362,8 @@ class Writer:
             self.form[n] = "u" if ty == "ptr" else "s" if ty == 64 else "s" if signs.get(n, 0) >= 0 and ty == 32 or signs.get(n, 0) > 0 else "u"
 
     def range(self, ty, form):
+        if ty == "double":
+            return 0, 0
         n = bits(ty)
         return (0, 1) if n == 1 else (0, (1 << n) - 1) if form == "u" else (-(1 << n - 1), (1 << n - 1) - 1)
 
@@ -387,6 +405,8 @@ class Writer:
     def get(self, v, known):
         if v[0] == "int":
             return number(v[1])
+        if v[0] == "float":
+            return fraction(v[1])
         if v[0] == "local":
             if v[1] in known:
                 return known[v[1]]
@@ -428,6 +448,8 @@ class Writer:
         return of(f"word.low {v.at(ATOM)} % {whole}", MUL, 0, whole - 1, v)
 
     def formed(self, v, ty, form):
+        if ty == "double":
+            return v
         return self.truth(v) if ty == 1 else self.signed(v, ty) if form == "s" else self.unsigned(v, ty)
 
     @staticmethod
@@ -448,6 +470,23 @@ class Writer:
         b = rest[0] if rest else None
         if op == "icmp":
             return self.compare(*extra, a, b)
+        if op == "fcmp":
+            sign = {"oeq": "==", "une": "!=", "ogt": ">", "oge": ">=", "olt": "<", "ole": "<="}.get(extra)
+            if not sign:
+                raise Unsupported(f"fcmp {extra}")
+            return truth(f"{a.at(ADD)} {sign} {b.at(ADD)}", CMP, a, b)
+        if ty == "double" and op in ("fadd", "fsub", "fmul", "fdiv", "fneg"):
+            if op == "fneg":
+                return of(f"-{a.at(CALL)}", ADD, 0, 0, a)
+            sign, level = {"fadd": ("+", ADD), "fsub": ("-", ADD), "fmul": ("*", MUL), "fdiv": ("/", MUL)}[op]
+            return of(f"{a.at(level)} {sign} {b.at(level + (-1 if level > CALL else 0))}", level, 0, 0, a, b)
+        if op in ("sitofp", "uitofp") and ty == "double":
+            a = self.as_int(self.truth(a)) if extra == 1 else self.signed(a, extra) if op[0] == "s" or extra == 64 else self.unsigned(a, extra)
+            if op[0] == "u" and a.lo < 0:
+                raise Unsupported(op)
+            return of(f"word.to_float {a.at(ATOM)}", CALL, 0, 0, a)
+        if op in ("fptosi", "fptoui") and extra == "double":
+            return of(f"word.to_int {a.at(ATOM)}", CALL, *self.range(ty, "s" if op == "fptosi" or ty == 64 else "u"), a)
         if op == "select":
             return self.select(ty, to, a, *rest)
         if op == "getelementptr":
@@ -481,6 +520,8 @@ class Writer:
             a, b = self.truth(a), self.truth(b)
             if b.const:
                 return a if (pred == "eq") == bool(b.lo) else truth(f"not {a.at(CALL)}", NOT, a)
+        elif pred in ("eq", "ne") and b.const and b.lo == 0 and a.zero:
+            a = a.zero
         elif pred in ("eq", "ne"):
             # The form that needs the least work.
             tries = [(self.signed(a, ty), self.signed(b, ty)), (self.unsigned(a, ty), self.unsigned(b, ty))]
@@ -636,9 +677,12 @@ class Writer:
                 low = c & -c
                 if (c // low) & (c // low + 1) == 0:
                     # Bits from the middle.
-                    if c + low > a.hi:
-                        return of(f"{a.at(MUL)} / {low} * {low}", MUL, 0, a.hi, a)
-                    return of(f"{a.at(MUL)} / {low} % {c // low + 1} * {low}", MUL, 0, c, a)
+                    some = f"{a.at(MUL)} / {low}" if low > 1 else a.at(MUL)
+                    if c + low <= a.hi:
+                        some += f" % {c // low + 1}"
+                    v = of(f"{some} * {low}", MUL, 0, min(a.hi, c), a)
+                    v.zero = of(some, MUL, 0, c // low, a)
+                    return v
             return of(f"word.bit_and {a.at(ATOM)} {b.at(ATOM)}" if not wide else f"word.and64 {a.at(ATOM)} {b.at(ATOM)}", CALL, 0, min(a.hi, b.hi), a, b)
         if op == "xor" and c is not None and c == whole - 1:
             return of(f"{c} - {a.at(MUL)}", ADD, 0, c, a)
@@ -647,7 +691,7 @@ class Writer:
     # ---- Writing
 
     def type_of(self, n):
-        return "Bool" if self.types[n] == 1 else "Int"
+        return typed(self.types[n])
 
     def call_name(self, n):
         """A new name for a value. Two values can share one if no code sees both."""
@@ -745,7 +789,7 @@ class Writer:
 
     def call(self, i, known):
         to, ty, _, _, (name, types), args = i
-        if to and self.count.get(to):
+        if to and self.count.get(to) and ty != "double":
             bits(ty)
         args = [self.get(v, known) for v in args]
         if name.startswith("@llvm."):
@@ -865,7 +909,7 @@ class Writer:
 
     def goal_type(self, goal):
         if goal is None:
-            parts = (["Memory"] if self.effects.writes[self.f.name] else []) + ([] if self.f.ret == "void" else ["Bool" if self.f.ret == 1 else "Int"])
+            parts = (["Memory"] if self.effects.writes[self.f.name] else []) + ([] if self.f.ret == "void" else [typed(self.f.ret)])
         else:
             parts = (["Memory"] if goal[3] else []) + [self.type_of(n) for n in goal[1] + goal[2]]
         return " * ".join(parts) if parts else "()"
@@ -992,7 +1036,11 @@ class Writer:
         out.append(f"case {v.text} of")
         for t, cs in groups.items():
             if t != b.next[0]:
-                out += self.arm(" | ".join(map(str, sorted(cs))), self.jump(name, t, goal, known, functions))
+                least = -(1 << 63)
+                pattern = " | ".join(str(c) for c in sorted(cs) if c != least)
+                if least in cs and pattern:
+                    raise Unsupported("the smallest number with others in a switch")
+                out += self.arm(pattern or "x if x == word.least", self.jump(name, t, goal, known, functions))
         return [*out, *self.arm("_", self.jump(name, b.next[0], goal, known, functions))]
 
     @staticmethod
@@ -1066,7 +1114,7 @@ class Writer:
         f = self.f
         params = ["(mem: Memory)"] if self.effects.reads[f.name] else []
         for k, (p, ty) in enumerate(f.params):
-            params.append(f"({self.call_name(p)}: {'Bool' if ty == 1 else 'Int'})")
+            params.append(f"({self.call_name(p)}: {typed(ty)})")
         known = {p: self.variable(self.name[p], p) for p, _ in f.params}
         self.frame, at = 0, 0
         for b in self.order:
@@ -1085,12 +1133,20 @@ class Writer:
 
 def indirect_name(key):
     ty, types = key
-    short = lambda t: "p" if t == "ptr" else f"i{t}" if isinstance(t, int) else "v" if t == "void" else "x"
+    short = lambda t: "p" if t == "ptr" else f"i{t}" if isinstance(t, int) else "v" if t == "void" else "d"
     return "call_" + short(ty) + "_" + "".join(map(short, types))
 
 
-def translate(text, words="../translated", export=None):
+def module(text):
+    """What a program has of the C library itself is left out for the one in `c.milo`."""
     m = Module(text)
+    for n in LIBRARY:
+        m.functions.pop(n, None)
+    return m
+
+
+def translate(text, words="../translated", export=None):
+    m = module(text)
     effects, names = Effects(m), Names(m)
     names.indirect = set()
     forms, writers = {}, {}
@@ -1101,7 +1157,7 @@ def translate(text, words="../translated", export=None):
         for n, f in m.functions.items():
             if f.error is None:
                 try:
-                    if any(ty not in (1, 8, 16, 32, 64, "ptr") for _, ty in f.params) or f.ret not in ("void", 1, 8, 16, 32, 64, "ptr"):
+                    if any(ty not in (1, 8, 16, 32, 64, "ptr", "double") for _, ty in f.params) or f.ret not in ("void", 1, 8, 16, 32, 64, "ptr", "double"):
                         raise Unsupported("a number or a struct that Milo doesn't have")
                     w = Writer(m, f, effects, names, forms)
                     writers[n], forms[n] = w, [w.form[p] for p, _ in f.params]
@@ -1127,7 +1183,7 @@ def translate(text, words="../translated", export=None):
                 pass
         # The frames were put into the code, so it is read again.
         errors = {n: f.error for n, f in m.functions.items() if f.error is not None}
-        m = Module(text)
+        m = module(text)
         for n, e in errors.items():
             m.functions[n].error = e
         effects, names = Effects(m), Names(m)
@@ -1136,20 +1192,20 @@ def translate(text, words="../translated", export=None):
     if names.indirect:
         for key in sorted(names.indirect, key=str):
             ty, types = key
-            params = [f"(a{k}: {'Bool' if t == 1 else 'Int'})" for k, t in enumerate(types)]
+            params = [f"(a{k}: {typed(t)})" for k, t in enumerate(types)]
             lines = ["case target of"]
             for n, f in m.functions.items():
                 if f.error is None and f.ret == ty and [t for _, t in f.params] == list(types) and used_as_value(text, n):
                     args = []
                     for k, t in enumerate(types):
                         given = passed(t)
-                        args.append(f"a{k}" if forms[n][k] == given or t in (1, 64) else f"(word.unsigned a{k})" if t == 32 else f"(word.signed{t} a{k})")
+                        args.append(f"a{k}" if forms[n][k] == given or t in (1, 64, "double") else f"(word.unsigned a{k})" if t == 32 else f"(word.signed{t} a{k})")
                     body = " ".join([names.of[n], *(["mem"] if effects.reads[n] else []), *args]) + ("" if args or effects.reads[n] else " ()")
                     if not effects.writes[n]:
                         body = "mem" if ty == "void" else f"(mem, {body})"
                     lines.append(f"    | {m.numbers[n]} => {body}")
             lines.append('    | _ => panic "no function $(target)"')
-            result = "Memory" if ty == "void" else f"Memory * {'Bool' if ty == 1 else 'Int'}"
+            result = "Memory" if ty == "void" else f"Memory * {typed(ty)}"
             out += ["@private", *Writer.definition(indirect_name(key), ["(mem: Memory)", "(target: Int)", *params], result, lines), ""]
     head = ["// Translated from C by llvm2milo.py. Don't edit.", f'use "{words}/memory.milo".*', f'use "{words}/c.milo".*', f'word := import "{words}/word.milo"', ""]
     data = {4: m.top + (1 << 16)}
@@ -1176,12 +1232,13 @@ def without_jumps_into_loops(text, other):
     """The functions with a jump into a loop come from another version of the module, where LLVM
     has put those jumps in order (and has turned each `switch` into comparisons)."""
     find = lambda text: {m[1]: m for m in re.finditer(r"^define [^@]*(@[\w.$-]+)\(.*?^}", text, re.M | re.S)}
-    m, better, out, at = Module(text), find(other), [], 0
+    m, better, out, at = module(text), find(other), [], 0
+    effects, names = Effects(m), Names(m)
     for name, found in find(text).items():
-        f = m.functions[name]
-        if f.error is None and name in better:
+        f = m.functions.get(name)
+        if f and f.error is None and name in better:
             try:
-                Writer(m, f, Effects(m), Names(m), {})
+                Writer(m, f, effects, names, {})
             except Unsupported as e:
                 if str(e) == "a jump into a loop":
                     out += [text[at : found.start()], better[name][0]]
@@ -1199,9 +1256,9 @@ def main():
     args = sys.argv[1:]
     export = args[args.index("--export") + 1 :] if "--export" in args else None
     words = args[args.index("--words") + 1] if "--words" in args else "../translated"
-    text = Path(args[0]).read_text()
-    other = Path(args[0] + ".reducible")
-    text, m = translate(without_jumps_into_loops(text, other.read_text()) if other.exists() else text, words, export)
+    read = lambda p: gzip.decompress(p.read_bytes()).decode() if p.suffix == ".gz" else p.read_text()
+    text, other = read(Path(args[0])), Path(re.sub(r"(\.gz)?$", r".reducible\1", args[0], count=1))
+    text, m = translate(without_jumps_into_loops(text, read(other)) if other.exists() else text, words, export)
     Path(args[1]).write_text(text)
     bad = {n: f.error for n, f in m.functions.items() if f.error is not None}
     print(f"{len(m.functions) - len(bad)} of {len(m.functions)} functions in {args[1]}")

@@ -17,5 +17,9 @@ llvm-link -o "$tmp/all.bc" "$tmp"/*.bc &&
     opt -S -vectorize-loops=false -vectorize-slp=false -unroll-threshold=0 -internalize-public-api-list="$names" -passes="$passes" -o "$out" "$tmp/all.bc" &&
     opt -S -passes='function(lower-switch,fix-irreducible,adce)' -o "$out.reducible" "$out"
 code=$?
+# Without what only LLVM reads.
+for f in "$out" "$out.reducible"; do
+    sed -i '/^attributes /d; /^!/d; /^; /d; /^source_filename/d; /^$/d' "$f"
+done
 rm -r "$tmp"
 exit $code

@@ -16,14 +16,14 @@ checksum (mem: Memory) (at: Int) (n: Int) (sum: Int) -> Int =
     if n == 0 then sum else checksum mem (at + 1) (n - 1) ((sum * 31 + load8 mem at) % 1000000007)
 
 ready (words: List Int) -> Memory = (
-    mem := started bzip2.start (make 3_000_000);
-    (mem, at) := bzip2.input_at mem;
+    mem := started bzip2.start_words (make 3_000_000);
+    at := bzip2.input_at ();
     fill mem at words
 )
 
 report (name: String) (state: Memory * Int) := (
     (mem, n) := state;
-    (mem, at) := bzip2.output_at mem;
+    at := bzip2.output_at ();
     println "$(name) $(n) $(checksum mem at n 0)"
 )
 

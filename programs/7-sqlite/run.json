@@ -1,5 +1,5 @@
 {
-  "setup": ["python3 ../translated/wasm2milo.py sqlite.wasm sqlite.milo", "python3 gen.py"],
+  "setup": ["python3 ../translated/llvm2milo.py sqlite.ll.gz sqlite.milo", "python3 gen.py"],
   "milo": "main.milo",
   "others": { "sqlite3": "sqlite3 :memory: < query.sql" }
 }

@@ -1,5 +1,5 @@
 {
-  "setup": ["python3 ../translated/wasm2milo.py bzip2.wasm bzip2.milo", "python3 gen.py"],
+  "setup": ["python3 ../translated/llvm2milo.py bzip2.ll.gz bzip2.milo", "python3 gen.py"],
   "milo": "main.milo",
   "others": {
     "Python (bz2)": "python3 reference.py",

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes sqlite.wasm: `build.sh <zig> <directory of SQLite's amalgamation>`.
+# Makes sqlite.ll.gz: `build.sh <directory of SQLite's amalgamation>`. It needs clang and LLVM.
 here=$(dirname "$(realpath "$0")")
 inc=$(mktemp -d)
 for h in stdio stdlib string assert ctype math time; do echo '#include "all.h"' > "$inc/$h.h"; done
@@ -17,10 +17,11 @@ typedef long time_t; struct tm { int tm_sec, tm_min, tm_hour, tm_mday, tm_mon, t
 struct tm *gmtime(const time_t *); size_t strftime(char *, size_t, const char *, const struct tm *);
 size_t strspn(const char *, const char *); size_t strcspn(const char *, const char *);
 C
-"$1" cc -target wasm32-freestanding -O2 -s -w -fno-sanitize=all -fno-builtin -mcpu=mvp -nostdlib -Wl,--no-entry -Wl,-z,stack-size=262144 \
-    -I"$inc" -I"$2" -DSQLITE_OS_OTHER=1 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_FLOATING_POINT -DSQLITE_OMIT_WAL \
+"$here/../translated/c2ll.sh" clear "$here/sqlite.ll" input_at,output_at,query \
+    -I"$inc" -I"$1" -DSQLITE_OS_OTHER=1 -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_FLOATING_POINT -DSQLITE_OMIT_WAL \
     -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DATETIME_FUNCS -DSQLITE_OMIT_LOCALTIME -DSQLITE_OMIT_JSON \
     -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_OMIT_PROGRESS_CALLBACK -DSQLITE_OMIT_UTF16 -DSQLITE_OMIT_TRACE \
     -DSQLITE_OMIT_COMPILEOPTION_DIAGS -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DQS=0 -DSQLITE_TEMP_STORE=3 -DSQLITE_DEFAULT_LOOKASIDE=0,0 \
     -DSQLITE_BYTEORDER=1234 -DSQLITE_MAX_MMAP_SIZE=0 -DSQLITE_DEFAULT_CACHE_SIZE=500 \
-    -o "$here/sqlite.wasm" "$here/shim.c" "$2/sqlite3.c"
+    "$here/shim.c" "$1/sqlite3.c" &&
+    gzip -9nf "$here/sqlite.ll" "$here/sqlite.ll.reducible"

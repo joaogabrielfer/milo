@@ -130,3 +130,25 @@ swap64 (x: Int) -> Int = join (swap (low x)) (swap (high x))
 
 @expect = (31, 3, 0x78563412, 33, 0x0807060504030201)
 counted := (clz 1, ctz 8, swap 0x12345678, ctz64 8589934592, swap64 0x0102030405060708)
+
+// ---- Floats
+
+to_float (x: Int) -> Float = (
+    go (x: Int) (n: Int) (unit: Float) (acc: Float) -> Float =
+        if n == 0 then acc else go (x / 2) (n - 1) (unit * 2.0) (if x % 2 == 1 then acc + unit else acc);
+    // Each half is exact, so this rounds once.
+    if x >= 0 then go (x / 4294967296) 31 1.0 0.0 * 4294967296.0 + go (x % 4294967296) 32 1.0 0.0
+    else if x == least then -9223372036854775808.0
+    else -to_float (-x)
+)
+/// Without what is after the point.
+to_int (x: Float) -> Int = (
+    go (x: Float) (unit: Float) (value: Int) (acc: Int) -> Int =
+        if value == 0 then acc
+        else if x >= unit then go (x - unit) (unit / 2.0) (value / 2) (acc + value)
+        else go x (unit / 2.0) (value / 2) acc;
+    if x >= 0.0 then go x 4611686018427387904.0 4611686018427387904 0 else -(go (-x) 4611686018427387904.0 4611686018427387904 0)
+)
+
+@expect = (5.0, -12.0, 1e15, 7, -7, 123456789012)
+floats := (to_float 5, to_float (-12), to_float 1_000_000_000_000_000, to_int 7.9, to_int (-7.9), to_int 123456789012.5)

@@ -16,9 +16,9 @@ read (mem: Memory) (at: Int) (n: Int) (acc: String) -> String =
     if n == 0 then acc else read mem (at + 1) (n - 1) (acc <> text.char (load8 mem at))
 
 main () := (
-    mem := started sqlite.start (make 8_000_000);
-    (mem, at) := sqlite.input_at mem;
+    mem := started sqlite.start_words (make 8_000_000);
+    at := sqlite.input_at ();
     (mem, n) := sqlite.query (fill mem at data.sql);
-    (mem, at) := sqlite.output_at mem;
+    at := sqlite.output_at ();
     println (read mem at n "")
 )

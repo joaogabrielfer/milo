@@ -1,6 +1,7 @@
 """Reads the text form of LLVM IR: types, constants, globals and functions."""
 
 import re
+import struct
 
 TOKEN = re.compile(r'c"(?:[^"\\]|\\\\|\\[0-9A-Fa-f]{2})*"|[%@]"[^"]*"|[%@][\w.$-]+|"[^"]*"|-?\d+\.\d+(?:e[+-]?\d+)?|0x[0-9A-Fa-f]+|-?\d+|[\w.]+|\.\.\.|\S')
 FLAGS = {"nsw", "nuw", "exact", "disjoint", "nneg", "inbounds", "nusw", "samesign", "tail", "musttail", "notail", "volatile", "fast", "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc"}
@@ -104,6 +105,11 @@ class Text:
             return ("int", self.m.address(t))
         if t in ("true", "false"):
             return ("int", int(t == "true"))
+        if ty == "double":
+            m = re.fullmatch(r"f?0x([0-9A-F]{1,16})", t)
+            if m or re.fullmatch(r"-?\d+\.\d+(e[+-]?\d+)?", t):
+                return ("float", struct.unpack("<d", int(m[1], 16).to_bytes(8, "little"))[0] if m else float(t))
+            raise Unsupported(f"value {t}")
         if t in ("null", "undef", "poison"):
             return ("int", 0) if not isinstance(ty, tuple) else ("many", [])
         if t == "zeroinitializer":
@@ -244,7 +250,7 @@ class Module:
             if len(later) == len(waiting):
                 break
             waiting = later
-        self.numbers = {}
+        self.numbers, self.temporary, self.stack = {}, 0, []
         names = re.findall(r"^(?:define|declare) [^@]*(@\"[^\"]*\"|@[\w.$-]+)\(", text, re.M)
         for i, n in enumerate(names):
             self.at[n] = self.numbers[n] = i + 1
@@ -285,6 +291,9 @@ class Module:
         return self.at[name]
 
     def fill(self, at, ty, v):
+        if v[0] == "float":
+            self.data.append((at, struct.pack("<d", v[1])))
+            return
         if v[0] == "int":
             if v[1]:
                 n = size_of(ty)
@@ -327,7 +336,9 @@ class Module:
             t = Text(self, head[name.end() :])
             while not t.eat(")"):
                 if t.eat("..."):
-                    raise Unsupported("any number of arguments")
+                    # Where the rest of the arguments are.
+                    f.params.append(("%rest", "ptr"))
+                    continue
                 ty = t.type()
                 t.attributes()
                 f.params.append((t.next(), ty))
@@ -339,7 +350,7 @@ class Module:
     def body(self, f, lines):
         text = "\n".join(lines)
         text = re.sub(r"\[\n(.*?)\n\s*\]", lambda m: "[" + m[1].replace("\n", " ") + "]", text, flags=re.S)
-        block = None
+        block, self.stack = None, []
         for line in text.split("\n"):
             line = re.sub(r"(, ![\w.]+ !(\d+|\{.*\}|DIExpression.*))+$", "", line.split(" ;")[0].rstrip())
             if not line or line.startswith(";") or line.lstrip().startswith("#dbg"):
@@ -352,6 +363,8 @@ class Module:
                 block = f.blocks["entry"] = Block("entry")
             m = re.match(r'\s*(?:(%"[^"]*"|%[\w.$-]+) = )?(\w+)(.*)$', line)
             self.instruction(block, m[1], m[2], Text(self, m[3]))
+        first = next(iter(f.blocks.values()))
+        first.code[:0] = self.stack
 
     def instruction(self, b, to, op, t):
         def label():
@@ -410,11 +423,19 @@ class Module:
             ty, x = t.typed()
             t.need(",")
             b.code.append((to, 1, "icmp", flags, (pred, ty), [x, t.value(ty)]))
-        elif op in ("add", "sub", "mul", "sdiv", "udiv", "srem", "urem", "shl", "lshr", "ashr", "and", "or", "xor"):
+        elif op == "fcmp":
+            pred = t.next()
+            ty, x = t.typed()
+            t.need(",")
+            b.code.append((to, 1, op, flags, pred, [x, t.value(ty)]))
+        elif op == "fneg":
+            ty, x = t.typed()
+            b.code.append((to, ty, op, flags, None, [x]))
+        elif op in ("fadd", "fsub", "fmul", "fdiv", "add", "sub", "mul", "sdiv", "udiv", "srem", "urem", "shl", "lshr", "ashr", "and", "or", "xor"):
             ty, x = t.typed()
             t.need(",")
             b.code.append((to, ty, op, flags, None, [x, t.value(ty)]))
-        elif op in ("zext", "sext", "trunc", "ptrtoint", "inttoptr", "bitcast", "freeze"):
+        elif op in ("zext", "sext", "trunc", "ptrtoint", "inttoptr", "bitcast", "freeze", "sitofp", "uitofp", "fptosi", "fptoui"):
             ty, x = t.typed()
             out = ty
             if t.eat("to"):
@@ -437,10 +458,13 @@ class Module:
             b.code.append((to, "ptr", op, flags, (offset, [s for _, s in terms]), [at, *[v for v, _ in terms]]))
         elif op == "load":
             t.eat("atomic")
+            t.eat("volatile")
             ty = t.type()
             t.need(",")
             b.code.append((to, ty, op, flags, None, [t.typed()[1]]))
         elif op == "store":
+            t.eat("atomic")
+            t.eat("volatile")
             ty, x = t.typed()
             t.need(",")
             b.code.append((None, ty, op, flags, None, [x, t.typed()[1]]))
@@ -456,7 +480,15 @@ class Module:
         elif op == "call":
             t.attributes()
             ty = t.type()
+            rest = False
             if t.peek() == "(":
+                rest = "..." in t.t[t.i : t.i + 2 + t.t[t.i :].index(")")]
+                count, depth = 0, 0
+                for x in t.t[t.i :]:
+                    depth += (x in "([{") - (x in ")]}")
+                    count += x == "," and depth == 1
+                    if not depth:
+                        break
                 t.skip_parens()
             name = t.next()
             if name == "asm":
@@ -477,6 +509,32 @@ class Module:
                 t.attributes()
                 args.append((a, t.value(a)))
                 t.eat(",")
+            if name.startswith("@llvm.va_start"):
+                b.code.append((None, "ptr", "store", flags, None, [("local", "%rest"), args[0][1]]))
+                return
+            if name.startswith("@llvm.va_copy"):
+                self.temporary += 1
+                b.code.append((f"%rest{self.temporary}", "ptr", "load", flags, None, [args[1][1]]))
+                b.code.append((None, "ptr", "store", flags, None, [("local", f"%rest{self.temporary}"), args[0][1]]))
+                return
+            if name.startswith("@llvm.ptrmask"):
+                b.code.append((to, 32, "and", flags, None, [v for _, v in args]))
+                return
+            if rest:
+                # The rest of the arguments go to memory, and the function gets their address.
+                self.temporary += 1
+                more, args, at, place = args[count:], args[:count], 0, f"%arguments{self.temporary}"
+                where = []
+                for a, v in more:
+                    at = up(at, max(4, align_of(a)))
+                    where.append(at)
+                    at += size_of(a)
+                self.stack.append((place, "ptr", "alloca", flags, max(at, 4), []))
+                for k, (a, v) in zip(where, more):
+                    self.temporary += 1
+                    b.code.append((f"%to{self.temporary}", "ptr", "getelementptr", {"inbounds"}, (k, []), [("local", place)]))
+                    b.code.append((None, a, "store", flags, None, [v, ("local", f"%to{self.temporary}")]))
+                args.append(("ptr", ("local", place)))
             b.code.append((to, ty, op, flags, (name, [a for a, _ in args]), [v for _, v in args]))
         else:
             raise Unsupported(op)
