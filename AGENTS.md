@@ -76,7 +76,7 @@ Guidance for AI agents (and humans) working in this repository.
 - **Atoms and nullary constructors never widen:** `state := $idle` has the singleton type `$idle`. Annotate when a wider type is meant (`(verbose: Bool = False)`).
 - **Blocks** are `( … )` with `;` between statements, keeping parentheses layout-free. Modules, signatures, and module patterns `{ … }` separate members by newlines or `;`.
 - **Postfix `?` binds looser than pipes:** `input |> parse ?` unwraps the whole pipeline.
-- **Code blocks in Markdown use ```` ```text ````,** since no highlighter knows Milo. The exception is `reference/`, where ```` ```milo ```` marks a block the doctests compile and run (each block is its own file).
+- **Mark Milo snippets with ```` ```milo ````,** in Markdown files and in replies, so they are highlighted. Older blocks still say `text`. In `reference/`, `milo` also means that the doctests compile and run the block (each block is its own file). Use `text` for output, diagrams and anything that isn't Milo.
 
 ## Writing style for docs and experiments
 
