@@ -17,3 +17,8 @@ license = "MIT"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# For a profiler: as fast as a release, with the names of functions and lines.
+[profile.profiling]
+inherits = "release"
+debug = 1

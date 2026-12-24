@@ -844,3 +844,53 @@ state := $idle
 fn generic_programs_have_the_expected_types() {
     assert_program_passes("tests/programs/generics.milo", 27);
 }
+
+/// A machine whose state goes through `branches` helpers and back into the loop, without a single
+/// annotation. Every helper adds paths between the same few type variables.
+fn machine(branches: usize, more: &str) -> String {
+    let calls = ["two state (\\a b => a + b)", "dup state", "swap state", "drop state", "push state 1", "store state"];
+    let rows: String = (0..branches).map(|i| format!("    | {i} => {}\n", calls[i % calls.len()])).collect();
+    format!(
+        r#"State ::= State Int (List Int)
+
+two (State a [y, x, ..s]) f := State a [f x y, ..s]
+two state _ := state
+dup (State a [x, ..s]) := State a [x, x, ..s]
+dup state := state
+swap (State a [x, y, ..s]) := State a [y, x, ..s]
+swap state := state
+drop (State a [_, ..s]) := State a s
+drop state := state
+push (State a s) n := State a [n, ..s]
+store (State a [x, ..s]) := State x s
+store state := state
+
+step op state := case op of
+{rows}    | _ => state
+
+run n state := if n == 0 then state else run (n - 1) (step n state)
+{more}"#
+    )
+}
+
+/// Checking used to follow every path between the variables, which took all the memory there is
+/// with a dozen branches. With ten, it took minutes in a debug build.
+#[test]
+fn a_loop_through_many_helpers_is_checked_quickly() {
+    let start = std::time::Instant::now();
+    let types = types_of(&machine(10, ""));
+    assert_eq!(types.last().map(|(n, _)| n.as_str()), Some("run"));
+    let src = machine(40, "@expect = State 1 [1, 1]\nran := run 1 (State 1 [1])\n");
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("machine.milo", src);
+    let report = test_file(&db, id);
+    assert!(report.all_passed(), "{:?}\n{}", report.results, render_diagnostics(&db, &report.diagnostics));
+    assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
+
+/// The checker gave up on a match whose type took too many steps to find, and said nothing.
+#[test]
+fn a_missing_branch_is_found_in_such_a_loop() {
+    let src = machine(13, "top n := case run n (State 0 []) of\n    | State _ [x, .._] => x\n");
+    assert_eq!(error_codes(&src), ["$nonExhaustiveMatch"]);
+}

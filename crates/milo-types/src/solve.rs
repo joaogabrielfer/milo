@@ -98,6 +98,29 @@ impl Naming {
     }
 }
 
+/// What `Solver::flat_members` has been through. Every variable is looked into once, or the
+/// work would grow with the number of paths between the variables.
+#[derive(Default)]
+struct Flattened {
+    /// The variables around the current one.
+    path: Vec<VarId>,
+    /// The filters that each variable was looked at through.
+    seen: HashMap<VarId, Vec<Vec<FilterOp>>>,
+}
+
+impl Flattened {
+    /// Whether looking at `v` through these filters can find something new. It can't if it was
+    /// looked at through some of them.
+    fn enter(&mut self, v: VarId, ops: &[FilterOp]) -> bool {
+        let before = self.seen.entry(v).or_default();
+        if before.iter().any(|b| b.iter().all(|o| ops.contains(o))) {
+            return false;
+        }
+        before.push(ops.to_vec());
+        true
+    }
+}
+
 pub struct Solver {
     pub vars: Vec<VarState>,
     pub ctors: HashMap<Rc<str>, CtorInfo>,
@@ -1044,7 +1067,7 @@ impl Solver {
             std::mem::swap(&mut *self.same_name.borrow_mut(), &mut naming.same);
         };
         swap(naming);
-        let shown = self.show(t, positive, &naming.linked, &mut naming.names, &mut HashSet::new(), 0);
+        let shown = self.show(t, positive, &naming.linked, &mut naming.names, 0);
         swap(naming);
         shown
     }
@@ -1178,42 +1201,34 @@ impl Solver {
 
     /// The members of a union (output position) or intersection (input position),
     /// flattened through variables and nested unions/intersections.
-    pub fn flat_members(&self, t: &Ty, positive: bool, both: &HashSet<VarId>, visiting: &mut HashSet<VarId>, out: &mut Vec<Ty>) {
+    pub fn flat_members(&self, t: &Ty, positive: bool, both: &HashSet<VarId>, out: &mut Vec<Ty>) {
+        self.flatten(t, positive, both, &mut Flattened::default(), out);
+    }
+
+    fn flatten(&self, t: &Ty, positive: bool, both: &HashSet<VarId>, seen: &mut Flattened, out: &mut Vec<Ty>) {
         match &t.kind {
             TyKind::Var(v) => {
                 let v = *v;
-                // A cycle of bounds adds nothing but the name.
-                if visiting.contains(&v) {
-                    if both.contains(&v) {
-                        out.push(t.clone());
-                    }
-                    return;
-                }
                 // A variable in both polarities links an input to an output: keep its name.
+                // A cycle of bounds adds nothing but the name.
                 if both.contains(&v) {
                     out.push(t.clone());
                 }
-                let (bounds, has_unknown): (Vec<Ty>, bool) = {
-                    let st = &self.vars[v.0 as usize];
-                    let b = if positive { &st.lower } else { &st.upper };
-                    (
-                        b.iter().filter(|b| !matches!(b.kind, TyKind::Unknown)).cloned().collect(),
-                        b.iter().any(|b| matches!(b.kind, TyKind::Unknown)),
-                    )
-                };
-                if has_unknown {
+                if !seen.enter(v, &[]) {
+                    return;
+                }
+                let st = &self.vars[v.0 as usize];
+                let bounds = if positive { &st.lower } else { &st.upper };
+                if bounds.iter().any(|b| matches!(b.kind, TyKind::Unknown)) {
                     out.push(unknown());
                 }
                 // A variable seen on one side only, with nothing flowing through it, is
                 // `Void` in an output and `Any` in an input: both vanish from the type.
-                if bounds.is_empty() {
-                    return;
+                seen.path.push(v);
+                for b in bounds.iter().filter(|b| !matches!(b.kind, TyKind::Unknown)) {
+                    self.flatten(b, positive, both, seen, out);
                 }
-                visiting.insert(v);
-                for b in &bounds {
-                    self.flat_members(b, positive, both, visiting, out);
-                }
-                visiting.remove(&v);
+                seen.path.pop();
             }
             TyKind::Filter(b, ops) if positive => {
                 let TyKind::Var(v) = b.kind else {
@@ -1221,34 +1236,34 @@ impl Solver {
                     return;
                 };
                 match self.known_filter(v, ops) {
-                    Some(true) => return self.flat_members(b, positive, both, visiting, out),
+                    Some(true) => return self.flatten(b, positive, both, seen, out),
                     Some(false) => return,
                     None => {}
                 }
-                if visiting.contains(&v) {
-                    return;
-                }
-                if both.contains(&v) {
+                if both.contains(&v) && !seen.path.contains(&v) {
                     match self.known_named_filter(v, ops) {
                         Some(true) => out.push(b.clone()),
                         Some(false) => {}
                         None => out.push(t.clone()),
                     }
                 }
-                visiting.insert(v);
-                for l in &self.vars[v.0 as usize].lower {
-                    self.flat_members(&self.filter_all(l, ops), positive, both, visiting, out);
+                if !seen.enter(v, ops) {
+                    return;
                 }
-                visiting.remove(&v);
+                seen.path.push(v);
+                for l in &self.vars[v.0 as usize].lower {
+                    self.flatten(&self.filter_all(l, ops), positive, both, seen, out);
+                }
+                seen.path.pop();
             }
             TyKind::Union(xs) if positive => {
                 for x in xs {
-                    self.flat_members(x, positive, both, visiting, out);
+                    self.flatten(x, positive, both, seen, out);
                 }
             }
             TyKind::Inter(xs) if !positive => {
                 for x in xs {
-                    self.flat_members(x, positive, both, visiting, out);
+                    self.flatten(x, positive, both, seen, out);
                 }
             }
             // A constructor whose payload was filtered away has no values.
@@ -1399,12 +1414,11 @@ impl Solver {
         members: Vec<Ty>,
         both: &HashSet<VarId>,
         names: &Names,
-        visiting: &HashSet<VarId>,
     ) -> Vec<Ty> {
         // Trial rendering, without claiming variable names.
         let text = |t: &Ty| {
             self.trials.set(self.trials.get() + 1);
-            let s = self.show(t, false, both, &mut names.clone(), &mut visiting.clone(), 0);
+            let s = self.show(t, false, both, &mut names.clone(), 0);
             self.trials.set(self.trials.get() - 1);
             s
         };
@@ -1425,7 +1439,7 @@ impl Solver {
                 continue;
             };
             match solid.iter().find_map(|s| self.decides(s, ops)) {
-                Some(true) => self.flat_members(r, false, both, &mut visiting.clone(), &mut decided),
+                Some(true) => self.flat_members(r, false, both, &mut decided),
                 Some(false) => {}
                 None => decided.push(m),
             }
@@ -1498,21 +1512,20 @@ impl Solver {
         positive: bool,
         both: &HashSet<VarId>,
         names: &mut Names,
-        visiting: &mut HashSet<VarId>,
         paren: bool,
     ) -> String {
         let mut s = match &base.kind {
             TyKind::Var(v) if both.contains(v) => self.var_name(names, *v),
             TyKind::Var(_) => "Any".into(),
-            _ => self.show(base, positive, both, names, visiting, 2),
+            _ => self.show(base, positive, both, names, 2),
         };
-        let mut side = |keep: bool, prec: u8, visiting: &mut HashSet<VarId>| -> Vec<String> {
+        let mut side = |keep: bool, prec: u8| -> Vec<String> {
             let pats: Vec<Ty> = ops.iter().filter(|o| o.keep == keep).map(|o| self.pat_type(o.pat)).collect();
-            pats.iter().map(|p| self.show(p, positive, both, names, visiting, prec)).collect()
+            pats.iter().map(|p| self.show(p, positive, both, names, prec)).collect()
         };
-        let kept = side(true, 1, visiting);
+        let kept = side(true, 1);
         let n_dropped = ops.iter().filter(|o| !o.keep).count();
-        let dropped = side(false, 1, visiting);
+        let dropped = side(false, 1);
         for k in &kept {
             s = format!("{s} & {k}");
         }
@@ -1532,7 +1545,6 @@ impl Solver {
         positive: bool,
         both: &HashSet<VarId>,
         names: &mut Names,
-        visiting: &mut HashSet<VarId>,
         prec: u8,
     ) -> String {
         // prec: 0 = top or a comma-separated list, 1 = function parameter or union member,
@@ -1542,11 +1554,11 @@ impl Solver {
                 return if both.contains(v) { self.var_name(names, *v) } else { "…".into() };
             }
             self.showing.borrow_mut().push((*v, positive));
-            let s = self.show_node(t, positive, both, names, visiting, prec);
+            let s = self.show_node(t, positive, both, names, prec);
             self.showing.borrow_mut().pop();
             return s;
         }
-        self.show_node(t, positive, both, names, visiting, prec)
+        self.show_node(t, positive, both, names, prec)
     }
 
     fn show_node(
@@ -1555,7 +1567,6 @@ impl Solver {
         positive: bool,
         both: &HashSet<VarId>,
         names: &mut Names,
-        visiting: &mut HashSet<VarId>,
         prec: u8,
     ) -> String {
         let wrap = |s: String, needs: bool| if needs { format!("({s})") } else { s };
@@ -1567,7 +1578,7 @@ impl Solver {
                 match &t.kind {
                     TyKind::Union(xs) if !positive => flatten_written(xs, true, &mut members),
                     TyKind::Inter(xs) if positive => flatten_written(xs, false, &mut members),
-                    _ => self.flat_members(t, positive, both, visiting, &mut members),
+                    _ => self.flat_members(t, positive, both, &mut members),
                 }
                 let written = match &t.kind {
                     TyKind::Union(_) => !positive,
@@ -1595,7 +1606,7 @@ impl Solver {
                         });
                     }
                     members.retain(|m| !matches!(m.kind, TyKind::Any));
-                    members = self.merge_whens(members, both, names, visiting);
+                    members = self.merge_whens(members, both, names);
                     // `(Int | Float | String) & Number` is `Number`.
                     let solid = |m: &Ty| !is_open(m) && !matches!(m.kind, TyKind::When(..) | TyKind::Filter(..));
                     let implied: Vec<bool> = members
@@ -1645,9 +1656,9 @@ impl Solver {
                         TyKind::Var(v) if !written => self.var_name(names, *v),
                         TyKind::Filter(b, ops) => {
                             let alone = members.len() == 1 && prec == 0;
-                            self.show_filter(b, ops, positive, both, names, visiting, !alone)
+                            self.show_filter(b, ops, positive, both, names, !alone)
                         }
-                        _ => self.show(m, positive, both, names, visiting, if members.len() == 1 { prec } else { 1 }),
+                        _ => self.show(m, positive, both, names, if members.len() == 1 { prec } else { 1 }),
                     };
                     if !parts.contains(&s) {
                         parts.push(s);
@@ -1703,22 +1714,22 @@ impl Solver {
             TyKind::Param(i) => format!("'P{i}"),
             TyKind::Fn(ps, r) => {
                 let lhs = if ps.len() == 1 && !matches!(ps[0].kind, TyKind::Tuple(_) | TyKind::Fn(..)) {
-                    self.show(&ps[0], !positive, both, names, visiting, 1)
+                    self.show(&ps[0], !positive, both, names, 1)
                 } else {
-                    let params: Vec<String> = ps.iter().map(|p| self.show(p, !positive, both, names, visiting, 0)).collect();
+                    let params: Vec<String> = ps.iter().map(|p| self.show(p, !positive, both, names, 0)).collect();
                     format!("({})", params.join(", "))
                 };
-                let s = format!("{lhs} -> {}", self.show(r, positive, both, names, visiting, 0));
+                let s = format!("{lhs} -> {}", self.show(r, positive, both, names, 0));
                 wrap(s, prec >= 1)
             }
             TyKind::Tuple(xs) => {
-                let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, visiting, 2)).collect();
+                let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, 2)).collect();
                 wrap(parts.join(" * "), prec >= 1)
             }
-            TyKind::Exists(_, b) => self.show(b, positive, both, names, visiting, prec),
+            TyKind::Exists(_, b) => self.show(b, positive, both, names, prec),
             TyKind::Module(r) => {
                 let field = |f: &Field| {
-                    let ty = self.show(&f.ty, positive, both, names, visiting, 0);
+                    let ty = self.show(&f.ty, positive, both, names, 0);
                     format!("{}{}: {ty}", f.name, if f.optional { "?" } else { "" })
                 };
                 let own: Vec<u32> = r.types.iter().filter(|t| shown_as_kind(t)).filter_map(defines).collect();
@@ -1731,7 +1742,7 @@ impl Solver {
                 self.shown_inside.borrow_mut().truncate(n);
                 if all.is_empty() { "{}".into() } else { format!("{{ {} }}", all.join("; ")) }
             }
-            TyKind::Forall(_, b) => self.show(b, positive, both, names, visiting, prec),
+            TyKind::Forall(_, b) => self.show(b, positive, both, names, prec),
             TyKind::Ctor(c, xs) | TyKind::Sum(c, xs) | TyKind::Abstract(c, _, xs) => {
                 let c = match &t.kind {
                     TyKind::Abstract(_, id, _) if !self.shown_inside.borrow().contains(id) => self.abstract_name(*id, c),
@@ -1740,7 +1751,7 @@ impl Solver {
                 if xs.is_empty() {
                     return c;
                 }
-                let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, visiting, 2)).collect();
+                let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, 2)).collect();
                 wrap(format!("{c} {}", parts.join(" ")), prec >= 2)
             }
         }

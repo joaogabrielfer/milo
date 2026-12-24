@@ -285,7 +285,7 @@ fn resolve(db: &dyn SourceDb, root: File) -> Resolved {
 fn analyze(db: &dyn SourceDb, root: File) -> Analysis {
     let mut resolved = resolve(db, root);
     if resolved.failed() {
-        return Analysis { program: None, diagnostics: resolved.diagnostics(), bindings: Vec::new(), expected_types: Vec::new() };
+        return Analysis { program: None, diagnostics: resolved.diagnostics(), checked: None };
     }
     let checked = milo_types::check_file(&resolved.file);
     if !has_errors(&checked.diagnostics) {
@@ -295,15 +295,15 @@ fn analyze(db: &dyn SourceDb, root: File) -> Analysis {
     }
     let program = resolved.program.take();
     let mut diagnostics = resolved.diagnostics();
-    diagnostics.extend(checked.diagnostics);
-    Analysis { program, diagnostics, bindings: checked.bindings, expected_types: checked.expected_types }
+    diagnostics.extend(checked.diagnostics.iter().cloned());
+    Analysis { program, diagnostics, checked: Some(checked) }
 }
 
 struct Analysis {
     program: Option<IrProgram>,
     diagnostics: Vec<Diagnostic>,
-    bindings: Vec<milo_types::BindingType>,
-    expected_types: Vec<milo_types::ExpectedType>,
+    /// `None` if there were errors before types were checked.
+    checked: Option<milo_types::CheckResult>,
 }
 
 /// The inferred types of `file`'s top-level bindings, or the diagnostics that stopped
@@ -318,7 +318,7 @@ pub fn infer_types(db: &dyn SourceDb, file: FileId) -> Result<Vec<milo_types::Bi
     if has_errors(&analysis.diagnostics) {
         return Err(analysis.diagnostics);
     }
-    Ok(analysis.bindings)
+    Ok(analysis.checked.map(|c| c.bindings()).unwrap_or_default())
 }
 
 /// The type of the smallest expression or name that contains the byte `offset`, for an
@@ -379,7 +379,8 @@ fn compile(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<milo_types::E
     let analysis = analyze(db, program_file);
     diagnostics.extend(analysis.diagnostics);
     let program = analysis.program.filter(|_| !has_errors(&diagnostics));
-    (CompileOutput { program, diagnostics }, analysis.expected_types)
+    let expected_types = analysis.checked.map(|c| c.expected_types).unwrap_or_default();
+    (CompileOutput { program, diagnostics }, expected_types)
 }
 
 /// The result of an `@expect_type`.

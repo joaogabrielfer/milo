@@ -9,6 +9,7 @@
 use crate::solve::Solver;
 use crate::types::*;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 type Together = HashMap<VarId, HashSet<VarId>>;
 
@@ -17,7 +18,8 @@ struct Walk<'a> {
     linked: &'a HashSet<VarId>,
     /// The variables found in every occurrence of a variable, in inputs and in outputs.
     together: [Together; 2],
-    seen: HashSet<(Vec<VarId>, bool, usize)>,
+    /// What was visited. Going there again would find the same variables together.
+    seen: HashSet<(usize, bool)>,
     budget: u32,
 }
 
@@ -77,12 +79,12 @@ impl Walk<'_> {
     }
 
     fn visit(&mut self, t: &Ty, positive: bool) {
-        if self.budget == 0 {
+        if self.budget == 0 || !self.seen.insert((Rc::as_ptr(t) as usize, positive)) {
             return;
         }
         self.budget -= 1;
         let mut members = Vec::new();
-        self.s.flat_members(t, positive, self.linked, &mut HashSet::new(), &mut members);
+        self.s.flat_members(t, positive, self.linked, &mut members);
         let mut vars: Vec<VarId> = Vec::new();
         for m in &members {
             if let TyKind::Var(v) = m.kind {
@@ -93,11 +95,9 @@ impl Walk<'_> {
         }
         self.occur(&vars, positive);
         for m in &members {
-            let key = (vars.clone(), positive, std::rc::Rc::as_ptr(m) as usize);
-            if matches!(m.kind, TyKind::Var(_)) || !self.seen.insert(key) {
-                continue;
+            if !matches!(m.kind, TyKind::Var(_)) {
+                self.inside(m, positive);
             }
-            self.inside(m, positive);
         }
     }
 

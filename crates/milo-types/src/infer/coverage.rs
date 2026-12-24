@@ -350,7 +350,7 @@ impl Checker {
 
     /// `closed` for a type made by `shape`, whose variables stand for anything.
     fn closed_shape(&self, t: &Ty) -> Ty {
-        Closing { s: &self.s, inputs: None, seen: Vec::new(), budget: 20_000 }.close(t)
+        Closing::of(&self.s, None).close(t)
     }
 
     // ---- Checks --------------------------------------------------------------------------
@@ -952,19 +952,112 @@ pub(super) struct Closing<'a> {
     s: &'a Solver,
     /// Variables with values from outside; `None` if every variable is one.
     inputs: Option<&'a Inputs>,
-    seen: Vec<(VarId, bool)>,
+    /// The variables being resolved, the outer ones first: by the values that flow into them
+    /// (`true`), or by their upper bounds.
+    path: Vec<(VarId, bool)>,
+    /// How much of `path` the current answer depends on: the outermost variable that it came
+    /// back to.
+    reached: usize,
+    /// Answers that don't depend on `path`.
+    done: HashMap<(VarId, bool, Vec<FilterOp>), Option<Ty>>,
+    /// Whether some value is known to reach a variable.
+    has_values: HashMap<VarId, bool>,
     budget: u32,
+}
+
+/// What flows into a variable, through any number of other variables.
+#[derive(Default)]
+struct Sources {
+    /// Groups of types, each with the filters that it goes through on the way.
+    groups: Vec<(Vec<Ty>, Vec<FilterOp>)>,
+    /// The filters that each variable was reached through.
+    seen: HashMap<VarId, Vec<Vec<FilterOp>>>,
+    path: Vec<VarId>,
 }
 
 impl<'a> Closing<'a> {
     pub(super) fn new(s: &'a Solver, inputs: &'a Inputs) -> Self {
-        Self { s, inputs: Some(inputs), seen: Vec::new(), budget: 20_000 }
+        Self::of(s, Some(inputs))
+    }
+
+    fn of(s: &'a Solver, inputs: Option<&'a Inputs>) -> Self {
+        Self {
+            s,
+            inputs,
+            path: Vec::new(),
+            reached: usize::MAX,
+            done: HashMap::new(),
+            has_values: HashMap::new(),
+            budget: 20_000,
+        }
     }
 
     /// What `v`'s upper bounds say about the values that pass `ops`.
     pub(super) fn upper_of(&mut self, v: VarId, ops: &[FilterOp]) -> Option<Ty> {
-        self.seen.push((v, false));
+        self.path.push((v, false));
         self.upper(v, ops)
+    }
+
+    /// Whether `v` is being resolved already.
+    fn comes_back(&mut self, v: VarId, by_values: bool) -> bool {
+        let Some(at) = self.path.iter().position(|x| *x == (v, by_values)) else { return false };
+        self.reached = self.reached.min(at);
+        true
+    }
+
+    /// Resolves `v` with `f`, once: a variable can be reached in more ways than there are
+    /// variables, by far.
+    fn resolve(&mut self, v: VarId, by_values: bool, ops: &[FilterOp], f: impl FnOnce(&mut Self) -> Option<Ty>) -> Option<Ty> {
+        let key = (v, by_values, ops.to_vec());
+        if let Some(t) = self.done.get(&key) {
+            return t.clone();
+        }
+        let depth = self.path.len();
+        let outer = std::mem::replace(&mut self.reached, usize::MAX);
+        self.path.push((v, by_values));
+        let t = f(self);
+        self.path.pop();
+        if self.reached >= depth && self.budget > 0 {
+            self.done.insert(key, t.clone());
+            self.reached = outer;
+        } else {
+            self.reached = self.reached.min(outer);
+        }
+        t
+    }
+
+    /// Whether `v` holds only values from inside the code being checked, and some are known.
+    fn is_known(&mut self, v: VarId, t: &Ty) -> bool {
+        let s = self.s;
+        !self.is_input(v) && *self.has_values.entry(v).or_insert_with(|| s.has_values(t))
+    }
+
+    /// Collects what flows into `v` and then through `ops`. `group` is for what goes through the
+    /// same filters.
+    fn collect_sources(&mut self, v: VarId, ops: &[FilterOp], group: usize, out: &mut Sources) {
+        let before = out.seen.entry(v).or_default();
+        // Through fewer filters, it was all there.
+        if before.iter().any(|b| b.iter().all(|o| ops.contains(o))) {
+            if out.path.contains(&v) {
+                out.groups[group].0.push(unknown());
+            }
+            return;
+        }
+        before.push(ops.to_vec());
+        out.path.push(v);
+        for l in &self.s.vars[v.0 as usize].lower {
+            match &l.kind {
+                TyKind::Var(w) if self.is_known(*w, l) => self.collect_sources(*w, ops, group, out),
+                TyKind::Filter(b, own) if matches!(b.kind, TyKind::Var(w) if self.is_known(w, b)) => {
+                    let TyKind::Var(w) = b.kind else { unreachable!() };
+                    let ops: Vec<FilterOp> = own.iter().chain(ops).copied().collect();
+                    out.groups.push((Vec::new(), ops.clone()));
+                    self.collect_sources(w, &ops, out.groups.len() - 1, out);
+                }
+                _ => out.groups[group].0.push(l.clone()),
+            }
+        }
+        out.path.pop();
     }
 
     fn is_input(&self, v: VarId) -> bool {
@@ -999,9 +1092,14 @@ impl<'a> Closing<'a> {
     }
 
     fn union(&mut self, xs: &[Ty], prov: Span) -> Ty {
+        let xs = xs.iter().map(|x| self.close(x)).collect();
+        self.join(xs, prov)
+    }
+
+    /// The union of types that are closed already.
+    fn join(&self, xs: Vec<Ty>, prov: Span) -> Ty {
         let mut out: Vec<Ty> = Vec::new();
         for x in xs {
-            let x = self.close(x);
             let mut members = Vec::new();
             flatten_union(&[x], &mut members);
             for m in members {
@@ -1020,18 +1118,25 @@ impl<'a> Closing<'a> {
 
     /// `ops` are the filters on this occurrence of `v`.
     fn close_var(&mut self, v: VarId, t: &Ty, ops: &[FilterOp]) -> Ty {
-        let known = !self.is_input(v) && self.s.has_values(t);
-        if self.seen.contains(&(v, known)) {
+        let known = self.is_known(v, t);
+        if self.comes_back(v, known) {
             return unknown();
         }
-        self.seen.push((v, known));
         let r = if known {
-            let lower = self.s.vars[v.0 as usize].lower.clone();
-            self.union(&lower, t.prov)
+            self.resolve(v, true, &[], |c| {
+                let mut from = Sources { groups: vec![Default::default()], ..Sources::default() };
+                c.collect_sources(v, &[], 0, &mut from);
+                let mut parts = Vec::new();
+                for (types, ops) in &from.groups {
+                    let all = c.union(types, t.prov);
+                    parts.push(c.s.filter_all(&all, ops));
+                }
+                Some(c.join(parts, t.prov))
+            })
         } else {
-            self.upper(v, ops).unwrap_or_else(|| if self.is_input(v) { mk(TyKind::Any, t.prov) } else { unknown() })
+            self.resolve(v, false, ops, |c| c.upper(v, ops))
         };
-        self.seen.pop();
+        let r = r.unwrap_or_else(|| if self.is_input(v) { mk(TyKind::Any, t.prov) } else { unknown() });
         self.s.filter_all(&r, ops)
     }
 
@@ -1041,13 +1146,10 @@ impl<'a> Closing<'a> {
         for u in self.s.vars[v.0 as usize].upper.clone() {
             let bound = match &u.kind {
                 TyKind::Var(w) => {
-                    if self.seen.contains(&(*w, false)) {
+                    if self.comes_back(*w, false) {
                         continue;
                     }
-                    self.seen.push((*w, false));
-                    let b = self.upper(*w, ops);
-                    self.seen.pop();
-                    match b {
+                    match self.resolve(*w, false, ops, |c| c.upper(*w, ops)) {
                         Some(b) => b,
                         None => continue,
                     }

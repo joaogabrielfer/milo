@@ -97,6 +97,15 @@ This is less than MLstruct's negation, which allows `¬A` anywhere. Milo only su
 **Decisions to keep in mind:**
 - **`'T | Err 'E` routes by constructor.** When a union has a variable next to a constructor, a value of that constructor goes to the constructor member only, so `map_err` is `('A | Err 'B, 'B -> 'C) -> 'A | Err 'C`. A written `Fallible` makes this explicit: its success part can't be an `Err`.
 
+## Walking the bounds
+
+Constraining takes little time. What can take forever is reading a type back, since a few hundred variables have more paths between them than anyone can follow. Two rules keep it proportional to the number of variables:
+
+- **Look into each variable once.** `Solver::flat_members` (for display) and `Closing` (for matches) remember what they have been through. Through a filter, a variable counts as seen if it was seen through some of the same filters. `Closing` also keeps the answers that don't depend on where it came from.
+- **Write a type out only if someone reads it.** `CheckResult::bindings` does it on demand, so `check` and `run` don't pay for it.
+
+`a_loop_through_many_helpers_is_checked_quickly` is the program that made this necessary.
+
 ## Exhaustiveness and reachability (slice 3.3)
 
 `infer/coverage.rs`. A match is checked by subtracting, with the filters above: start from the scrutinee's type, take each row away, and look at what is left.

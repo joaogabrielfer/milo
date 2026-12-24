@@ -113,23 +113,36 @@ pub struct ExpectedType {
 
 pub struct CheckResult {
     pub diagnostics: Vec<Diagnostic>,
-    /// Top-level bindings in the order they were checked (dependencies first).
-    pub bindings: Vec<BindingType>,
+    /// The file's top-level bindings, in the order they were checked.
+    top: Vec<(String, Span, types::Ty)>,
     pub facts: Facts,
     pub expected_types: Vec<ExpectedType>,
     pub types: TypeTable,
+}
+
+impl CheckResult {
+    /// Top-level bindings in the order they were checked (dependencies first). Writing types out
+    /// takes longer than checking them, so it happens only here.
+    pub fn bindings(&self) -> Vec<BindingType> {
+        let show = |(name, span, ty): &(String, Span, types::Ty)| BindingType {
+            name: name.clone(),
+            span: *span,
+            ty: self.types.names.show(&self.types.solver.display(ty, true), span.file),
+        };
+        self.top.iter().map(show).collect()
+    }
 }
 
 /// Type-checks a file that has already passed name resolution (`milo-hir`).
 pub fn check_file(file: &File) -> CheckResult {
     let mut c = infer::Checker::new();
     c.check_file(file);
-    let bindings = c
+    let top = c
         .top
         .iter()
         // The names that `link` makes up have a `~`, and those of other files too.
         .filter(|b| b.span.file == file.span.file && !b.name.contains('~'))
-        .map(|b| BindingType { name: b.name.clone(), span: b.span, ty: file.names.show(&c.s.display(&b.shown, true), b.span.file) })
+        .map(|b| (b.name.clone(), b.span, b.shown.clone()))
         .collect();
     let globals = c.top.iter().map(|b| (b.name.clone(), b.shown.clone())).collect();
     let mut diagnostics = c.diags;
@@ -141,7 +154,7 @@ pub fn check_file(file: &File) -> CheckResult {
     }
     CheckResult {
         diagnostics,
-        bindings,
+        top,
         facts: c.facts,
         expected_types: c.expected,
         types: TypeTable { solver: c.s, notes: c.notes, owners: c.owners, locals: c.locals, globals, names: file.names.clone() },
