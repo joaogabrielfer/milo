@@ -1,0 +1,1440 @@
+// High-speed Milo chess engine (matching main.milo algorithm, move order, eval, and node counts).
+
+@private
+tables := import "./fast/tables.milo"
+
+@private
+Board :: (Int * Int * Int * Int * Int * Int * Int * Int)
+
+// Packed incremental eval base: (mg=0 + 524288) + (eg=0 + 524288) * 1048576
+@private
+eval_base := 549756338176
+
+// Packed (score, nodes) constants
+@private
+score_bias := 131072
+@private
+node_shift := 262144
+
+// Packed search state constants: alpha_b + best_b * 2^18 + has_legal * 2^36 + nodes * 2^37
+@private
+st_legal_shift := 68719476736
+@private
+st_node_shift := 137438953472
+
+@private
+infinity := 100000
+@private
+mate_score := 30000
+
+// ---- Low-level board operations ----------------------------------------------------------------
+
+@private
+pow16 (f: Int) -> Int =
+    if f < 4 then
+        if f < 2 then (if f == 0 then 1 else 16)
+        else (if f == 2 then 256 else 4096)
+    else
+        if f < 6 then (if f == 4 then 65536 else 1048576)
+        else (if f == 6 then 16777216 else 268435456)
+
+@private
+get_rank (b: Board) (rk: Int) -> Int =
+    if rk < 4 then
+        if rk < 2 then (if rk == 0 then ((r, _, _, _, _, _, _, _) := b; r) else ((_, r, _, _, _, _, _, _) := b; r))
+        else (if rk == 2 then ((_, _, r, _, _, _, _, _) := b; r) else ((_, _, _, r, _, _, _, _) := b; r))
+    else
+        if rk < 6 then (if rk == 4 then ((_, _, _, _, r, _, _, _) := b; r) else ((_, _, _, _, _, r, _, _) := b; r))
+        else (if rk == 6 then ((_, _, _, _, _, _, r, _) := b; r) else ((_, _, _, _, _, _, _, r) := b; r))
+
+@private
+get_sq (b: Board) (f: Int) (r: Int) -> Int = (
+    rv := get_rank b r;
+    if rv == 0 then 0 else (rv / pow16 f) % 16
+)
+
+@private
+add_rank (b: Board) (rk: Int) (delta: Int) -> Board = (
+    (r0, r1, r2, r3, r4, r5, r6, r7) := b;
+    if rk < 4 then
+        if rk < 2 then (if rk == 0 then (r0 + delta, r1, r2, r3, r4, r5, r6, r7) else (r0, r1 + delta, r2, r3, r4, r5, r6, r7))
+        else (if rk == 2 then (r0, r1, r2 + delta, r3, r4, r5, r6, r7) else (r0, r1, r2, r3 + delta, r4, r5, r6, r7))
+    else
+        if rk < 6 then (if rk == 4 then (r0, r1, r2, r3, r4 + delta, r5, r6, r7) else (r0, r1, r2, r3, r4, r5 + delta, r6, r7))
+        else (if rk == 6 then (r0, r1, r2, r3, r4, r5, r6 + delta, r7) else (r0, r1, r2, r3, r4, r5, r6, r7 + delta))
+)
+
+@private
+board_move2 (b: Board) (fr: Int) (df: Int) (tr: Int) (dt: Int) -> Board =
+    if fr == tr then add_rank b fr (df + dt)
+    else (
+        (r0, r1, r2, r3, r4, r5, r6, r7) := b;
+        n0 := if fr == 0 then r0 + df else if tr == 0 then r0 + dt else r0;
+        n1 := if fr == 1 then r1 + df else if tr == 1 then r1 + dt else r1;
+        n2 := if fr == 2 then r2 + df else if tr == 2 then r2 + dt else r2;
+        n3 := if fr == 3 then r3 + df else if tr == 3 then r3 + dt else r3;
+        n4 := if fr == 4 then r4 + df else if tr == 4 then r4 + dt else r4;
+        n5 := if fr == 5 then r5 + df else if tr == 5 then r5 + dt else r5;
+        n6 := if fr == 6 then r6 + df else if tr == 6 then r6 + dt else r6;
+        n7 := if fr == 7 then r7 + df else if tr == 7 then r7 + dt else r7;
+        (n0, n1, n2, n3, n4, n5, n6, n7)
+    )
+
+@private
+abs_i (x: Int) -> Int = if x < 0 then -x else x
+
+@private
+king_dist (sq1: Int) (sq2: Int) -> Int = (
+    df := abs_i (sq1 % 8 - sq2 % 8);
+    dr := abs_i (sq1 / 8 - sq2 / 8);
+    if df > dr then df else dr
+)
+
+// ---- Evaluation helpers (no closures) ----------------------------------------------------------
+
+@private
+tropism_val (p: Int) (sq: Int) (ek: Int) -> Int = (
+    k := if p > 6 then p - 6 else p;
+    w := if k == 5 then 5 else if k == 4 then 3 else if k == 2 or k == 3 then 2 else 0;
+    if w == 0 then 0 else w * (7 - king_dist sq ek)
+)
+
+@private
+recompute_trop_loop (rem: Int) (sq: Int) (lo: Int) (hi: Int) (ek: Int) (acc: Int) -> Int =
+    if rem == 0 then acc
+    else (
+        p := rem % 16;
+        nacc := if p >= lo and p <= hi then acc + tropism_val p sq ek else acc;
+        recompute_trop_loop (rem / 16) (sq + 1) lo hi ek nacc
+    )
+
+@private
+recompute_trop (b: Board) (side: Int) (ek: Int) -> Int = (
+    (r0, r1, r2, r3, r4, r5, r6, r7) := b;
+    lo := side + 2;
+    hi := side + 5;
+    (if r0 == 0 then 0 else recompute_trop_loop r0 0 lo hi ek 0)
+        + (if r1 == 0 then 0 else recompute_trop_loop r1 8 lo hi ek 0)
+        + (if r2 == 0 then 0 else recompute_trop_loop r2 16 lo hi ek 0)
+        + (if r3 == 0 then 0 else recompute_trop_loop r3 24 lo hi ek 0)
+        + (if r4 == 0 then 0 else recompute_trop_loop r4 32 lo hi ek 0)
+        + (if r5 == 0 then 0 else recompute_trop_loop r5 40 lo hi ek 0)
+        + (if r6 == 0 then 0 else recompute_trop_loop r6 48 lo hi ek 0)
+        + (if r7 == 0 then 0 else recompute_trop_loop r7 56 lo hi ek 0)
+)
+
+@private
+pow8 (f: Int) -> Int =
+    if f < 4 then
+        if f < 2 then (if f == 0 then 1 else 8)
+        else (if f == 2 then 64 else 512)
+    else
+        if f < 6 then (if f == 4 then 4096 else 32768)
+        else (if f == 6 then 262144 else 2097152)
+
+@private
+plist_move_delta (pl: Int) (from: Int) (to: Int) (mul: Int) -> Int =
+    if pl == 0 then 0
+    else if pl % 64 == from then (to - from) * mul
+    else plist_move_delta (pl / 64) from to (mul * 64)
+
+@private
+plist_remove (pl: Int) (sq: Int) (acc: Int) (mul: Int) -> Int =
+    if pl == 0 then acc
+    else (
+        s := pl % 64;
+        if s == sq then acc + (pl / 64) * mul
+        else plist_remove (pl / 64) sq (acc + s * mul) (mul * 64)
+    )
+
+@private
+w_pawn_stats (rem: Int) (wc: Int) (wmin: Int) -> Int =
+    if rem == 0 then wc + wmin * 16777216
+    else (
+        sq := rem % 64;
+        f := sq % 8;
+        rk := sq / 8;
+        p8 := pow8 f;
+        cur := (wmin / p8) % 8;
+        nwmin := if rk < cur then wmin + (rk - cur) * p8 else wmin;
+        w_pawn_stats (rem / 64) (wc + p8) nwmin
+    )
+
+@private
+b_pawn_stats (rem: Int) (bc: Int) (bmax: Int) -> Int =
+    if rem == 0 then bc + bmax * 16777216
+    else (
+        sq := rem % 64;
+        f := sq % 8;
+        rk := sq / 8;
+        p8 := pow8 f;
+        cur := (bmax / p8) % 8;
+        nbmax := if rk > cur then bmax + (rk - cur) * p8 else bmax;
+        b_pawn_stats (rem / 64) (bc + p8) nbmax
+    )
+
+@private
+score_w_pawns (rem: Int) (b: Board) (wc: Int) (bmax: Int) (wk: Int) (bk: Int) (acc: Int) -> Int =
+    if rem == 0 then acc
+    else (
+        sq := rem % 64;
+        f := sq % 8;
+        rk := sq / 8;
+        p8 := pow8 f;
+        b3 := if f > 0 then bmax / (p8 / 8) else bmax * 8;
+        passed := b3 % 8 <= rk and (b3 / 8) % 8 <= rk and (b3 / 64) % 8 <= rk;
+        w3 := if f > 0 then wc / (p8 / 8) else wc * 8;
+        isolated := (w3 % 8) + ((w3 / 64) % 8) == 0;
+        doubled := (w3 / 8) % 8 >= 2;
+        defended := if rk > 1 then (
+            prev_rv := get_rank b (rk - 1);
+            if prev_rv == 0 then False
+            else (
+                p16 := pow16 f;
+                (f > 0 and (prev_rv / (p16 / 16)) % 16 == 1)
+                    or (f < 7 and (prev_rv / (p16 * 16)) % 16 == 1)
+            )
+        ) else False;
+        pmg := (if passed then 8 + rk * rk * 2 else 0)
+            + (if isolated then -14 else 0)
+            + (if doubled then -12 else 0)
+            + (if defended then 6 + rk * 2 else 0);
+        peg := (if passed then (
+                raw := king_dist sq bk * 4 - king_dist sq wk * 2;
+                cl := if raw < -12 then -12 else if raw > 24 then 24 else raw;
+                15 + rk * rk * 5 + cl
+            ) else 0)
+            + (if isolated then -16 else 0)
+            + (if doubled then -16 else 0);
+        hp := if passed then 4294967296 else 0;
+        score_w_pawns (rem / 64) b wc bmax wk bk (acc + pmg + peg * 65536 + hp)
+    )
+
+@private
+score_b_pawns (rem: Int) (b: Board) (bc: Int) (wmin_pad: Int) (wk: Int) (bk: Int) (acc: Int) -> Int =
+    if rem == 0 then acc
+    else (
+        sq := rem % 64;
+        f := sq % 8;
+        rk := sq / 8;
+        rr := 7 - rk;
+        p8 := pow8 f;
+        w3 := if f > 0 then wmin_pad / (p8 / 8) else (wmin_pad % 16777216) * 8 + 7;
+        passed := w3 % 8 >= rk and (w3 / 8) % 8 >= rk and (w3 / 64) % 8 >= rk;
+        b3 := if f > 0 then bc / (p8 / 8) else bc * 8;
+        isolated := (b3 % 8) + ((b3 / 64) % 8) == 0;
+        doubled := (b3 / 8) % 8 >= 2;
+        defended := if rk < 6 then (
+            next_rv := get_rank b (rk + 1);
+            if next_rv == 0 then False
+            else (
+                p16 := pow16 f;
+                (f > 0 and (next_rv / (p16 / 16)) % 16 == 7)
+                    or (f < 7 and (next_rv / (p16 * 16)) % 16 == 7)
+            )
+        ) else False;
+        pmg := (if passed then 8 + rr * rr * 2 else 0)
+            + (if isolated then -14 else 0)
+            + (if doubled then -12 else 0)
+            + (if defended then 6 + rr * 2 else 0);
+        peg := (if passed then (
+                raw := king_dist sq wk * 4 - king_dist sq bk * 2;
+                cl := if raw < -12 then -12 else if raw > 24 then 24 else raw;
+                15 + rr * rr * 5 + cl
+            ) else 0)
+            + (if isolated then -16 else 0)
+            + (if doubled then -16 else 0);
+        hp := if passed then 4294967296 else 0;
+        score_b_pawns (rem / 64) b bc wmin_pad wk bk (acc - pmg - peg * 65536 + hp)
+    )
+
+@private
+eval_pawns (b: Board) (wp: Int) (bp: Int) (wk: Int) (bk: Int) -> Int =
+    if wp == 0 and bp == 0 then 2147516416
+    else (
+        ws := if wp == 0 then 16777215 * 16777216 else w_pawn_stats wp 0 16777215;
+        wc := ws % 16777216;
+        wmin := ws / 16777216;
+        bs := if bp == 0 then 0 else b_pawn_stats bp 0 0;
+        bc := bs % 16777216;
+        bmax := bs / 16777216;
+        tot1 := if wp == 0 then 2147516416 else score_w_pawns wp b wc bmax wk bk 2147516416;
+        tot := if bp == 0 then tot1 else score_b_pawns bp b bc (wmin + 117440512) wk bk tot1;
+        hp := if tot / 4294967296 > 0 then 1 else 0;
+        (tot % 4294967296) + hp * 4294967296
+    )
+
+@private
+evaluate (side: Int) (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) -> Int = (
+    mg0 := eval_acc % 1048576 - 524288;
+    r1 := eval_acc / 1048576;
+    eg0 := r1 % 1048576 - 524288;
+    r2 := r1 / 1048576;
+    phase := r2 % 64;
+    r3 := r2 / 64;
+    wb := r3 % 16;
+    bb := r3 / 16;
+    pmg := pawn_eval % 65536 - 32768;
+    peg := (pawn_eval / 65536) % 65536 - 32768;
+    final_mg := mg0 + trop_w - trop_b + pmg + (if wb >= 2 then 30 else 0) - (if bb >= 2 then 30 else 0);
+    final_eg := eg0 + peg + (if wb >= 2 then 50 else 0) - (if bb >= 2 then 50 else 0);
+    p := if phase > 24 then 24 else phase;
+    score_w := (final_mg * p + final_eg * (24 - p)) / 24;
+    if side == 0 then score_w else -score_w
+)
+
+// ---- Attack detection (using unrolled ray scanners) --------------------------------------------
+
+@private
+hit_is (h: Int) (p1: Int) (p2: Int) -> Bool =
+    if h == 0 then False
+    else (
+        t := h % 16;
+        t == p1 or t == p2
+    )
+
+@private
+knight_on_rank1 (b: Board) (rk: Int) (f: Int) (p16: Int) (kn: Int) -> Bool =
+    if rk < 0 or rk > 7 then False
+    else (
+        rv := get_rank b rk;
+        if rv == 0 then False
+        else (f >= 1 and (rv / (p16 / 16)) % 16 == kn)
+            or (f <= 6 and (rv / (p16 * 16)) % 16 == kn)
+    )
+
+@private
+knight_on_rank2 (b: Board) (rk: Int) (f: Int) (p16: Int) (kn: Int) -> Bool =
+    if rk < 0 or rk > 7 then False
+    else (
+        rv := get_rank b rk;
+        if rv == 0 then False
+        else (f >= 2 and (rv / (p16 / 256)) % 16 == kn)
+            or (f <= 5 and (rv / (p16 * 256)) % 16 == kn)
+    )
+
+// True if `sq` is attacked by `attacker` (0 = White, 6 = Black).
+@private
+is_attacked (b: Board) (sq: Int) (attacker: Int) (ek: Int) -> Bool = (
+    f := sq % 8;
+    r := sq / 8;
+    kdf := abs_i (f - ek % 8);
+    kdr := abs_i (r - ek / 8);
+    if kdf <= 1 and kdr <= 1 and kdf + kdr > 0 then True
+    else (
+        p16 := pow16 f;
+        pr := if attacker == 0 then r - 1 else r + 1;
+        ap := attacker + 1;
+        pawn_hit := if pr >= 0 and pr <= 7 then (
+            prv := get_rank b pr;
+            prv != 0 and (
+                (f > 0 and (prv / (p16 / 16)) % 16 == ap)
+                or (f < 7 and (prv / (p16 * 16)) % 16 == ap)
+            )
+        ) else False;
+        if pawn_hit then True
+        else (
+            kn := attacker + 2;
+            if knight_on_rank1 b (r - 2) f p16 kn
+                or knight_on_rank2 b (r - 1) f p16 kn
+                or knight_on_rank2 b (r + 1) f p16 kn
+                or knight_on_rank1 b (r + 2) f p16 kn
+            then True
+            else (
+                rq := attacker + 4;
+                qn := attacker + 5;
+                rv := get_rank b r;
+                if (f < 7 and hit_is (tables.find_east rv f) rq qn)
+                    or (f > 0 and rv % p16 != 0 and hit_is (tables.find_west rv f) rq qn)
+                    or (r < 7 and hit_is (tables.find_north b p16 r) rq qn)
+                    or (r > 0 and hit_is (tables.find_south b p16 r) rq qn)
+                then True
+                else (
+                    bs := attacker + 3;
+                    (r < 7 and f < 7 and hit_is (tables.find_ne b f p16 r) bs qn)
+                        or (r > 0 and f < 7 and hit_is (tables.find_se b f p16 r) bs qn)
+                        or (r < 7 and f > 0 and hit_is (tables.find_nw b f p16 r) bs qn)
+                        or (r > 0 and f > 0 and hit_is (tables.find_sw b f p16 r) bs qn)
+                )
+            )
+        )
+    )
+)
+
+@private
+ray_vert_skip (b: Board) (p16: Int) (r: Int) (dr: Int) (skip_r: Int) (p1: Int) (p2: Int) -> Bool = (
+    nr := r + dr;
+    if nr < 0 or nr > 7 then False
+    else if nr == skip_r then ray_vert_skip b p16 nr dr skip_r p1 p2
+    else (
+        rv := get_rank b nr;
+        if rv == 0 then ray_vert_skip b p16 nr dr skip_r p1 p2
+        else (
+            p := (rv / p16) % 16;
+            if p != 0 then p == p1 or p == p2
+            else ray_vert_skip b p16 nr dr skip_r p1 p2
+        )
+    )
+)
+
+@private
+ray_diag_skip (b: Board) (f: Int) (p16: Int) (r: Int) (df: Int) (dr: Int) (skip_r: Int) (p1: Int) (p2: Int) -> Bool = (
+    nf := f + df;
+    nr := r + dr;
+    if nf < 0 or nf > 7 or nr < 0 or nr > 7 then False
+    else (
+        np16 := if df > 0 then p16 * 16 else p16 / 16;
+        if nr == skip_r then ray_diag_skip b nf np16 nr df dr skip_r p1 p2
+        else (
+            rv := get_rank b nr;
+            if rv == 0 then ray_diag_skip b nf np16 nr df dr skip_r p1 p2
+            else (
+                p := (rv / np16) % 16;
+                if p != 0 then p == p1 or p == p2
+                else ray_diag_skip b nf np16 nr df dr skip_r p1 p2
+            )
+        )
+    )
+)
+
+@private
+is_pinned_move_legal (b: Board) (own_k: Int) (ff: Int) (fr: Int) (tf: Int) (tr: Int) (piece: Int) (attacker: Int) -> Bool = (
+    kf := own_k % 8;
+    kr := own_k / 8;
+    df := ff - kf;
+    dr := fr - kr;
+    if dr == 0 then (
+        if tr == kr then True
+        else (
+            rv := get_rank b kr - piece * pow16 ff;
+            rq := attacker + 4;
+            qn := attacker + 5;
+            if df > 0 then not (hit_is (tables.find_east rv kf) rq qn)
+            else not (hit_is (tables.find_west rv kf) rq qn)
+        )
+    ) else if df == 0 then (
+        if tf == kf then True
+        else (
+            step := if dr > 0 then 1 else -1;
+            not (ray_vert_skip b (pow16 kf) kr step fr (attacker + 4) (attacker + 5))
+        )
+    ) else if df == dr then (
+        if tf - kf == tr - kr then True
+        else (
+            step := if df > 0 then 1 else -1;
+            not (ray_diag_skip b kf (pow16 kf) kr step step fr (attacker + 3) (attacker + 5))
+        )
+    ) else if df == -dr then (
+        if tf - kf == kr - tr then True
+        else (
+            sdf := if df > 0 then 1 else -1;
+            not (ray_diag_skip b kf (pow16 kf) kr sdf (-sdf) fr (attacker + 3) (attacker + 5))
+        )
+    ) else True
+)
+
+// ---- Castling rights update --------------------------------------------------------------------
+
+@private
+update_castling (c: Int) (from: Int) (to: Int) -> Int =
+    if c == 0 then 0
+    else (
+        c1 := if c % 2 == 1 and (from == 4 or to == 4 or from == 7 or to == 7) then c - 1 else c;
+        c2 := if (c1 / 2) % 2 == 1 and (from == 4 or to == 4 or from == 0 or to == 0) then c1 - 2 else c1;
+        c3 := if (c2 / 4) % 2 == 1 and (from == 60 or to == 60 or from == 63 or to == 63) then c2 - 4 else c2;
+        if c3 >= 8 and (from == 60 or to == 60 or from == 56 or to == 56) then c3 - 8 else c3
+    )
+
+// ---- Fast rank-based tactical move generation (no closures, zero pow16 in loops) ----------------
+
+@private
+insert_tactical (m: Int) (key: Int) (xs: List Int) -> List Int = case xs of
+    | [] => [m]
+    | [h, ..t] => if key > h then [m, h, ..t] else [h, ..insert_tactical m key t]
+
+@private
+pack_tac (from: Int) (to: Int) (extra: Int) (piece: Int) (cap: Int) (score: Int) (acc: List Int) -> List Int = (
+    key := score * 16777216;
+    m := key + cap * 1048576 + piece * 65536 + extra * 4096 + to * 64 + from;
+    insert_tactical m key acc
+)
+
+@private
+add_promo_tacs (from: Int) (to: Int) (piece: Int) (cap: Int) (base_score: Int) (acc: List Int) -> List Int = (
+    a1 := pack_tac from to 8 piece cap (base_score + 1050) acc;
+    a2 := pack_tac from to 7 piece cap (base_score + 1000) a1;
+    a3 := pack_tac from to 6 piece cap (base_score + 950) a2;
+    pack_tac from to 5 piece cap (base_score + 900) a3
+)
+
+@private
+gen_pawn_tac (b: Board) (sq: Int) (f: Int) (p16: Int) (r: Int) (side: Int) (ep: Int) (acc: List Int) -> List Int = (
+    piece := side + 1;
+    fwd_r := if side == 0 then r + 1 else r - 1;
+    promo_r := if side == 0 then 6 else 1;
+    fwd := fwd_r * 8 + f;
+    frv := get_rank b fwd_r;
+    a1 := if r == promo_r and (frv == 0 or (frv / p16) % 16 == 0) then
+        add_promo_tacs sq fwd piece 0 0 acc
+    else acc;
+    a2 := if f < 7 then (
+        to := fwd + 1;
+        t := if frv == 0 then 0 else (frv / (p16 * 16)) % 16;
+        if t != 0 and (if side == 0 then t > 6 else t <= 6) then (
+            ck := if side == 0 then t - 6 else t;
+            if r == promo_r then add_promo_tacs sq to piece t (990 + ck * 100) a1
+            else pack_tac sq to 0 piece t (990 + ck * 100) a1
+        ) else if t == 0 and ep != 0 and to == ep then
+            pack_tac sq to 2 piece (7 - side) 1090 a1
+        else a1
+    ) else a1;
+    if f > 0 then (
+        to := fwd - 1;
+        t := if frv == 0 then 0 else (frv / (p16 / 16)) % 16;
+        if t != 0 and (if side == 0 then t > 6 else t <= 6) then (
+            ck := if side == 0 then t - 6 else t;
+            if r == promo_r then add_promo_tacs sq to piece t (990 + ck * 100) a2
+            else pack_tac sq to 0 piece t (990 + ck * 100) a2
+        ) else if t == 0 and ep != 0 and to == ep then
+            pack_tac sq to 2 piece (7 - side) 1090 a2
+        else a2
+    ) else a2
+)
+
+@private
+check_tac_rank (rv: Int) (from: Int) (to: Int) (tp16: Int) (piece: Int) (pk: Int) (side: Int) (acc: List Int) -> List Int = (
+    t := (rv / tp16) % 16;
+    if t != 0 and (if side == 0 then t > 6 else t <= 6) then (
+        ck := if side == 0 then t - 6 else t;
+        pack_tac from to 0 piece t (1000 + ck * 100 - pk * 10) acc
+    ) else acc
+)
+
+@private
+gen_knight_tac (b: Board) (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int) (side: Int) (acc: List Int) -> List Int = (
+    rp1 := if r <= 6 then get_rank b (r + 1) else 0;
+    rm1 := if r >= 1 then get_rank b (r - 1) else 0;
+    rp2 := if r <= 5 then get_rank b (r + 2) else 0;
+    rm2 := if r >= 2 then get_rank b (r - 2) else 0;
+    a1 := if f <= 5 and rp1 != 0 then check_tac_rank rp1 sq (sq + 10) (p16 * 256) piece 2 side acc else acc;
+    a2 := if f <= 5 and rm1 != 0 then check_tac_rank rm1 sq (sq - 6) (p16 * 256) piece 2 side a1 else a1;
+    a3 := if f <= 6 and rp2 != 0 then check_tac_rank rp2 sq (sq + 17) (p16 * 16) piece 2 side a2 else a2;
+    a4 := if f <= 6 and rm2 != 0 then check_tac_rank rm2 sq (sq - 15) (p16 * 16) piece 2 side a3 else a3;
+    a5 := if f >= 1 and rp2 != 0 then check_tac_rank rp2 sq (sq + 15) (p16 / 16) piece 2 side a4 else a4;
+    a6 := if f >= 1 and rm2 != 0 then check_tac_rank rm2 sq (sq - 17) (p16 / 16) piece 2 side a5 else a5;
+    a7 := if f >= 2 and rp1 != 0 then check_tac_rank rp1 sq (sq + 6) (p16 / 256) piece 2 side a6 else a6;
+    if f >= 2 and rm1 != 0 then check_tac_rank rm1 sq (sq - 10) (p16 / 256) piece 2 side a7 else a7
+)
+
+@private
+gen_king_tac (b: Board) (rv: Int) (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int) (side: Int) (acc: List Int) -> List Int = (
+    rp1 := if r <= 6 then get_rank b (r + 1) else 0;
+    rm1 := if r >= 1 then get_rank b (r - 1) else 0;
+    a1 := if f <= 6 and rp1 != 0 then check_tac_rank rp1 sq (sq + 9) (p16 * 16) piece 6 side acc else acc;
+    a2 := if f <= 6 then check_tac_rank rv sq (sq + 1) (p16 * 16) piece 6 side a1 else a1;
+    a3 := if f <= 6 and rm1 != 0 then check_tac_rank rm1 sq (sq - 7) (p16 * 16) piece 6 side a2 else a2;
+    a4 := if rp1 != 0 then check_tac_rank rp1 sq (sq + 8) p16 piece 6 side a3 else a3;
+    a5 := if rm1 != 0 then check_tac_rank rm1 sq (sq - 8) p16 piece 6 side a4 else a4;
+    a6 := if f >= 1 and rp1 != 0 then check_tac_rank rp1 sq (sq + 7) (p16 / 16) piece 6 side a5 else a5;
+    a7 := if f >= 1 then check_tac_rank rv sq (sq - 1) (p16 / 16) piece 6 side a6 else a6;
+    if f >= 1 and rm1 != 0 then check_tac_rank rm1 sq (sq - 9) (p16 / 16) piece 6 side a7 else a7
+)
+
+@private
+add_hit_tac (hit: Int) (from: Int) (to: Int) (piece: Int) (pk: Int) (side: Int) (acc: List Int) -> List Int = (
+    t := hit % 16;
+    if (if side == 0 then t > 6 else t <= 6) then (
+        ck := if side == 0 then t - 6 else t;
+        pack_tac from to 0 piece t (1000 + ck * 100 - pk * 10) acc
+    ) else acc
+)
+
+@private
+gen_rook_tac (b: Board) (rv: Int) (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int) (pk: Int) (side: Int) (acc: List Int) -> List Int = (
+    h1 := if r > 0 then tables.find_south b p16 r else 0;
+    a1 := if h1 != 0 then add_hit_tac h1 sq ((h1 / 16) * 8 + f) piece pk side acc else acc;
+    h2 := if r < 7 then tables.find_north b p16 r else 0;
+    a2 := if h2 != 0 then add_hit_tac h2 sq ((h2 / 16) * 8 + f) piece pk side a1 else a1;
+    h3 := if f > 0 and rv % p16 != 0 then tables.find_west rv f else 0;
+    a3 := if h3 != 0 then add_hit_tac h3 sq (r * 8 + h3 / 16) piece pk side a2 else a2;
+    h4 := if f < 7 and rv / (p16 * 16) != 0 then tables.find_east rv f else 0;
+    if h4 != 0 then add_hit_tac h4 sq (r * 8 + h4 / 16) piece pk side a3 else a3
+)
+
+@private
+gen_bishop_tac (b: Board) (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int) (pk: Int) (side: Int) (acc: List Int) -> List Int = (
+    h1 := if r > 0 and f > 0 then tables.find_sw b f p16 r else 0;
+    a1 := if h1 != 0 then add_hit_tac h1 sq (h1 / 16) piece pk side acc else acc;
+    h2 := if r < 7 and f > 0 then tables.find_nw b f p16 r else 0;
+    a2 := if h2 != 0 then add_hit_tac h2 sq (h2 / 16) piece pk side a1 else a1;
+    h3 := if r > 0 and f < 7 then tables.find_se b f p16 r else 0;
+    a3 := if h3 != 0 then add_hit_tac h3 sq (h3 / 16) piece pk side a2 else a2;
+    h4 := if r < 7 and f < 7 then tables.find_ne b f p16 r else 0;
+    if h4 != 0 then add_hit_tac h4 sq (h4 / 16) piece pk side a3 else a3
+)
+
+@private
+gen_rank_tacs_loop (b: Board) (rv: Int) (rem: Int) (rk: Int) (f: Int) (p16: Int) (side: Int) (ep: Int) (acc: List Int) -> List Int =
+    if rem == 0 then acc
+    else (
+        p := rem % 16;
+        nacc := if p > side and p <= side + 6 then (
+            sq := rk * 8 + f;
+            pk := p - side;
+            if pk == 1 then gen_pawn_tac b sq f p16 rk side ep acc
+            else if pk == 2 then gen_knight_tac b sq f p16 rk p side acc
+            else if pk == 3 then gen_bishop_tac b sq f p16 rk p 3 side acc
+            else if pk == 4 then gen_rook_tac b rv sq f p16 rk p 4 side acc
+            else if pk == 5 then (
+                a1 := gen_rook_tac b rv sq f p16 rk p 5 side acc;
+                gen_bishop_tac b sq f p16 rk p 5 side a1
+            ) else gen_king_tac b rv sq f p16 rk p side acc
+        ) else acc;
+        gen_rank_tacs_loop b rv (rem / 16) rk (f + 1) (p16 * 16) side ep nacc
+    )
+
+@private
+gen_all_tacs (b: Board) (side: Int) (ep: Int) -> List Int = (
+    (r0, r1, r2, r3, r4, r5, r6, r7) := b;
+    a0 := if r0 == 0 then [] else gen_rank_tacs_loop b r0 r0 0 0 1 side ep [];
+    a1 := if r1 == 0 then a0 else gen_rank_tacs_loop b r1 r1 1 0 1 side ep a0;
+    a2 := if r2 == 0 then a1 else gen_rank_tacs_loop b r2 r2 2 0 1 side ep a1;
+    a3 := if r3 == 0 then a2 else gen_rank_tacs_loop b r3 r3 3 0 1 side ep a2;
+    a4 := if r4 == 0 then a3 else gen_rank_tacs_loop b r4 r4 4 0 1 side ep a3;
+    a5 := if r5 == 0 then a4 else gen_rank_tacs_loop b r5 r5 5 0 1 side ep a4;
+    a6 := if r6 == 0 then a5 else gen_rank_tacs_loop b r6 r6 6 0 1 side ep a5;
+    if r7 == 0 then a6 else gen_rank_tacs_loop b r7 r7 7 0 1 side ep a6
+)
+
+// ---- Quiescence search (no closures) -----------------------------------------------------------
+
+@private
+qsearch_move (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int)
+    (m: Int) (alpha: Int) (beta: Int) (nodes: Int) (chk_mode: Int) -> Int = (
+    from := m % 64;
+    r1 := m / 64;
+    to := r1 % 64;
+    r2 := r1 / 64;
+    extra := r2 % 16;
+    r3 := r2 / 16;
+    piece := r3 % 16;
+    cap := (r3 / 16) % 16;
+
+    ff := from % 8;
+    fr := from / 8;
+    tf := to % 8;
+    tr := to / 8;
+    own_k0 := if side == 0 then wk else bk;
+    en := 6 - side;
+
+    fast_ok := if chk_mode == 0 and from != own_k0 and extra != 2 then
+        is_pinned_move_legal b own_k0 ff fr tf tr piece en
+    else True;
+
+    if not fast_ok then
+        nodes * node_shift + (score_bias - 100001)
+    else (
+        placed := if extra >= 5 then side + (extra - 3) else piece;
+        nb := if extra == 2 then (
+            nb0 := board_move2 b fr (-piece * pow16 ff) tr (piece * pow16 tf);
+            cap_r := if side == 0 then tr - 1 else tr + 1;
+            add_rank nb0 cap_r (-cap * pow16 tf)
+        ) else board_move2 b fr (-piece * pow16 ff) tr ((placed - cap) * pow16 tf);
+
+        nwk := if side == 0 and piece == 6 then to else wk;
+        nbk := if side == 6 and piece == 12 then to else bk;
+        own_k := if side == 0 then nwk else nbk;
+        en_k := if side == 0 then nbk else nwk;
+        need_full := chk_mode != 0 or from == own_k0 or extra == 2;
+        if need_full and is_attacked nb own_k en en_k then
+            nodes * node_shift + (score_bias - 100001)
+        else (
+            cap_sq := if extra == 2 then (if side == 0 then to - 8 else to + 8) else to;
+            neval := eval_acc - tables.piece_val piece from + tables.piece_val placed to - tables.piece_val cap cap_sq;
+            (ntw, ntb) := if side == 0 then (
+                if piece == 6 then (trop_w, recompute_trop nb 6 nwk)
+                else (
+                    tw1 := trop_w - tropism_val piece from bk + tropism_val placed to bk;
+                    tb1 := if cap != 0 then trop_b - tropism_val cap to wk else trop_b;
+                    (tw1, tb1)
+                )
+            ) else (
+                if piece == 12 then (recompute_trop nb 0 nbk, trop_b)
+                else (
+                    tb1 := trop_b - tropism_val piece from wk + tropism_val placed to wk;
+                    tw1 := if cap != 0 then trop_w - tropism_val cap to bk else trop_w;
+                    (tw1, tb1)
+                )
+            );
+            nwp := if piece == 1 then (if extra >= 5 then plist_remove wp from 0 1 else wp + plist_move_delta wp from to 1)
+                else if cap == 1 then plist_remove wp cap_sq 0 1
+                else wp;
+            nbp := if piece == 7 then (if extra >= 5 then plist_remove bp from 0 1 else bp + plist_move_delta bp from to 1)
+                else if cap == 7 then plist_remove bp cap_sq 0 1
+                else bp;
+            pk := piece - side;
+            ck := if cap == 0 then 0 else if cap > 6 then cap - 6 else cap;
+            npawn := if pk == 1 or ck == 1 or (pk == 6 and pawn_eval >= 4294967296) then
+                eval_pawns nb nwp nbp nwk nbk
+            else pawn_eval;
+            nflags := update_castling (flags % 16) from to;
+            child := quiescence nb en nwk nbk nflags neval ntw ntb npawn nwp nbp (-beta) (-alpha) nodes;
+            cscore := -(child % node_shift - score_bias);
+            cnodes := child / node_shift;
+            cnodes * node_shift + (cscore + score_bias)
+        )
+    )
+)
+
+@private
+qsearch_loop (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int)
+    (rem: List Int) (ca: Int) (beta: Int) (cnt: Int) (chk_mode: Int) -> Int =
+    case rem of
+        | [] => cnt * node_shift + (ca + score_bias)
+        | [m, ..rest] => (
+            res := qsearch_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp m ca beta cnt chk_mode;
+            sc := res % node_shift - score_bias;
+            ncnt := res / node_shift;
+            if sc == -100001 then qsearch_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp rest ca beta ncnt chk_mode
+            else if sc >= beta then ncnt * node_shift + (beta + score_bias)
+            else (
+                na := if sc > ca then sc else ca;
+                qsearch_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp rest na beta ncnt chk_mode
+            )
+        )
+
+@private
+quiescence (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int)
+    (alpha: Int) (beta: Int) (nodes: Int) -> Int = (
+    visited := nodes + 1;
+    stand_pat := evaluate side eval_acc trop_w trop_b pawn_eval;
+    if stand_pat >= beta then visited * node_shift + (beta + score_bias)
+    else (
+        start_alpha := if stand_pat > alpha then stand_pat else alpha;
+        tacs := gen_all_tacs b side (flags / 16);
+        case tacs of
+            | [] => visited * node_shift + (start_alpha + score_bias)
+            | [m] => (
+                res := qsearch_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp m start_alpha beta visited 2;
+                sc := res % node_shift - score_bias;
+                ncnt := res / node_shift;
+                if sc == -100001 then ncnt * node_shift + (start_alpha + score_bias)
+                else if sc >= beta then ncnt * node_shift + (beta + score_bias)
+                else (
+                    na := if sc > start_alpha then sc else start_alpha;
+                    ncnt * node_shift + (na + score_bias)
+                )
+            )
+            | _ => (
+                own_k := if side == 0 then wk else bk;
+                en_k := if side == 0 then bk else wk;
+                chk_mode := if is_attacked b own_k (6 - side) en_k then 1 else 0;
+                qsearch_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp tacs start_alpha beta visited chk_mode
+            )
+    )
+)
+
+// ---- Negamax (no closures, streaming quiets, zero pow16 in ray counts) -------------------------
+
+@private
+pack_state (alpha: Int) (best: Int) (has_legal: Int) (nodes: Int) -> Int =
+    nodes * st_node_shift + has_legal * st_legal_shift + (best + score_bias) * node_shift + (alpha + score_bias)
+
+@private
+search_one_move (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (from: Int) (to: Int) (extra: Int) (piece: Int) (cap: Int)
+    (depth: Int) (beta: Int) (ply: Int) (state: Int) -> Int = (
+    ff := from % 8;
+    fr := from / 8;
+    tf := to % 8;
+    tr := to / 8;
+    own_k0 := if side == 0 then wk else bk;
+    en := 6 - side;
+
+    fast_ok := if not in_chk and from != own_k0 and extra != 2 and extra != 3 and extra != 4 then
+        is_pinned_move_legal b own_k0 ff fr tf tr piece en
+    else True;
+
+    if not fast_ok then state
+    else (
+        placed := if extra >= 5 then side + (extra - 3) else piece;
+
+        nb := if extra == 0 or extra == 1 or extra >= 5 then
+            board_move2 b fr (-piece * pow16 ff) tr ((placed - cap) * pow16 tf)
+        else if extra == 2 then (
+            nb0 := board_move2 b fr (-piece * pow16 ff) tr (piece * pow16 tf);
+            cap_r := if side == 0 then tr - 1 else tr + 1;
+            add_rank nb0 cap_r (-cap * pow16 tf)
+        ) else if extra == 3 then (
+            rk := if side == 0 then 0 else 7;
+            rk_p := side + 4;
+            delta := -piece * 65536 + piece * 16777216 - rk_p * 268435456 + rk_p * 1048576;
+            add_rank b rk delta
+        ) else (
+            rk := if side == 0 then 0 else 7;
+            rk_p := side + 4;
+            delta := -piece * 65536 + piece * 256 - rk_p * 1 + rk_p * 4096;
+            add_rank b rk delta
+        );
+
+        nwk := if side == 0 and piece == 6 then to else wk;
+        nbk := if side == 6 and piece == 12 then to else bk;
+        own_k := if side == 0 then nwk else nbk;
+        en_k := if side == 0 then nbk else nwk;
+
+        need_full := extra != 3 and extra != 4 and (in_chk or from == own_k0 or extra == 2);
+        if need_full and is_attacked nb own_k en en_k then state
+        else (
+            alpha := state % node_shift - score_bias;
+            r1 := state / node_shift;
+            best := r1 % node_shift - score_bias;
+            nodes := r1 / node_shift / 2;
+
+            neval := if extra == 3 then (
+                rk_p := side + 4;
+                rf := if side == 0 then 7 else 63;
+                rt := if side == 0 then 5 else 61;
+                eval_acc - tables.piece_val piece from + tables.piece_val piece to
+                    - tables.piece_val rk_p rf + tables.piece_val rk_p rt
+            ) else if extra == 4 then (
+                rk_p := side + 4;
+                rf := if side == 0 then 0 else 56;
+                rt := if side == 0 then 3 else 59;
+                eval_acc - tables.piece_val piece from + tables.piece_val piece to
+                    - tables.piece_val rk_p rf + tables.piece_val rk_p rt
+            ) else (
+                cap_sq := if extra == 2 then (if side == 0 then to - 8 else to + 8) else to;
+                eval_acc - tables.piece_val piece from + tables.piece_val placed to - tables.piece_val cap cap_sq
+            );
+            (ntw, ntb) := if extra == 3 or extra == 4 then (
+                rk_p := side + 4;
+                rf := if extra == 3 then (if side == 0 then 7 else 63) else (if side == 0 then 0 else 56);
+                rt := if extra == 3 then (if side == 0 then 5 else 61) else (if side == 0 then 3 else 59);
+                if side == 0 then
+                    (trop_w - tropism_val rk_p rf bk + tropism_val rk_p rt bk, recompute_trop nb 6 nwk)
+                else
+                    (recompute_trop nb 0 nbk, trop_b - tropism_val rk_p rf wk + tropism_val rk_p rt wk)
+            ) else if side == 0 then (
+                if piece == 6 then (trop_w, recompute_trop nb 6 nwk)
+                else (
+                    tw1 := trop_w - tropism_val piece from bk + tropism_val placed to bk;
+                    tb1 := if cap != 0 then trop_b - tropism_val cap to wk else trop_b;
+                    (tw1, tb1)
+                )
+            ) else (
+                if piece == 12 then (recompute_trop nb 0 nbk, trop_b)
+                else (
+                    tb1 := trop_b - tropism_val piece from wk + tropism_val placed to wk;
+                    tw1 := if cap != 0 then trop_w - tropism_val cap to bk else trop_w;
+                    (tw1, tb1)
+                )
+            );
+            cap_sq2 := if extra == 2 then (if side == 0 then to - 8 else to + 8) else to;
+            nwp := if piece == 1 then (if extra >= 5 then plist_remove wp from 0 1 else wp + plist_move_delta wp from to 1)
+                else if cap == 1 then plist_remove wp cap_sq2 0 1
+                else wp;
+            nbp := if piece == 7 then (if extra >= 5 then plist_remove bp from 0 1 else bp + plist_move_delta bp from to 1)
+                else if cap == 7 then plist_remove bp cap_sq2 0 1
+                else bp;
+            pk := piece - side;
+            ck := if cap == 0 then 0 else if cap > 6 then cap - 6 else cap;
+            npawn := if pk == 1 or ck == 1 or (pk == 6 and pawn_eval >= 4294967296) then
+                eval_pawns nb nwp nbp nwk nbk
+            else pawn_eval;
+            c := flags % 16;
+            nflags := if extra == 3 or extra == 4 then
+                (if side == 0 then (c / 4) * 4 else c % 4)
+            else if extra == 1 then (
+                passed := if side == 0 then from + 8 else from - 8;
+                update_castling c from to + passed * 16
+            ) else update_castling c from to;
+
+            child := negamax nb en nwk nbk nflags neval ntw ntb npawn nwp nbp (depth - 1) (-beta) (-alpha) (ply + 1) nodes;
+            cscore := -(child % node_shift - score_bias);
+            cnodes := child / node_shift;
+            nbest := if cscore > best then cscore else best;
+            nalpha := if cscore > alpha then cscore else alpha;
+            pack_state nalpha nbest 1 cnodes
+        )
+    )
+)
+
+@private
+search_tacs (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (tacs: List Int) (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int =
+    case tacs of
+        | [] => state
+        | [m, ..rest] => (
+            from := m % 64;
+            r1 := m / 64;
+            to := r1 % 64;
+            r2 := r1 / 64;
+            extra := r2 % 16;
+            r3 := r2 / 16;
+            piece := r3 % 16;
+            cap := (r3 / 16) % 16;
+            nst := search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+                from to extra piece cap depth beta ply state;
+            if nst % node_shift >= beta_b then nst
+            else search_tacs b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+                rest depth beta beta_b ply nst
+        )
+
+@private
+search_quiet_step_rv (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (rv: Int) (from: Int) (to: Int) (tp16: Int) (piece: Int)
+    (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int =
+    if state % node_shift >= beta_b then state
+    else if rv != 0 and (rv / tp16) % 16 != 0 then state
+    else search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+        from to 0 piece 0 depth beta ply state
+
+@private
+search_quiet_ray_loop (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (from: Int) (to: Int) (d_sq: Int) (k: Int) (piece: Int)
+    (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int =
+    if k <= 0 or state % node_shift >= beta_b then state
+    else (
+        nst := search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+            from to 0 piece 0 depth beta ply state;
+        search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+            from (to - d_sq) d_sq (k - 1) piece depth beta beta_b ply nst
+    )
+
+@private
+search_quiet_pawn (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (sq: Int) (p16: Int) (r: Int) (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int = (
+    promo_r := if side == 0 then 6 else 1;
+    if r == promo_r then state
+    else (
+        step_r := if side == 0 then 1 else -1;
+        fwd_r := r + step_r;
+        frv := get_rank b fwd_r;
+        if frv != 0 and (frv / p16) % 16 != 0 then state
+        else (
+            piece := side + 1;
+            start_r := if side == 0 then 1 else 6;
+            d_sq := if side == 0 then 8 else -8;
+            st1 := if r == start_r then (
+                frv2 := get_rank b (fwd_r + step_r);
+                if frv2 == 0 or (frv2 / p16) % 16 == 0 then
+                    search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+                        sq (sq + d_sq + d_sq) 1 piece 0 depth beta ply state
+                else state
+            ) else state;
+            if st1 % node_shift >= beta_b then st1
+            else search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+                sq (sq + d_sq) 0 piece 0 depth beta ply st1
+        )
+    )
+)
+
+@private
+search_quiet_knight (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int)
+    (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int = (
+    rp1 := if r <= 6 then get_rank b (r + 1) else -1;
+    rm1 := if r >= 1 then get_rank b (r - 1) else -1;
+    rp2 := if r <= 5 then get_rank b (r + 2) else -1;
+    rm2 := if r >= 2 then get_rank b (r - 2) else -1;
+    s1 := if f <= 5 and rp1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rp1 sq (sq + 10) (p16 * 256) piece depth beta beta_b ply state else state;
+    s2 := if f <= 5 and rm1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rm1 sq (sq - 6) (p16 * 256) piece depth beta beta_b ply s1 else s1;
+    s3 := if f <= 6 and rp2 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rp2 sq (sq + 17) (p16 * 16) piece depth beta beta_b ply s2 else s2;
+    s4 := if f <= 6 and rm2 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rm2 sq (sq - 15) (p16 * 16) piece depth beta beta_b ply s3 else s3;
+    s5 := if f >= 1 and rp2 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rp2 sq (sq + 15) (p16 / 16) piece depth beta beta_b ply s4 else s4;
+    s6 := if f >= 1 and rm2 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rm2 sq (sq - 17) (p16 / 16) piece depth beta beta_b ply s5 else s5;
+    s7 := if f >= 2 and rp1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rp1 sq (sq + 6) (p16 / 256) piece depth beta beta_b ply s6 else s6;
+    if f >= 2 and rm1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rm1 sq (sq - 10) (p16 / 256) piece depth beta beta_b ply s7 else s7
+)
+
+@private
+search_quiet_rook (b: Board) (rv: Int) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int)
+    (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int = (
+    k1 := if r > 0 then (h := tables.find_south b p16 r; if h == 0 then r else r - h / 16 - 1) else 0;
+    s1 := if k1 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq - k1 * 8) (-8) k1 piece depth beta beta_b ply state else state;
+    if s1 % node_shift >= beta_b then s1
+    else (
+        k2 := if r < 7 then (h := tables.find_north b p16 r; if h == 0 then 7 - r else h / 16 - r - 1) else 0;
+        s2 := if k2 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq + k2 * 8) 8 k2 piece depth beta beta_b ply s1 else s1;
+        if s2 % node_shift >= beta_b then s2
+        else (
+            k3 := if f > 0 then (if rv % p16 == 0 then f else (h := tables.find_west rv f; if h == 0 then f else f - h / 16 - 1)) else 0;
+            s3 := if k3 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq - k3) (-1) k3 piece depth beta beta_b ply s2 else s2;
+            if s3 % node_shift >= beta_b then s3
+            else (
+                k4 := if f < 7 then (if rv / (p16 * 16) == 0 then 7 - f else (h := tables.find_east rv f; if h == 0 then 7 - f else h / 16 - f - 1)) else 0;
+                if k4 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq + k4) 1 k4 piece depth beta beta_b ply s3 else s3
+            )
+        )
+    )
+)
+
+@private
+search_quiet_bishop (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int)
+    (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int = (
+    k1 := if r > 0 and f > 0 then (h := tables.find_sw b f p16 r; if h == 0 then (if f < r then f else r) else r - (h / 16) / 8 - 1) else 0;
+    s1 := if k1 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq - k1 * 9) (-9) k1 piece depth beta beta_b ply state else state;
+    if s1 % node_shift >= beta_b then s1
+    else (
+        k2 := if r < 7 and f > 0 then (h := tables.find_nw b f p16 r; if h == 0 then (if f < 7 - r then f else 7 - r) else (h / 16) / 8 - r - 1) else 0;
+        s2 := if k2 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq + k2 * 7) 7 k2 piece depth beta beta_b ply s1 else s1;
+        if s2 % node_shift >= beta_b then s2
+        else (
+            k3 := if r > 0 and f < 7 then (h := tables.find_se b f p16 r; if h == 0 then (if 7 - f < r then 7 - f else r) else r - (h / 16) / 8 - 1) else 0;
+            s3 := if k3 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq - k3 * 7) (-7) k3 piece depth beta beta_b ply s2 else s2;
+            if s3 % node_shift >= beta_b then s3
+            else (
+                k4 := if r < 7 and f < 7 then (h := tables.find_ne b f p16 r; if h == 0 then (if 7 - f < 7 - r then 7 - f else 7 - r) else (h / 16) / 8 - r - 1) else 0;
+                if k4 > 0 then search_quiet_ray_loop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq (sq + k4 * 9) 9 k4 piece depth beta beta_b ply s3 else s3
+            )
+        )
+    )
+)
+
+@private
+search_quiet_king (b: Board) (rv: Int) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (sq: Int) (f: Int) (p16: Int) (r: Int) (piece: Int)
+    (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int = (
+    c := flags % 16;
+    en := 6 - side;
+    ek := if side == 0 then bk else wk;
+    sc0 := if c == 0 or in_chk then state
+        else if side == 0 then (
+            sq_st := if (c / 2) % 2 == 1
+                and (rv / 16) % 16 == 0 and (rv / 256) % 16 == 0 and (rv / 4096) % 16 == 0
+                and not (is_attacked b 3 en ek) and not (is_attacked b 2 en ek)
+            then search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk 4 2 4 6 0 depth beta ply state
+            else state;
+            if sq_st % node_shift >= beta_b then sq_st
+            else if c % 2 == 1
+                and (rv / 1048576) % 16 == 0 and (rv / 16777216) % 16 == 0
+                and not (is_attacked b 5 en ek) and not (is_attacked b 6 en ek)
+            then search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk 4 6 3 6 0 depth beta ply sq_st
+            else sq_st
+        ) else (
+            sq_st := if c >= 8
+                and (rv / 16) % 16 == 0 and (rv / 256) % 16 == 0 and (rv / 4096) % 16 == 0
+                and not (is_attacked b 59 en ek) and not (is_attacked b 58 en ek)
+            then search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk 60 58 4 12 0 depth beta ply state
+            else state;
+            if sq_st % node_shift >= beta_b then sq_st
+            else if (c / 4) % 2 == 1
+                and (rv / 1048576) % 16 == 0 and (rv / 16777216) % 16 == 0
+                and not (is_attacked b 61 en ek) and not (is_attacked b 62 en ek)
+            then search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk 60 62 3 12 0 depth beta ply sq_st
+            else sq_st
+        );
+    rp1 := if r <= 6 then get_rank b (r + 1) else -1;
+    rm1 := if r >= 1 then get_rank b (r - 1) else -1;
+    s1 := if f <= 6 and rp1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rp1 sq (sq + 9) (p16 * 16) piece depth beta beta_b ply sc0 else sc0;
+    s2 := if f <= 6 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rv sq (sq + 1) (p16 * 16) piece depth beta beta_b ply s1 else s1;
+    s3 := if f <= 6 and rm1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rm1 sq (sq - 7) (p16 * 16) piece depth beta beta_b ply s2 else s2;
+    s4 := if rp1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rp1 sq (sq + 8) p16 piece depth beta beta_b ply s3 else s3;
+    s5 := if rm1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rm1 sq (sq - 8) p16 piece depth beta beta_b ply s4 else s4;
+    s6 := if f >= 1 and rp1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rp1 sq (sq + 7) (p16 / 16) piece depth beta beta_b ply s5 else s5;
+    s7 := if f >= 1 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rv sq (sq - 1) (p16 / 16) piece depth beta beta_b ply s6 else s6;
+    if f >= 1 and rm1 >= 0 then search_quiet_step_rv b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk rm1 sq (sq - 9) (p16 / 16) piece depth beta beta_b ply s7 else s7
+)
+
+@private
+search_quiet_rank_loop (b: Board) (rv: Int) (rem: Int) (rk: Int) (f: Int) (p16: Int)
+    (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (in_chk: Bool)
+    (depth: Int) (beta: Int) (beta_b: Int) (ply: Int) (state: Int) -> Int =
+    if rem == 0 or state % node_shift >= beta_b then state
+    else (
+        p := rem % 16;
+        nst := if p > side and p <= side + 6 then (
+            sq := rk * 8 + f;
+            pk := p - side;
+            if pk == 1 then search_quiet_pawn b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq p16 rk depth beta beta_b ply state
+            else if pk == 2 then search_quiet_knight b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq f p16 rk p depth beta beta_b ply state
+            else if pk == 3 then search_quiet_bishop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq f p16 rk p depth beta beta_b ply state
+            else if pk == 4 then search_quiet_rook b rv side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq f p16 rk p depth beta beta_b ply state
+            else if pk == 5 then (
+                s1 := search_quiet_rook b rv side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq f p16 rk p depth beta beta_b ply state;
+                if s1 % node_shift >= beta_b then s1
+                else search_quiet_bishop b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq f p16 rk p depth beta beta_b ply s1
+            ) else search_quiet_king b rv side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk sq f p16 rk p depth beta beta_b ply state
+        ) else state;
+        search_quiet_rank_loop b rv (rem / 16) rk (f + 1) (p16 * 16) side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply nst
+    )
+
+@private
+negamax (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int)
+    (depth: Int) (alpha: Int) (beta: Int) (ply: Int) (nodes: Int) -> Int =
+    if depth <= 0 then
+        quiescence b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp alpha beta nodes
+    else (
+        visited := nodes + 1;
+        own_k := if side == 0 then wk else bk;
+        en_k := if side == 0 then bk else wk;
+        in_chk := is_attacked b own_k (6 - side) en_k;
+        beta_b := beta + score_bias;
+        st0 := pack_state alpha (-infinity) 0 visited;
+        tacs := gen_all_tacs b side (flags / 16);
+        st_tac := search_tacs b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk tacs depth beta beta_b ply st0;
+        st_end := if st_tac % node_shift >= beta_b then st_tac
+        else (
+            (r0, r1, r2, r3, r4, r5, r6, r7) := b;
+            s0 := if r0 == 0 then st_tac else search_quiet_rank_loop b r0 r0 0 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply st_tac;
+            s1 := if r1 == 0 or s0 % node_shift >= beta_b then s0 else search_quiet_rank_loop b r1 r1 1 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply s0;
+            s2 := if r2 == 0 or s1 % node_shift >= beta_b then s1 else search_quiet_rank_loop b r2 r2 2 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply s1;
+            s3 := if r3 == 0 or s2 % node_shift >= beta_b then s2 else search_quiet_rank_loop b r3 r3 3 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply s2;
+            s4 := if r4 == 0 or s3 % node_shift >= beta_b then s3 else search_quiet_rank_loop b r4 r4 4 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply s3;
+            s5 := if r5 == 0 or s4 % node_shift >= beta_b then s4 else search_quiet_rank_loop b r5 r5 5 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply s4;
+            s6 := if r6 == 0 or s5 % node_shift >= beta_b then s5 else search_quiet_rank_loop b r6 r6 6 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply s5;
+            if r7 == 0 or s6 % node_shift >= beta_b then s6 else search_quiet_rank_loop b r7 r7 7 0 1 side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk depth beta beta_b ply s6
+        );
+        r1 := st_end / node_shift;
+        best := r1 % node_shift - score_bias;
+        r2 := r1 / node_shift;
+        has_legal := r2 % 2;
+        fnodes := r2 / 2;
+        if has_legal == 0 then (
+            term := if in_chk then -mate_score + ply else 0;
+            fnodes * node_shift + (term + score_bias)
+        ) else fnodes * node_shift + (best + score_bias)
+    )
+
+// ---- Root search (called once per position; tracks best_move) ----------------------------------
+
+@private
+pack_quiet (from: Int) (to: Int) (extra: Int) (piece: Int) -> Int =
+    piece * 65536 + extra * 4096 + to * 64 + from
+
+@private
+gen_quiet_step_list (b: Board) (from: Int) (nf: Int) (nr: Int) (piece: Int) (acc: List Int) -> List Int =
+    if nf < 0 or nf > 7 or nr < 0 or nr > 7 then acc
+    else if get_sq b nf nr != 0 then acc
+    else [pack_quiet from (nr * 8 + nf) 0 piece, ..acc]
+
+@private
+gen_quiet_ray_list (b: Board) (from: Int) (f: Int) (r: Int) (df: Int) (dr: Int) (piece: Int) (acc: List Int) -> List Int = (
+    nf := f + df;
+    nr := r + dr;
+    if nf < 0 or nf > 7 or nr < 0 or nr > 7 then acc
+    else if get_sq b nf nr != 0 then acc
+    else gen_quiet_ray_list b from nf nr df dr piece [pack_quiet from (nr * 8 + nf) 0 piece, ..acc]
+)
+
+@private
+gen_quiet_list_sq (b: Board) (sq: Int) (side: Int) (wk: Int) (bk: Int) (flags: Int) (acc: List Int) -> List Int = (
+    f := sq % 8;
+    r := sq / 8;
+    p := get_sq b f r;
+    if p <= side or p > side + 6 then acc
+    else (
+        pk := p - side;
+        if pk == 1 then (
+            promo_r := if side == 0 then 6 else 1;
+            start_r := if side == 0 then 1 else 6;
+            sr := if side == 0 then 1 else -1;
+            if r != promo_r and get_sq b f (r + sr) == 0 then (
+                a1 := [pack_quiet sq ((r + sr) * 8 + f) 0 p, ..acc];
+                if r == start_r and get_sq b f (r + sr + sr) == 0 then
+                    [pack_quiet sq ((r + sr + sr) * 8 + f) 1 p, ..a1]
+                else a1
+            ) else acc
+        ) else if pk == 2 then (
+            a1 := gen_quiet_step_list b sq (f - 2) (r - 1) p acc;
+            a2 := gen_quiet_step_list b sq (f - 2) (r + 1) p a1;
+            a3 := gen_quiet_step_list b sq (f - 1) (r - 2) p a2;
+            a4 := gen_quiet_step_list b sq (f - 1) (r + 2) p a3;
+            a5 := gen_quiet_step_list b sq (f + 1) (r - 2) p a4;
+            a6 := gen_quiet_step_list b sq (f + 1) (r + 2) p a5;
+            a7 := gen_quiet_step_list b sq (f + 2) (r - 1) p a6;
+            gen_quiet_step_list b sq (f + 2) (r + 1) p a7
+        ) else if pk == 3 then (
+            a1 := gen_quiet_ray_list b sq f r 1 1 p acc;
+            a2 := gen_quiet_ray_list b sq f r 1 (-1) p a1;
+            a3 := gen_quiet_ray_list b sq f r (-1) 1 p a2;
+            gen_quiet_ray_list b sq f r (-1) (-1) p a3
+        ) else if pk == 4 then (
+            a1 := gen_quiet_ray_list b sq f r 1 0 p acc;
+            a2 := gen_quiet_ray_list b sq f r (-1) 0 p a1;
+            a3 := gen_quiet_ray_list b sq f r 0 1 p a2;
+            gen_quiet_ray_list b sq f r 0 (-1) p a3
+        ) else if pk == 5 then (
+            a1 := gen_quiet_ray_list b sq f r 1 1 p acc;
+            a2 := gen_quiet_ray_list b sq f r 1 (-1) p a1;
+            a3 := gen_quiet_ray_list b sq f r (-1) 1 p a2;
+            a4 := gen_quiet_ray_list b sq f r (-1) (-1) p a3;
+            a5 := gen_quiet_ray_list b sq f r 1 0 p a4;
+            a6 := gen_quiet_ray_list b sq f r (-1) 0 p a5;
+            a7 := gen_quiet_ray_list b sq f r 0 1 p a6;
+            gen_quiet_ray_list b sq f r 0 (-1) p a7
+        ) else (
+            a1 := gen_quiet_step_list b sq (f - 1) (r - 1) p acc;
+            a2 := gen_quiet_step_list b sq (f - 1) r p a1;
+            a3 := gen_quiet_step_list b sq (f - 1) (r + 1) p a2;
+            a4 := gen_quiet_step_list b sq f (r - 1) p a3;
+            a5 := gen_quiet_step_list b sq f (r + 1) p a4;
+            a6 := gen_quiet_step_list b sq (f + 1) (r - 1) p a5;
+            a7 := gen_quiet_step_list b sq (f + 1) r p a6;
+            a8 := gen_quiet_step_list b sq (f + 1) (r + 1) p a7;
+            c := flags % 16;
+            en := 6 - side;
+            ek := if side == 0 then bk else wk;
+            if side == 0 then (
+                a9 := if c % 2 == 1 and get_sq b 5 0 == 0 and get_sq b 6 0 == 0
+                    and not (is_attacked b 4 en ek) and not (is_attacked b 5 en ek) and not (is_attacked b 6 en ek)
+                then [pack_quiet 4 6 3 6, ..a8] else a8;
+                if (c / 2) % 2 == 1 and get_sq b 3 0 == 0 and get_sq b 2 0 == 0 and get_sq b 1 0 == 0
+                    and not (is_attacked b 4 en ek) and not (is_attacked b 3 en ek) and not (is_attacked b 2 en ek)
+                then [pack_quiet 4 2 4 6, ..a9] else a9
+            ) else (
+                a9 := if (c / 4) % 2 == 1 and get_sq b 5 7 == 0 and get_sq b 6 7 == 0
+                    and not (is_attacked b 60 en ek) and not (is_attacked b 61 en ek) and not (is_attacked b 62 en ek)
+                then [pack_quiet 60 62 3 12, ..a8] else a8;
+                if c >= 8 and get_sq b 3 7 == 0 and get_sq b 2 7 == 0 and get_sq b 1 7 == 0
+                    and not (is_attacked b 60 en ek) and not (is_attacked b 59 en ek) and not (is_attacked b 58 en ek)
+                then [pack_quiet 60 58 4 12, ..a9] else a9
+            )
+        )
+    )
+)
+
+@private
+gen_all_quiets_root (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int) -> List Int = (
+    go (sq: Int) (acc: List Int) -> List Int =
+        if sq < 0 then acc
+        else go (sq - 1) (gen_quiet_list_sq b sq side wk bk flags acc);
+    go 63 []
+)
+
+@private
+root_search (b: Board) (side: Int) (wk: Int) (bk: Int) (flags: Int)
+    (eval_acc: Int) (trop_w: Int) (trop_b: Int) (pawn_eval: Int) (wp: Int) (bp: Int) (depth: Int) -> (Int * Int * Int) = (
+    own_k := if side == 0 then wk else bk;
+    en_k := if side == 0 then bk else wk;
+    in_chk := is_attacked b own_k (6 - side) en_k;
+    tacs := gen_all_tacs b side (flags / 16);
+    quiets := gen_all_quiets_root b side wk bk flags;
+    all_moves := tacs <> quiets;
+    loop (rem: List Int) (alpha: Int) (best_m: Int) (best_s: Int) (has_legal: Int) (nodes: Int) -> (Int * Int * Int) =
+        case rem of
+            | [] =>
+                if has_legal == 0 then (
+                    term := if in_chk then -mate_score else 0;
+                    (0, term, nodes)
+                ) else (best_m, best_s, nodes)
+            | [m, ..rest] => (
+                from := m % 64;
+                r1 := m / 64;
+                to := r1 % 64;
+                r2 := r1 / 64;
+                extra := r2 % 16;
+                r3 := r2 / 16;
+                piece := r3 % 16;
+                cap := (r3 / 16) % 16;
+                st_in := pack_state alpha (-infinity) 0 nodes;
+                st_out := search_one_move b side wk bk flags eval_acc trop_w trop_b pawn_eval wp bp in_chk
+                    from to extra piece cap depth infinity 0 st_in;
+                sr1 := st_out / node_shift;
+                mscore := sr1 % node_shift - score_bias;
+                sr2 := sr1 / node_shift;
+                was_legal := sr2 % 2;
+                nnodes := sr2 / 2;
+                if was_legal == 0 then loop rest alpha best_m best_s has_legal nnodes
+                else (
+                    nbm := if mscore > best_s then m else best_m;
+                    nbs := if mscore > best_s then mscore else best_s;
+                    na := if mscore > alpha then mscore else alpha;
+                    if na >= infinity then (nbm, nbs, nnodes)
+                    else loop rest na nbm nbs 1 nnodes
+                )
+            );
+    loop all_moves (-infinity) 0 (-infinity) 0 1
+)
+
+// ---- FEN parsing & UCI formatting --------------------------------------------------------------
+
+@private
+fen_piece (code: Int) -> Int =
+    if code == 80 then 1
+    else if code == 78 then 2
+    else if code == 66 then 3
+    else if code == 82 then 4
+    else if code == 81 then 5
+    else if code == 75 then 6
+    else if code == 112 then 7
+    else if code == 110 then 8
+    else if code == 98 then 9
+    else if code == 114 then 10
+    else if code == 113 then 11
+    else if code == 107 then 12
+    else 0
+
+@private
+skip_spaces: List Int -> List Int
+skip_spaces [32, ..rest] = skip_spaces rest
+skip_spaces xs = xs
+
+@private
+parse_board_fen (codes: List Int) (file: Int) (rank: Int) (b: Board) (wk: Int) (bk: Int) (ev: Int) (wp: Int) (bp: Int)
+    -> (Board * Int * Int * Int * Int * Int * List Int) =
+    case codes of
+        | [] => (b, wk, bk, ev, wp, bp, [])
+        | [32, ..rest] => (b, wk, bk, ev, wp, bp, rest)
+        | [47, ..rest] => parse_board_fen rest 0 (rank - 1) b wk bk ev wp bp
+        | [code, ..rest] =>
+            if code >= 49 and code <= 56 then
+                parse_board_fen rest (file + code - 48) rank b wk bk ev wp bp
+            else (
+                p := fen_piece code;
+                sq := rank * 8 + file;
+                nb := add_rank b rank (p * pow16 file);
+                nwk := if p == 6 then sq else wk;
+                nbk := if p == 12 then sq else bk;
+                nev := ev + tables.piece_val p sq;
+                nwp := if p == 1 then wp * 64 + sq else wp;
+                nbp := if p == 7 then bp * 64 + sq else bp;
+                parse_board_fen rest (file + 1) rank nb nwk nbk nev nwp nbp
+            )
+
+@private
+parse_castling_fen (codes: List Int) (c: Int) -> (Int * List Int) = case codes of
+    | [] => (c, [])
+    | [32, ..rest] => (c, rest)
+    | [75, ..rest] => parse_castling_fen rest (c + 1)
+    | [81, ..rest] => parse_castling_fen rest (c + 2)
+    | [107, ..rest] => parse_castling_fen rest (c + 4)
+    | [113, ..rest] => parse_castling_fen rest (c + 8)
+    | [_, ..rest] => parse_castling_fen rest c
+
+@private
+parse_ep_fen (codes: List Int) -> Int = case skip_spaces codes of
+    | [45, .._] => 0
+    | [f, r, .._] =>
+        if f >= 97 and f <= 104 and r >= 49 and r <= 56 then (r - 49) * 8 + (f - 97)
+        else 0
+    | _ => 0
+
+@private
+file_str (f: Int) -> String =
+    if f == 0 then "a" else if f == 1 then "b" else if f == 2 then "c" else if f == 3 then "d"
+    else if f == 4 then "e" else if f == 5 then "f" else if f == 6 then "g" else "h"
+
+@private
+rank_str (r: Int) -> String =
+    if r == 0 then "1" else if r == 1 then "2" else if r == 2 then "3" else if r == 3 then "4"
+    else if r == 4 then "5" else if r == 5 then "6" else if r == 6 then "7" else "8"
+
+@private
+format_move (m: Int) -> String =
+    if m == 0 then "0000"
+    else (
+        from := m % 64;
+        to := (m / 64) % 64;
+        extra := (m / 4096) % 16;
+        promo := if extra == 8 then "q" else if extra == 7 then "r"
+            else if extra == 6 then "b" else if extra == 5 then "n" else "";
+        file_str (from % 8) <> rank_str (from / 8) <> file_str (to % 8) <> rank_str (to / 8) <> promo
+    )
+
+@private
+run_fen (name: String) (fen: List Int) (depth: Int) -> (String * Int) = (
+    (b, wk, bk, ev, wp, bp, after_b) := parse_board_fen fen 0 7 (0, 0, 0, 0, 0, 0, 0, 0) 4 60 eval_base 0 0;
+    (side, after_s) := case skip_spaces after_b of
+        | [119, ..rest] => (0, rest)
+        | [_, ..rest] => (6, rest)
+        | [] => (0, []);
+    (castle, after_c) := parse_castling_fen (skip_spaces after_s) 0;
+    ep := parse_ep_fen after_c;
+    flags := castle + ep * 16;
+    tw := recompute_trop b 0 bk;
+    tb := recompute_trop b 6 wk;
+    pe := eval_pawns b wp bp wk bk;
+    (best_m, score, nodes) := root_search b side wk bk flags ev tw tb pe wp bp depth;
+    line := "$(name) depth=$(depth) best=$(format_move best_m) score=$(score) nodes=$(nodes)";
+    (line, nodes)
+)
+
+// Benchmark FENs
+@private
+fen_mate1 := [
+    54, 107, 49, 47,
+    53, 112, 112, 112, 47,
+    56, 47, 56, 47, 56, 47, 56, 47,
+    53, 80, 80, 80, 47,
+    52, 82, 49, 75, 49, 32,
+    119, 32, 45, 32, 45, 32, 48, 32, 49
+]
+
+@private
+fen_mate2_white := [
+    51, 114, 50, 107, 49, 47,
+    53, 112, 112, 112, 47,
+    56, 47, 56, 47, 56, 47, 56, 47,
+    52, 81, 80, 80, 80, 47,
+    52, 82, 49, 75, 49, 32,
+    119, 32, 45, 32, 45, 32, 48, 32, 49
+]
+
+@private
+fen_mate2_black := [
+    54, 107, 49, 47,
+    53, 112, 112, 112, 47,
+    56, 47,
+    113, 55, 47,
+    56, 47, 56, 47,
+    52, 114, 80, 80, 80, 47,
+    51, 82, 50, 75, 49, 32,
+    98, 32, 45, 32, 45, 32, 48, 32, 49
+]
+
+@private
+fen_kiwipete := [
+    114, 51, 107, 50, 114, 47,
+    112, 49, 112, 112, 113, 112, 98, 49, 47,
+    98, 110, 50, 112, 110, 112, 49, 47,
+    51, 80, 78, 51, 47,
+    49, 112, 50, 80, 51, 47,
+    50, 78, 50, 81, 49, 112, 47,
+    80, 80, 80, 66, 66, 80, 80, 80, 47,
+    82, 51, 75, 50, 82, 32,
+    119, 32, 75, 81, 107, 113, 32, 45
+]
+
+@private
+fen_position3 := [
+    56, 47,
+    50, 112, 53, 47,
+    51, 112, 52, 47,
+    75, 80, 53, 114, 47,
+    49, 82, 51, 112, 49, 107, 47,
+    56, 47,
+    52, 80, 49, 80, 49, 47,
+    56, 32,
+    119, 32, 45, 32, 45
+]
+
+main () := (
+    (l1, n1) := run_fen "mate1" fen_mate1 2;
+    (l2, n2) := run_fen "mate2_w" fen_mate2_white 4;
+    (l3, n3) := run_fen "mate2_b" fen_mate2_black 4;
+    (l4, n4) := run_fen "kiwipete" fen_kiwipete 3;
+    (l5, n5) := run_fen "pos3" fen_position3 4;
+    println l1;
+    println l2;
+    println l3;
+    println l4;
+    println l5;
+    println "total_nodes=$(n1 + n2 + n3 + n4 + n5)"
+)

@@ -1,0 +1,1227 @@
+// Fast RFC 1952 (gzip) + RFC 1951 (deflate) decompressor and compressor.
+// Same inputs, algorithm, checks, and output as main.milo; optimised for the bytecode VM.
+
+use "./data.milo" { raw_bytes, gz_bytes }
+use "./fast/tables.milo" { pow2, pow256, crc_of_list, len_and_crc, len_info, dist_info, cl_order, reverse_bits }
+use "./fast/arr.milo" {
+    N8, N16, N32,
+    A32, A512, A8192, A32K, Src32K,
+    make32,
+    make_a32, make_a512, make_a8192, make_a32k,
+    get_a32, set_a32, inc_a32,
+    get_a512, set_a512, inc_a512,
+    get_a8192, set_a8192,
+    get_a32k, set_a32k, set_a32k_b3, set_a32k_b4,
+    get_src32k,
+}
+
+// ---- List helpers (hand-written, no closures) --------------------------------------------------
+
+rev_onto (xs: List Int) (acc: List Int) -> List Int = case xs of
+    | [] => acc
+    | [x, ..rest] => rev_onto rest [x, ..acc]
+
+drop_list (xs: List Int) (n: Int) -> List Int =
+    if n >= 8 then (case xs of
+        | [_, _, _, _, _, _, _, _, ..rest] => drop_list rest (n - 8)
+        | _ => [])
+    else if n >= 4 then (case xs of
+        | [_, _, _, _, ..rest] => drop_list rest (n - 4)
+        | _ => [])
+    else if n == 0 then xs
+    else case xs of
+        | [_, ..rest] => drop_list rest (n - 1)
+        | [] => []
+
+// ---- Huffman decode table: primary A512 (depth 2) + sub A8192 ----------------------------------
+
+HuffTab ::= HT Int Int A512 A8192
+
+count_bit_lengths (lengths: A512) (count: Int) -> A32 = (
+    go (i: Int) (counts: A32) -> A32 =
+        if i == count then counts
+        else (
+            l := get_a512 lengths i;
+            if l > 0 then go (i + 1) (inc_a32 counts l)
+            else go (i + 1) counts
+        );
+    go 0 (make_a32 0)
+)
+
+check_kraft (counts: A32) -> Bool = (
+    go (bits: Int) (left: Int) -> Bool =
+        if bits == 16 then left >= 0
+        else (
+            nl := left * 2 - get_a32 counts bits;
+            nl >= 0 and go (bits + 1) nl
+        );
+    go 1 1
+)
+
+first_codes (counts: A32) -> A32 = (
+    go (bits: Int) (code: Int) (nc: A32) -> A32 =
+        if bits == 16 then nc
+        else (
+            next := (code + get_a32 counts (bits - 1)) * 2;
+            go (bits + 1) next (set_a32 nc bits next)
+        );
+    go 1 0 (make_a32 0)
+)
+
+fill_pri (t: A512) (start: Int) (limit: Int) (stride: Int) (val: Int) -> A512 =
+    if start >= limit then t
+    else fill_pri (set_a512 t start val) (start + stride) limit stride val
+
+fill_sub (t: A8192) (base: Int) (start: Int) (stride: Int) (val: Int) -> A8192 =
+    if start >= 64 then t
+    else fill_sub (set_a8192 t (base + start) val) base (start + stride) stride val
+
+build_huff (lengths: A512) (count: Int) (pbits: Int) -> HuffTab = (
+    counts := count_bit_lengths lengths count;
+    _ := if not (check_kraft counts) then panic "badHuffman" else ();
+    pmask := pow2 pbits;
+    plan (i: Int) (codes: A32) (offs: A512) (noff: Int) -> A512 =
+        if i == count then offs
+        else (
+            l := get_a512 lengths i;
+            if l == 0 then plan (i + 1) codes offs noff
+            else (
+                c := get_a32 codes l;
+                codes := set_a32 codes l (c + 1);
+                if l <= pbits then plan (i + 1) codes offs noff
+                else (
+                    pref := reverse_bits c l % pmask;
+                    if get_a512 offs pref == 0 then
+                        plan (i + 1) codes (set_a512 offs pref noff) (noff + 64)
+                    else plan (i + 1) codes offs noff
+                )
+            )
+        );
+    offs := plan 0 (first_codes counts) (make_a512 0) 1;
+    init_pri (i: Int) (pri: A512) -> A512 =
+        if i == pmask then pri
+        else (
+            o := get_a512 offs i;
+            if o > 0 then init_pri (i + 1) (set_a512 pri i (-o))
+            else init_pri (i + 1) pri
+        );
+    pri0 := init_pri 0 (make_a512 0);
+    fill (i: Int) (codes: A32) (pri: A512) (sub: A8192) -> HuffTab =
+        if i == count then HT pbits pmask pri sub
+        else (
+            l := get_a512 lengths i;
+            if l == 0 then fill (i + 1) codes pri sub
+            else (
+                c := get_a32 codes l;
+                codes := set_a32 codes l (c + 1);
+                rev := reverse_bits c l;
+                entry := (i + 1) * 16 + l;
+                if l <= pbits then
+                    fill (i + 1) codes (fill_pri pri rev pmask (pow2 l) entry) sub
+                else (
+                    sb := get_a512 offs (rev % pmask) - 1;
+                    fill (i + 1) codes pri (fill_sub sub sb (rev / pmask) (pow2 (l - pbits)) entry)
+                )
+            )
+        );
+    fill 0 (first_codes counts) pri0 (make_a8192 0)
+)
+
+make_fixed_lit () -> HuffTab = (
+    go (i: Int) (ls: A512) -> A512 =
+        if i == 288 then ls
+        else (
+            l := if i < 144 then 8 else if i < 256 then 9 else if i < 280 then 7 else 8;
+            go (i + 1) (set_a512 ls i l)
+        );
+    build_huff (go 0 (make_a512 0)) 288 9
+)
+
+make_fixed_dist () -> HuffTab = (
+    go (i: Int) (ls: A512) -> A512 =
+        if i == 32 then ls else go (i + 1) (set_a512 ls i 5);
+    build_huff (go 0 (make_a512 0)) 32 5
+)
+
+fixed_lit_tab: HuffTab = make_fixed_lit ()
+fixed_dist_tab: HuffTab = make_fixed_dist ()
+
+// ---- Inflate (fused bit reader + Huffman + 7-byte packed sliding window; CRC after reverse) ----
+
+// BlockState: buf nbits rest win widx wbuf wmul total out
+BlockState ::= BS Int Int (List Int) A8192 Int Int Int Int (List Int)
+
+Rd ::= Rd Int Int (List Int)
+
+rd_refill (buf: Int) (nbits: Int) (rest: List Int) -> Rd =
+    if nbits > 24 then Rd buf nbits rest
+    else case rest of
+        | [b0, b1, b2, b3, ..more] =>
+            Rd (buf + (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216) * pow2 nbits) (nbits + 32) more
+        | [b0, b1, ..more] =>
+            rd_refill (buf + (b0 + b1 * 256) * pow2 nbits) (nbits + 16) more
+        | [b0, ..more] =>
+            rd_refill (buf + b0 * pow2 nbits) (nbits + 8) more
+        | [] => Rd buf nbits rest
+
+rd_bits (r: Rd) (count: Int) -> Int * Rd =
+    if count == 0 then (0, r)
+    else (
+        Rd buf nbits rest := r;
+        Rd buf nbits rest := if nbits >= count then Rd buf nbits rest else rd_refill buf nbits rest;
+        _ := if nbits < count then panic "truncated" else ();
+        d := pow2 count;
+        (buf % d, Rd (buf / d) (nbits - count) rest)
+    )
+
+rd_align (r: Rd) -> Rd = (
+    Rd buf nbits rest := r;
+    rem := nbits % 8;
+    if rem == 0 then Rd buf nbits rest
+    else Rd (buf / pow2 rem) (nbits - rem) rest
+)
+
+rd_byte (r: Rd) -> Int * Rd = (
+    Rd buf nbits rest := r;
+    if nbits >= 8 then (buf % 256, Rd (buf / 256) (nbits - 8) rest)
+    else case rest of
+        | [b, ..more] => (b, Rd buf nbits more)
+        | [] => panic "truncated"
+)
+
+rd_u16 (r: Rd) -> Int * Rd = (
+    (b0, r) := rd_byte r;
+    (b1, r) := rd_byte r;
+    (b0 + b1 * 256, r)
+)
+
+rd_u32 (r: Rd) -> Int * Rd = (
+    (b0, r) := rd_byte r;
+    (b1, r) := rd_byte r;
+    (b2, r) := rd_byte r;
+    (b3, r) := rd_byte r;
+    (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216, r)
+)
+
+rd_decode (ht: HuffTab) (r: Rd) -> Int * Rd = (
+    HT _ pmask pri sub := ht;
+    Rd buf nbits rest := r;
+    Rd buf nbits rest := if nbits >= 15 then Rd buf nbits rest else rd_refill buf nbits rest;
+    e := get_a512 pri (buf % pmask);
+    entry := if e > 0 then e
+        else if e < 0 then get_a8192 sub (-e - 1 + (buf / pmask) % 64)
+        else panic "badHuffman";
+    _ := if entry <= 0 then panic "badHuffman" else ();
+    l := entry % 16;
+    _ := if nbits < l then panic "truncated" else ();
+    (entry / 16 - 1, Rd (buf / pow2 l) (nbits - l) rest)
+)
+
+skip_bytes (r: Rd) (count: Int) -> Rd =
+    if count == 0 then r
+    else ((_, r) := rd_byte r; skip_bytes r (count - 1))
+
+skip_cstr (r: Rd) -> Rd = (
+    (b, r) := rd_byte r;
+    if b == 0 then r else skip_cstr r
+)
+
+read_gzip_header (r: Rd) -> Rd = (
+    (m0, r) := rd_byte r;
+    (m1, r) := rd_byte r;
+    _ := if m0 != 31 or m1 != 139 then panic "badMagic" else ();
+    (meth, r) := rd_byte r;
+    _ := if meth != 8 then panic "badMethod" else ();
+    (flags, r) := rd_byte r;
+    _ := if flags / 32 != 0 then panic "badFlags" else ();
+    r := skip_bytes r 6;
+    r := if (flags / 4) % 2 == 1 then ((elen, r) := rd_u16 r; skip_bytes r elen) else r;
+    r := if (flags / 8) % 2 == 1 then skip_cstr r else r;
+    r := if (flags / 16) % 2 == 1 then skip_cstr r else r;
+    if (flags / 2) % 2 == 1 then skip_bytes r 2 else r
+)
+
+WinOut ::= WO A8192 Int Int Int (List Int)
+
+wmul_to_lane (wmul: Int) -> Int =
+    if wmul < 16777216 then (
+        if wmul < 256 then 0
+        else if wmul < 65536 then 1
+        else 2
+    ) else (
+        if wmul < 4294967296 then 3
+        else if wmul < 1099511627776 then 4
+        else if wmul < 281474976710656 then 5
+        else 6
+    )
+
+copy_rle (win: A8192) (widx: Int) (wbuf: Int) (wmul: Int) (out: List Int) (byte: Int) (left: Int) -> WinOut =
+    if left == 0 then WO win widx wbuf wmul out
+    else (
+        nwbuf := wbuf + byte * wmul;
+        if wmul == 281474976710656 then (
+            nwin := set_a8192 win widx nwbuf;
+            nwidx := if widx == 8191 then 0 else widx + 1;
+            copy_rle nwin nwidx 0 1 [byte, ..out] byte (left - 1)
+        ) else
+            copy_rle win widx nwbuf (wmul * 256) [byte, ..out] byte (left - 1)
+    )
+
+copy_short (win: A8192) (widx: Int) (wbuf: Int) (wmul: Int) (out: List Int) (dist: Int) (left: Int) -> WinOut =
+    if left == 0 then WO win widx wbuf wmul out
+    else (
+        wlane := wmul_to_lane wmul;
+        sp0 := widx * 7 + wlane - dist;
+        sp := if sp0 < 0 then sp0 + 57344 else sp0;
+        sidx := sp / 7;
+        slane := sp % 7;
+        word := if sidx == widx then wbuf else get_a8192 win sidx;
+        byte := (word / pow256 slane) % 256;
+        nwbuf := wbuf + byte * wmul;
+        if wmul == 281474976710656 then (
+            nwin := set_a8192 win widx nwbuf;
+            nwidx := if widx == 8191 then 0 else widx + 1;
+            copy_short nwin nwidx 0 1 [byte, ..out] dist (left - 1)
+        ) else
+            copy_short win widx nwbuf (wmul * 256) [byte, ..out] dist (left - 1)
+    )
+
+copy_far (win: A8192) (widx: Int) (wbuf: Int) (wmul: Int) (out: List Int) (sidx: Int) (slane: Int) (sword: Int) (left: Int) -> WinOut =
+    if left == 0 then WO win widx wbuf wmul out
+    else (
+        byte := sword % 256;
+        nwbuf := wbuf + byte * wmul;
+        if wmul == 281474976710656 then (
+            nwin := set_a8192 win widx nwbuf;
+            nwidx := if widx == 8191 then 0 else widx + 1;
+            if slane == 6 then (
+                nsidx := if sidx == 8191 then 0 else sidx + 1;
+                nsword := if left == 1 then 0 else get_a8192 nwin nsidx;
+                copy_far nwin nwidx 0 1 [byte, ..out] nsidx 0 nsword (left - 1)
+            ) else
+                copy_far nwin nwidx 0 1 [byte, ..out] sidx (slane + 1) (sword / 256) (left - 1)
+        ) else (
+            if slane == 6 then (
+                nsidx := if sidx == 8191 then 0 else sidx + 1;
+                nsword := if left == 1 then 0 else get_a8192 win nsidx;
+                copy_far win widx nwbuf (wmul * 256) [byte, ..out] nsidx 0 nsword (left - 1)
+            ) else
+                copy_far win widx nwbuf (wmul * 256) [byte, ..out] sidx (slane + 1) (sword / 256) (left - 1)
+        )
+    )
+
+rd_refill33 (buf: Int) (nbits: Int) (rest: List Int) -> Rd =
+    if nbits >= 33 then Rd buf nbits rest
+    else case rest of
+        | [b0, b1, b2, ..more] =>
+            rd_refill33 (buf + (b0 + b1 * 256 + b2 * 65536) * pow2 nbits) (nbits + 24) more
+        | [b0, ..more] =>
+            rd_refill33 (buf + b0 * pow2 nbits) (nbits + 8) more
+        | [] => Rd buf nbits rest
+
+// Block-level captured Huffman tables: zero Move/Rc::clone on tables per symbol!
+inflate_huff_run: (A512, A8192, Int, A512, A8192, Int, Int, Int, List Int, A8192, Int, Int, Int, Int, List Int) -> BlockState
+inflate_huff_run lpri lsub lmask dpri dsub dmask buf0 nbits0 rest0 win0 widx0 wbuf0 wmul0 total0 out0 = (
+    go (buf: Int) (nbits: Int) (rest: List Int) (win: A8192) (widx: Int) (wbuf: Int) (wmul: Int) (total: Int) (out: List Int) -> BlockState =
+        if nbits < 15 then (case rest of
+            | [b0, b1, b2, b3, b4, ..more] =>
+                go (buf + (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296) * pow2 nbits) (nbits + 40) more win widx wbuf wmul total out
+            | [b0, ..more] =>
+                go (buf + b0 * pow2 nbits) (nbits + 8) more win widx wbuf wmul total out
+            | [] => (
+                e0 := get_a512 lpri (buf % lmask);
+                entry := if e0 > 0 then e0
+                    else if e0 < 0 then get_a8192 lsub (-e0 - 1 + (buf / lmask) % 64)
+                    else panic "badHuffman";
+                _ := if entry <= 0 then panic "badHuffman" else ();
+                l := entry % 16;
+                _ := if nbits < l then panic "truncated" else ();
+                sym := entry / 16 - 1;
+                nbuf := buf / pow2 l;
+                nnb := nbits - l;
+                if sym < 256 then (
+                    nwbuf := wbuf + sym * wmul;
+                    if wmul == 281474976710656 then (
+                        nwin := set_a8192 win widx nwbuf;
+                        nwidx := if widx == 8191 then 0 else widx + 1;
+                        go nbuf nnb rest nwin nwidx 0 1 (total + 1) [sym, ..out]
+                    ) else
+                        go nbuf nnb rest win widx nwbuf (wmul * 256) (total + 1) [sym, ..out]
+                ) else if sym == 256 then
+                    BS nbuf nnb rest win widx wbuf wmul total out
+                else if sym > 285 then panic "badSymbol"
+                else (
+                    li := len_info (sym - 257);
+                    lbase := li / 16;
+                    lextra := li % 16;
+                    _ := if nnb < lextra then panic "truncated" else ();
+                    ldiv := pow2 lextra;
+                    mlen := lbase + nbuf % ldiv;
+                    buf := nbuf / ldiv;
+                    nbits := nnb - lextra;
+                    de0 := get_a512 dpri (buf % dmask);
+                    dentry := if de0 > 0 then de0
+                        else if de0 < 0 then get_a8192 dsub (-de0 - 1 + (buf / dmask) % 64)
+                        else panic "badHuffman";
+                    _ := if dentry <= 0 then panic "badHuffman" else ();
+                    dl := dentry % 16;
+                    _ := if nbits < dl then panic "truncated" else ();
+                    dsym := dentry / 16 - 1;
+                    _ := if dsym > 29 then panic "badDistance" else ();
+                    buf := buf / pow2 dl;
+                    nbits := nbits - dl;
+                    di := dist_info dsym;
+                    dbase := di / 16;
+                    dextra := di % 16;
+                    _ := if nbits < dextra then panic "truncated" else ();
+                    ddiv := pow2 dextra;
+                    dist := dbase + buf % ddiv;
+                    buf := buf / ddiv;
+                    nbits := nbits - dextra;
+                    _ := if dist > total or dist > 32768 then panic "badDistance" else ();
+                    WO win widx wbuf wmul out :=
+                        if dist == 1 then (
+                            last_b := case out of | [b, .._] => b | [] => panic "badDistance";
+                            copy_rle win widx wbuf wmul out last_b mlen
+                        ) else if dist <= 7 then
+                            copy_short win widx wbuf wmul out dist mlen
+                        else (
+                            sp0 := widx * 7 + wmul_to_lane wmul - dist;
+                            sp := if sp0 < 0 then sp0 + 57344 else sp0;
+                            sidx := sp / 7;
+                            slane := sp % 7;
+                            sword := get_a8192 win sidx / pow256 slane;
+                            copy_far win widx wbuf wmul out sidx slane sword mlen
+                        );
+                    go buf nbits rest win widx wbuf wmul (total + mlen) out
+                )
+            ))
+        else (
+            e0 := get_a512 lpri (buf % lmask);
+            entry := if e0 > 0 then e0
+                else if e0 < 0 then get_a8192 lsub (-e0 - 1 + (buf / lmask) % 64)
+                else panic "badHuffman";
+            _ := if entry <= 0 then panic "badHuffman" else ();
+            l := entry % 16;
+            sym := entry / 16 - 1;
+            nbuf := buf / pow2 l;
+            nnb := nbits - l;
+            if sym < 256 then (
+                nwbuf := wbuf + sym * wmul;
+                if wmul == 281474976710656 then (
+                    nwin := set_a8192 win widx nwbuf;
+                    nwidx := if widx == 8191 then 0 else widx + 1;
+                    go nbuf nnb rest nwin nwidx 0 1 (total + 1) [sym, ..out]
+                ) else
+                    go nbuf nnb rest win widx nwbuf (wmul * 256) (total + 1) [sym, ..out]
+            ) else if sym == 256 then
+                BS nbuf nnb rest win widx wbuf wmul total out
+            else if sym > 285 then panic "badSymbol"
+            else (
+                // Single refill to >=33 bits covers 5 (len_extra) + 15 (dist) + 13 (dist_extra) = 33 bits!
+                Rd buf nbits rest := if nnb >= 33 then Rd nbuf nnb rest else rd_refill33 nbuf nnb rest;
+                li := len_info (sym - 257);
+                lbase := li / 16;
+                lextra := li % 16;
+                ldiv := pow2 lextra;
+                mlen := lbase + buf % ldiv;
+                buf := buf / ldiv;
+                nbits := nbits - lextra;
+                de0 := get_a512 dpri (buf % dmask);
+                dentry := if de0 > 0 then de0
+                    else if de0 < 0 then get_a8192 dsub (-de0 - 1 + (buf / dmask) % 64)
+                    else panic "badHuffman";
+                _ := if dentry <= 0 then panic "badHuffman" else ();
+                dl := dentry % 16;
+                dsym := dentry / 16 - 1;
+                _ := if dsym > 29 then panic "badDistance" else ();
+                buf := buf / pow2 dl;
+                nbits := nbits - dl;
+                di := dist_info dsym;
+                dbase := di / 16;
+                dextra := di % 16;
+                ddiv := pow2 dextra;
+                dist := dbase + buf % ddiv;
+                buf := buf / ddiv;
+                nbits := nbits - dextra;
+                _ := if nbits < 0 then panic "truncated" else ();
+                _ := if dist > total or dist > 32768 then panic "badDistance" else ();
+                WO win widx wbuf wmul out :=
+                    if dist == 1 then (
+                        last_b := case out of | [b, .._] => b | [] => panic "badDistance";
+                        copy_rle win widx wbuf wmul out last_b mlen
+                    ) else if dist <= 7 then
+                        copy_short win widx wbuf wmul out dist mlen
+                    else (
+                        sp0 := widx * 7 + wmul_to_lane wmul - dist;
+                        sp := if sp0 < 0 then sp0 + 57344 else sp0;
+                        sidx := sp / 7;
+                        slane := sp % 7;
+                        sword := get_a8192 win sidx / pow256 slane;
+                        copy_far win widx wbuf wmul out sidx slane sword mlen
+                    );
+                go buf nbits rest win widx wbuf wmul (total + mlen) out
+            )
+        );
+    go buf0 nbits0 rest0 win0 widx0 wbuf0 wmul0 total0 out0
+)
+
+inflate_stored (bs: BlockState) -> BlockState = (
+    BS buf nbits rest win widx wbuf wmul total out := bs;
+    r := rd_align (Rd buf nbits rest);
+    (slen, r) := rd_u16 r;
+    (comp, r) := rd_u16 r;
+    _ := if slen + comp != 65535 then panic "badStoredLen" else ();
+    go (r: Rd) (win: A8192) (widx: Int) (wbuf: Int) (wmul: Int) (total: Int) (out: List Int) (left: Int) -> BlockState =
+        if left == 0 then (
+            Rd b nb rs := r;
+            BS b nb rs win widx wbuf wmul total out
+        ) else (
+            (byte, r) := rd_byte r;
+            nwbuf := wbuf + byte * wmul;
+            if wmul == 281474976710656 then (
+                nwin := set_a8192 win widx nwbuf;
+                nwidx := if widx == 8191 then 0 else widx + 1;
+                go r nwin nwidx 0 1 (total + 1) [byte, ..out] (left - 1)
+            ) else
+                go r win widx nwbuf (wmul * 256) (total + 1) [byte, ..out] (left - 1)
+        );
+    go r win widx wbuf wmul total out slen
+)
+
+fill_run (ls: A512) (pos: Int) (cnt: Int) (v: Int) -> A512 =
+    if cnt == 0 then ls else fill_run (set_a512 ls pos v) (pos + 1) (cnt - 1) v
+
+inflate_dynamic (bs: BlockState) -> BlockState = (
+    BS buf nbits rest win widx wbuf wmul total out := bs;
+    r := Rd buf nbits rest;
+    (lraw, r) := rd_bits r 5;
+    (draw, r) := rd_bits r 5;
+    (craw, r) := rd_bits r 4;
+    lcnt := lraw + 257;
+    dcnt := draw + 1;
+    ccnt := craw + 4;
+    _ := if lcnt > 286 or dcnt > 32 then panic "badHeader" else ();
+    read_cl (i: Int) (r: Rd) (cls: A512) -> Rd * A512 =
+        if i == ccnt then (r, cls)
+        else (
+            (b, r) := rd_bits r 3;
+            read_cl (i + 1) r (set_a512 cls (cl_order i) b)
+        );
+    (r, cls) := read_cl 0 r (make_a512 0);
+    ctab := build_huff cls 19 7;
+    tot := lcnt + dcnt;
+    read_all (i: Int) (r: Rd) (ls: A512) -> Rd * A512 =
+        if i == tot then (r, ls)
+        else (
+            (sym, r) := rd_decode ctab r;
+            if sym < 16 then read_all (i + 1) r (set_a512 ls i sym)
+            else if sym == 16 then (
+                _ := if i == 0 then panic "badHeader" else ();
+                (ex, r) := rd_bits r 2;
+                cnt := 3 + ex;
+                _ := if i + cnt > tot then panic "badHeader" else ();
+                read_all (i + cnt) r (fill_run ls i cnt (get_a512 ls (i - 1)))
+            ) else if sym == 17 then (
+                (ex, r) := rd_bits r 3;
+                cnt := 3 + ex;
+                _ := if i + cnt > tot then panic "badHeader" else ();
+                read_all (i + cnt) r (fill_run ls i cnt 0)
+            ) else (
+                (ex, r) := rd_bits r 7;
+                cnt := 11 + ex;
+                _ := if i + cnt > tot then panic "badHeader" else ();
+                read_all (i + cnt) r (fill_run ls i cnt 0)
+            )
+        );
+    (r, all_ls) := read_all 0 r (make_a512 0);
+    _ := if get_a512 all_ls 256 == 0 then panic "badHeader" else ();
+    copy_dist (i: Int) (dst: A512) -> A512 =
+        if i == dcnt then dst else copy_dist (i + 1) (set_a512 dst i (get_a512 all_ls (lcnt + i)));
+    HT _ lmask lpri lsub := build_huff all_ls lcnt 9;
+    HT _ dmask dpri dsub := build_huff (copy_dist 0 (make_a512 0)) dcnt 9;
+    Rd buf nbits rest := r;
+    inflate_huff_run lpri lsub lmask dpri dsub dmask buf nbits rest win widx wbuf wmul total out
+)
+
+inflate_blocks (bs: BlockState) -> BlockState = (
+    BS buf nbits rest win widx wbuf wmul total out := bs;
+    r := Rd buf nbits rest;
+    (is_final, r) := rd_bits r 1;
+    (btype, r) := rd_bits r 2;
+    Rd buf nbits rest := r;
+    bs := BS buf nbits rest win widx wbuf wmul total out;
+    bs := if btype == 0 then inflate_stored bs
+        else if btype == 1 then (
+            HT _ lmask lpri lsub := fixed_lit_tab;
+            HT _ dmask dpri dsub := fixed_dist_tab;
+            BS b nb rs w wi wb wm t o := bs;
+            inflate_huff_run lpri lsub lmask dpri dsub dmask b nb rs w wi wb wm t o
+        ) else if btype == 2 then inflate_dynamic bs
+        else panic "badBlockType";
+    if is_final == 1 then bs else inflate_blocks bs
+)
+
+gunzip (input: List Int) -> List Int * Int * Int = (
+    r := read_gzip_header (Rd 0 0 input);
+    Rd buf nbits rest := r;
+    bs0 := BS buf nbits rest (make_a8192 0) 0 0 1 0 [];
+    BS buf nbits rest _ _ _ _ total out := inflate_blocks bs0;
+    r := rd_align (Rd buf nbits rest);
+    (exp_crc, r) := rd_u32 r;
+    (exp_size, _) := rd_u32 r;
+    decoded := rev_onto out [];
+    act_crc := crc_of_list decoded;
+    _ := if act_crc != exp_crc then panic "badCrc" else ();
+    _ := if total % 4294967296 != exp_size then panic "badLength" else ();
+    (decoded, total, act_crc)
+)
+
+// ---- Deflate: bottom-up Src32K (7 bytes/Int) ---------------------------------------------------
+
+take_word (xs: List Int) (sz: Int) -> Int * List Int * Int = case xs of
+    | [b0, b1, b2, b3, b4, b5, b6, ..rest] => (
+        w := b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296 + b5 * 1099511627776 + b6 * 281474976710656;
+        (w, rest, sz + 7)
+    )
+    | _ => (
+        go (ys: List Int) (w: Int) (mul: Int) (s: Int) -> Int * List Int * Int = case ys of
+            | [] => (w, [], s)
+            | [b, ..r] => go r (w + b * mul) (mul * 256) (s + 1);
+        go xs 0 1 sz
+    )
+
+zero_n32_int: N32 Int = make32 0
+zero_n32_mid: N32 (N32 Int) = make32 zero_n32_int
+
+build_leaf (xs: List Int) (sz: Int) -> N32 Int * List Int * Int =
+    if xs is [] then (zero_n32_int, [], sz)
+    else (
+        (w0, xs, sz) := take_word xs sz;
+        (w1, xs, sz) := take_word xs sz;
+        (w2, xs, sz) := take_word xs sz;
+        (w3, xs, sz) := take_word xs sz;
+        (w4, xs, sz) := take_word xs sz;
+        (w5, xs, sz) := take_word xs sz;
+        (w6, xs, sz) := take_word xs sz;
+        (w7, xs, sz) := take_word xs sz;
+        (w8, xs, sz) := take_word xs sz;
+        (w9, xs, sz) := take_word xs sz;
+        (w10, xs, sz) := take_word xs sz;
+        (w11, xs, sz) := take_word xs sz;
+        (w12, xs, sz) := take_word xs sz;
+        (w13, xs, sz) := take_word xs sz;
+        (w14, xs, sz) := take_word xs sz;
+        (w15, xs, sz) := take_word xs sz;
+        (w16, xs, sz) := take_word xs sz;
+        (w17, xs, sz) := take_word xs sz;
+        (w18, xs, sz) := take_word xs sz;
+        (w19, xs, sz) := take_word xs sz;
+        (w20, xs, sz) := take_word xs sz;
+        (w21, xs, sz) := take_word xs sz;
+        (w22, xs, sz) := take_word xs sz;
+        (w23, xs, sz) := take_word xs sz;
+        (w24, xs, sz) := take_word xs sz;
+        (w25, xs, sz) := take_word xs sz;
+        (w26, xs, sz) := take_word xs sz;
+        (w27, xs, sz) := take_word xs sz;
+        (w28, xs, sz) := take_word xs sz;
+        (w29, xs, sz) := take_word xs sz;
+        (w30, xs, sz) := take_word xs sz;
+        (w31, xs, sz) := take_word xs sz;
+        (N32 w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16 w17 w18 w19 w20 w21 w22 w23 w24 w25 w26 w27 w28 w29 w30 w31, xs, sz)
+    )
+
+build_mid (xs: List Int) (sz: Int) -> N32 (N32 Int) * List Int * Int =
+    if xs is [] then (zero_n32_mid, [], sz)
+    else (
+        (m0, xs, sz) := build_leaf xs sz;
+        (m1, xs, sz) := build_leaf xs sz;
+        (m2, xs, sz) := build_leaf xs sz;
+        (m3, xs, sz) := build_leaf xs sz;
+        (m4, xs, sz) := build_leaf xs sz;
+        (m5, xs, sz) := build_leaf xs sz;
+        (m6, xs, sz) := build_leaf xs sz;
+        (m7, xs, sz) := build_leaf xs sz;
+        (m8, xs, sz) := build_leaf xs sz;
+        (m9, xs, sz) := build_leaf xs sz;
+        (m10, xs, sz) := build_leaf xs sz;
+        (m11, xs, sz) := build_leaf xs sz;
+        (m12, xs, sz) := build_leaf xs sz;
+        (m13, xs, sz) := build_leaf xs sz;
+        (m14, xs, sz) := build_leaf xs sz;
+        (m15, xs, sz) := build_leaf xs sz;
+        (m16, xs, sz) := build_leaf xs sz;
+        (m17, xs, sz) := build_leaf xs sz;
+        (m18, xs, sz) := build_leaf xs sz;
+        (m19, xs, sz) := build_leaf xs sz;
+        (m20, xs, sz) := build_leaf xs sz;
+        (m21, xs, sz) := build_leaf xs sz;
+        (m22, xs, sz) := build_leaf xs sz;
+        (m23, xs, sz) := build_leaf xs sz;
+        (m24, xs, sz) := build_leaf xs sz;
+        (m25, xs, sz) := build_leaf xs sz;
+        (m26, xs, sz) := build_leaf xs sz;
+        (m27, xs, sz) := build_leaf xs sz;
+        (m28, xs, sz) := build_leaf xs sz;
+        (m29, xs, sz) := build_leaf xs sz;
+        (m30, xs, sz) := build_leaf xs sz;
+        (m31, xs, sz) := build_leaf xs sz;
+        (N32 m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31, xs, sz)
+    )
+
+build_source (xs: List Int) -> Src32K * Int = (
+    (r0, xs, sz) := build_mid xs 0;
+    (r1, xs, sz) := build_mid xs sz;
+    (r2, xs, sz) := build_mid xs sz;
+    (r3, xs, sz) := build_mid xs sz;
+    (r4, xs, sz) := build_mid xs sz;
+    (r5, xs, sz) := build_mid xs sz;
+    (r6, xs, sz) := build_mid xs sz;
+    (r7, xs, sz) := build_mid xs sz;
+    (r8, xs, sz) := build_mid xs sz;
+    (r9, xs, sz) := build_mid xs sz;
+    (r10, xs, sz) := build_mid xs sz;
+    (r11, xs, sz) := build_mid xs sz;
+    (r12, xs, sz) := build_mid xs sz;
+    (r13, xs, sz) := build_mid xs sz;
+    (r14, xs, sz) := build_mid xs sz;
+    (r15, xs, sz) := build_mid xs sz;
+    (r16, xs, sz) := build_mid xs sz;
+    (r17, xs, sz) := build_mid xs sz;
+    (r18, xs, sz) := build_mid xs sz;
+    (r19, xs, sz) := build_mid xs sz;
+    (r20, xs, sz) := build_mid xs sz;
+    (r21, xs, sz) := build_mid xs sz;
+    (r22, xs, sz) := build_mid xs sz;
+    (r23, xs, sz) := build_mid xs sz;
+    (r24, xs, sz) := build_mid xs sz;
+    (r25, xs, sz) := build_mid xs sz;
+    (r26, xs, sz) := build_mid xs sz;
+    (r27, xs, sz) := build_mid xs sz;
+    (r28, xs, sz) := build_mid xs sz;
+    (r29, xs, sz) := build_mid xs sz;
+    (r30, xs, sz) := build_mid xs sz;
+    (r31, xs, sz) := build_mid xs sz;
+    _ := if xs is [] then () else panic "input > 229376 bytes";
+    (N32 r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31, sz)
+)
+
+src_byte (src: Src32K) (pos: Int) -> Int = (get_src32k src (pos / 7) / pow256 (pos % 7)) % 256
+
+// ---- Deflate: LZ77 walking sequential list alongside Src32K ------------------------------------
+
+len_to_idx (length: Int) -> Int =
+    if length <= 18 then (
+        if length <= 10 then length - 3
+        else 8 + (length - 11) / 2
+    ) else if length <= 66 then (
+        if length <= 34 then 12 + (length - 19) / 4
+        else 16 + (length - 35) / 8
+    ) else if length <= 130 then 20 + (length - 67) / 16
+    else if length <= 257 then 24 + (length - 131) / 32
+    else 28
+
+dist_to_sym (distance: Int) -> Int =
+    if distance <= 256 then (
+        if distance <= 16 then (
+            if distance <= 4 then distance - 1
+            else if distance <= 8 then 4 + (distance - 5) / 2
+            else 6 + (distance - 9) / 4
+        ) else (
+            if distance <= 32 then 8 + (distance - 17) / 8
+            else if distance <= 64 then 10 + (distance - 33) / 16
+            else if distance <= 128 then 12 + (distance - 65) / 32
+            else 14 + (distance - 129) / 64
+        )
+    ) else (
+        if distance <= 4096 then (
+            if distance <= 512 then 16 + (distance - 257) / 128
+            else if distance <= 1024 then 18 + (distance - 513) / 256
+            else if distance <= 2048 then 20 + (distance - 1025) / 512
+            else 22 + (distance - 2049) / 1024
+        ) else (
+            if distance <= 8192 then 24 + (distance - 4097) / 2048
+            else if distance <= 16384 then 26 + (distance - 8193) / 4096
+            else 28 + (distance - 16385) / 8192
+        )
+    )
+
+// Compare cand (word-cached in Src32K) against `after3` (List Int at pos+3): zero Src32K reads for pos!
+match_len_list (src: Src32K) (cidx: Int) (clane: Int) (cw: Int) (ps: List Int) (limit: Int) (acc: Int) -> Int =
+    if acc == limit then acc
+    else case ps of
+        | [pb, ..prest] =>
+            if cw % 256 == pb then (
+                nacc := acc + 1;
+                if nacc == limit then nacc
+                else if clane == 6 then
+                    match_len_list src (cidx + 1) 0 (get_src32k src (cidx + 1)) prest limit nacc
+                else
+                    match_len_list src cidx (clane + 1) (cw / 256) prest limit nacc
+            ) else acc
+        | [] => acc
+
+LzOut ::= LzOut (List Int) A512 A32
+
+lz77_compress (src: Src32K) (input: List Int) (size: Int) -> LzOut = (
+    find_best: (A32K, Int, Int, List Int, Int, Int, Int, Int, Int, Int, Int, Int) -> Int;
+    find_best prev pos min_cand after5 max_len cur_triple cur_hi cand steps best_len best_dist tail_b =
+        if cand < min_cand or steps == 0 then best_len * 65536 + best_dist
+        else (
+            entry := get_a32k prev (cand % 32768);
+            next_raw := entry / 1099511627776 - 1;
+            cand5 := entry % 1099511627776;
+            next_cand := if next_raw < cand then next_raw else -1;
+            if cand5 % 16777216 == cur_triple then (
+                chi := cand5 / 16777216;
+                if best_len < 3 then (
+                    found := if max_len <= 3 or chi % 256 != cur_hi % 256 then 3
+                        else if max_len <= 4 or chi != cur_hi then 4
+                        else (
+                            f5 := cand + 5;
+                            cidx := f5 / 7; clane := f5 % 7;
+                            cw := get_src32k src cidx / pow256 clane;
+                            match_len_list src cidx clane cw after5 max_len 5
+                        );
+                    if found == max_len then found * 65536 + (pos - cand)
+                    else find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) found (pos - cand) (if found >= 5 then src_byte src (pos + found) else 0)
+                ) else if best_len == 3 then (
+                    if max_len > 3 and chi % 256 == cur_hi % 256 then (
+                        found := if max_len <= 4 or chi != cur_hi then 4
+                            else (
+                                f5 := cand + 5;
+                                cidx := f5 / 7; clane := f5 % 7;
+                                cw := get_src32k src cidx / pow256 clane;
+                                match_len_list src cidx clane cw after5 max_len 5
+                            );
+                        if found == max_len then found * 65536 + (pos - cand)
+                        else find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) found (pos - cand) (if found >= 5 then src_byte src (pos + found) else 0)
+                    ) else
+                        find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) best_len best_dist tail_b
+                ) else if best_len == 4 then (
+                    if max_len > 4 and chi == cur_hi then (
+                        f5 := cand + 5;
+                        cidx := f5 / 7; clane := f5 % 7;
+                        cw := get_src32k src cidx / pow256 clane;
+                        found := match_len_list src cidx clane cw after5 max_len 5;
+                        if found > 4 then (
+                            if found == max_len then found * 65536 + (pos - cand)
+                            else find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) found (pos - cand) (src_byte src (pos + found))
+                        ) else
+                            find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) best_len best_dist tail_b
+                    ) else
+                        find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) best_len best_dist tail_b
+                ) else (
+                    if chi == cur_hi and src_byte src (cand + best_len) == tail_b then (
+                        f5 := cand + 5;
+                        cidx := f5 / 7; clane := f5 % 7;
+                        cw := get_src32k src cidx / pow256 clane;
+                        found := match_len_list src cidx clane cw after5 max_len 5;
+                        if found > best_len then (
+                            if found == max_len then found * 65536 + (pos - cand)
+                            else find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) found (pos - cand) (src_byte src (pos + found))
+                        ) else
+                            find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) best_len best_dist tail_b
+                    ) else
+                        find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) best_len best_dist tail_b
+                )
+            ) else
+                find_best prev pos min_cand after5 max_len cur_triple cur_hi next_cand (steps - 1) best_len best_dist tail_b
+        );
+    go: (Int, List Int, A8192, A32K, A512, A32, List Int) -> LzOut;
+    go pos cur head prev lfreqs dfreqs toks = case cur of
+        | [] => LzOut (rev_onto toks []) lfreqs dfreqs
+        | [b0, ..cur1] => (case cur1 of
+            | [b1, b2, ..after3] => (
+                slot := ((b0 * 32 + b1) * 32 + b2) % 8192;
+                cand := get_a8192 head slot;
+                head := set_a8192 head slot pos;
+                (pb3, pb4, after5) := case after3 of
+                    | [x3, x4, ..r5] => (x3, x4, r5)
+                    | [x3] => (x3, 0, [])
+                    | [] => (0, 0, []);
+                triple := b0 + b1 * 256 + b2 * 65536;
+                cur_hi := pb3 + pb4 * 256;
+                e0 := (cand + 1) * 1099511627776 + triple + cur_hi * 16777216;
+                min_cand := if pos >= 32767 then pos - 32767 else 0;
+                if cand < min_cand then (
+                    prev := set_a32k prev (pos % 32768) e0;
+                    go (pos + 1) cur1 head prev (inc_a512 lfreqs b0) dfreqs [b0, ..toks]
+                ) else (
+                    rem := size - pos;
+                    max_len := if rem > 258 then 258 else rem;
+                    best := find_best prev pos min_cand after5 max_len triple cur_hi cand 8 0 0 0;
+                    blen := best / 65536;
+                    if blen >= 3 then (
+                        bdist := best % 65536;
+                        p0 := pos % 32768;
+                        (head, prev) := (case after3 of
+                            | [b3, b4, b5, ..r6] if blen >= 4 => (
+                                (b6, b7) := case r6 of
+                                    | [x6, x7, .._] => (x6, x7)
+                                    | [x6] => (x6, 0)
+                                    | [] => (0, 0);
+                                s1 := ((b1 * 32 + b2) * 32 + b3) % 8192;
+                                o1 := get_a8192 head s1;
+                                head := set_a8192 head s1 (pos + 1);
+                                e1 := (o1 + 1) * 1099511627776 + b1 + b2 * 256 + b3 * 65536 + b4 * 16777216 + b5 * 4294967296;
+                                s2 := ((b2 * 32 + b3) * 32 + b4) % 8192;
+                                o2 := get_a8192 head s2;
+                                head := set_a8192 head s2 (pos + 2);
+                                e2 := (o2 + 1) * 1099511627776 + b2 + b3 * 256 + b4 * 65536 + b5 * 16777216 + b6 * 4294967296;
+                                s3 := ((b3 * 32 + b4) * 32 + b5) % 8192;
+                                o3 := get_a8192 head s3;
+                                head := set_a8192 head s3 (pos + 3);
+                                e3 := (o3 + 1) * 1099511627776 + b3 + b4 * 256 + b5 * 65536 + b6 * 16777216 + b7 * 4294967296;
+                                prev := if p0 % 16 <= 12 then
+                                    set_a32k_b4 prev p0 e0 e1 e2 e3
+                                else (
+                                    prev := set_a32k prev p0 e0;
+                                    prev := set_a32k prev ((pos + 1) % 32768) e1;
+                                    prev := set_a32k prev ((pos + 2) % 32768) e2;
+                                    set_a32k prev ((pos + 3) % 32768) e3
+                                );
+                                (head, prev)
+                            )
+                            | [b3, b4, ..r5] => (
+                                (b5, b6) := case r5 of
+                                    | [x5, x6, .._] => (x5, x6)
+                                    | [x5] => (x5, 0)
+                                    | [] => (0, 0);
+                                s1 := ((b1 * 32 + b2) * 32 + b3) % 8192;
+                                o1 := get_a8192 head s1;
+                                head := set_a8192 head s1 (pos + 1);
+                                e1 := (o1 + 1) * 1099511627776 + b1 + b2 * 256 + b3 * 65536 + b4 * 16777216 + b5 * 4294967296;
+                                s2 := ((b2 * 32 + b3) * 32 + b4) % 8192;
+                                o2 := get_a8192 head s2;
+                                head := set_a8192 head s2 (pos + 2);
+                                e2 := (o2 + 1) * 1099511627776 + b2 + b3 * 256 + b4 * 65536 + b5 * 16777216 + b6 * 4294967296;
+                                prev := if p0 % 16 <= 13 then
+                                    set_a32k_b3 prev p0 e0 e1 e2
+                                else (
+                                    prev := set_a32k prev p0 e0;
+                                    prev := set_a32k prev ((pos + 1) % 32768) e1;
+                                    set_a32k prev ((pos + 2) % 32768) e2
+                                );
+                                (head, prev)
+                            )
+                            | [b3, .._] => (
+                                s1 := ((b1 * 32 + b2) * 32 + b3) % 8192;
+                                o1 := get_a8192 head s1;
+                                head := set_a8192 head s1 (pos + 1);
+                                prev := set_a32k prev p0 e0;
+                                prev := set_a32k prev ((pos + 1) % 32768) ((o1 + 1) * 1099511627776 + b1 + b2 * 256 + b3 * 65536);
+                                (head, prev)
+                            )
+                            | [] => (head, set_a32k prev p0 e0));
+                        lsym := 257 + len_to_idx blen;
+                        dsym := dist_to_sym bdist;
+                        next_cur := drop_list after3 (blen - 3);
+                        go (pos + blen) next_cur head prev (inc_a512 lfreqs lsym) (inc_a32 dfreqs dsym) [blen * 65536 + bdist, ..toks]
+                    ) else (
+                        prev := set_a32k prev (pos % 32768) e0;
+                        go (pos + 1) cur1 head prev (inc_a512 lfreqs b0) dfreqs [b0, ..toks]
+                    )
+                )
+            )
+            | _ => go (pos + 1) cur1 head prev (inc_a512 lfreqs b0) dfreqs [b0, ..toks]);
+    lf0 := set_a512 (make_a512 0) 256 1;
+    go 0 input (make_a8192 (-1)) (make_a32k 0) lf0 (make_a32 0) []
+)
+
+// ---- Deflate: Huffman code length builder (runs once on <=286 symbols) -------------------------
+
+HNode ::= HLeaf Int Int | HBranch Int HNode HNode
+
+hnode_w (n: HNode) -> Int = case n of | HLeaf w _ => w | HBranch w _ _ => w
+
+insert_hnode (node: HNode) (ns: List HNode) -> List HNode = case ns of
+    | [] => [node]
+    | [h, ..t] => if hnode_w node <= hnode_w h then [node, h, ..t] else [h, ..insert_hnode node t]
+
+build_htree (ns: List HNode) -> HNode = case ns of
+    | [only] => only
+    | [a, b, ..rest] => build_htree (insert_hnode (HBranch (hnode_w a + hnode_w b) a b) rest)
+    | [] => HLeaf 0 0
+
+record_depths (n: HNode) (d: Int) (ls: A512) -> A512 = case n of
+    | HLeaf _ sym => set_a512 ls sym d
+    | HBranch _ l r => record_depths r (d + 1) (record_depths l (d + 1) ls)
+
+limit_lengths (ls: A512) (cnt: Int) (maxb: Int) -> A512 = (
+    lim := pow2 maxb;
+    clamp (i: Int) (cur: A512) (k: Int) -> A512 * Int =
+        if i == cnt then (cur, k)
+        else (
+            l := get_a512 cur i;
+            if l == 0 then clamp (i + 1) cur k
+            else if l > maxb then clamp (i + 1) (set_a512 cur i maxb) (k + 1)
+            else clamp (i + 1) cur (k + pow2 (maxb - l))
+        );
+    find_below (cur: A512) (i: Int) (bi: Int) (bl: Int) -> Int =
+        if i == cnt then bi
+        else (
+            l := get_a512 cur i;
+            if l > 0 and l < maxb and l > bl then find_below cur (i + 1) i l
+            else find_below cur (i + 1) bi bl
+        );
+    find_dec (cur: A512) (room: Int) (i: Int) (bi: Int) (bl: Int) -> Int =
+        if i == cnt then bi
+        else (
+            l := get_a512 cur i;
+            if l > 1 and pow2 (maxb - l) <= room and l > bl then find_dec cur room (i + 1) i l
+            else find_dec cur room (i + 1) bi bl
+        );
+    shrink (cur: A512) (k: Int) -> A512 * Int =
+        if k <= lim then (cur, k)
+        else (
+            idx := find_below cur 0 (-1) 0;
+            if idx < 0 then (cur, k)
+            else (
+                l := get_a512 cur idx;
+                shrink (set_a512 cur idx (l + 1)) (k - pow2 (maxb - l - 1))
+            )
+        );
+    grow (cur: A512) (k: Int) -> A512 =
+        if k >= lim then cur
+        else (
+            idx := find_dec cur (lim - k) 0 (-1) 0;
+            if idx < 0 then cur
+            else (
+                l := get_a512 cur idx;
+                grow (set_a512 cur idx (l - 1)) (k + pow2 (maxb - l))
+            )
+        );
+    (cl, k0) := clamp 0 ls 0;
+    (sh, k1) := shrink cl k0;
+    grow sh k1
+)
+
+build_code_lengths_512 (freqs: A512) (cnt: Int) (maxb: Int) -> A512 = (
+    collect (i: Int) (acc: List HNode) -> List HNode =
+        if i == cnt then acc
+        else (
+            f := get_a512 freqs i;
+            collect (i + 1) (if f > 0 then insert_hnode (HLeaf f i) acc else acc)
+        );
+    nodes := collect 0 [];
+    empty := make_a512 0;
+    case nodes of
+        | [] => empty
+        | [HLeaf _ sym] => set_a512 empty sym 1
+        | _ => limit_lengths (record_depths (build_htree nodes) 0 empty) cnt maxb
+)
+
+build_code_lengths_32 (freqs: A32) (cnt: Int) (maxb: Int) -> A512 = (
+    copy (i: Int) (dst: A512) -> A512 =
+        if i == cnt then dst else copy (i + 1) (set_a512 dst i (get_a32 freqs i));
+    build_code_lengths_512 (copy 0 (make_a512 0)) cnt maxb
+)
+
+build_enc_512 (ls: A512) (cnt: Int) -> A512 = (
+    counts := count_bit_lengths ls cnt;
+    go (i: Int) (codes: A32) (out: A512) -> A512 =
+        if i == cnt then out
+        else (
+            l := get_a512 ls i;
+            if l == 0 then go (i + 1) codes out
+            else (
+                c := get_a32 codes l;
+                go (i + 1) (set_a32 codes l (c + 1)) (set_a512 out i (reverse_bits c l * 16 + l))
+            )
+        );
+    go 0 (first_codes counts) (make_a512 0)
+)
+
+build_enc_32 (ls: A512) (cnt: Int) -> A32 = (
+    counts := count_bit_lengths ls cnt;
+    go (i: Int) (codes: A32) (out: A32) -> A32 =
+        if i == cnt then out
+        else (
+            l := get_a512 ls i;
+            if l == 0 then go (i + 1) codes out
+            else (
+                c := get_a32 codes l;
+                go (i + 1) (set_a32 codes l (c + 1)) (set_a32 out i (reverse_bits c l * 16 + l))
+            )
+        );
+    go 0 (first_codes counts) (make_a32 0)
+)
+
+// ---- Deflate: RLE + Fused BitWriter ------------------------------------------------------------
+
+Bw ::= Bw Int Int (List Int)
+
+bw_flush (buf: Int) (nbits: Int) (out: List Int) -> Bw =
+    if nbits >= 32 then (
+        b0 := buf % 256; q0 := buf / 256;
+        b1 := q0 % 256; q1 := q0 / 256;
+        b2 := q1 % 256; q2 := q1 / 256;
+        b3 := q2 % 256;
+        bw_flush (q2 / 256) (nbits - 32) [b3, b2, b1, b0, ..out]
+    ) else if nbits >= 8 then
+        bw_flush (buf / 256) (nbits - 8) [buf % 256, ..out]
+    else Bw buf nbits out
+
+bw_bits (bw: Bw) (v: Int) (cnt: Int) -> Bw = (
+    Bw buf nbits out := bw;
+    bw_flush (buf + v * pow2 nbits) (nbits + cnt) out
+)
+
+bw_u32 (bw: Bw) (v: Int) -> Bw = (
+    bw := bw_bits bw (v % 256) 8;
+    bw := bw_bits bw (v / 256 % 256) 8;
+    bw := bw_bits bw (v / 65536 % 256) 8;
+    bw_bits bw (v / 16777216 % 256) 8
+)
+
+write_tokens: (Int, Int, List Int, List Int, A512, A32) -> Bw
+write_tokens buf nbits out toks lcodes dcodes =
+    if nbits >= 32 then (
+        b0 := buf % 256; q0 := buf / 256;
+        b1 := q0 % 256; q1 := q0 / 256;
+        b2 := q1 % 256; q2 := q1 / 256;
+        b3 := q2 % 256;
+        write_tokens (q2 / 256) (nbits - 32) [b3, b2, b1, b0, ..out] toks lcodes dcodes
+    ) else case toks of
+        | [] => (
+            code := get_a512 lcodes 256;
+            bw_flush (buf + (code / 16) * pow2 nbits) (nbits + code % 16) out
+        )
+        | [tok, ..rest] =>
+            if tok < 256 then (
+                code := get_a512 lcodes tok;
+                write_tokens (buf + (code / 16) * pow2 nbits) (nbits + code % 16) out rest lcodes dcodes
+            ) else (
+                mlen := tok / 65536;
+                dist := tok % 65536;
+                li := len_to_idx mlen;
+                linfo := len_info li;
+                lcode := get_a512 lcodes (257 + li);
+                buf := buf + (lcode / 16) * pow2 nbits;
+                nbits := nbits + lcode % 16;
+                lex := linfo % 16;
+                buf := if lex > 0 then buf + (mlen - linfo / 16) * pow2 nbits else buf;
+                nbits := nbits + lex;
+                Bw buf nbits out := if nbits >= 24 then bw_flush buf nbits out else Bw buf nbits out;
+                dsym := dist_to_sym dist;
+                dinfo := dist_info dsym;
+                dcode := get_a32 dcodes dsym;
+                buf := buf + (dcode / 16) * pow2 nbits;
+                nbits := nbits + dcode % 16;
+                dex := dinfo % 16;
+                buf := if dex > 0 then buf + (dist - dinfo / 16) * pow2 nbits else buf;
+                nbits := nbits + dex;
+                write_tokens buf nbits out rest lcodes dcodes
+            )
+
+last_nonzero (a: A512) (i: Int) (minv: Int) -> Int =
+    if i < minv then minv
+    else if get_a512 a i > 0 then i + 1
+    else last_nonzero a (i - 1) minv
+
+rle_encode (ls: A512) (tot: Int) -> List Int * A32 = (
+    count_run (i: Int) (v: Int) (acc: Int) -> Int =
+        if i == tot or get_a512 ls i != v then acc else count_run (i + 1) v (acc + 1);
+    emit_z (run: Int) (its: List Int) (fs: A32) -> List Int * A32 =
+        if run == 0 then (its, fs)
+        else if run >= 11 then (
+            tk := if run > 138 then 138 else run;
+            emit_z (run - tk) [18 + (tk - 11) * 256, ..its] (inc_a32 fs 18)
+        ) else if run >= 3 then ([17 + (run - 3) * 256, ..its], inc_a32 fs 17)
+        else emit_z (run - 1) [0, ..its] (inc_a32 fs 0);
+    emit_r (v: Int) (run: Int) (its: List Int) (fs: A32) -> List Int * A32 =
+        if run == 0 then (its, fs)
+        else if run >= 3 then (
+            tk := if run > 6 then 6 else run;
+            emit_r v (run - tk) [16 + (tk - 3) * 256, ..its] (inc_a32 fs 16)
+        ) else emit_r v (run - 1) [v, ..its] (inc_a32 fs v);
+    go (i: Int) (its: List Int) (fs: A32) -> List Int * A32 =
+        if i == tot then (rev_onto its [], fs)
+        else (
+            v := get_a512 ls i;
+            run := count_run (i + 1) v 1;
+            (its, fs) := if v == 0 then emit_z run its fs
+                else emit_r v (run - 1) [v, ..its] (inc_a32 fs v);
+            go (i + run) its fs
+        );
+    go 0 [] (make_a32 0)
+)
+
+write_rle (bw: Bw) (its: List Int) (codes: A32) -> Bw = case its of
+    | [] => bw
+    | [it, ..rest] => (
+        tag := it % 256;
+        ex := it / 256;
+        c := get_a32 codes tag;
+        bw := bw_bits bw (c / 16) (c % 16);
+        bw := if tag == 16 then bw_bits bw ex 2
+            else if tag == 17 then bw_bits bw ex 3
+            else if tag == 18 then bw_bits bw ex 7
+            else bw;
+        write_rle bw rest codes
+    )
+
+gzip_compress (input: List Int) -> List Int = (
+    (src, size) := build_source input;
+    checksum := crc_of_list input;
+    LzOut toks lfreqs dfreqs := lz77_compress src input size;
+    has_d (i: Int) -> Bool = if i == 30 then False else get_a32 dfreqs i > 0 or has_d (i + 1);
+    dfreqs := if has_d 0 then dfreqs else set_a32 dfreqs 0 1;
+    lls := build_code_lengths_512 lfreqs 286 15;
+    dls := build_code_lengths_32 dfreqs 30 15;
+    lcnt := last_nonzero lls 285 257;
+    dcnt := last_nonzero dls 29 1;
+    copy_d (i: Int) (dst: A512) -> A512 =
+        if i == dcnt then dst else copy_d (i + 1) (set_a512 dst (lcnt + i) (get_a512 dls i));
+    all_ls := copy_d 0 lls;
+    (rle_items, cl_freqs) := rle_encode all_ls (lcnt + dcnt);
+    cl_bits := build_code_lengths_32 cl_freqs 19 7;
+    find_cl_cnt (i: Int) -> Int =
+        if i < 4 then 4
+        else if get_a512 cl_bits (cl_order i) > 0 then i + 1
+        else find_cl_cnt (i - 1);
+    cl_cnt := find_cl_cnt 18;
+    cl_codes := build_enc_32 cl_bits 19;
+    lcodes := build_enc_512 lls 286;
+    dcodes := build_enc_32 dls 30;
+    bw := Bw 0 0 [];
+    bw := bw_bits bw 31 8;
+    bw := bw_bits bw 139 8;
+    bw := bw_bits bw 8 8;
+    bw := bw_bits bw 0 8;
+    bw := bw_u32 bw 0;
+    bw := bw_bits bw 0 8;
+    bw := bw_bits bw 3 8;
+    bw := bw_bits bw 1 1;
+    bw := bw_bits bw 2 2;
+    bw := bw_bits bw (lcnt - 257) 5;
+    bw := bw_bits bw (dcnt - 1) 5;
+    bw := bw_bits bw (cl_cnt - 4) 4;
+    write_cl (bw: Bw) (i: Int) -> Bw =
+        if i == cl_cnt then bw
+        else write_cl (bw_bits bw (get_a512 cl_bits (cl_order i)) 3) (i + 1);
+    bw := write_cl bw 0;
+    bw := write_rle bw rle_items cl_codes;
+    Bw buf nbits out := bw;
+    Bw buf nbits out := write_tokens buf nbits out toks lcodes dcodes;
+    bw := if nbits == 0 then Bw 0 0 out else Bw 0 0 [buf, ..out];
+    bw := bw_u32 bw checksum;
+    Bw _ _ out := bw_u32 bw (size % 4294967296);
+    rev_onto out []
+)
+
+main () := (
+    (decoded, decoded_length, decoded_crc) := gunzip gz_bytes;
+    if decoded != raw_bytes then panic "gunzip mismatch against raw_bytes";
+    println "inflate: $(decoded_length) $(decoded_crc)";
+
+    compressed := gzip_compress raw_bytes;
+    (compressed_length, compressed_crc) := len_and_crc compressed;
+
+    (roundtrip, roundtrip_length, roundtrip_crc) := gunzip compressed;
+    if roundtrip_length != decoded_length or roundtrip_crc != decoded_crc or roundtrip != raw_bytes then
+        panic "roundtrip mismatch";
+    println "deflate: $(compressed_length) $(compressed_crc)"
+)
