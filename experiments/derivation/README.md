@@ -1,6 +1,6 @@
 # Derivation
 
-**Status:** the design is decided (2026-12-24): derivation is **explicit**. `docs/` hasn't changed yet: its diff ([`docs.diff`](./docs.diff), applied with `git apply`) needs approval. After that it is built in M5. An earlier version derived whenever a search found nothing; git history has it.
+**Status:** accepted and merged into [`docs/03`](../../docs/03-implicits.md#derivation) (2026-12-24). Being built in M5. What is still open is [deriving any signature](#later-deriving-any-signature).
 
 ## Summary
 
@@ -10,7 +10,7 @@
 - **Tuples, atoms and unions don't ask,** because they have no declaration to put `deriving` on.
 - **`Ord` and `Hash` stop including `Eq`.**
 
-The rules are in [`docs.diff`](./docs.diff). This page has the reasons.
+The rules are in [`docs/03`](../../docs/03-implicits.md#derivation). This page has the reasons.
 
 ## Why explicit
 
@@ -90,6 +90,5 @@ same_parts (parts: List (Part Eq 'T)) (a: 'T) (b: 'T) -> Bool = case parts of
 
 | File | What |
 |---|---|
-| [`docs.diff`](./docs.diff) | What changes in `docs/` |
 | [`examples/derivation.milo`](./examples/derivation.milo) | How programs look with it. `deriving` doesn't parse yet. |
 | [`examples/by_hand.milo`](./examples/by_hand.milo) | Descriptions of types, and what is written with them, on today's compiler. Run it with `milo test`. |

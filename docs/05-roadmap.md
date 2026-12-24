@@ -56,7 +56,8 @@ Everything tools need is a general, default part of the toolchain, available to 
 - **`std.milo` (the compiler as a library):** load and check programs, and query them for semantic tokens, hovers (types, docs, implicit resolutions), elaborations (source with every inserted `.{…}` and drop), diagnostics, and facts about spans (inferred types, propagation points). It is the same incremental query engine used by the CLI and the language server.
 - **`std.trace` (dev-mode tracing):** probes, value provenance (the source span that produced a value), effect logs, error trails, and evaluation steps. In release builds it compiles to nothing.
 - **`std.html`, `std.css`, and `std.web`:** HTML as plain data, Tailwind-style utility styling as single-arity constructors (`std.css`, resolving conflicts by type and emitting only styles used by the page; base styles and syntax highlighting stay in CSS), plus a browser runtime that mounts the same values on WebAssembly.
-- **`Inspect T`:** a standard signature for displaying values in the REPL, debugger, and live environment, derived structurally by default and implementable for custom views.
+- **`Inspect T`:** a standard signature for displaying values in the REPL, debugger, and live environment, built structurally by default and implementable for custom views. It returns a view for tools, and `Showable` returns text.
+- **Deriving other signatures:** Core v0 only derives `Eq`, `Ord`, `Hash`, and `Showable` ([§3](./03-implicits.md#derivation)). Later, the author of a signature writes how to derive it, so that `deriving Json` works ([`experiments/derivation`](../experiments/derivation/README.md)). With typed macros, `derive` becomes one of them.
 
 ### 8. Memory
 In this order (design in [`experiments/memory`](../experiments/memory/README.md)):

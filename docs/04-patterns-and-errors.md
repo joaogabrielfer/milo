@@ -251,7 +251,7 @@ Try T :: Pure {
 }
 ```
 
-The postfix operators and `??` use the `Try` implementation of their operand's type. For the standard types the compiler derives it from the **shape** of the static type, as it derives `Eq`. The first row that fits wins:
+The postfix operators and `??` use the `Try` implementation of their operand's type. For the standard types the compiler chooses it by the **shape** of the static type. The first row that fits wins:
 
 | Shape of the operand's type | Unwraps to (`Value`) | Propagates (`Failure`) |
 |---|---|---|
@@ -374,7 +374,7 @@ An `Error E` implementation formats payloads only—it never causes a bare `Foo`
 
 ### Errors From Several Sources
 
-Errors widen into unions (`FileError | ParseError`). When every member of a union has an `Error` implementation and their values don't overlap, the compiler derives `Error` for the union by dispatching on the value at runtime. Because constructors are disjoint by declaration identity, unions of constructor error types across libraries never collide. If two members can produce the same value, derivation fails and you write the union's implementation yourself.
+Errors widen into unions (`FileError | ParseError`). When every member of a union has an `Error` implementation and their values don't overlap, the union has one too, which dispatches on the value at runtime ([§3](./03-implicits.md#derivation)). A single constructor or module gets none, because a person should write the message. Because constructors are disjoint by declaration identity, unions of constructor error types across libraries never collide. If two members can produce the same value, there is none, and you write the union's implementation yourself.
 
 ### Program Entry Point
 
@@ -394,6 +394,6 @@ Its result may be any subtype of `() | True | False | Err Any`:
 | `()`, `True` | Success (exit code 0). |
 | `False` | Failure (exit code 1), no message. |
 | `Err ()` | Failure (exit code 1) with a generic `error` message. |
-| `Err e` | Failure (exit code 1). The message comes from `e`'s `Error` implementation (derived for unions); without one, the default rendering of the value is shown (`error: Foo` or `error: $fooBar`). |
+| `Err e` | Failure (exit code 1). The message comes from `e`'s `Error` implementation; without one, the default rendering of the value is shown (`error: Foo` or `error: $fooBar`). |
 
 Tests marked `@test` ([§1](./01-syntax-and-basics.md#built-in-attributes)) follow the same result protocol and are always resolved against a **fake** root scope so they never touch the real machine.
