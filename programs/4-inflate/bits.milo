@@ -1,8 +1,9 @@
-// Bit-level integer helpers, BitReader (LSB-first with multi-byte refill), and BitWriter.
-// Small annotated Int helpers are kept separate for 64-bit integer optimization.
+// Bit-level integer helpers, LSB-first BitReader with multi-byte refill, and BitWriter.
+
+list := import "../std/list.milo"
 
 @private
-pow2_low (n: Int) -> Int =
+power_of_two_low (n: Int) -> Int =
     if n < 4 then (
         if n < 2 then (if n == 0 then 1 else 2)
         else (if n == 2 then 4 else 8)
@@ -11,206 +12,211 @@ pow2_low (n: Int) -> Int =
         else (if n == 6 then 64 else 128)
     )
 
-/// 2 ^ n for 0 <= n <= 55.
-pow2 (n: Int) -> Int =
+/// `2 ^ n` for `0 <= n <= 55`.
+power_of_two (n: Int) -> Int =
     if n < 24 then (
-        if n < 8 then pow2_low n
-        else if n < 16 then pow2_low (n - 8) * 256
-        else pow2_low (n - 16) * 65536
+        if n < 8 then power_of_two_low n
+        else if n < 16 then power_of_two_low (n - 8) * 256
+        else power_of_two_low (n - 16) * 65536
     ) else (
-        if n < 32 then pow2_low (n - 24) * 16777216
-        else if n < 40 then pow2_low (n - 32) * 4294967296
-        else if n < 48 then pow2_low (n - 40) * 1099511627776
-        else pow2_low (n - 48) * 281474976710656
+        if n < 32 then power_of_two_low (n - 24) * 16777216
+        else if n < 40 then power_of_two_low (n - 32) * 4294967296
+        else if n < 48 then power_of_two_low (n - 40) * 1099511627776
+        else power_of_two_low (n - 48) * 281474976710656
     )
 
-mask_bits (x: Int) (n: Int) -> Int = x % pow2 n
-shr (x: Int) (n: Int) -> Int = x / pow2 n
-shl (x: Int) (n: Int) -> Int = x * pow2 n
+@private
+pack_two (b0: Int) (b1: Int) -> Int = b0 + b1 * 256
 
-pack2 (b0: Int) (b1: Int) -> Int = b0 + b1 * 256
-pack4 (b0: Int) (b1: Int) (b2: Int) (b3: Int) -> Int =
+@private
+pack_four (b0: Int) (b1: Int) (b2: Int) (b3: Int) -> Int =
     b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
 
-/// Reverse the lowest `len` bits of `code`.
-rev_bits (code: Int) (len: Int) -> Int = (
-    go (c: Int) (left: Int) (acc: Int) -> Int =
+/// Reverse the lowest `length` bits of `code`.
+reverse_bits (code: Int) (length: Int) -> Int = (
+    go (remaining: Int) (left: Int) (acc: Int) -> Int =
         if left == 0 then acc
-        else go (c / 2) (left - 1) (acc * 2 + c % 2);
-    go code len 0
+        else go (remaining / 2) (left - 1) (acc * 2 + remaining % 2);
+    go code length 0
 )
 
-/// 2-bit XOR (0 <= a, b <= 3) without tables.
+@private
 xor2 (a: Int) (b: Int) -> Int =
     if a == 0 then b
     else if b == 0 then a
     else if a == b then 0
     else 6 - a - b
 
-/// 4-bit XOR (0 <= a, b <= 15).
+@private
 xor4 (a: Int) (b: Int) -> Int =
     xor2 (a % 4) (b % 4) + xor2 (a / 4) (b / 4) * 4
 
-/// 8-bit XOR (0 <= a, b <= 255).
+/// 8-bit XOR (`0 <= a, b <= 255`).
 xor8 (a: Int) (b: Int) -> Int =
     xor4 (a % 16) (b % 16) + xor4 (a / 16) (b / 16) * 16
 
-/// 16-bit XOR (0 <= a, b <= 65535).
+@private
 xor16 (a: Int) (b: Int) -> Int =
     xor8 (a % 256) (b % 256) + xor8 (a / 256) (b / 256) * 256
 
-/// 24-bit XOR (0 <= a, b < 2^24).
+/// 24-bit XOR (`0 <= a, b < 2^24`).
 xor24 (a: Int) (b: Int) -> Int =
     xor16 (a % 65536) (b % 65536) + xor8 (a / 65536) (b / 65536) * 65536
 
-/// 32-bit XOR (0 <= a, b < 2^32).
+/// 32-bit XOR (`0 <= a, b < 2^32`).
 xor32 (a: Int) (b: Int) -> Int =
     xor16 (a % 65536) (b % 65536) + xor16 (a / 65536) (b / 65536) * 65536
 
-// --- BitReader (LSB-first) ---
+/// LSB-first bit reader over a list of byte codes.
+BitReader :: { buffer: Int; bits: Int; rest: List Int }
 
-BitReader ::= BitReader Int Int (List Int)
-
-reader_new (bs: List Int) -> BitReader = BitReader 0 0 bs
-
-/// Refill accumulator up to 56 bits, pulling 4 bytes at a time when available.
-refill (r: BitReader) -> BitReader = case r of
-    | BitReader buf nbits rest =>
-        if nbits > 24 then r
-        else case rest of
-            | [b0, b1, b2, b3, ..more] =>
-                BitReader (buf + pack4 b0 b1 b2 b3 * pow2 nbits) (nbits + 32) more
-            | [b0, b1, ..more] =>
-                refill (BitReader (buf + pack2 b0 b1 * pow2 nbits) (nbits + 16) more)
-            | [b0, ..more] =>
-                refill (BitReader (buf + b0 * pow2 nbits) (nbits + 8) more)
-            | [] => r
-
-ensure (r: BitReader) (n: Int) -> BitReader = case r of
-    | BitReader _ nbits _ => if nbits >= n then r else refill r
-
-read_bits (r: BitReader) (n: Int) -> Fallible (Int * BitReader) Atom =
-    if n == 0 then (0, r)
-    else case ensure r n of
-        | BitReader buf nbits rest =>
-            if nbits < n then Err $truncated
-            else (
-                p := pow2 n;
-                (buf % p, BitReader (buf / p) (nbits - n) rest)
-            )
-
-drop_bits (r: BitReader) (n: Int) -> BitReader = case r of
-    | BitReader buf nbits rest => BitReader (buf / pow2 n) (nbits - n) rest
-
-align_byte (r: BitReader) -> BitReader = case r of
-    | BitReader buf nbits rest => (
-        rem := nbits % 8;
-        if rem == 0 then r
-        else BitReader (buf / pow2 rem) (nbits - rem) rest
-    )
-
-read_byte (r: BitReader) -> Fallible (Int * BitReader) Atom = case r of
-    | BitReader buf nbits rest =>
-        if nbits >= 8 then (buf % 256, BitReader (buf / 256) (nbits - 8) rest)
-        else case rest of
-            | [b, ..more] => (b, BitReader buf nbits more)
-            | [] => Err $truncated
-
-read_u16_le (r: BitReader) -> Fallible (Int * BitReader) Atom = (
-    (b0, r1) := read_byte r ?;
-    (b1, r2) := read_byte r1 ?;
-    (pack2 b0 b1, r2)
-)
-
-read_u32_le (r: BitReader) -> Fallible (Int * BitReader) Atom = (
-    (b0, r1) := read_byte r ?;
-    (b1, r2) := read_byte r1 ?;
-    (b2, r3) := read_byte r2 ?;
-    (b3, r4) := read_byte r3 ?;
-    (pack4 b0 b1 b2 b3, r4)
-)
-
-// --- BitWriter (LSB-first) ---
-
-BitWriter ::= BitWriter Int Int (List Int)
-
-writer_new () -> BitWriter = BitWriter 0 0 []
+new_reader (bytes: List Int) -> BitReader = { buffer = 0; bits = 0; rest = bytes }
 
 @private
-flush_writer (buf: Int) (nbits: Int) (out: List Int) -> BitWriter =
-    if nbits >= 32 then (
-        b0 := buf % 256;
-        q0 := buf / 256;
+make_reader (buffer: Int) (bits: Int) (rest: List Int) -> BitReader = { =buffer; =bits; =rest }
+
+/// Refill accumulator up to 56 bits, pulling 4 bytes at a time when available.
+refill (reader: BitReader) -> BitReader =
+    if reader.bits > 24 then reader
+    else case reader.rest of
+        | [b0, b1, b2, b3, ..more] => (
+            next_buf := reader.buffer + pack_four b0 b1 b2 b3 * power_of_two reader.bits;
+            make_reader next_buf (reader.bits + 32) more
+        )
+        | [b0, b1, ..more] => (
+            next_buf := reader.buffer + pack_two b0 b1 * power_of_two reader.bits;
+            refill (make_reader next_buf (reader.bits + 16) more)
+        )
+        | [b0, ..more] => (
+            next_buf := reader.buffer + b0 * power_of_two reader.bits;
+            refill (make_reader next_buf (reader.bits + 8) more)
+        )
+        | [] => reader
+
+/// Ensure at least `count` bits are buffered, if enough input remains.
+ensure (reader: BitReader) (count: Int) -> BitReader =
+    if reader.bits >= count then reader else refill reader
+
+/// Read `count` LSB-first bits.
+read_bits (reader: BitReader) (count: Int) -> Fallible (Int * BitReader) Atom =
+    if count == 0 then (0, reader)
+    else (
+        filled := ensure reader count;
+        if filled.bits < count then Err $truncated
+        else (
+            divisor := power_of_two count;
+            (filled.buffer % divisor, make_reader (filled.buffer / divisor) (filled.bits - count) filled.rest)
+        )
+    )
+
+/// Discard `count` already-buffered bits.
+drop_bits: (BitReader, Int) -> BitReader
+drop_bits { buffer; bits; rest } count =
+    { buffer = buffer / power_of_two count; bits = bits - count; =rest }
+
+/// Discard buffered bits up to the next byte boundary.
+align_byte (reader: BitReader) -> BitReader = (
+    remainder := reader.bits % 8;
+    if remainder == 0 then reader
+    else make_reader (reader.buffer / power_of_two remainder) (reader.bits - remainder) reader.rest
+)
+
+/// Read one byte from the reader (byte-aligned or from the buffer).
+read_byte: BitReader -> Fallible (Int * BitReader) Atom
+read_byte { buffer; bits; rest } =
+    if bits >= 8 then (buffer % 256, make_reader (buffer / 256) (bits - 8) rest)
+    else case rest of
+        | [byte, ..more] => (byte, make_reader buffer bits more)
+        | [] => Err $truncated
+
+/// Read a little-endian 16-bit unsigned integer.
+read_uint16 (reader: BitReader) -> Fallible (Int * BitReader) Atom = (
+    (b0, reader) := read_byte reader ?;
+    (b1, reader) := read_byte reader ?;
+    (pack_two b0 b1, reader)
+)
+
+/// Read a little-endian 32-bit unsigned integer.
+read_uint32 (reader: BitReader) -> Fallible (Int * BitReader) Atom = (
+    (b0, reader) := read_byte reader ?;
+    (b1, reader) := read_byte reader ?;
+    (b2, reader) := read_byte reader ?;
+    (b3, reader) := read_byte reader ?;
+    (pack_four b0 b1 b2 b3, reader)
+)
+
+/// LSB-first bit writer accumulating output bytes in reverse.
+BitWriter :: { buffer: Int; bits: Int; output: List Int }
+
+new_writer () -> BitWriter = { buffer = 0; bits = 0; output = [] }
+
+@private
+flush_writer (buffer: Int) (bits: Int) (output: List Int) -> BitWriter =
+    if bits >= 32 then (
+        b0 := buffer % 256;
+        q0 := buffer / 256;
         b1 := q0 % 256;
         q1 := q0 / 256;
         b2 := q1 % 256;
         q2 := q1 / 256;
         b3 := q2 % 256;
-        flush_writer (q2 / 256) (nbits - 32) [b3, b2, b1, b0, ..out]
-    ) else if nbits >= 8 then
-        flush_writer (buf / 256) (nbits - 8) [buf % 256, ..out]
+        flush_writer (q2 / 256) (bits - 32) [b3, b2, b1, b0, ..output]
+    ) else if bits >= 8 then
+        flush_writer (buffer / 256) (bits - 8) [buffer % 256, ..output]
     else
-        BitWriter buf nbits out
+        { =buffer; =bits; =output }
 
-write_bits (w: BitWriter) (val: Int) (n: Int) -> BitWriter = case w of
-    | BitWriter buf nbits out =>
-        flush_writer (buf + val * pow2 nbits) (nbits + n) out
+/// Append `count` LSB-first bits of `value`.
+write_bits: (BitWriter, Int, Int) -> BitWriter
+write_bits { buffer; bits; output } value count =
+    flush_writer (buffer + value * power_of_two bits) (bits + count) output
 
-write_byte (w: BitWriter) (b: Int) -> BitWriter = write_bits w b 8
+/// Append a single byte.
+write_byte (writer: BitWriter) (byte: Int) -> BitWriter = write_bits writer byte 8
 
-write_u32_le (w: BitWriter) (v: Int) -> BitWriter = (
-    w1 := write_byte w (v % 256);
-    q1 := v / 256;
-    w2 := write_byte w1 (q1 % 256);
-    q2 := q1 / 256;
-    w3 := write_byte w2 (q2 % 256);
-    write_byte w3 (q2 / 256 % 256)
-)
+/// Append a little-endian 32-bit unsigned integer.
+write_uint32 (writer: BitWriter) (value: Int) -> BitWriter =
+    writer
+    |> write_byte (value % 256)
+    |> write_byte (value / 256 % 256)
+    |> write_byte (value / 65536 % 256)
+    |> write_byte (value / 16777216 % 256)
 
-@private
-rev_list (xs: List Int) (acc: List Int) -> List Int = case xs of
-    | [] => acc
-    | [x, ..rest] => rev_list rest [x, ..acc]
+/// Pad any partial byte with zero bits to the next byte boundary.
+align_writer (writer: BitWriter) -> BitWriter =
+    if writer.bits == 0 then writer
+    else { buffer := 0; bits := 0; output := [writer.buffer, ..writer.output] }
 
-writer_align (w: BitWriter) -> BitWriter = case w of
-    | BitWriter buf nbits out =>
-        if nbits == 0 then w
-        else BitWriter 0 0 [buf, ..out]
-
-writer_finish (w: BitWriter) -> List Int = case writer_align w of
-    | BitWriter _ _ out => rev_list out []
-
-// --- Tests ---
+/// Flush remaining bits and return the written bytes in order.
+finish_writer (writer: BitWriter) -> List Int = (align_writer writer).output |> list.reverse
 
 @expect = (1, 256, 65536, 4294967296)
-t_pow2 := (pow2 0, pow2 8, pow2 16, pow2 32)
+test_power_of_two := (power_of_two 0, power_of_two 8, power_of_two 16, power_of_two 32)
 
 @expect = (0b1011, 0b10000)
-t_rev := (rev_bits 0b1101 4, rev_bits 0b00001 5)
+test_reverse := (reverse_bits 0b1101 4, reverse_bits 0b00001 5)
 
 @expect = 4042322160
-t_xor := xor32 0xFFFF_FFFF 0x0F0F_0F0F
+test_xor := xor32 0xFFFF_FFFF 0x0F0F_0F0F
 
 @expect = (5, 3, 0, 0xAB)
-t_reader := (
-    r0 := reader_new [0b10011101, 0xAB, 0xCD, 0xEF, 0x12];
-    (a, r1) := read_bits r0 3 !!;
-    (b, r2) := read_bits r1 2 !!;
-    (c, r3) := read_bits r2 2 !!;
-    r4 := align_byte r3;
-    (d, _) := read_byte r4 !!;
+test_reader := (
+    reader := new_reader [0b10011101, 0xAB, 0xCD, 0xEF, 0x12];
+    (a, reader) := read_bits reader 3 !!;
+    (b, reader) := read_bits reader 2 !!;
+    (c, reader) := read_bits reader 2 !!;
+    (d, _) := read_byte (align_byte reader) !!;
     (a, b, c, d)
 )
 
 @expect = Err $truncated
-t_reader_eof := read_bits (reader_new [1]) 9
+test_reader_eof := read_bits (new_reader [1]) 9
 
 @expect = [0b01011101, 0xAB]
-t_writer := (
-    w := writer_new ();
-    w := write_bits w 5 3;
-    w := write_bits w 3 2;
-    w := write_bits w 2 3;
-    w := write_byte w 0xAB;
-    writer_finish w
-)
+test_writer :=
+    new_writer ()
+    |> write_bits 5 3
+    |> write_bits 3 2
+    |> write_bits 2 3
+    |> write_byte 0xAB
+    |> finish_writer

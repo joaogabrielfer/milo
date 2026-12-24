@@ -1,317 +1,334 @@
 // RFC 1952 (gzip) + RFC 1951 (deflate) compressor:
 // LZ77 with 3-byte hash table + chain, and dynamic Huffman codes limited to 15 bits.
 
-use "../std/array.milo" as arr
-use "./bits.milo" { BitWriter, writer_new, write_bits, write_byte, write_u32_le, writer_align, writer_finish }
-use "./crc.milo" { crc32_array }
-use "./huffman.milo" { build_code_lengths, build_encode_codes, code_bits, code_len }
-use "./inflate.milo" { len_base, len_extra, dist_base, dist_extra, clen_order, gunzip }
+array := import "../std/array.milo"
+list := import "../std/list.milo"
+crc := import "./crc.milo"
+use "./bits.milo" { BitWriter, new_writer, write_bits, write_byte, write_uint32, align_writer, finish_writer }
+use "./huffman.milo" { build_code_lengths, build_encode_codes, code_bits, code_length }
+use "./inflate.milo" { length_base, length_extra, distance_base, distance_extra, code_length_order, gunzip }
 
-// --- Length / distance / hash arithmetic ---
+@private
+length_to_index (length: Int) -> Int = case length of
+    | 3..=10 => length - 3
+    | 11..=18 => 8 + (length - 11) / 2
+    | 19..=34 => 12 + (length - 19) / 4
+    | 35..=66 => 16 + (length - 35) / 8
+    | 67..=130 => 20 + (length - 67) / 16
+    | 131..=257 => 24 + (length - 131) / 32
+    | _ => 28
 
-len_to_idx (len: Int) -> Int =
-    if len <= 10 then len - 3
-    else if len <= 18 then 8 + (len - 11) / 2
-    else if len <= 34 then 12 + (len - 19) / 4
-    else if len <= 66 then 16 + (len - 35) / 8
-    else if len <= 130 then 20 + (len - 67) / 16
-    else if len <= 257 then 24 + (len - 131) / 32
-    else 28
-
-dist_to_sym (d: Int) -> Int =
-    if d <= 256 then (
-        if d <= 16 then (
-            if d <= 4 then d - 1
-            else if d <= 8 then 4 + (d - 5) / 2
-            else 6 + (d - 9) / 4
+@private
+distance_to_symbol (distance: Int) -> Int =
+    if distance <= 256 then (
+        if distance <= 16 then (
+            if distance <= 4 then distance - 1
+            else if distance <= 8 then 4 + (distance - 5) / 2
+            else 6 + (distance - 9) / 4
         ) else (
-            if d <= 32 then 8 + (d - 17) / 8
-            else if d <= 64 then 10 + (d - 33) / 16
-            else if d <= 128 then 12 + (d - 65) / 32
-            else 14 + (d - 129) / 64
+            if distance <= 32 then 8 + (distance - 17) / 8
+            else if distance <= 64 then 10 + (distance - 33) / 16
+            else if distance <= 128 then 12 + (distance - 65) / 32
+            else 14 + (distance - 129) / 64
         )
     ) else (
-        if d <= 4096 then (
-            if d <= 512 then 16 + (d - 257) / 128
-            else if d <= 1024 then 18 + (d - 513) / 256
-            else if d <= 2048 then 20 + (d - 1025) / 512
-            else 22 + (d - 2049) / 1024
+        if distance <= 4096 then (
+            if distance <= 512 then 16 + (distance - 257) / 128
+            else if distance <= 1024 then 18 + (distance - 513) / 256
+            else if distance <= 2048 then 20 + (distance - 1025) / 512
+            else 22 + (distance - 2049) / 1024
         ) else (
-            if d <= 8192 then 24 + (d - 4097) / 2048
-            else if d <= 16384 then 26 + (d - 8193) / 4096
-            else 28 + (d - 16385) / 8192
+            if distance <= 8192 then 24 + (distance - 4097) / 2048
+            else if distance <= 16384 then 26 + (distance - 8193) / 4096
+            else 28 + (distance - 16385) / 8192
         )
     )
 
-hash3 (b0: Int) (b1: Int) (b2: Int) -> Int =
-    ((b0 * 32 + b1) * 32 + b2) % 8192
-
-win_slot (pos: Int) -> Int = pos % 32768
-
-// --- LZ77 ---
-
-Token ::= Lit Int | Match Int Int
+@private
+hash3 b0 b1 b2 := ((b0 * 32 + b1) * 32 + b2) % 8192
 
 @private
-LzState ::= LzState (arr.Array Int) (arr.Array Int) (arr.Array Int) (arr.Array Int) (List Token)
+window_slot position := position % 32768
 
 @private
-match_len (src: arr.Array Int) (p1: Int) (p2: Int) (limit: Int) (acc: Int) -> Int =
+Token ::= Literal Int | Match Int Int
+
+@private
+LzResult :: {
+    tokens: List Token
+    literal_freqs: array.Array Int
+    distance_freqs: array.Array Int
+}
+
+// Hot LZ77 match loops stay hand-written; `-1` marks an empty hash slot to avoid boxing in the 32K arrays.
+@private
+match_length (source: array.Array Int) (first: Int) (second: Int) (limit: Int) (acc: Int) -> Int =
     if acc == limit then acc
-    else if arr.get src (p1 + acc) == arr.get src (p2 + acc) then
-        match_len src p1 p2 limit (acc + 1)
+    else if array.get source (first + acc) == array.get source (second + acc) then
+        match_length source first second limit (acc + 1)
     else acc
 
 @private
-find_best (src: arr.Array Int) (prev: arr.Array Int) (pos: Int) (max_l: Int) (cand: Int) (steps: Int) (best_l: Int) (best_d: Int) -> Int * Int =
-    if cand < 0 or steps == 0 or pos - cand >= 32768 then (best_l, best_d)
+find_best_match: (array.Array Int, array.Array Int, Int, Int, Int, Int, Int, Int) -> Int * Int
+find_best_match source previous position max_length candidate steps best_length best_distance =
+    if candidate < 0 or steps == 0 or position - candidate >= 32768 then (best_length, best_distance)
     else (
-        next_cand := arr.get prev (win_slot cand);
-        next_p := if next_cand < cand then next_cand else -1;
-        // Quick reject on byte at best_l and first 3 bytes.
-        ok := if best_l >= 3 and arr.get src (cand + best_l) != arr.get src (pos + best_l) then False
-            else arr.get src cand == arr.get src pos
-                and arr.get src (cand + 1) == arr.get src (pos + 1)
-                and arr.get src (cand + 2) == arr.get src (pos + 2);
-        if ok then (
-            ml := match_len src cand pos max_l 3;
-            if ml > best_l then (
-                if ml == max_l then (ml, pos - cand)
-                else find_best src prev pos max_l next_p (steps - 1) ml (pos - cand)
+        next_raw := array.get previous (window_slot candidate);
+        next_cand := if next_raw < candidate then next_raw else -1;
+        tail_ok :=
+            best_length < 3
+            or array.get source (candidate + best_length) == array.get source (position + best_length);
+        matches_prefix :=
+            tail_ok
+            and array.get source candidate == array.get source position
+            and array.get source (candidate + 1) == array.get source (position + 1)
+            and array.get source (candidate + 2) == array.get source (position + 2);
+        if matches_prefix then (
+            found := match_length source candidate position max_length 3;
+            if found > best_length then (
+                if found == max_length then (found, position - candidate)
+                else find_best_match source previous position max_length next_cand (steps - 1) found (position - candidate)
             ) else
-                find_best src prev pos max_l next_p (steps - 1) best_l best_d
+                find_best_match source previous position max_length next_cand (steps - 1) best_length best_distance
         ) else
-            find_best src prev pos max_l next_p (steps - 1) best_l best_d
+            find_best_match source previous position max_length next_cand (steps - 1) best_length best_distance
     )
 
 @private
-insert_pos (src: arr.Array Int) (head: arr.Array Int) (prev: arr.Array Int) (pos: Int) -> arr.Array Int * arr.Array Int = (
-    h := hash3 (arr.get src pos) (arr.get src (pos + 1)) (arr.get src (pos + 2));
-    old := arr.get head h;
-    (arr.set head h pos, arr.set prev (win_slot pos) old)
+insert_position: (array.Array Int, array.Array Int, array.Array Int, Int) -> array.Array Int * array.Array Int
+insert_position source head previous position = (
+    b0 := array.get source position;
+    b1 := array.get source (position + 1);
+    b2 := array.get source (position + 2);
+    slot := hash3 b0 b1 b2;
+    old := array.get head slot;
+    (array.set head slot position, array.set previous (window_slot position) old)
 )
 
 @private
-insert_range (src: arr.Array Int) (head: arr.Array Int) (prev: arr.Array Int) (pos: Int) (end: Int) (n: Int) -> arr.Array Int * arr.Array Int =
-    if pos >= end or pos + 2 >= n then (head, prev)
+insert_range: (array.Array Int, array.Array Int, array.Array Int, Int, Int, Int) -> array.Array Int * array.Array Int
+insert_range source head previous position stop size =
+    if position >= stop or position + 2 >= size then (head, previous)
     else (
-        (h1, p1) := insert_pos src head prev pos;
-        insert_range src h1 p1 (pos + 1) end n
+        (head, previous) := insert_position source head previous position;
+        insert_range source head previous (position + 1) stop size
     )
 
 @private
-inc_arr (a: arr.Array Int) (i: Int) -> arr.Array Int =
-    arr.set a i (arr.get a i + 1)
+increment counts index := array.set counts index (array.get counts index + 1)
 
+// Unpacks the four arrays as separate parameters so each stays uniquely owned and updates in place.
 @private
-rev_tokens (xs: List Token) (acc: List Token) -> List Token = case xs of
-    | [] => acc
-    | [x, ..rest] => rev_tokens rest [x, ..acc]
-
-@private
-lz77_compress (src: arr.Array Int) (n: Int) -> List Token * arr.Array Int * arr.Array Int = (
-    go (pos: Int) (st: LzState) -> LzState =
-        if pos >= n then st
-        else case st of
-            | LzState head prev lfreq dfreq toks =>
-                if pos + 2 >= n then (
-                    b := arr.get src pos;
-                    go (pos + 1) (LzState head prev (inc_arr lfreq b) dfreq [Lit b, ..toks])
-                ) else (
-                    h := hash3 (arr.get src pos) (arr.get src (pos + 1)) (arr.get src (pos + 2));
-                    cand := arr.get head h;
-                    rem := n - pos;
-                    max_l := if rem > 258 then 258 else rem;
-                    (best_l, best_d) := find_best src prev pos max_l cand 8 0 0;
-                    head1 := arr.set head h pos;
-                    prev1 := arr.set prev (win_slot pos) cand;
-                    if best_l >= 3 then (
-                        // Insert up to 3 interior positions to keep hash table fresh without slowing down long runs.
-                        ins_end := if best_l > 4 then pos + 4 else pos + best_l;
-                        (head2, prev2) := insert_range src head1 prev1 (pos + 1) ins_end n;
-                        lsym := 257 + len_to_idx best_l;
-                        dsym := dist_to_sym best_d;
-                        go (pos + best_l) (LzState head2 prev2 (inc_arr lfreq lsym) (inc_arr dfreq dsym) [Match best_l best_d, ..toks])
-                    ) else (
-                        b := arr.get src pos;
-                        go (pos + 1) (LzState head1 prev1 (inc_arr lfreq b) dfreq [Lit b, ..toks])
-                    )
-                );
-    lfreq0 := arr.set (arr.make 286 0) 256 1;
-    dfreq0 := arr.make 30 0;
-    st0 := LzState (arr.make 8192 (-1)) (arr.make 32768 (-1)) lfreq0 dfreq0 [];
-    case go 0 st0 of
-        | LzState _ _ lfreq dfreq toks => (rev_tokens toks [], lfreq, dfreq)
+lz77_compress (source: array.Array Int) (size: Int) -> LzResult = (
+    go: (Int, array.Array Int, array.Array Int, array.Array Int, array.Array Int, List Token) -> LzResult;
+    go position head previous literal_freqs distance_freqs tokens =
+        if position >= size then { tokens := list.reverse tokens; =literal_freqs; =distance_freqs }
+        else if position + 2 >= size then (
+            byte := array.get source position;
+            go (position + 1) head previous (increment literal_freqs byte) distance_freqs [Literal byte, ..tokens]
+        ) else (
+            b0 := array.get source position;
+            b1 := array.get source (position + 1);
+            b2 := array.get source (position + 2);
+            slot := hash3 b0 b1 b2;
+            candidate := array.get head slot;
+            remaining := size - position;
+            max_length := if remaining > 258 then 258 else remaining;
+            (best_length, best_distance) := find_best_match source previous position max_length candidate 8 0 0;
+            head := array.set head slot position;
+            previous := array.set previous (window_slot position) candidate;
+            if best_length >= 3 then (
+                // Insert up to 3 interior positions to keep hash table fresh without slowing down long runs.
+                insert_stop := if best_length > 4 then position + 4 else position + best_length;
+                (head, previous) := insert_range source head previous (position + 1) insert_stop size;
+                literal_symbol := 257 + length_to_index best_length;
+                distance_symbol := distance_to_symbol best_distance;
+                lfreqs := increment literal_freqs literal_symbol;
+                dfreqs := increment distance_freqs distance_symbol;
+                go (position + best_length) head previous lfreqs dfreqs [Match best_length best_distance, ..tokens]
+            ) else (
+                go (position + 1) head previous (increment literal_freqs b0) distance_freqs [Literal b0, ..tokens]
+            )
+        );
+    literal_freqs := array.set (array.make 286 0) 256 1;
+    go 0 (array.make 8192 (-1)) (array.make 32768 (-1)) literal_freqs (array.make 30 0) []
 )
 
-// --- Dynamic Huffman header RLE & emission ---
+// Dynamic Huffman header run-length encoding and emission.
+@private
+RunLength ::=
+    | Direct Int
+    | RepeatPrevious Int
+    | ZeroShort Int
+    | ZeroLong Int
 
 @private
-RleItem ::= RleItem Int Int
+last_nonzero (values: array.Array Int) (index: Int) (minimum: Int) -> Int =
+    if index < minimum then minimum
+    else if array.get values index > 0 then index + 1
+    else last_nonzero values (index - 1) minimum
 
 @private
-rev_rle (xs: List RleItem) (acc: List RleItem) -> List RleItem = case xs of
-    | [] => acc
-    | [x, ..rest] => rev_rle rest [x, ..acc]
-
-@private
-last_nonzero (a: arr.Array Int) (i: Int) (min_len: Int) -> Int =
-    if i < min_len then min_len
-    else if arr.get a i > 0 then i + 1
-    else last_nonzero a (i - 1) min_len
-
-@private
-concat_lens (a: arr.Array Int) (na: Int) (b: arr.Array Int) (nb: Int) -> arr.Array Int = (
-    copy_a (i: Int) (dst: arr.Array Int) -> arr.Array Int =
-        if i == na then dst else copy_a (i + 1) (arr.set dst i (arr.get a i));
-    copy_b (i: Int) (dst: arr.Array Int) -> arr.Array Int =
-        if i == nb then dst else copy_b (i + 1) (arr.set dst (na + i) (arr.get b i));
-    copy_b 0 (copy_a 0 (arr.make (na + nb) 0))
+concat_arrays: (array.Array Int, Int, array.Array Int, Int) -> array.Array Int
+concat_arrays first first_len second second_len = (
+    copy: (array.Array Int, array.Array Int, Int, Int, Int) -> array.Array Int;
+    copy dest source count offset index =
+        if index == count then dest
+        else copy (array.set dest (offset + index) (array.get source index)) source count offset (index + 1);
+    array.make (first_len + second_len) 0
+        |> copy first first_len 0 0
+        |> copy second second_len first_len 0
 )
 
 @private
-rle_encode (lens: arr.Array Int) (total: Int) -> List RleItem * arr.Array Int = (
-    count_run (i: Int) (v: Int) (acc: Int) -> Int =
-        if i == total or arr.get lens i != v then acc
-        else count_run (i + 1) v (acc + 1);
-    emit_zeros (run: Int) (items: List RleItem) (cf: arr.Array Int) -> List RleItem * arr.Array Int =
-        if run == 0 then (items, cf)
+rle_encode (lengths: array.Array Int) (total: Int) -> List RunLength * array.Array Int = (
+    count_run (index: Int) (value: Int) (acc: Int) -> Int =
+        if index == total or array.get lengths index != value then acc
+        else count_run (index + 1) value (acc + 1);
+    emit_zeros (run: Int) (items: List RunLength) (freqs: array.Array Int) -> List RunLength * array.Array Int =
+        if run == 0 then (items, freqs)
         else if run >= 11 then (
             take := if run > 138 then 138 else run;
-            emit_zeros (run - take) [RleItem 18 (take - 11), ..items] (inc_arr cf 18)
+            emit_zeros (run - take) [ZeroLong (take - 11), ..items] (increment freqs 18)
         ) else if run >= 3 then
-            ([RleItem 17 (run - 3), ..items], inc_arr cf 17)
+            ([ZeroShort (run - 3), ..items], increment freqs 17)
         else
-            emit_zeros (run - 1) [RleItem 0 0, ..items] (inc_arr cf 0);
-    emit_repeats (v: Int) (run: Int) (items: List RleItem) (cf: arr.Array Int) -> List RleItem * arr.Array Int =
-        if run == 0 then (items, cf)
+            emit_zeros (run - 1) [Direct 0, ..items] (increment freqs 0);
+    emit_repeats: (Int, Int, List RunLength, array.Array Int) -> List RunLength * array.Array Int;
+    emit_repeats value run items freqs =
+        if run == 0 then (items, freqs)
         else if run >= 3 then (
             take := if run > 6 then 6 else run;
-            emit_repeats v (run - take) [RleItem 16 (take - 3), ..items] (inc_arr cf 16)
+            emit_repeats value (run - take) [RepeatPrevious (take - 3), ..items] (increment freqs 16)
         ) else
-            emit_repeats v (run - 1) [RleItem v 0, ..items] (inc_arr cf v);
-    go (i: Int) (items: List RleItem) (cf: arr.Array Int) -> List RleItem * arr.Array Int =
-        if i == total then (rev_rle items [], cf)
+            emit_repeats value (run - 1) [Direct value, ..items] (increment freqs value);
+    go (index: Int) (items: List RunLength) (freqs: array.Array Int) -> List RunLength * array.Array Int =
+        if index == total then (list.reverse items, freqs)
         else (
-            v := arr.get lens i;
-            run := count_run (i + 1) v 1;
-            (items1, cf1) := if v == 0 then emit_zeros run items cf
-                else emit_repeats v (run - 1) [RleItem v 0, ..items] (inc_arr cf v);
-            go (i + run) items1 cf1
+            value := array.get lengths index;
+            run := count_run (index + 1) value 1;
+            (items, freqs) := if value == 0 then emit_zeros run items freqs
+                else emit_repeats value (run - 1) [Direct value, ..items] (increment freqs value);
+            go (index + run) items freqs
         );
-    go 0 [] (arr.make 19 0)
+    go 0 [] (array.make 19 0)
 )
 
 @private
-write_code (w: BitWriter) (codes: arr.Array Int) (sym: Int) -> BitWriter = (
-    c := arr.get codes sym;
-    write_bits w (code_bits c) (code_len c)
+write_code (writer: BitWriter) (codes: array.Array Int) (symbol: Int) -> BitWriter = (
+    code := array.get codes symbol;
+    write_bits writer (code_bits code) (code_length code)
 )
 
 @private
-write_clen_lens (w: BitWriter) (clen_lens: arr.Array Int) (i: Int) (hclen: Int) -> BitWriter =
-    if i == hclen then w
-    else write_clen_lens (write_bits w (arr.get clen_lens (arr.get clen_order i)) 3) clen_lens (i + 1) hclen
+write_code_length_header (writer: BitWriter) (lengths: array.Array Int) (index: Int) (count: Int) -> BitWriter =
+    if index == count then writer
+    else
+        writer
+        |> write_bits (array.get lengths (array.get code_length_order index)) 3
+        |> write_code_length_header lengths (index + 1) count
 
 @private
-write_rle (w: BitWriter) (items: List RleItem) (clen_codes: arr.Array Int) -> BitWriter = case items of
-    | [] => w
-    | [RleItem sym ex, ..rest] => (
-        w1 := write_code w clen_codes sym;
-        w2 := if sym == 16 then write_bits w1 ex 2
-            else if sym == 17 then write_bits w1 ex 3
-            else if sym == 18 then write_bits w1 ex 7
-            else w1;
-        write_rle w2 rest clen_codes
-    )
+write_run_lengths: (BitWriter, List RunLength, array.Array Int) -> BitWriter
+write_run_lengths writer [] _ = writer
+write_run_lengths writer [Direct value, ..rest] codes =
+    writer |> write_code codes value |> write_run_lengths rest codes
+write_run_lengths writer [RepeatPrevious extra, ..rest] codes =
+    writer |> write_code codes 16 |> write_bits extra 2 |> write_run_lengths rest codes
+write_run_lengths writer [ZeroShort extra, ..rest] codes =
+    writer |> write_code codes 17 |> write_bits extra 3 |> write_run_lengths rest codes
+write_run_lengths writer [ZeroLong extra, ..rest] codes =
+    writer |> write_code codes 18 |> write_bits extra 7 |> write_run_lengths rest codes
 
 @private
-write_tokens (w: BitWriter) (toks: List Token) (lcodes: arr.Array Int) (dcodes: arr.Array Int) -> BitWriter = case toks of
-    | [] => write_code w lcodes 256
-    | [Lit b, ..rest] =>
-        write_tokens (write_code w lcodes b) rest lcodes dcodes
-    | [Match mlen dist, ..rest] => (
-        li := len_to_idx mlen;
-        w1 := write_code w lcodes (257 + li);
-        lex := arr.get len_extra li;
-        w2 := if lex > 0 then write_bits w1 (mlen - arr.get len_base li) lex else w1;
-        ds := dist_to_sym dist;
-        w3 := write_code w2 dcodes ds;
-        dex := arr.get dist_extra ds;
-        w4 := if dex > 0 then write_bits w3 (dist - arr.get dist_base ds) dex else w3;
-        write_tokens w4 rest lcodes dcodes
-    )
-
-@private
-write_gzip_header (w: BitWriter) -> BitWriter = (
-    w := write_byte w 31;
-    w := write_byte w 139;
-    w := write_byte w 8;
-    w := write_byte w 0;
-    w := write_u32_le w 0;
-    w := write_byte w 0;
-    write_byte w 3
+write_tokens: (BitWriter, List Token, array.Array Int, array.Array Int) -> BitWriter
+write_tokens writer [] literal_codes _ = write_code writer literal_codes 256
+write_tokens writer [Literal byte, ..rest] literal_codes distance_codes =
+    writer |> write_code literal_codes byte |> write_tokens rest literal_codes distance_codes
+write_tokens writer [Match match_len distance, ..rest] literal_codes distance_codes = (
+    len_index := length_to_index match_len;
+    len_extra_bits := array.get length_extra len_index;
+    dist_symbol := distance_to_symbol distance;
+    dist_extra_bits := array.get distance_extra dist_symbol;
+    writer := write_code writer literal_codes (257 + len_index);
+    writer :=
+        if len_extra_bits > 0 then write_bits writer (match_len - array.get length_base len_index) len_extra_bits
+        else writer;
+    writer := write_code writer distance_codes dist_symbol;
+    writer :=
+        if dist_extra_bits > 0 then write_bits writer (distance - array.get distance_base dist_symbol) dist_extra_bits
+        else writer;
+    write_tokens writer rest literal_codes distance_codes
 )
 
 @private
-find_hclen (clen_lens: arr.Array Int) (i: Int) -> Int =
-    if i < 4 then 4
-    else if arr.get clen_lens (arr.get clen_order i) > 0 then i + 1
-    else find_hclen clen_lens (i - 1)
+write_gzip_header (writer: BitWriter) -> BitWriter =
+    writer
+    |> write_byte 31
+    |> write_byte 139
+    |> write_byte 8
+    |> write_byte 0
+    |> write_uint32 0
+    |> write_byte 0
+    |> write_byte 3
 
 @private
-any_nonzero (a: arr.Array Int) (i: Int) (n: Int) -> Bool =
-    if i == n then False
-    else if arr.get a i > 0 then True
-    else any_nonzero a (i + 1) n
+find_code_length_count (lengths: array.Array Int) (index: Int) -> Int =
+    if index < 4 then 4
+    else if array.get lengths (array.get code_length_order index) > 0 then index + 1
+    else find_code_length_count lengths (index - 1)
+
+@private
+has_nonzero (values: array.Array Int) (index: Int) (count: Int) -> Bool =
+    if index == count then False
+    else array.get values index > 0 or has_nonzero values (index + 1) count
 
 /// Compress `input` bytes into a valid RFC 1952 gzip stream.
 gzip_compress (input: List Int) -> List Int = (
-    src := arr.from_list input 0;
-    n := arr.size src;
-    crc := crc32_array src n;
-    (toks, lfreq, dfreq0) := lz77_compress src n;
-    dfreq := if any_nonzero dfreq0 0 30 then dfreq0 else arr.set dfreq0 0 1;
-    llens := build_code_lengths lfreq 286 15;
-    dlens := build_code_lengths dfreq 30 15;
-    hlit := last_nonzero llens 285 257;
-    hdist := last_nonzero dlens 29 1;
-    all_lens := concat_lens llens hlit dlens hdist;
-    (rle_items, cf) := rle_encode all_lens (hlit + hdist);
-    clen_lens := build_code_lengths cf 19 7;
-    hclen := find_hclen clen_lens 18;
-    clen_codes := build_encode_codes clen_lens 19;
-    lcodes := build_encode_codes llens 286;
-    dcodes := build_encode_codes dlens 30;
-    w := write_gzip_header (writer_new ());
-    w := write_bits w 1 1;
-    w := write_bits w 2 2;
-    w := write_bits w (hlit - 257) 5;
-    w := write_bits w (hdist - 1) 5;
-    w := write_bits w (hclen - 4) 4;
-    w := write_clen_lens w clen_lens 0 hclen;
-    w := write_rle w rle_items clen_codes;
-    w := write_tokens w toks lcodes dcodes;
-    w := writer_align w;
-    w := write_u32_le w crc;
-    w := write_u32_le w (n % 4294967296);
-    writer_finish w
+    source := array.from_list input 0;
+    size := array.size source;
+    checksum := crc.of_array source size;
+    { tokens; literal_freqs; distance_freqs } := lz77_compress source size;
+    distance_freqs := if has_nonzero distance_freqs 0 30 then distance_freqs else array.set distance_freqs 0 1;
+    literal_lengths := build_code_lengths literal_freqs 286 15;
+    distance_lengths := build_code_lengths distance_freqs 30 15;
+    literal_count := last_nonzero literal_lengths 285 257;
+    distance_count := last_nonzero distance_lengths 29 1;
+    all_lengths := concat_arrays literal_lengths literal_count distance_lengths distance_count;
+    (run_items, code_length_freqs) := rle_encode all_lengths (literal_count + distance_count);
+    code_length_bits := build_code_lengths code_length_freqs 19 7;
+    code_length_count := find_code_length_count code_length_bits 18;
+    code_length_codes := build_encode_codes code_length_bits 19;
+    literal_codes := build_encode_codes literal_lengths 286;
+    distance_codes := build_encode_codes distance_lengths 30;
+    new_writer ()
+        |> write_gzip_header
+        |> write_bits 1 1
+        |> write_bits 2 2
+        |> write_bits (literal_count - 257) 5
+        |> write_bits (distance_count - 1) 5
+        |> write_bits (code_length_count - 4) 4
+        |> write_code_length_header code_length_bits 0 code_length_count
+        |> write_run_lengths run_items code_length_codes
+        |> write_tokens tokens literal_codes distance_codes
+        |> align_writer
+        |> write_uint32 checksum
+        |> write_uint32 (size % 4294967296)
+        |> finish_writer
 )
 
-// --- Tests ---
-
 @expect = ([], 0, 0)
-t_roundtrip_empty := gunzip (gzip_compress [])
+test_roundtrip_empty := gunzip (gzip_compress [])
 
 @expect = ([65], 1, 3554254475)
-t_roundtrip_one := gunzip (gzip_compress [65])
+test_roundtrip_one := gunzip (gzip_compress [65])
 
 @expect = True
-t_roundtrip_rep := (
-    mk (n: Int) (acc: List Int) -> List Int =
-        if n == 0 then acc else mk (n - 1) [97, 98, 99, 100, ..acc];
-    orig := mk 30 [];
-    gz := gzip_compress orig;
-    (dec, len, _) := gunzip gz !!;
-    dec == orig and len == 120
+test_roundtrip_repeated := (
+    repeat (count: Int) (acc: List Int) -> List Int =
+        if count == 0 then acc else repeat (count - 1) [97, 98, 99, 100, ..acc];
+    original := repeat 30 [];
+    compressed := gzip_compress original;
+    (decoded, length, _) := gunzip compressed !!;
+    decoded == original and length == 120
 )

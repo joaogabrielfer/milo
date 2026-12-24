@@ -2,255 +2,272 @@
 
 list := import "../std/list.milo"
 text := import "../std/text.milo"
-use "./json.milo" { Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj, JField, JsonError, digit_to_float }
+use "./json.milo" { Json, Null, Flag, Integer, Decimal, Text, Array, Object, Entry, ParseError, digit_to_float }
 
-PRes T :: Result (T * List Int * Int) JsonError
+@private
+Parsed T :: { value: T; rest: List Int; position: Int }
 
-is_ws (c: Int) -> Bool = c == 32 or c == 10 or c == 13 or c == 9
+@private
+ParseResult T :: Fallible (Parsed T) ParseError
 
-skip_ws (bs: List Int) (pos: Int) -> List Int * Int = case bs of
-    | [c, ..rest] if is_ws c => skip_ws rest (pos + 1)
-    | _ => (bs, pos)
+@private
+parsed (value: 'T) (rest: List Int) (position: Int) -> Parsed 'T = { =value; =rest; =position }
 
-hex_val (c: Int) -> Int =
-    if c >= 48 and c <= 57 then c - 48
-    else if c >= 97 and c <= 102 then c - 87
-    else if c >= 65 and c <= 70 then c - 55
-    else -1
+@private
+is_whitespace code := code == 32 or code == 10 or code == 13 or code == 9
 
-/// 10.0 raised to a non-negative integer power.
-pow10_pos (e: Int) -> Float = (
-    go (base: Float) (n: Int) (acc: Float) -> Float =
-        if n <= 0 then acc
-        else if n % 2 == 1 then go (base * base) (n / 2) (acc * base)
-        else go (base * base) (n / 2) acc;
-    if e > 308 then 1.0e308 else go 10.0 e 1.0
+@private
+skip_whitespace: (List Int, Int) -> List Int * Int
+skip_whitespace ([code, ..rest] as bytes) position =
+    if is_whitespace code then skip_whitespace rest (position + 1) else (bytes, position)
+skip_whitespace [] position = ([], position)
+
+@private
+hex_value (code: Int) -> Option Int = case code of
+    | 48..=57 => Some (code - 48)
+    | 97..=102 => Some (code - 87)
+    | 65..=70 => Some (code - 55)
+    | _ => None
+
+@private
+power_of_ten (exponent: Int) -> Float = (
+    go (base: Float) (remaining: Int) (acc: Float) -> Float =
+        if remaining <= 0 then acc
+        else if remaining % 2 == 1 then go (base * base) (remaining / 2) (acc * base)
+        else go (base * base) (remaining / 2) acc;
+    if exponent > 308 then 1.0e308 else go 10.0 exponent 1.0
 )
 
-scale_pow10 (x: Float) (e: Int) -> Float =
-    if e == 0 then x
-    else if e > 0 then x * pow10_pos e
-    else if e < -308 then x / pow10_pos 308 / pow10_pos (-e - 308)
-    else x / pow10_pos (-e)
+@private
+scale_by_ten (value: Float) (exponent: Int) -> Float =
+    if exponent == 0 then value
+    else if exponent > 0 then value * power_of_ten exponent
+    else if exponent < -308 then value / power_of_ten 308 / power_of_ten (-exponent - 308)
+    else value / power_of_ten (-exponent)
 
-/// Convert a single Unicode code point to a String snippet for JStr.
-code_to_str (c: Int) -> String =
-    if c >= 32 and c < 127 then text.char c
-    else if c == 10 then "\n"
-    else if c == 9 then "\t"
-    else if c == 13 then "\r"
-    else "?"
+@private
+parse_hex4: (List Int, Int) -> ParseResult Int
+parse_hex4 [a, b, c, d, ..rest] position = (
+    value := (
+        va := hex_value a ?;
+        vb := hex_value b ?;
+        vc := hex_value c ?;
+        vd := hex_value d ?;
+        ((va * 16 + vb) * 16 + vc) * 16 + vd
+    );
+    if value is Int then parsed value rest (position + 4)
+    else Err (ParseError position "invalid hex digit in \\u escape")
+)
+parse_hex4 _ position = Err (ParseError position "incomplete \\u escape")
 
-parse_hex4 (bs: List Int) (pos: Int) -> PRes Int = case bs of
-    | [a, b, c, d, ..rest] => (
-        va := hex_val a;
-        vb := hex_val b;
-        vc := hex_val c;
-        vd := hex_val d;
-        if va < 0 or vb < 0 or vc < 0 or vd < 0 then
-            Err (JsonError pos "invalid hex digit in \\u escape")
-        else
-            Ok ((((va * 16 + vb) * 16 + vc) * 16 + vd), rest, pos + 4)
-    )
-    | _ => Err (JsonError pos "incomplete \\u escape")
-
-parse_unicode (bs: List Int) (pos: Int) -> PRes Int = (
-    (cp, rest, p1) := parse_hex4 bs pos ?;
-    if cp >= 55296 and cp <= 56319 then (
-        case rest of
-            | [92, 117, ..rest2] => (
-                (lo, rest3, p2) := parse_hex4 rest2 (p1 + 2) ?;
-                if lo >= 56320 and lo <= 57343 then
-                    Ok (65536 + (cp - 55296) * 1024 + (lo - 56320), rest3, p2)
+@private
+parse_unicode (bytes: List Int) (position: Int) -> ParseResult Int = (
+    high := parse_hex4 bytes position ?;
+    case high.value of
+        | 55296..=56319 => (case high.rest of
+            | [92, 117, ..after_tag] => (
+                low := parse_hex4 after_tag (high.position + 2) ?;
+                if low.value >= 56320 and low.value <= 57343 then
+                    parsed (65536 + (high.value - 55296) * 1024 + (low.value - 56320)) low.rest low.position
                 else
-                    Err (JsonError p1 "invalid low surrogate in \\u escape")
+                    Err (ParseError high.position "invalid low surrogate in \\u escape")
             )
-            | _ => Err (JsonError p1 "missing low surrogate after high surrogate")
-    ) else if cp >= 56320 and cp <= 57343 then
-        Err (JsonError pos "unexpected lone low surrogate in \\u escape")
-    else
-        Ok (cp, rest, p1)
+            | _ => Err (ParseError high.position "missing low surrogate after high surrogate"))
+        | 56320..=57343 => Err (ParseError position "unexpected lone low surrogate in \\u escape")
+        | _ => high
 )
 
-parse_string_body (bs: List Int) (pos: Int) (acc_s: String) (acc_c: List Int) -> PRes (String * List Int) = case bs of
-    | [] => Err (JsonError pos "unterminated string")
-    | [34, ..rest] => Ok ((acc_s, list.reverse acc_c), rest, pos + 1)
-    | [92, ..rest] => (
-        case rest of
-            | [] => Err (JsonError (pos + 1) "unterminated escape sequence")
-            | [34, ..r] => parse_string_body r (pos + 2) (acc_s <> "\"") [34, ..acc_c]
-            | [92, ..r] => parse_string_body r (pos + 2) (acc_s <> "\\") [92, ..acc_c]
-            | [47, ..r] => parse_string_body r (pos + 2) (acc_s <> "/") [47, ..acc_c]
-            | [98, ..r] => parse_string_body r (pos + 2) (acc_s <> "?") [8, ..acc_c]
-            | [102, ..r] => parse_string_body r (pos + 2) (acc_s <> "?") [12, ..acc_c]
-            | [110, ..r] => parse_string_body r (pos + 2) (acc_s <> "\n") [10, ..acc_c]
-            | [114, ..r] => parse_string_body r (pos + 2) (acc_s <> "\r") [13, ..acc_c]
-            | [116, ..r] => parse_string_body r (pos + 2) (acc_s <> "\t") [9, ..acc_c]
-            | [117, ..r] => (
-                (cp, r2, p2) := parse_unicode r (pos + 2) ?;
-                parse_string_body r2 p2 (acc_s <> code_to_str cp) [cp, ..acc_c]
-            )
-            | _ => Err (JsonError (pos + 1) "invalid escape character")
-    )
-    | [c, ..rest] =>
-        if c < 32 then Err (JsonError pos "unescaped control character in string")
-        else parse_string_body rest (pos + 1) (acc_s <> code_to_str c) [c, ..acc_c]
+@private
+parse_string_body: (List Int, Int, String, List Int) -> ParseResult (String * List Int)
+parse_string_body [] position _ _ = Err (ParseError position "unterminated string")
+parse_string_body [34, ..rest] position acc_text acc_codes =
+    parsed (acc_text, list.reverse acc_codes) rest (position + 1)
+parse_string_body [92] position _ _ = Err (ParseError (position + 1) "unterminated escape sequence")
+parse_string_body [92, 34, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "\"") [34, ..acc_codes]
+parse_string_body [92, 92, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "\\") [92, ..acc_codes]
+parse_string_body [92, 47, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "/") [47, ..acc_codes]
+parse_string_body [92, 98, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "?") [8, ..acc_codes]
+parse_string_body [92, 102, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "?") [12, ..acc_codes]
+parse_string_body [92, 110, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "\n") [10, ..acc_codes]
+parse_string_body [92, 114, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "\r") [13, ..acc_codes]
+parse_string_body [92, 116, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 2) (acc_text <> "\t") [9, ..acc_codes]
+parse_string_body [92, 117, ..rest] position acc_text acc_codes = (
+    res := parse_unicode rest (position + 2) ?;
+    parse_string_body res.rest res.position (acc_text <> text.char res.value) [res.value, ..acc_codes]
+)
+parse_string_body [92, .._] position _ _ = Err (ParseError (position + 1) "invalid escape character")
+parse_string_body [0..=31, .._] position _ _ = Err (ParseError position "unescaped control character in string")
+parse_string_body [code, ..rest] position acc_text acc_codes =
+    parse_string_body rest (position + 1) (acc_text <> text.char code) [code, ..acc_codes]
 
-parse_exp (bs: List Int) (pos: Int) -> PRes Int = (
-    read_digits (xs: List Int) (p: Int) (acc: Int) (any: Bool) -> PRes Int = case xs of
-        | [c, ..rest] if c >= 48 and c <= 57 => (
-            next := if acc < 10000 then acc * 10 + (c - 48) else acc;
-            read_digits rest (p + 1) next True
+@private
+parse_exponent (bytes: List Int) (position: Int) -> ParseResult Int = (
+    read_digits (xs: List Int) (pos: Int) (acc: Int) (seen: Bool) -> ParseResult Int = case xs of
+        | [48..=57 as code, ..rest] => (
+            next := if acc < 10000 then acc * 10 + (code - 48) else acc;
+            read_digits rest (pos + 1) next True
         )
-        | _ => if any then Ok (acc, xs, p) else Err (JsonError p "expected digit in exponent");
-    case bs of
-        | [43, ..rest] => read_digits rest (pos + 1) 0 False
+        | _ =>
+            if seen then parsed acc xs pos
+            else Err (ParseError pos "expected digit in exponent");
+    case bytes of
+        | [43, ..rest] => read_digits rest (position + 1) 0 False
         | [45, ..rest] => (
-            (e, rest2, p2) := read_digits rest (pos + 1) 0 False ?;
-            Ok (-e, rest2, p2)
+            res := read_digits rest (position + 1) 0 False ?;
+            parsed (-res.value) res.rest res.position
         )
-        | _ => read_digits bs pos 0 False
+        | _ => read_digits bytes position 0 False
 )
 
-parse_frac (bs: List Int) (pos: Int) -> PRes (Float * Int) = (
-    go (xs: List Int) (p: Int) (acc: Float) (n: Int) -> PRes (Float * Int) = case xs of
-        | [c, ..rest] if c >= 48 and c <= 57 =>
-            if n < 18 then go rest (p + 1) (acc * 10.0 + digit_to_float (c - 48)) (n + 1)
-            else go rest (p + 1) acc n
-        | _ => if n > 0 then Ok ((acc, n), xs, p) else Err (JsonError p "expected digit after decimal point");
-    go bs pos 0.0 0
+@private
+parse_fraction (bytes: List Int) (position: Int) -> ParseResult (Float * Int) = (
+    go (xs: List Int) (pos: Int) (acc: Float) (digits: Int) -> ParseResult (Float * Int) = case xs of
+        | [48..=57 as code, ..rest] =>
+            if digits < 18 then go rest (pos + 1) (acc * 10.0 + digit_to_float (code - 48)) (digits + 1)
+            else go rest (pos + 1) acc digits
+        | _ =>
+            if digits > 0 then parsed (acc, digits) xs pos
+            else Err (ParseError pos "expected digit after decimal point");
+    go bytes position 0.0 0
 )
 
-parse_number (bs: List Int) (pos: Int) -> PRes Json = (
+@private
+parse_number (bytes: List Int) (position: Int) -> ParseResult Json = (
     min_div10 := -922337203685477580;
-    (neg, bs1, p1) := case bs of
-        | [45, ..rest] => (True, rest, pos + 1)
-        | _ => (False, bs, pos);
-    max_last := if neg then 8 else 7;
-    read_int (xs: List Int) (p: Int) (iacc: Int) (facc: Float) (ovf: Bool) -> Int * Float * Bool * List Int * Int =
+    (negative, bytes, start_pos) := case bytes of
+        | [45, ..rest] => (True, rest, position + 1)
+        | _ => (False, bytes, position);
+    max_last := if negative then 8 else 7;
+    read_digits (xs: List Int) (pos: Int) (int_acc: Int) (float_acc: Float) (overflow: Bool)
+        -> Int * Float * Bool * List Int * Int =
         case xs of
-            | [c, ..rest] if c >= 48 and c <= 57 => (
-                d := c - 48;
-                new_ovf := ovf or iacc < min_div10 or (iacc == min_div10 and d > max_last);
-                new_iacc := if new_ovf then iacc else iacc * 10 - d;
-                read_int rest (p + 1) new_iacc (facc * 10.0 + digit_to_float d) new_ovf
+            | [48..=57 as code, ..rest] => (
+                digit := code - 48;
+                next_overflow := overflow or int_acc < min_div10 or (int_acc == min_div10 and digit > max_last);
+                next_int := if next_overflow then int_acc else int_acc * 10 - digit;
+                read_digits rest (pos + 1) next_int (float_acc * 10.0 + digit_to_float digit) next_overflow
             )
-            | _ => (iacc, facc, ovf, xs, p);
-    finish_float (fval: Float) (xs: List Int) (p: Int) -> PRes Json = (
-        (f2, xs2, p2) := (case xs of
-            | [46, ..r] => (
-                ((fnum, flen), r2, p_f) := parse_frac r (p + 1) ?;
-                Ok (fval + scale_pow10 fnum (-flen), r2, p_f)
+            | _ => (int_acc, float_acc, overflow, xs, pos);
+    finish_decimal (initial: Float) (xs: List Int) (pos: Int) -> ParseResult Json = (
+        with_frac := (case xs of
+            | [46, ..rest] => (
+                frac := parse_fraction rest (pos + 1) ?;
+                (frac_value, frac_len) := frac.value;
+                parsed (initial + scale_by_ten frac_value (-frac_len)) frac.rest frac.position
             )
-            | _ => Ok (fval, xs, p)
-        ) ?;
-        (f3, xs3, p3) := (case xs2 of
-            | [101, ..r] => (
-                (e, r2, p_e) := parse_exp r (p2 + 1) ?;
-                Ok (scale_pow10 f2 e, r2, p_e)
+            | _ => parsed initial xs pos) ?;
+        with_exp := (case with_frac.rest of
+            | [101, ..rest] | [69, ..rest] => (
+                exp := parse_exponent rest (with_frac.position + 1) ?;
+                parsed (scale_by_ten with_frac.value exp.value) exp.rest exp.position
             )
-            | [69, ..r] => (
-                (e, r2, p_e) := parse_exp r (p2 + 1) ?;
-                Ok (scale_pow10 f2 e, r2, p_e)
-            )
-            | _ => Ok (f2, xs2, p2)
-        ) ?;
-        Ok (JFloat (if neg then -f3 else f3), xs3, p3)
+            | _ => with_frac) ?;
+        parsed (Decimal (if negative then -with_exp.value else with_exp.value)) with_exp.rest with_exp.position
     );
-    case bs1 of
-        | [48, c, .._] if c >= 48 and c <= 57 =>
-            Err (JsonError (p1 + 1) "leading zero in number")
-        | [48, ..rest] => (
+    case bytes of
+        | [48, 48..=57, .._] => Err (ParseError (start_pos + 1) "leading zero in number")
+        | [48, ..([46, .._] as rest)]
+        | [48, ..([101, .._] as rest)]
+        | [48, ..([69, .._] as rest)] => finish_decimal 0.0 rest (start_pos + 1)
+        | [48, ..rest] => parsed (Integer 0) rest (start_pos + 1)
+        | [49..=57 as code, ..rest] => (
+            digit := code - 48;
+            (int_acc, float_acc, overflow, rest, next_pos) :=
+                read_digits rest (start_pos + 1) (-digit) (digit_to_float digit) False;
             case rest of
-                | [46, .._] => finish_float 0.0 rest (p1 + 1)
-                | [101, .._] => finish_float 0.0 rest (p1 + 1)
-                | [69, .._] => finish_float 0.0 rest (p1 + 1)
-                | _ => Ok (JInt 0, rest, p1 + 1)
-        )
-        | [c, ..rest] if c >= 49 and c <= 57 => (
-            d := c - 48;
-            (iacc, facc, ovf, rest2, p2) := read_int rest (p1 + 1) (-d) (digit_to_float d) False;
-            case rest2 of
-                | [46, .._] => finish_float facc rest2 p2
-                | [101, .._] => finish_float facc rest2 p2
-                | [69, .._] => finish_float facc rest2 p2
+                | [46, .._] | [101, .._] | [69, .._] => finish_decimal float_acc rest next_pos
                 | _ =>
-                    if ovf then Err (JsonError pos "integer overflow")
-                    else Ok (JInt (if neg then iacc else -iacc), rest2, p2)
+                    if overflow then Err (ParseError position "integer overflow")
+                    else parsed (Integer (if negative then int_acc else -int_acc)) rest next_pos
         )
-        | _ => Err (JsonError p1 "expected digit in number")
+        | _ => Err (ParseError start_pos "expected digit in number")
 )
 
-parse_array (bs: List Int) (pos: Int) -> PRes Json = (
-    (bs1, p1) := skip_ws bs pos;
-    go (xs: List Int) (p: Int) (acc: List Json) -> PRes Json = (
-        (v, xs2, p2) := parse_value xs p ?;
-        (xs3, p3) := skip_ws xs2 p2;
-        case xs3 of
-            | [44, ..rest] => (
-                (xs4, p4) := skip_ws rest (p3 + 1);
-                go xs4 p4 [v, ..acc]
+@private
+parse_array (bytes: List Int) (position: Int) -> ParseResult Json = (
+    (bytes, position) := skip_whitespace bytes position;
+    go (xs: List Int) (pos: Int) (acc: List Json) -> ParseResult Json = (
+        item := parse_value xs pos ?;
+        (rest, after_ws) := skip_whitespace item.rest item.position;
+        case rest of
+            | [44, ..more] => (
+                (more, next_pos) := skip_whitespace more (after_ws + 1);
+                go more next_pos [item.value, ..acc]
             )
-            | [93, ..rest] => Ok (JArr (list.reverse [v, ..acc]), rest, p3 + 1)
-            | _ => Err (JsonError p3 "expected ',' or ']' in array")
+            | [93, ..more] => parsed (Array (list.reverse [item.value, ..acc])) more (after_ws + 1)
+            | _ => Err (ParseError after_ws "expected ',' or ']' in array")
     );
-    case bs1 of
-        | [93, ..rest] => Ok (JArr [], rest, p1 + 1)
-        | _ => go bs1 p1 []
+    case bytes of
+        | [93, ..rest] => parsed (Array []) rest (position + 1)
+        | _ => go bytes position []
 )
 
-parse_object (bs: List Int) (pos: Int) -> PRes Json = (
-    (bs1, p1) := skip_ws bs pos;
-    go (xs: List Int) (p: Int) (acc: List JField) -> PRes Json = (
-        case xs of
-            | [34, ..rest] => (
-                ((ks, kc), xs2, p2) := parse_string_body rest (p + 1) "" [] ?;
-                (xs3, p3) := skip_ws xs2 p2;
-                case xs3 of
-                    | [58, ..rest2] => (
-                        (xs4, p4) := skip_ws rest2 (p3 + 1);
-                        (v, xs5, p5) := parse_value xs4 p4 ?;
-                        (xs6, p6) := skip_ws xs5 p5;
-                        entry := JField ks kc v;
-                        case xs6 of
-                            | [44, ..rest3] => (
-                                (xs7, p7) := skip_ws rest3 (p6 + 1);
-                                go xs7 p7 [entry, ..acc]
-                            )
-                            | [125, ..rest3] => Ok (JObj (list.reverse [entry, ..acc]), rest3, p6 + 1)
-                            | _ => Err (JsonError p6 "expected ',' or '}' in object")
-                    )
-                    | _ => Err (JsonError p3 "expected ':' after object key")
+@private
+parse_entry: (List Int, Int) -> ParseResult Entry
+parse_entry [34, ..rest] position = (
+    key_parsed := parse_string_body rest (position + 1) "" [] ?;
+    (key, codes) := key_parsed.value;
+    (rest, position) := skip_whitespace key_parsed.rest key_parsed.position;
+    case rest of
+        | [58, ..after_colon] => (
+            (after_colon, position) := skip_whitespace after_colon (position + 1);
+            val := parse_value after_colon position ?;
+            parsed { =key; =codes; value := val.value } val.rest val.position
+        )
+        | _ => Err (ParseError position "expected ':' after object key")
+)
+parse_entry _ position = Err (ParseError position "expected string key in object")
+
+@private
+parse_object (bytes: List Int) (position: Int) -> ParseResult Json = (
+    (bytes, position) := skip_whitespace bytes position;
+    go (xs: List Int) (pos: Int) (acc: List Entry) -> ParseResult Json = (
+        entry := parse_entry xs pos ?;
+        (rest, after_ws) := skip_whitespace entry.rest entry.position;
+        case rest of
+            | [44, ..more] => (
+                (more, next_pos) := skip_whitespace more (after_ws + 1);
+                go more next_pos [entry.value, ..acc]
             )
-            | _ => Err (JsonError p "expected string key in object")
+            | [125, ..more] => parsed (Object (list.reverse [entry.value, ..acc])) more (after_ws + 1)
+            | _ => Err (ParseError after_ws "expected ',' or '}' in object")
     );
-    case bs1 of
-        | [125, ..rest] => Ok (JObj [], rest, p1 + 1)
-        | _ => go bs1 p1 []
+    case bytes of
+        | [125, ..rest] => parsed (Object []) rest (position + 1)
+        | _ => go bytes position []
 )
 
-parse_value (bs: List Int) (pos: Int) -> PRes Json = (
-    (bs1, p1) := skip_ws bs pos;
-    case bs1 of
-        | [] => Err (JsonError p1 "unexpected end of input")
-        | [123, ..rest] => parse_object rest (p1 + 1)
-        | [91, ..rest] => parse_array rest (p1 + 1)
+@private
+parse_value (bytes: List Int) (position: Int) -> ParseResult Json = (
+    (bytes, position) := skip_whitespace bytes position;
+    case bytes of
+        | [] => Err (ParseError position "unexpected end of input")
+        | [123, ..rest] => parse_object rest (position + 1)
+        | [91, ..rest] => parse_array rest (position + 1)
         | [34, ..rest] => (
-            ((s, cs), rest2, p2) := parse_string_body rest (p1 + 1) "" [] ?;
-            Ok (JStr s cs, rest2, p2)
+            res := parse_string_body rest (position + 1) "" [] ?;
+            (text_val, codes) := res.value;
+            parsed (Text text_val codes) res.rest res.position
         )
-        | [116, 114, 117, 101, ..rest] => Ok (JBool True, rest, p1 + 4)
-        | [102, 97, 108, 115, 101, ..rest] => Ok (JBool False, rest, p1 + 5)
-        | [110, 117, 108, 108, ..rest] => Ok (JNull, rest, p1 + 4)
-        | [c, .._] if c == 45 or (c >= 48 and c <= 57) => parse_number bs1 p1
-        | _ => Err (JsonError p1 "unexpected token")
+        | [116, 114, 117, 101, ..rest] => parsed (Flag True) rest (position + 4)
+        | [102, 97, 108, 115, 101, ..rest] => parsed (Flag False) rest (position + 5)
+        | [110, 117, 108, 108, ..rest] => parsed Null rest (position + 4)
+        | [45, .._] | [48..=57, .._] => parse_number bytes position
+        | _ => Err (ParseError position "unexpected token")
 )
 
 /// Parse a complete JSON document from ASCII/UTF-8 byte codes.
-parse (bs: List Int) -> Result Json JsonError = (
-    (v, rest, p1) := parse_value bs 0 ?;
-    (rest2, p2) := skip_ws rest p1;
-    case rest2 of
-        | [] => Ok v
-        | _ => Err (JsonError p2 "trailing content after JSON value")
+parse (bytes: List Int) -> Fallible Json ParseError = (
+    { value; rest; position } := parse_value bytes 0 ?;
+    (rest, position) := skip_whitespace rest position;
+    if rest is [] then value
+    else Err (ParseError position "trailing content after JSON value")
 )

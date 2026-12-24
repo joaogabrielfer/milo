@@ -51,4 +51,6 @@ What the first versions of these programs did, and how they should be written. T
 - **`f` as an argument is a call through a closure.** `list.fold` with a lambda takes about 1.7 times as long as the same loop by hand. In a hot loop that is a reason for `go`, with a comment.
 - **Annotate a function that updates a record it is given.** `{ ..position; side = … }` needs to know what `position` holds, or the checker says `$unknownSpread`. This goes for small private functions too.
 - **A big `case` can read better than clauses,** when the other parameters stay the same in every clause, as in `compile expression scope`.
+- **Members of a module literal see each other.** In `{ cursor := next cursor; byte := get window cursor }`, the second `cursor` is the new one, not the parameter. Compute such values before the literal, or give them other names.
+- **Take a record with a big array apart before a hot loop.** `{ ..output; window = array.set output.window … }` keeps the old record alive, so the array is copied. Pass the array as a parameter of its own.
 - **Unannotated functions that call each other over a tree take the checker very long.** Annotate them.

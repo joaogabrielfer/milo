@@ -1,20 +1,16 @@
-// Compress data.raw_bytes and print the gzip bytes as integers for check.py.
+// Compress `data.raw_bytes` and print the gzip bytes as integers for `check.py`.
 
 use "./data.milo" { raw_bytes }
 use "./deflate.milo" { gzip_compress }
 
 @private
-print_chunk (xs: List Int) (left: Int) (acc: String) -> List Int = case xs of
-    | [] => (_ := if acc != "" then println acc else (); [])
-    | [b, ..rest] => (
-        s := if acc == "" then show b else acc <> " " <> show b;
-        if left == 1 then (_ := println s; rest)
-        else print_chunk rest (left - 1) s
-    )
+print_lines [] _ "" := ()
+print_lines [] _ acc := println acc
+print_lines [byte, ..rest] 1 acc := (
+    println (if acc == "" then show byte else "$(acc) $(byte)");
+    print_lines rest 32 ""
+)
+print_lines [byte, ..rest] left acc :=
+    print_lines rest (left - 1) (if acc == "" then show byte else "$(acc) $(byte)")
 
-@private
-print_all (xs: List Int) -> () = case xs of
-    | [] => ()
-    | _ => print_all (print_chunk xs 32 "")
-
-main () := print_all (gzip_compress raw_bytes)
+main () := print_lines (gzip_compress raw_bytes) 32 ""

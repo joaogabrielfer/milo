@@ -1,288 +1,312 @@
 // RFC 1952 (gzip) + RFC 1951 (deflate) decompressor.
-// Errors are returned as `Err $atom`, never panics.
 
-use "../std/array.milo" as arr
-use "./bits.milo" { BitReader, reader_new, read_bits, align_byte, read_byte, read_u16_le, read_u32_le }
-use "./crc.milo" { crc_init, crc_step, crc_final }
-use "./huffman.milo" { HuffTable, build_table, decode_huff, fixed_litlen_table, fixed_dist_table }
+array := import "../std/array.milo"
+list := import "../std/list.milo"
+crc := import "./crc.milo"
+use "./bits.milo" { BitReader, new_reader, read_bits, align_byte, read_byte, read_uint16, read_uint32 }
+use "./huffman.milo" { Table, build_table, decode, fixed_literal_table, fixed_distance_table }
 
-// --- Deflate tables ---
-
-len_base: arr.Array Int = arr.from_list [
+length_base: array.Array Int = array.from_list [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
 ] 0
 
-len_extra: arr.Array Int = arr.from_list [
+length_extra: array.Array Int = array.from_list [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ] 0
 
-dist_base: arr.Array Int = arr.from_list [
+distance_base: array.Array Int = array.from_list [
     1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
 ] 0
 
-dist_extra: arr.Array Int = arr.from_list [
+distance_extra: array.Array Int = array.from_list [
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
 ] 0
 
-clen_order: arr.Array Int = arr.from_list [
-    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+code_length_order: array.Array Int = array.from_list [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ] 0
 
-// --- Window & output state ---
-
-win_next (p: Int) -> Int = (p + 1) % 32768
-win_back (p: Int) (dist: Int) -> Int = (p + 32768 - dist) % 32768
-bit_set (flags: Int) (mask: Int) -> Bool = (flags / mask) % 2 == 1
-
-OutState ::= OutState (arr.Array Int) Int Int Int (List Int)
+@private
+Output :: {
+    window: array.Array Int
+    cursor: Int
+    total: Int
+    checksum: Int
+    reversed: List Int
+}
 
 @private
-out_new () -> OutState = OutState (arr.make 32768 0) 0 0 crc_init []
+new_output () -> Output = {
+    window = array.make 32768 0
+    cursor = 0
+    total = 0
+    checksum = crc.initial
+    reversed = []
+}
 
 @private
-emit_byte (st: OutState) (b: Int) -> OutState = case st of
-    | OutState win wp total crc rev =>
-        OutState (arr.set win wp b) (win_next wp) (total + 1) (crc_step crc b) [b, ..rev]
+next_cursor cursor := (cursor + 1) % 32768
 
 @private
-copy_match (st: OutState) (dist: Int) (left: Int) -> OutState =
-    if left == 0 then st
-    else case st of
-        | OutState win wp total crc rev => (
-            b := arr.get win (win_back wp dist);
-            copy_match (OutState (arr.set win wp b) (win_next wp) (total + 1) (crc_step crc b) [b, ..rev]) dist (left - 1)
-        )
+back_cursor cursor distance := (cursor + 32768 - distance) % 32768
 
 @private
-rev_bytes (xs: List Int) (acc: List Int) -> List Int = case xs of
-    | [] => acc
-    | [x, ..rest] => rev_bytes rest [x, ..acc]
-
-// --- Gzip header (RFC 1952) ---
+flag_set flags mask := (flags / mask) % 2 == 1
 
 @private
-skip_bytes (r: BitReader) (n: Int) -> Fallible BitReader Atom =
-    if n == 0 then r
-    else (
-        (_, r1) := read_byte r ?;
-        skip_bytes r1 (n - 1)
-    )
+require (condition: Bool) (error: Atom) -> Status Atom =
+    if condition then () else Err error
 
 @private
-skip_cstring (r: BitReader) -> Fallible BitReader Atom = (
-    (b, r1) := read_byte r ?;
-    if b == 0 then r1 else skip_cstring r1
+emit_byte: (Output, Int) -> Output
+emit_byte { window; cursor; total; checksum; reversed } byte = (
+    next_window := array.set window cursor byte;
+    {
+        window := next_window
+        cursor := next_cursor cursor
+        total := total + 1
+        checksum := crc.step checksum byte
+        reversed := [byte, ..reversed]
+    }
 )
 
+// Hot copy loop: unpacks `Output` so `window` stays uniquely owned and updates in place.
 @private
-read_gzip_header (r: BitReader) -> Fallible BitReader Atom = (
-    (id1, r1) := read_byte r ?;
-    (id2, r2) := read_byte r1 ?;
-    if id1 != 31 or id2 != 139 then Err $badMagic
-    else (
-        (cm, r3) := read_byte r2 ?;
-        if cm != 8 then Err $badMethod
+copy_match (output: Output) (distance: Int) (length: Int) -> Output = (
+    go: (array.Array Int, Int, Int, Int, List Int, Int) -> Output;
+    go window cursor total checksum reversed left =
+        if left == 0 then { =window; =cursor; =total; =checksum; =reversed }
         else (
-            (flg, r4) := read_byte r3 ?;
-            if flg / 32 != 0 then Err $badFlags
-            else (
-                r5 := skip_bytes r4 6 ?;
-                r6 := (if bit_set flg 4 then (
-                    (xlen, ra) := read_u16_le r5 ?;
-                    skip_bytes ra xlen
-                ) else r5) ?;
-                r7 := (if bit_set flg 8 then skip_cstring r6 else r6) ?;
-                r8 := (if bit_set flg 16 then skip_cstring r7 else r7) ?;
-                if bit_set flg 2 then skip_bytes r8 2 else r8
-            )
-        )
-    )
+            byte := array.get window (back_cursor cursor distance);
+            next_win := array.set window cursor byte;
+            next_crc := crc.step checksum byte;
+            go next_win (next_cursor cursor) (total + 1) next_crc [byte, ..reversed] (left - 1)
+        );
+    { window; cursor; total; checksum; reversed } := output;
+    go window cursor total checksum reversed length
 )
 
-// --- Deflate blocks (RFC 1951) ---
-
 @private
-inflate_stored (r: BitReader) (st: OutState) -> Fallible (BitReader * OutState) Atom = (
-    r0 := align_byte r;
-    (len, r1) := read_u16_le r0 ?;
-    (nlen, r2) := read_u16_le r1 ?;
-    if len + nlen != 65535 then Err $badStoredLen
+skip_bytes (reader: BitReader) (count: Int) -> Fallible BitReader Atom =
+    if count == 0 then reader
     else (
-        go (r: BitReader) (st: OutState) (left: Int) -> Fallible (BitReader * OutState) Atom =
-            if left == 0 then (r, st)
-            else (
-                (b, rn) := read_byte r ?;
-                go rn (emit_byte st b) (left - 1)
-            );
-        go r2 st len
+        (_, reader) := read_byte reader ?;
+        skip_bytes reader (count - 1)
     )
+
+@private
+skip_cstring (reader: BitReader) -> Fallible BitReader Atom = (
+    (byte, reader) := read_byte reader ?;
+    if byte == 0 then reader else skip_cstring reader
 )
 
 @private
-inflate_huff (r: BitReader) (st: OutState) (lit_t: HuffTable) (dist_t: HuffTable) -> Fallible (BitReader * OutState) Atom = (
-    (sym, r1) := decode_huff lit_t r ?;
-    if sym < 256 then
-        inflate_huff r1 (emit_byte st sym) lit_t dist_t
-    else if sym == 256 then
-        (r1, st)
-    else if sym > 285 then
+skip_extra (reader: BitReader) -> Fallible BitReader Atom = (
+    (extra_len, reader) := read_uint16 reader ?;
+    skip_bytes reader extra_len
+)
+
+@private
+expect_byte (reader: BitReader) (expected: Int) (error: Atom) -> Fallible BitReader Atom = (
+    (byte, reader) := read_byte reader ?;
+    require (byte == expected) error;
+    reader
+)
+
+@private
+read_gzip_header (reader: BitReader) -> Fallible BitReader Atom = (
+    reader := expect_byte reader 31 $badMagic ?;
+    reader := expect_byte reader 139 $badMagic ?;
+    reader := expect_byte reader 8 $badMethod ?;
+    (flags, reader) := read_byte reader ?;
+    require (flags / 32 == 0) $badFlags;
+    reader := skip_bytes reader 6 ?;
+    reader := (if flag_set flags 4 then skip_extra reader else reader) ?;
+    reader := (if flag_set flags 8 then skip_cstring reader else reader) ?;
+    reader := (if flag_set flags 16 then skip_cstring reader else reader) ?;
+    if flag_set flags 2 then skip_bytes reader 2 else reader
+)
+
+@private
+inflate_stored (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
+    reader := align_byte reader;
+    (length, reader) := read_uint16 reader ?;
+    (complement, reader) := read_uint16 reader ?;
+    require (length + complement == 65535) $badStoredLen;
+    go (r: BitReader) (out: Output) (left: Int) -> Fallible (BitReader * Output) Atom =
+        if left == 0 then (r, out)
+        else (
+            (byte, r) := read_byte r ?;
+            go r (emit_byte out byte) (left - 1)
+        );
+    go reader output length
+)
+
+@private
+decode_match: (BitReader, Output, Int, Table) -> Fallible (BitReader * Output) Atom
+decode_match reader output symbol distance_table = (
+    length_index := symbol - 257;
+    (extra_len, reader) := read_bits reader (array.get length_extra length_index) ?;
+    match_length := array.get length_base length_index + extra_len;
+    (dist_symbol, reader) := decode distance_table reader ?;
+    require (dist_symbol <= 29) $badDistance;
+    (extra_dist, reader) := read_bits reader (array.get distance_extra dist_symbol) ?;
+    distance := array.get distance_base dist_symbol + extra_dist;
+    require (distance <= output.total and distance <= 32768) $badDistance;
+    (reader, copy_match output distance match_length)
+)
+
+@private
+inflate_huffman: (BitReader, Output, Table, Table) -> Fallible (BitReader * Output) Atom
+inflate_huffman reader output literal_table distance_table = (
+    (symbol, reader) := decode literal_table reader ?;
+    if symbol < 256 then
+        inflate_huffman reader (emit_byte output symbol) literal_table distance_table
+    else if symbol == 256 then
+        (reader, output)
+    else if symbol > 285 then
         Err $badSymbol
     else (
-        li := sym - 257;
-        (lex, r2) := read_bits r1 (arr.get len_extra li) ?;
-        mlen := arr.get len_base li + lex;
-        (dsym, r3) := decode_huff dist_t r2 ?;
-        if dsym > 29 then Err $badDistance
-        else (
-            (dex, r4) := read_bits r3 (arr.get dist_extra dsym) ?;
-            dist := arr.get dist_base dsym + dex;
-            case st of
-                | OutState _ _ total _ _ =>
-                    if dist > total or dist > 32768 then Err $badDistance
-                    else inflate_huff r4 (copy_match st dist mlen) lit_t dist_t
-        )
+        (reader, output) := decode_match reader output symbol distance_table ?;
+        inflate_huffman reader output literal_table distance_table
     )
 )
 
 @private
-read_clen_lens (r: BitReader) (hclen: Int) -> Fallible (BitReader * arr.Array Int) Atom = (
-    go (i: Int) (r: BitReader) (a: arr.Array Int) -> Fallible (BitReader * arr.Array Int) Atom =
-        if i == hclen then (r, a)
+read_code_length_table (reader: BitReader) (count: Int) -> Fallible (BitReader * array.Array Int) Atom = (
+    go (index: Int) (r: BitReader) (lengths: array.Array Int) -> Fallible (BitReader * array.Array Int) Atom =
+        if index == count then (r, lengths)
         else (
-            (v, r1) := read_bits r 3 ?;
-            go (i + 1) r1 (arr.set a (arr.get clen_order i) v)
+            (bits, r) := read_bits r 3 ?;
+            go (index + 1) r (array.set lengths (array.get code_length_order index) bits)
         );
-    go 0 r (arr.make 19 0)
+    go 0 reader (array.make 19 0)
 )
 
 @private
-fill_run (a: arr.Array Int) (pos: Int) (count: Int) (val: Int) -> arr.Array Int =
-    if count == 0 then a
-    else fill_run (arr.set a pos val) (pos + 1) (count - 1) val
+fill_run (lengths: array.Array Int) (position: Int) (count: Int) (value: Int) -> array.Array Int =
+    if count == 0 then lengths
+    else fill_run (array.set lengths position value) (position + 1) (count - 1) value
 
 @private
-read_dyn_lens (r: BitReader) (clen_t: HuffTable) (total: Int) -> Fallible (BitReader * arr.Array Int) Atom = (
-    go (i: Int) (r: BitReader) (a: arr.Array Int) -> Fallible (BitReader * arr.Array Int) Atom =
-        if i == total then (r, a)
+apply_run: (BitReader, array.Array Int, Int, Int, Int, Int, Int) -> Fallible (BitReader * array.Array Int * Int) Atom
+apply_run reader lengths index total extra_bits base value = (
+    (extra, reader) := read_bits reader extra_bits ?;
+    count := base + extra;
+    require (index + count <= total) $badHeader;
+    (reader, fill_run lengths index count value, index + count)
+)
+
+@private
+read_dynamic_lengths: (BitReader, Table, Int) -> Fallible (BitReader * array.Array Int) Atom
+read_dynamic_lengths reader code_table total = (
+    go (index: Int) (r: BitReader) (lengths: array.Array Int) -> Fallible (BitReader * array.Array Int) Atom =
+        if index == total then (r, lengths)
         else (
-            (sym, r1) := decode_huff clen_t r ?;
-            if sym < 16 then
-                go (i + 1) r1 (arr.set a i sym)
-            else if sym == 16 then (
-                if i == 0 then Err $badHeader
-                else (
-                    (ex, r2) := read_bits r1 2 ?;
-                    cnt := 3 + ex;
-                    if i + cnt > total then Err $badHeader
-                    else go (i + cnt) r2 (fill_run a i cnt (arr.get a (i - 1)))
+            (symbol, r) := decode code_table r ?;
+            case symbol of
+                | 0..=15 => go (index + 1) r (array.set lengths index symbol)
+                | 16 => (
+                    require (index > 0) $badHeader;
+                    (r, lengths, next) := apply_run r lengths index total 2 3 (array.get lengths (index - 1)) ?;
+                    go next r lengths
                 )
-            ) else if sym == 17 then (
-                (ex, r2) := read_bits r1 3 ?;
-                cnt := 3 + ex;
-                if i + cnt > total then Err $badHeader
-                else go (i + cnt) r2 (fill_run a i cnt 0)
-            ) else (
-                (ex, r2) := read_bits r1 7 ?;
-                cnt := 11 + ex;
-                if i + cnt > total then Err $badHeader
-                else go (i + cnt) r2 (fill_run a i cnt 0)
-            )
+                | 17 => (
+                    (r, lengths, next) := apply_run r lengths index total 3 3 0 ?;
+                    go next r lengths
+                )
+                | _ => (
+                    (r, lengths, next) := apply_run r lengths index total 7 11 0 ?;
+                    go next r lengths
+                )
         );
-    go 0 r (arr.make total 0)
+    go 0 reader (array.make total 0)
 )
 
 @private
-slice_array (src: arr.Array Int) (start: Int) (len: Int) -> arr.Array Int = (
-    go (i: Int) (dst: arr.Array Int) -> arr.Array Int =
-        if i == len then dst
-        else go (i + 1) (arr.set dst i (arr.get src (start + i)));
-    go 0 (arr.make len 0)
+slice_array (source: array.Array Int) (start: Int) (length: Int) -> array.Array Int = (
+    go (index: Int) (dest: array.Array Int) -> array.Array Int =
+        if index == length then dest
+        else go (index + 1) (array.set dest index (array.get source (start + index)));
+    go 0 (array.make length 0)
 )
 
 @private
-inflate_dynamic (r: BitReader) (st: OutState) -> Fallible (BitReader * OutState) Atom = (
-    (hlit_raw, r1) := read_bits r 5 ?;
-    (hdist_raw, r2) := read_bits r1 5 ?;
-    (hclen_raw, r3) := read_bits r2 4 ?;
-    hlit := hlit_raw + 257;
-    hdist := hdist_raw + 1;
-    hclen := hclen_raw + 4;
-    if hlit > 286 or hdist > 32 then Err $badHeader
-    else (
-        (r4, clen_lens) := read_clen_lens r3 hclen ?;
-        clen_t := build_table clen_lens 19 7 ?;
-        (r5, all_lens) := read_dyn_lens r4 clen_t (hlit + hdist) ?;
-        if arr.get all_lens 256 == 0 then Err $badHeader
-        else (
-            lit_t := build_table (slice_array all_lens 0 hlit) hlit 9 ?;
-            dist_t := build_table (slice_array all_lens hlit hdist) hdist 9 ?;
-            inflate_huff r5 st lit_t dist_t
-        )
-    )
+inflate_dynamic (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
+    (literal_raw, reader) := read_bits reader 5 ?;
+    (distance_raw, reader) := read_bits reader 5 ?;
+    (code_len_raw, reader) := read_bits reader 4 ?;
+    literal_count := literal_raw + 257;
+    distance_count := distance_raw + 1;
+    code_len_count := code_len_raw + 4;
+    require (literal_count <= 286 and distance_count <= 32) $badHeader;
+    (reader, code_lengths) := read_code_length_table reader code_len_count ?;
+    code_table := build_table code_lengths 19 7 ?;
+    (reader, all_lengths) := read_dynamic_lengths reader code_table (literal_count + distance_count) ?;
+    require (array.get all_lengths 256 != 0) $badHeader;
+    literal_table := build_table (slice_array all_lengths 0 literal_count) literal_count 9 ?;
+    distance_table := build_table (slice_array all_lengths literal_count distance_count) distance_count 9 ?;
+    inflate_huffman reader output literal_table distance_table
 )
 
 @private
-inflate_blocks (r: BitReader) (st: OutState) -> Fallible (BitReader * OutState) Atom = (
-    (bfinal, r1) := read_bits r 1 ?;
-    (btype, r2) := read_bits r1 2 ?;
-    (r3, st1) := if btype == 0 then inflate_stored r2 st ?
-        else if btype == 1 then inflate_huff r2 st fixed_litlen_table fixed_dist_table ?
-        else if btype == 2 then inflate_dynamic r2 st ?
-        else Err $badBlockType ?;
-    if bfinal == 1 then (r3, st1)
-    else inflate_blocks r3 st1
+inflate_blocks (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
+    (is_final, reader) := read_bits reader 1 ?;
+    (block_type, reader) := read_bits reader 2 ?;
+    (reader, output) := (case block_type of
+        | 0 => inflate_stored reader output
+        | 1 => inflate_huffman reader output fixed_literal_table fixed_distance_table
+        | 2 => inflate_dynamic reader output
+        | _ => Err $badBlockType) ?;
+    if is_final == 1 then (reader, output)
+    else inflate_blocks reader output
 )
 
 /// Decompress a gzip stream. Returns `(bytes, length, crc32)` or `Err $reason`.
 gunzip (input: List Int) -> Fallible (List Int * Int * Int) Atom = (
-    r0 := reader_new input;
-    r1 := read_gzip_header r0 ?;
-    (r2, st) := inflate_blocks r1 (out_new ()) ?;
-    r3 := align_byte r2;
-    (exp_crc, r4) := read_u32_le r3 ?;
-    (exp_size, _) := read_u32_le r4 ?;
-    case st of
-        | OutState _ _ total crc rev => (
-            actual_crc := crc_final crc;
-            if actual_crc != exp_crc then Err $badCrc
-            else if total % 4294967296 != exp_size then Err $badLength
-            else (rev_bytes rev [], total, actual_crc)
-        )
+    reader := new_reader input;
+    reader := read_gzip_header reader ?;
+    (reader, output) := inflate_blocks reader (new_output ()) ?;
+    reader := align_byte reader;
+    (expected_crc, reader) := read_uint32 reader ?;
+    (expected_size, _) := read_uint32 reader ?;
+    actual_crc := crc.finish output.checksum;
+    require (actual_crc == expected_crc) $badCrc;
+    require (output.total % 4294967296 == expected_size) $badLength;
+    (list.reverse output.reversed, output.total, actual_crc)
 )
 
-// --- Tests ---
-
-// Stored block: "hi" (gzip header + stored block [01 02 00 fd ff 68 69] + crc + size)
+// Stored block: "hi" (gzip header + stored block [01 02 00 fd ff 68 69] + crc + size).
 @expect = ([104, 105], 2, 3633523372)
-t_gunzip_stored := gunzip [
+test_gunzip_stored := gunzip [
     31, 139, 8, 0, 0, 0, 0, 0, 0, 3,
     1, 2, 0, 253, 255, 104, 105,
-    172, 42, 147, 216, 2, 0, 0, 0
+    172, 42, 147, 216, 2, 0, 0, 0,
 ]
 
-// Fixed Huffman block with FNAME="a" and FEXTRA=[99] for "hello\n"
+// Fixed Huffman block with FNAME="a" and FEXTRA=[99] for "hello\n".
 @expect = ([104, 101, 108, 108, 111, 10], 6, 909783072)
-t_gunzip_fixed_flags := gunzip [
+test_gunzip_fixed_flags := gunzip [
     31, 139, 8, 12, 0, 0, 0, 0, 0, 3,
     1, 0, 99,
     97, 0,
     203, 72, 205, 201, 201, 231, 2, 0,
-    32, 48, 58, 54, 6, 0, 0, 0
+    32, 48, 58, 54, 6, 0, 0, 0,
 ]
 
 @expect = Err $badMagic
-t_gunzip_bad_magic := gunzip [0, 0, 8, 0, 0, 0, 0, 0, 0, 3]
+test_gunzip_bad_magic := gunzip [0, 0, 8, 0, 0, 0, 0, 0, 0, 3]
 
 @expect = Err $badCrc
-t_gunzip_bad_crc := gunzip [
+test_gunzip_bad_crc := gunzip [
     31, 139, 8, 0, 0, 0, 0, 0, 0, 3,
     1, 2, 0, 253, 255, 104, 105,
-    0, 0, 0, 0, 2, 0, 0, 0
+    0, 0, 0, 0, 2, 0, 0, 0,
 ]
 
 @expect = Err $truncated
-t_gunzip_trunc := gunzip [31, 139, 8, 0]
+test_gunzip_truncated := gunzip [31, 139, 8, 0]

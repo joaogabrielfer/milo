@@ -1,165 +1,142 @@
 // Compact and pretty JSON printers (matching `jq -c .` and `jq .`) plus compact checksum.
 
+list := import "../std/list.milo"
 text := import "../std/text.milo"
-use "./json.milo" { Json, JNull, JBool, JInt, JFloat, JStr, JArr, JObj, JField, int_to_codes, float_to_codes }
+use "./json.milo" { Json, Null, Flag, Integer, Decimal, Text, Array, Object, Entry, int_to_codes, float_to_codes }
 
-hex_digit_str (n: Int) -> String = case n of
-    | 0 => "0"
-    | 1 => "1"
-    | 2 => "2"
-    | 3 => "3"
-    | 4 => "4"
-    | 5 => "5"
-    | 6 => "6"
-    | 7 => "7"
-    | 8 => "8"
-    | 9 => "9"
-    | 10 => "a"
-    | 11 => "b"
-    | 12 => "c"
-    | 13 => "d"
-    | 14 => "e"
-    | _ => "f"
-
+@private
 hex_digit_code (n: Int) -> Int = if n < 10 then 48 + n else 87 + n
 
-append_escaped_codes (codes: List Int) (acc: String) -> String = case codes of
-    | [] => acc
-    | [c, ..rest] => (
-        piece :=
-            if c == 34 then "\\\""
-            else if c == 92 then "\\\\"
-            else if c == 10 then "\\n"
-            else if c == 13 then "\\r"
-            else if c == 9 then "\\t"
-            else if c == 8 then "\\b"
-            else if c == 12 then "\\f"
-            else if c < 32 then "\\u00" <> hex_digit_str (c / 16) <> hex_digit_str (c % 16)
-            else text.char c;
-        append_escaped_codes rest (acc <> piece)
-    )
+@private
+escape_code (code: Int) -> String = case code of
+    | 34 => "\\\""
+    | 92 => "\\\\"
+    | 10 => "\\n"
+    | 13 => "\\r"
+    | 9 => "\\t"
+    | 8 => "\\b"
+    | 12 => "\\f"
+    | 0..=31 => "\\u00$(text.char (hex_digit_code (code / 16)))$(text.char (hex_digit_code (code % 16)))"
+    | _ => text.char code
 
-append_jstr (s: String) (codes: List Int) (acc: String) -> String = case codes of
-    | [] => acc <> "\"" <> s <> "\""
-    | _ => append_escaped_codes codes (acc <> "\"") <> "\""
+@private
+format_text: (String, List Int) -> String
+format_text value [] = "\"$(value)\""
+format_text _ codes = "\"$(codes |> list.map escape_code |> text.join "")\""
 
-append_compact (v: Json) (acc: String) -> String = (
-    go_arr (xs: List Json) (first: Bool) (a: String) -> String = case xs of
-        | [] => a <> "]"
-        | [x, ..rest] => (
-            a1 := if first then a else a <> ",";
-            go_arr rest False (append_compact x a1)
-        );
-    go_obj (fs: List JField) (first: Bool) (a: String) -> String = case fs of
-        | [] => a <> "}"
-        | [JField ks kc val, ..rest] => (
-            a1 := if first then a else a <> ",";
-            a2 := append_jstr ks kc a1 <> ":";
-            go_obj rest False (append_compact val a2)
-        );
-    case v of
-        | JNull => acc <> "null"
-        | JBool b => acc <> (if b then "true" else "false")
-        | JInt n => acc <> show n
-        | JFloat x => acc <> show x
-        | JStr s cs => append_jstr s cs acc
-        | JArr xs => go_arr xs True (acc <> "[")
-        | JObj fs => go_obj fs True (acc <> "{")
-)
+@private
+format_compact_entry: Entry -> String
+format_compact_entry { key; codes; value } =
+    "$(format_text key codes):$(to_compact value)"
 
 /// Compact JSON representation matching `jq -c .`.
-to_compact (v: Json) -> String = append_compact v ""
+to_compact: Json -> String
+to_compact Null = "null"
+to_compact (Flag True) = "true"
+to_compact (Flag False) = "false"
+to_compact (Integer n) = show n
+to_compact (Decimal x) = show x
+to_compact (Text value codes) = format_text value codes
+to_compact (Array items) = "[$(items |> list.map to_compact |> text.join ",")]"
+to_compact (Object entries) = "{$(entries |> list.map format_compact_entry |> text.join ",")}"
 
-append_indent (depth: Int) (acc: String) -> String =
-    if depth <= 0 then acc else append_indent (depth - 1) (acc <> "  ")
+@private
+indent (depth: Int) -> String = (
+    go (left: Int) (acc: String) -> String = if left <= 0 then acc else go (left - 1) (acc <> "  ");
+    go depth ""
+)
 
-append_pretty (v: Json) (depth: Int) (acc: String) -> String = (
-    go_arr (xs: List Json) (first: Bool) (a: String) -> String = case xs of
-        | [] => append_indent depth (a <> "\n") <> "]"
-        | [x, ..rest] => (
-            a1 := if first then a <> "\n" else a <> ",\n";
-            a2 := append_indent (depth + 1) a1;
-            go_arr rest False (append_pretty x (depth + 1) a2)
-        );
-    go_obj (fs: List JField) (first: Bool) (a: String) -> String = case fs of
-        | [] => append_indent depth (a <> "\n") <> "}"
-        | [JField ks kc val, ..rest] => (
-            a1 := if first then a <> "\n" else a <> ",\n";
-            a2 := append_jstr ks kc (append_indent (depth + 1) a1) <> ": ";
-            go_obj rest False (append_pretty val (depth + 1) a2)
-        );
-    case v of
-        | JNull => acc <> "null"
-        | JBool b => acc <> (if b then "true" else "false")
-        | JInt n => acc <> show n
-        | JFloat x => acc <> show x
-        | JStr s cs => append_jstr s cs acc
-        | JArr [] => acc <> "[]"
-        | JArr xs => go_arr xs True (acc <> "[")
-        | JObj [] => acc <> "{}"
-        | JObj fs => go_obj fs True (acc <> "{")
+@private
+pretty_at: (Json, Int) -> String
+pretty_at Null _ = "null"
+pretty_at (Flag True) _ = "true"
+pretty_at (Flag False) _ = "false"
+pretty_at (Integer n) _ = show n
+pretty_at (Decimal x) _ = show x
+pretty_at (Text value codes) _ = format_text value codes
+pretty_at (Array []) _ = "[]"
+pretty_at (Array items) depth = (
+    inner := indent (depth + 1);
+    body := items |> list.map (\item => inner <> pretty_at item (depth + 1)) |> text.join ",\n";
+    "[\n$(body)\n$(indent depth)]"
+)
+pretty_at (Object []) _ = "{}"
+pretty_at (Object entries) depth = (
+    inner := indent (depth + 1);
+    format_entry (entry: Entry) -> String =
+        "$(inner)$(format_text entry.key entry.codes): $(pretty_at entry.value (depth + 1))";
+    body := entries |> list.map format_entry |> text.join ",\n";
+    "{\n$(body)\n$(indent depth)}"
 )
 
 /// Pretty-printed JSON representation matching `jq .` (2-space indent).
-to_pretty (v: Json) -> String = append_pretty v 0 ""
+to_pretty (value: Json) -> String = pretty_at value 0
 
-// Streaming checksum over the compact JSON byte sequence: (length, sum(byte * pos) % MOD).
+// Streaming checksum over compact JSON bytes: (length, sum(byte * pos) % checksum_mod).
+// Hand-written loops here are hot over the full document.
+@private
 checksum_mod := 1_000_000_007
 
-feed_byte (b: Int) (st: Int * Int) -> Int * Int = (
-    (len, h) := st;
-    pos := len + 1;
-    (pos, (h + b * pos) % checksum_mod)
+@private
+feed_byte: (Int * Int, Int) -> Int * Int
+feed_byte (length, hash) byte = (
+    position := length + 1;
+    (position, (hash + byte * position) % checksum_mod)
 )
 
-feed_bytes (bs: List Int) (st: Int * Int) -> Int * Int = case bs of
-    | [] => st
-    | [b, ..rest] => feed_bytes rest (feed_byte b st)
+@private
+feed_bytes: (Int * Int, List Int) -> Int * Int
+feed_bytes state [] = state
+feed_bytes state [byte, ..rest] = feed_bytes (feed_byte state byte) rest
 
-feed_escaped_codes (codes: List Int) (st: Int * Int) -> Int * Int = case codes of
-    | [] => st
-    | [c, ..rest] => (
-        st1 :=
-            if c == 34 then feed_byte 34 (feed_byte 92 st)
-            else if c == 92 then feed_byte 92 (feed_byte 92 st)
-            else if c == 10 then feed_byte 110 (feed_byte 92 st)
-            else if c == 13 then feed_byte 114 (feed_byte 92 st)
-            else if c == 9 then feed_byte 116 (feed_byte 92 st)
-            else if c == 8 then feed_byte 98 (feed_byte 92 st)
-            else if c == 12 then feed_byte 102 (feed_byte 92 st)
-            else if c < 32 then
-                feed_bytes [92, 117, 48, 48, hex_digit_code (c / 16), hex_digit_code (c % 16)] st
-            else feed_byte c st;
-        feed_escaped_codes rest st1
-    )
-
-feed_jstr (codes: List Int) (st: Int * Int) -> Int * Int =
-    feed_byte 34 (feed_escaped_codes codes (feed_byte 34 st))
-
-feed_compact (v: Json) (st: Int * Int) -> Int * Int = (
-    go_arr (xs: List Json) (first: Bool) (s: Int * Int) -> Int * Int = case xs of
-        | [] => feed_byte 93 s
-        | [x, ..rest] => (
-            s1 := if first then s else feed_byte 44 s;
-            go_arr rest False (feed_compact x s1)
-        );
-    go_obj (fs: List JField) (first: Bool) (s: Int * Int) -> Int * Int = case fs of
-        | [] => feed_byte 125 s
-        | [JField _ kc val, ..rest] => (
-            s1 := if first then s else feed_byte 44 s;
-            s2 := feed_byte 58 (feed_jstr kc s1);
-            go_obj rest False (feed_compact val s2)
-        );
-    case v of
-        | JNull => feed_bytes [110, 117, 108, 108] st
-        | JBool True => feed_bytes [116, 114, 117, 101] st
-        | JBool False => feed_bytes [102, 97, 108, 115, 101] st
-        | JInt n => feed_bytes (int_to_codes n) st
-        | JFloat x => feed_bytes (float_to_codes x) st
-        | JStr _ cs => feed_jstr cs st
-        | JArr xs => go_arr xs True (feed_byte 91 st)
-        | JObj fs => go_obj fs True (feed_byte 123 st)
+@private
+feed_escaped_codes: (Int * Int, List Int) -> Int * Int
+feed_escaped_codes state [] = state
+feed_escaped_codes state [code, ..rest] = (
+    next := case code of
+        | 34 => state |> feed_byte 92 |> feed_byte 34
+        | 92 => state |> feed_byte 92 |> feed_byte 92
+        | 10 => state |> feed_byte 92 |> feed_byte 110
+        | 13 => state |> feed_byte 92 |> feed_byte 114
+        | 9 => state |> feed_byte 92 |> feed_byte 116
+        | 8 => state |> feed_byte 92 |> feed_byte 98
+        | 12 => state |> feed_byte 92 |> feed_byte 102
+        | 0..=31 => feed_bytes state [92, 117, 48, 48, hex_digit_code (code / 16), hex_digit_code (code % 16)]
+        | _ => feed_byte state code;
+    feed_escaped_codes next rest
 )
 
-/// Return (length, sum(byte * 1-based-pos) % 1_000_000_007) of compact JSON bytes.
-compact_checksum (v: Json) -> Int * Int = feed_compact v (0, 0)
+@private
+feed_text (state: Int * Int) (codes: List Int) -> Int * Int =
+    state |> feed_byte 34 |> feed_escaped_codes codes |> feed_byte 34
+
+@private
+feed_array: (Int * Int, List Json, Bool) -> Int * Int
+feed_array state [] _ = feed_byte state 93
+feed_array state [item, ..rest] first = (
+    state := if first then state else feed_byte state 44;
+    feed_array (feed_compact state item) rest False
+)
+
+@private
+feed_object: (Int * Int, List Entry, Bool) -> Int * Int
+feed_object state [] _ = feed_byte state 125
+feed_object state [entry, ..rest] first = (
+    state := if first then state else feed_byte state 44;
+    state := state |> feed_text entry.codes |> feed_byte 58;
+    feed_object (feed_compact state entry.value) rest False
+)
+
+@private
+feed_compact: (Int * Int, Json) -> Int * Int
+feed_compact state Null = feed_bytes state [110, 117, 108, 108]
+feed_compact state (Flag True) = feed_bytes state [116, 114, 117, 101]
+feed_compact state (Flag False) = feed_bytes state [102, 97, 108, 115, 101]
+feed_compact state (Integer n) = feed_bytes state (int_to_codes n)
+feed_compact state (Decimal x) = feed_bytes state (float_to_codes x)
+feed_compact state (Text _ codes) = feed_text state codes
+feed_compact state (Array items) = feed_array (feed_byte state 91) items True
+feed_compact state (Object entries) = feed_object (feed_byte state 123) entries True
+
+/// Return `(length, sum(byte * 1-based-pos) % 1_000_000_007)` of compact JSON bytes.
+compact_checksum (value: Json) -> Int * Int = feed_compact (0, 0) value

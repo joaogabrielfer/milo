@@ -1,67 +1,69 @@
-// Core JSON types and numeric formatting helpers.
+// Core JSON values, errors, and numeric formatting helpers.
 
 list := import "../std/list.milo"
 
-JField ::= JField String (List Int) Json
+/// One key-value member of a JSON object, keeping decoded code points for escaping.
+Entry :: { key: String; codes: List Int; value: Json }
 
 Json ::=
-    | JNull
-    | JBool Bool
-    | JInt Int
-    | JFloat Float
-    | JStr String (List Int)
-    | JArr (List Json)
-    | JObj (List JField)
+    | Null
+    | Flag Bool
+    | Integer Int
+    | Decimal Float
+    | Text String (List Int)
+    | Array (List Json)
+    | Object (List Entry)
 
-JsonError ::= JsonError Int String
+/// A syntax error reported by the parser, carrying byte position and reason.
+ParseError ::= ParseError Int String
 
 /// Plain ASCII string value for synthetic query outputs.
-jstr_plain (s: String) -> Json = JStr s []
+text (value: String) -> Json = Text value []
 
-/// Convert a decimal digit 0..9 to Float.
-digit_to_float (d: Int) -> Float = case d of
-    | 0 => 0.0
-    | 1 => 1.0
-    | 2 => 2.0
-    | 3 => 3.0
-    | 4 => 4.0
-    | 5 => 5.0
-    | 6 => 6.0
-    | 7 => 7.0
-    | 8 => 8.0
-    | _ => 9.0
+/// Convert a decimal digit `0..=9` to `Float`.
+digit_to_float: Int -> Float
+digit_to_float 0 = 0.0
+digit_to_float 1 = 1.0
+digit_to_float 2 = 2.0
+digit_to_float 3 = 3.0
+digit_to_float 4 = 4.0
+digit_to_float 5 = 5.0
+digit_to_float 6 = 6.0
+digit_to_float 7 = 7.0
+digit_to_float 8 = 8.0
+digit_to_float _ = 9.0
 
-/// Convert an Int to ASCII byte codes.
-int_to_codes (n: Int) -> List Int = (
-    go (v: Int) (acc: List Int) -> List Int =
-        if v == 0 then acc
-        else (
-            d := -(v % 10);
-            go (v / 10) [48 + d, ..acc]
-        );
-    if n == 0 then [48]
-    else if n < 0 then [45, ..go n []]
-    else go (-n) []
+/// Convert an `Int` to ASCII byte codes.
+int_to_codes (number: Int) -> List Int = (
+    go (value: Int) (acc: List Int) -> List Int =
+        if value == 0 then acc
+        else go (value / 10) [48 - value % 10, ..acc];
+    if number == 0 then [48]
+    else if number < 0 then [45, ..go number []]
+    else go (-number) []
 )
 
-/// Extract floor(x) and fractional remainder for non-negative x.
-split_nonneg_float (x: Float) -> Int * Float = (
-    grow (pi: Int) (pf: Float) -> Int * Float =
-        if pf * 2.0 <= x and pi < 2305843009213693952 then grow (pi * 2) (pf * 2.0)
-        else (pi, pf);
-    walk (pi: Int) (pf: Float) (acc: Int) (rem: Float) -> Int * Float =
-        if pi == 0 then (acc, rem)
-        else if rem >= pf then walk (pi / 2) (pf * 0.5) (acc + pi) (rem - pf)
-        else walk (pi / 2) (pf * 0.5) acc rem;
-    if x < 1.0 then (0, x)
+@private
+split_nonnegative_float (value: Float) -> Int * Float = (
+    grow (power_int: Int) (power_float: Float) -> Int * Float =
+        if power_float * 2.0 <= value and power_int < 2305843009213693952 then
+            grow (power_int * 2) (power_float * 2.0)
+        else (power_int, power_float);
+    walk (power_int: Int) (power_float: Float) (acc: Int) (remainder: Float) -> Int * Float =
+        if power_int == 0 then (acc, remainder)
+        else if remainder >= power_float then
+            walk (power_int / 2) (power_float * 0.5) (acc + power_int) (remainder - power_float)
+        else
+            walk (power_int / 2) (power_float * 0.5) acc remainder;
+    if value < 1.0 then (0, value)
     else (
-        (pi, pf) := grow 1 1.0;
-        walk pi pf 0 x
+        (power_int, power_float) := grow 1 1.0;
+        walk power_int power_float 0 value
     )
 )
 
-/// Extract leading decimal digit of 0.0 <= scaled < 10.0.
-lead_digit (scaled: Float) -> Int =
+@private
+leading_digit (scaled: Float) -> Int =
     if scaled < 5.0 then (
         if scaled < 2.0 then (if scaled < 1.0 then 0 else 1)
         else if scaled < 3.0 then 2
@@ -74,50 +76,54 @@ lead_digit (scaled: Float) -> Int =
         else 9
     )
 
-/// Convert a finite Float to ASCII byte codes (exact for dyadic fractions).
-float_to_codes (x: Float) -> List Int = (
-    frac_digits (rem: Float) (left: Int) (acc: List Int) -> List Int =
-        if rem == 0.0 or left == 0 then list.reverse acc
+/// Convert a finite `Float` to ASCII byte codes (exact for dyadic fractions).
+float_to_codes (value: Float) -> List Int = (
+    fraction_digits (remainder: Float) (left: Int) (acc: List Int) -> List Int =
+        if remainder == 0.0 or left == 0 then list.reverse acc
         else (
-            scaled := rem * 10.0;
-            d := lead_digit scaled;
-            frac_digits (scaled - digit_to_float d) (left - 1) [48 + d, ..acc]
+            scaled := remainder * 10.0;
+            digit := leading_digit scaled;
+            fraction_digits (scaled - digit_to_float digit) (left - 1) [48 + digit, ..acc]
         );
-    if x < 0.0 then [45, ..float_to_codes (-x)]
+    if value < 0.0 then [45, ..float_to_codes (-value)]
     else (
-        (ip, rem) := split_nonneg_float x;
-        head := int_to_codes ip;
-        if rem == 0.0 then head <> [46, 48]
-        else head <> [46, ..frac_digits rem 15 []]
+        (whole, remainder) := split_nonnegative_float value;
+        head := int_to_codes whole;
+        if remainder == 0.0 then head <> [46, 48]
+        else head <> [46, ..fraction_digits remainder 15 []]
     )
 )
 
-/// Compare two Json values for equality (ignoring cached codes on strings).
-json_eq (a: Json) (b: Json) -> Bool = (
-    list_eq (xs: List Json) (ys: List Json) -> Bool = case (xs, ys) of
-        | ([], []) => True
-        | ([x, ..xr], [y, ..yr]) => json_eq x y and list_eq xr yr
-        | _ => False;
-    obj_eq (xs: List JField) (ys: List JField) -> Bool = case (xs, ys) of
-        | ([], []) => True
-        | ([JField k1 _ v1, ..xr], [JField k2 _ v2, ..yr]) => k1 == k2 and json_eq v1 v2 and obj_eq xr yr
-        | _ => False;
-    case (a, b) of
-        | (JNull, JNull) => True
-        | (JBool x, JBool y) => x == y
-        | (JInt x, JInt y) => x == y
-        | (JFloat x, JFloat y) => x == y
-        | (JStr x _, JStr y _) => x == y
-        | (JArr xs, JArr ys) => list_eq xs ys
-        | (JObj xs, JObj ys) => obj_eq xs ys
-        | _ => False
-)
+@private
+list_equals: (List Json, List Json) -> Bool
+list_equals [] [] = True
+list_equals [x, ..xr] [y, ..yr] = equals x y and list_equals xr yr
+list_equals _ _ = False
+
+@private
+object_equals: (List Entry, List Entry) -> Bool
+object_equals [] [] = True
+object_equals [a, ..xr] [b, ..yr] = a.key == b.key and equals a.value b.value and object_equals xr yr
+object_equals _ _ = False
+
+/// Compare two JSON values for equality, ignoring cached code points on strings.
+equals: (Json, Json) -> Bool
+equals Null Null = True
+equals (Flag x) (Flag y) = x == y
+equals (Integer x) (Integer y) = x == y
+equals (Decimal x) (Decimal y) = x == y
+equals (Text x _) (Text y _) = x == y
+equals (Array xs) (Array ys) = list_equals xs ys
+equals (Object xs) (Object ys) = object_equals xs ys
+equals _ _ = False
 
 @expect = [48]
-t_zero := int_to_codes 0
+test_zero := int_to_codes 0
 @expect = [45, 52, 50]
-t_neg := int_to_codes (-42)
+test_negative := int_to_codes (-42)
 @expect = [49, 50, 46, 55, 53]
-t_float := float_to_codes 12.75
+test_float := float_to_codes 12.75
 @expect = [45, 48, 46, 50, 53]
-t_neg_float := float_to_codes (-0.25)
+test_negative_float := float_to_codes (-0.25)
+@expect = True
+test_equals := equals (Text "hi" [104, 105]) (text "hi")

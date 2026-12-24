@@ -1,60 +1,57 @@
 // IEEE 802.3 CRC-32 (polynomial 0xEDB88320).
 
-use "../std/array.milo" as arr
+array := import "../std/array.milo"
+list := import "../std/list.milo"
 use "./bits.milo" { xor8, xor24, xor32 }
 
 @private
-poly := 3988292384
+polynomial := 3988292384
 
 @private
-crc_entry (n: Int) -> Int = (
-    go (c: Int) (k: Int) -> Int =
-        if k == 0 then c
-        else if c % 2 == 1 then go (xor32 (c / 2) poly) (k - 1)
-        else go (c / 2) (k - 1);
+entry (n: Int) -> Int = (
+    go (crc: Int) (left: Int) -> Int =
+        if left == 0 then crc
+        else if crc % 2 == 1 then go (xor32 (crc / 2) polynomial) (left - 1)
+        else go (crc / 2) (left - 1);
     go n 8
 )
 
 @private
-build_table () -> arr.Array Int = (
-    go (t: arr.Array Int) (i: Int) -> arr.Array Int =
-        if i == 256 then t
-        else go (arr.set t i (crc_entry i)) (i + 1);
-    go (arr.make 256 0) 0
+build_table () -> array.Array Int = (
+    go (table: array.Array Int) (index: Int) -> array.Array Int =
+        if index == 256 then table
+        else go (array.set table index (entry index)) (index + 1);
+    go (array.make 256 0) 0
 )
 
 @private
-table: arr.Array Int = build_table ()
+table: array.Array Int = build_table ()
 
-crc_init := 4294967295
+/// Initial CRC-32 state before feeding bytes.
+initial := 4294967295
 
-crc_final (crc: Int) -> Int = 4294967295 - crc
+/// Finalize a running CRC-32 state.
+finish (crc: Int) -> Int = 4294967295 - crc
 
 /// Advance CRC-32 by one byte. Top byte of `crc / 256` is 0, so only 24-bit XOR is needed.
-crc_step (crc: Int) (b: Int) -> Int = (
-    idx := xor8 (crc % 256) b;
-    e := arr.get table idx;
-    xor24 (crc / 256) (e % 16777216) + (e / 16777216) * 16777216
+step (crc: Int) (byte: Int) -> Int = (
+    word := array.get table (xor8 (crc % 256) byte);
+    xor24 (crc / 256) (word % 16777216) + (word / 16777216) * 16777216
 )
 
-crc32_list (bs: List Int) -> Int = (
-    go (xs: List Int) (c: Int) -> Int = case xs of
-        | [] => crc_final c
-        | [b, ..rest] => go rest (crc_step c b);
-    go bs crc_init
-)
+/// Compute CRC-32 over a list of bytes.
+of_list (bytes: List Int) -> Int = bytes |> list.fold initial step |> finish
 
-crc32_array (a: arr.Array Int) (len: Int) -> Int = (
-    go (i: Int) (c: Int) -> Int =
-        if i == len then crc_final c
-        else go (i + 1) (crc_step c (arr.get a i));
-    go 0 crc_init
+/// Compute CRC-32 over the first `length` bytes of an array (hot loop kept hand-written).
+of_array (bytes: array.Array Int) (length: Int) -> Int = (
+    go (index: Int) (crc: Int) -> Int =
+        if index == length then finish crc
+        else go (index + 1) (step crc (array.get bytes index));
+    go 0 initial
 )
-
-// --- Tests ---
 
 @expect = 0
-t_crc_empty := crc32_list []
+test_empty := of_list []
 
 @expect = 3421780262
-t_crc_check := crc32_list [49, 50, 51, 52, 53, 54, 55, 56, 57]
+test_check := of_list [49, 50, 51, 52, 53, 54, 55, 56, 57]
