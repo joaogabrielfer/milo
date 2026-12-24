@@ -518,6 +518,26 @@ length_twice := twice (\(s: String) => 1) "a"
 
 Declare `twice: ('A -> 'A, 'A) -> 'A` when you want the simpler type. It accepts less.
 
+### A List Belongs to One Member of a Union
+
+`List Int | List String` is a list of numbers or a list of texts, and not a mix of both. A mix is a `List (Int | String)`:
+
+```milo
+either (xs: List Int | List String) := show xs
+mixed (xs: List (Int | String)) := show xs
+
+@expect = "[a, b]"
+texts := either ["a", "b"]
+
+@expect_error = $typeMismatch
+some_of_each := either [1, "a"]
+
+@expect = "[1, a]"
+both := mixed [1, "a"]
+```
+
+A value whose type isn't known yet takes the first member that fits: `f x := either [x]` takes an `Int`. Annotate `x` to choose another.
+
 ### A Nullary Constructor or an Atom Keeps Its Own Type
 
 `Less` is an `Ordering`, but its type is `Less`, and the type of `$idle` is `$idle`. Nothing widens by itself. Annotate to say what else the value could have been:

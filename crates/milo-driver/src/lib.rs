@@ -1,9 +1,11 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
 use milo_ir::IrProgram;
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
-use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, ParseResult, Severity, Span};
+use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span};
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod load;
@@ -594,11 +596,18 @@ pub fn render_diagnostics_with(
     config: milo_syntax::RenderConfig,
 ) -> String {
     let mut out = String::new();
+    // Finding the lines of a file takes as long as reading it, so each file does it once.
+    let lines: RefCell<HashMap<FileId, Rc<LineIndex>>> = RefCell::default();
+    let lookup = |file| {
+        let src = db.source(file);
+        let index = lines.borrow_mut().entry(file).or_insert_with(|| Rc::new(LineIndex::new(src))).clone();
+        (db.file_name(file), src, index)
+    };
     for (i, d) in diagnostics.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        out.push_str(&d.render_with(config, |fid| (db.file_name(fid), db.source(fid))));
+        out.push_str(&d.render_with(config, lookup));
     }
     out
 }

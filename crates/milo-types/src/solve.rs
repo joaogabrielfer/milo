@@ -490,7 +490,7 @@ impl Solver {
     }
 
     /// Records `lhs <: rhs` for the first of the `pairs` where it can hold.
-    fn constrain_any(&mut self, pairs: impl Iterator<Item = (Ty, Ty)>) -> Result<(), Mismatch> {
+    fn constrain_first(&mut self, pairs: impl Iterator<Item = (Ty, Ty)>) -> Result<(), Mismatch> {
         let mut failed = None;
         for (l, r) in pairs {
             let saved = self.save();
@@ -504,6 +504,11 @@ impl Solver {
             self.restore(saved);
         }
         Err(failed.expect("there is a pair"))
+    }
+
+    /// Records that `lhs` is one of `members`, which are the ones of `whole` that it may be.
+    fn constrain_any(&mut self, lhs: &Ty, members: Vec<Ty>, whole: &Ty) -> Result<(), Mismatch> {
+        self.constrain_first(members.into_iter().map(|m| (lhs.clone(), m))).map_err(|_| Self::mismatch(lhs, whole))
     }
 
     /// A type to use a value at: a generic member's type gets fresh variables.
@@ -567,8 +572,12 @@ impl Solver {
         let mut other = rhs.clone();
         if let TyKind::Union(ms) = &rhs.kind {
             if let TyKind::Sum(n, _) = &lhs.kind {
-                if let Some(same) = ms.iter().find(|m| matches!(&m.kind, TyKind::Sum(k, _) if k == n)).cloned() {
-                    return Some(self.constrain(lhs, &same));
+                let same: Vec<Ty> = ms.iter().filter(|m| matches!(&m.kind, TyKind::Sum(k, _) if k == n)).cloned().collect();
+                match &same[..] {
+                    [] => {}
+                    [m] => return Some(self.constrain(lhs, m)),
+                    // `List Int | List String`
+                    _ => return Some(self.constrain_any(lhs, same, rhs)),
                 }
             }
             if ms.iter().any(|m| self.unfold(m).is_some()) {
@@ -799,9 +808,7 @@ impl Solver {
                     let result = match &named[..] {
                         [] => Err(Self::mismatch(lhs, rhs)),
                         [m] => self.constrain(lhs, m),
-                        _ => self
-                            .constrain_any(named.into_iter().map(|m| (lhs.clone(), m)))
-                            .map_err(|_| Self::mismatch(lhs, rhs)),
+                        _ => self.constrain_any(lhs, named, rhs),
                     };
                     return match self.meant(a, &fitting) {
                         Some(m) if result.is_err() => self.constrain(lhs, &m),
@@ -820,10 +827,11 @@ impl Solver {
                         }
                         return self.constrain(lhs, &merged).map_err(|_| Self::mismatch(lhs, rhs));
                     }
+                    // `List Int | List String`: only what is inside tells them apart.
+                    return self.constrain_any(lhs, fitting, rhs);
                 }
-                let chosen = ms
-                    .iter()
-                    .find(|m| self.head_fits(&h, m))
+                let chosen = fitting
+                    .first()
                     .or_else(|| {
                         ms.iter().find(|m| {
                             matches!(m.kind, TyKind::Var(_) | TyKind::Any | TyKind::Unknown)
@@ -850,9 +858,11 @@ impl Solver {
                                 _ => vec![m.clone()],
                             })
                             .collect();
-                        match flat.iter().find(|m| self.head_fits(&h, m)).cloned() {
-                            Some(m) => self.constrain(lhs, &m),
-                            None => self.empty_or_mismatch(lhs, rhs),
+                        let fitting: Vec<Ty> = flat.into_iter().filter(|m| self.head_fits(&h, m)).collect();
+                        match &fitting[..] {
+                            [] => self.empty_or_mismatch(lhs, rhs),
+                            [m] => self.constrain(lhs, m),
+                            _ => self.constrain_any(lhs, fitting, rhs),
                         }
                     }
                 }
@@ -862,7 +872,7 @@ impl Solver {
                 let fitting: Vec<Ty> = ms.iter().filter(|m| self.head(m) == h).cloned().collect();
                 // A function with several types is used at the first one that works.
                 if fitting.len() > 1 {
-                    return self.constrain_any(fitting.into_iter().map(|m| (m, rhs.clone())));
+                    return self.constrain_first(fitting.into_iter().map(|m| (m, rhs.clone())));
                 }
                 let chosen = fitting.first().or(ms.first()).cloned();
                 match chosen {

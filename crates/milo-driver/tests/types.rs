@@ -928,6 +928,26 @@ fn types_stay_small_along_a_chain_of_calls() {
     assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
 }
 
+/// Members of a union with the same sum are told apart by what is inside.
+#[test]
+fn a_union_can_have_the_same_sum_twice() {
+    let f = "f (m: List Int | List String) := m\n";
+    let good = [
+        "a := (f [1, 2], f [\"a\"], f [])",
+        "xs := [\"a\"]\na := f xs",
+        "g x := f [x, \"b\"]\na := g \"c\"",
+        "h (m: Option Int | List String | Option String) := m\na := (h (Some \"a\"), h None, h (Some 1), h [\"a\"])",
+        "h (g: (Int -> Int) | (String -> String)) := g\na := h (\\(s: String) => s <> \"x\")",
+    ];
+    for src in good {
+        assert_eq!(error_codes(&format!("{f}{src}")), Vec::<String>::new(), "{src}");
+    }
+    // Every element has to be of the same member.
+    for src in ["a := f [1.5]", "a := f [1, \"a\"]"] {
+        assert_eq!(error_codes(&format!("{f}{src}")), ["$typeMismatch"], "{src}");
+    }
+}
+
 /// An operator in a local definition still sees what the function around it gets.
 #[test]
 fn operators_in_local_definitions_see_outer_operands() {

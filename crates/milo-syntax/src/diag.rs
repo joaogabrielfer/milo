@@ -1,5 +1,6 @@
 use crate::span::{FileId, LineIndex, Span};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,17 +136,18 @@ impl Diagnostic {
 
     /// Render a single-file monochrome diagnostic snippet (ideal for golden tests).
     pub fn render(&self, file_name: &str, src: &str) -> String {
-        self.render_with(RenderConfig { color: false }, |_| (file_name, src))
+        let lines = Rc::new(LineIndex::new(src));
+        self.render_with(RenderConfig { color: false }, |_| (file_name, src, lines.clone()))
     }
 
-    /// Render a full Rust-style multi-span diagnostic with optional ANSI colors.
+    /// Render a full Rust-style multi-span diagnostic with optional ANSI colors. `lookup` gives
+    /// the name of a file, its text and its lines.
     pub fn render_with<'a, F>(&self, config: RenderConfig, lookup: F) -> String
     where
-        F: Fn(FileId) -> (&'a str, &'a str),
+        F: Fn(FileId) -> (&'a str, &'a str, Rc<LineIndex>),
     {
         let p = Palette::new(config.color);
-        let (primary_file, primary_src) = lookup(self.span.file);
-        let primary_idx = LineIndex::new(primary_src);
+        let (primary_file, _, primary_idx) = lookup(self.span.file);
         let primary_start = primary_idx.line_col(self.span.start);
 
         // Gather all labels (primary + secondary)
@@ -160,14 +162,12 @@ impl Diagnostic {
         // Compute max line-number width across all labels & suggestions for clean gutter alignment
         let mut max_line: u32 = primary_start.line;
         for lbl in &all_labels {
-            let (_, s) = lookup(lbl.span.file);
-            let idx = LineIndex::new(s);
+            let (_, _, idx) = lookup(lbl.span.file);
             max_line = max_line.max(idx.line_col(lbl.span.start).line);
             max_line = max_line.max(idx.line_col(lbl.span.end.max(lbl.span.start)).line);
         }
         for sug in &self.suggestions {
-            let (_, s) = lookup(sug.span.file);
-            let idx = LineIndex::new(s);
+            let (_, _, idx) = lookup(sug.span.file);
             max_line = max_line.max(idx.line_col(sug.span.start).line);
         }
         let gutter_width = max_line.to_string().len();
@@ -195,8 +195,7 @@ impl Diagnostic {
         }
 
         for (file_pos, fid) in file_order.into_iter().enumerate() {
-            let (fname, fsrc) = lookup(fid);
-            let idx = LineIndex::new(fsrc);
+            let (fname, fsrc, idx) = lookup(fid);
 
             let mut file_labels: Vec<&Label> =
                 all_labels.iter().filter(|l| l.span.file == fid).collect();
@@ -296,8 +295,7 @@ impl Diagnostic {
         }
 
         for sug in &self.suggestions {
-            let (_, ssrc) = lookup(sug.span.file);
-            let sidx = LineIndex::new(ssrc);
+            let (_, ssrc, sidx) = lookup(sug.span.file);
             let slc = sidx.line_col(sug.span.start);
             let elc = sidx.line_col(sug.span.end.max(sug.span.start));
             out.push_str(&format!(
