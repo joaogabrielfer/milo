@@ -422,7 +422,7 @@ from_list xs := std.list.fold xs empty push
 - **Contextual `self`:** inside `use … { … }`, `self` binds the module itself alongside the picked members (`use std.queue { self, Queue }`). Outside a `use` pick list, `self` is not a keyword.
 - **Invalid identifier filenames:** `use "./my-file.milo"` (without `as` or a `{ … }` pick list) is a compile error whose diagnostic suggests an `import` binding (`my_file := import "./my-file.milo"`) or `as` renaming.
 - **No `except` shorthand:** `use foo.bar except { f }` is rejected; always write `use foo.bar.* except { f }` so excluding members cannot be misread as excluding the module.
-- **Implicits and shadowing:** nested modules manage their own implicit exports (`use foo.bar` activates `bar`'s exports, not `foo`'s), and `use` does not automatically re-export implicits. Shadowing a module name introduced by `use` does **not** deactivate the implicits it activated ([§3](./03-implicits.md#resolution-rules)).
+- **Implicits and shadowing:** nested modules manage their own implicit exports (`use foo.bar` activates `bar`'s exports, not `foo`'s), and `use` does not automatically re-export implicits. A signature exports one with `@implicit` on a member (`Clock :: { Time: Type; @implicit eq_time: Eq Time }`). Shadowing a module name introduced by `use` does **not** deactivate the implicits it activated ([§3](./03-implicits.md#resolution-rules)).
 - **What `.*` accepts:** a file, a module literal, or a value with a signature. Anything else is an error (`$unknownMembers`), because nothing says which names it brings in. Optional members (`port?: Int`) are left out, since they may be missing.
 - **Name clashes in one scope:**
   - Your own definitions and names you pick explicitly win over names from `.*`.

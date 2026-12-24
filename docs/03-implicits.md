@@ -75,15 +75,17 @@ show.{showable_list.{alt_show_int}} [1, 2, 3]
 - **An explicit argument is a module literal** that implements part of that signature. Names refer to declared parameters, so they use `=` (and support `=name` punning): `logged_store.{S = postgres_users}`.
 - **The positional form** `.{m1, m2}` fills parameters in order.
 - **Parameters you leave out** are resolved implicitly as usual.
+- **With several clauses,** only the first has to write `.{…}`. Its names are in scope in all of them.
 
 ## Resolution Rules
 
 1. **Structural subsumption:** A candidate `C` is eligible for required signature `Req` if `C`'s signature is a structural subtype of `Req` (`Sig(C) <: Req`).
    - Example: registering `option_ops: Applicative Option` automatically satisfies `Functor Option`, since `Applicative Option <: Functor Option`.
    - **Intersection requirements:** an intersection requirement (such as `.{C: Terminal & Reads}`) must be satisfied by a **single** candidate; the compiler never stitches two separate candidates together.
-2. **Recursive derivation:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., deriving `Showable (List (List Int))` from `showable_list` and `show_int`). Search detects cycles and terminates.
+2. **Recursive search:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., building `Showable (List (List Int))` from `showable_list` and `show_int`). Search detects cycles and terminates.
+   - **A producer that needs what it gives wraps the one outside it.** With `indented .{L: Logs} -> Logs`, `implicit indented` adds to the handler that was active.
 3. **Ambiguity & shadowing:**
-   - **Same lexical level:** Two distinct eligible candidates are always a compile-time ambiguity error (`$ambiguousImplicit`). There is no ranking by specificity, and a direct implementation does not beat a producer. Resolve with an explicit `.{...}` or by moving one candidate into a narrower scope.
+   - **Same lexical level:** Two distinct eligible candidates are always a compile-time ambiguity error (`$ambiguousImplicit`). There is no ranking by specificity, and a direct implementation does not beat a producer. Resolve with an explicit `.{...}` or by moving one candidate into a narrower scope. Two `implicit e` in one block are at the same level, so replacing a handler takes a nested block.
    - **Inner lexical scope:** A candidate registered in an inner scope shadows outer candidates matching the same requirement.
    - **The prelude is the outermost scope,** so any candidate in a file shadows a prelude candidate instead of conflicting with it.
    - **Idempotency:** Using the same module more than once does not create duplicate conflicting candidates (tracked by module identity; each evaluation of a `:>` seal is a new identity, [§2](./02-types-and-modules.md#sealing-and-constructor-identity-are-generative)).

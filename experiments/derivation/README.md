@@ -1,6 +1,6 @@
 # Derivation: One Mechanism
 
-**Status:** accepted (2026-12-24), to be built in M5. `docs/` hasn't changed yet: its diff ([`docs.diff`](./docs.diff), applied with `git apply`) still needs approval. The design runs on today's compiler with everything passed by hand ([`by_hand.milo`](./examples/by_hand.milo), 7 checks). Syntax is Core v0's.
+**Status:** being revised. On 2026-12-24 the maintainer decided that derivation should be **explicit**, and this text still describes the automatic one: a search that finds nothing derives. So the derivation part of [`docs.diff`](./docs.diff) is not in `docs/`. Its rules about implicits in general are. The design runs on today's compiler with everything passed by hand ([`by_hand.milo`](./examples/by_hand.milo), 7 checks). Syntax is Core v0's.
 
 ## Summary
 
