@@ -31,7 +31,7 @@ It builds on Phase 2's `LinearType` and `Drop` ([`docs/05`](../../docs/05-roadma
 
 The same job, twice:
 
-```text
+```milo
 total (xs: List Int) -> Int = fold xs 0 (+)            // everyday
 
 double_all .{A: Allocates} (xs: A.Array Int) (i: Int) -> A.Array Int = (
@@ -63,7 +63,7 @@ Linear values give the two readings. After `heap := A.write heap p x`, nobody ho
 
 Most code that wants speed doesn't want pointers. It wants this to reuse its memory:
 
-```text
+```milo
 @in_place
 reverse_onto (xs: List 'T) (acc: List 'T) -> List 'T = case xs of
     | [] => acc
@@ -94,7 +94,7 @@ Ptr(heap : Heap, A : Data) : Data =
 
 **Milo can already express this**, except for `hd`, the value inside the type. A pointer becomes a pair of functions, and the heap a nested tuple ([`typed_heap.milo`](./examples/typed_heap.milo), 5 checks):
 
-```text
+```milo
 Ptr H A :: { index: Int; read: H -> A; write: (H, A) -> H }
 
 head () -> Ptr ('A * 'H) 'A = …
@@ -139,7 +139,7 @@ All of it is in [`std/memory.milo`](./std/memory.milo).
 
 ### Box
 
-```text
+```milo
 Allocates :: {
     Box: LinearType -> LinearType
     try_box: 'T -> Fallible (Box 'T) 'T              // hands the value back if there is no memory
@@ -158,7 +158,7 @@ box .{A: Allocates} (x: 'T) -> A.Box 'T              // panics if there is no me
 
 ### Arenas
 
-```text
+```milo
 Arena :: {
     Heap: LinearType                                 // the permission: there is one
     Ptr: Type -> Type                                // where: copy it, store it, compare it
@@ -230,7 +230,7 @@ The examples that run today use a list as their memory. That checks the types an
 
 `Allocates` is a third-person signature, like `Writes` and `Logs`, and it works the same way: the function asks, and the caller provides.
 
-```text
+```milo
 parse_config .{A: Allocates} (text: String) -> Fallible Config ParseError = …
 
 parse_config.{A = typed (limited system_blocks 4096)} text    // fails after 4 kB
@@ -254,13 +254,13 @@ So the runtime's `Allocates` isn't the garbage collector: a box is freed at a kn
 
 **Changing the default needs nothing new.** A file's implicits already shadow the prelude's:
 
-```text
+```milo
 implicit typed (limited system_blocks 65536);     // all of this file allocates from 64 kB
 ```
 
 **Leaving it out is the one addition,** for a kernel, a driver or an audio loop. It works like `import Prelude hiding (…)` in Haskell:
 
-```text
+```milo
 use std.prelude except implicit { Allocates, Collects };
 ```
 
@@ -281,7 +281,7 @@ use std.prelude except implicit { Allocates, Collects };
 
 **The last row is the pattern for `std`:** manual inside, ordinary outside. Haskell's `ST` does the same.
 
-```text
+```milo
 sort .{O: Ord 'T} (xs: List 'T) -> List 'T = (
     cells := to_array xs;
     sort_range &cells 0 (size xs);
@@ -383,7 +383,7 @@ Threading is the cost of having no borrowing. `&x` is short for passing a value 
 
 Here `c` is a module with a heap, and a pointer `count` to a number in it:
 
-```text
+```milo
 bump (c: Counter) -> Counter = (
     n := c.read c.&heap c.count;
     c.write &heap c.count (n + 1);
@@ -403,7 +403,7 @@ bump (c: Counter) -> Counter = (
 
 ## Panics as an effect (accepted)
 
-```text
+```milo
 Panics :: Pure { panic: String -> Void }
 
 first (xs: List 'T) -> Option 'T = …
@@ -444,7 +444,7 @@ How it would work:
 
 **This is the biggest gap in the design above.** A cell has a fixed size, so text doesn't fit, and `Array` is linear, so an arena can't hold one. That leaves out most trees worth building.
 
-```text
+```milo
 Span A T                                             // where a row of values starts, and how many
 alloc_list: (Heap, List 'T) -> Heap * Span Name 'T   // copies them in
 at: (Heap, Span Name 'T, Int) -> Heap * Option 'T
@@ -456,7 +456,7 @@ text: (Heap, String) -> Heap * Span Name U8
 
 ### 2. An arena you can return
 
-```text
+```milo
 new_arena .{M: Allocates} () :> Arena
 ```
 
@@ -468,7 +468,7 @@ new_arena .{M: Allocates} () :> Arena
 
 Today a type with pointers inside takes them as parameters, one for each kind: `Node Ptr Text Many`. With the arena's *name* in the pointer, one ordinary parameter is enough:
 
-```text
+```milo
 Html A ::= Words (Span A U8) | Element (Span A U8) (Span A (Ptr A (Html A)))
 
 page.read: (Heap, Ptr Name (Html Name)) -> Heap * Html Name
