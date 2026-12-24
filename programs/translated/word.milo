@@ -3,6 +3,17 @@
 signed (x: Int) -> Int = if x >= 2147483648 then x - 4294967296 else x
 unsigned (x: Int) -> Int = if x < 0 then x + 4294967296 else x
 
+/// Any number, back to 32 bits with a sign.
+wrap (x: Int) -> Int = if x >= -2147483648 and x < 2147483648 then x else signed (low x)
+signed16 (x: Int) -> Int = (r := low x % 65536; if r >= 32768 then r - 65536 else r)
+signed8 (x: Int) -> Int = (r := low x % 256; if r >= 128 then r - 256 else r)
+/// `>>` for numbers with a sign.
+shift_down (x: Int) (n: Int) -> Int =
+    if n >= 63 then (if x < 0 then -1 else 0) else if x >= 0 then x / power64 n else -1 - (-1 - x) / power64 n
+max (a: Int) (b: Int) -> Int = if a > b then a else b
+min (a: Int) (b: Int) -> Int = if a < b then a else b
+abs (x: Int) -> Int = if x < 0 then -x else x
+
 mul (a: Int) (b: Int) -> Int = (a * (b / 65536) % 65536 * 65536 + a * (b % 65536)) % 4294967296
 div_s (a: Int) (b: Int) -> Int = unsigned (signed a / signed b)
 rem_s (a: Int) (b: Int) -> Int = unsigned (signed a % signed b)
@@ -99,3 +110,17 @@ popcnt64 (x: Int) -> Int = (go (x: Int) (n: Int) -> Int = if x == 0 then n else 
 rotr (x: Int) (n: Int) -> Int = (p := power n; q := 4294967296 / p; x % p * q + x / p)
 div_s64 (a: Int) (b: Int) -> Int = a / b
 rem_s64 (a: Int) (b: Int) -> Int = if b == -1 then 0 else a % b
+
+clz (x: Int) -> Int = (go (x: Int) (n: Int) -> Int = if x == 0 then n else go (x / 2) (n - 1); go x 32)
+ctz (x: Int) -> Int = (go (x: Int) (n: Int) -> Int = if x % 2 == 1 then n else go (x / 2) (n + 1); if x == 0 then 32 else go x 0)
+popcnt (x: Int) -> Int = popcnt64 x
+ctz64 (x: Int) -> Int = (l := low x; if l == 0 then 32 + ctz (high x) else ctz l)
+/// The four bytes the other way around.
+swap (x: Int) -> Int = x % 256 * 16777216 + x / 256 % 256 * 65536 + x / 65536 % 256 * 256 + x / 16777216
+
+@expect = (-1, -2147483648, 5, -56, -3, -1, 4)
+back := (wrap 4294967295, wrap 2147483648, wrap 4294967301, signed8 200, shift_down (-5) 1, shift_down (-5) 63, shift_down 9 1)
+swap64 (x: Int) -> Int = join (swap (low x)) (swap (high x))
+
+@expect = (31, 3, 0x78563412, 33, 0x0807060504030201)
+counted := (clz 1, ctz 8, swap 0x12345678, ctz64 8589934592, swap64 0x0102030405060708)

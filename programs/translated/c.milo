@@ -1,0 +1,65 @@
+// What C has on top of memory and words: numbers with a sign in memory, and the library's functions
+// for bytes.
+use "./memory.milo".*
+
+load_int (m: Memory) (at: Int) -> Int = (x := load32 m at; if x >= 2147483648 then x - 4294967296 else x)
+load_short (m: Memory) (at: Int) -> Int = (x := load16 m at; if x >= 32768 then x - 65536 else x)
+load_char (m: Memory) (at: Int) -> Int = (x := load8 m at; if x >= 128 then x - 256 else x)
+store_int (m: Memory) (at: Int) (x: Int) -> Memory = store32 m at (if x < 0 then x + 4294967296 else x)
+store_short (m: Memory) (at: Int) (x: Int) -> Memory = store16 m at (if x < 0 then x + 65536 else x)
+store_char (m: Memory) (at: Int) (x: Int) -> Memory = store8 m at (if x < 0 then x + 256 else x)
+
+/// `memset`
+fill (m: Memory) (at: Int) (byte: Int) (n: Int) -> Memory = (
+    byte := byte % 256;
+    word := byte * 16843009;
+    bytes (m: Memory) (at: Int) (n: Int) -> Memory = if n <= 0 then m else bytes (store8 m at byte) (at + 1) (n - 1);
+    words (m: Memory) (at: Int) (n: Int) -> Memory =
+        if n >= 4 then words (store32 m at word) (at + 4) (n - 4) else bytes m at n;
+    lead := (4 - at % 4) % 4;
+    if n <= lead then bytes m at n else words (bytes m at lead) (at + lead) (n - lead)
+)
+
+/// `memcpy` and `memmove`: the two places can be parts of each other.
+copy (m: Memory) (to: Int) (from: Int) (n: Int) -> Memory = (
+    up (m: Memory) (k: Int) -> Memory =
+        if k + 4 <= n and to % 4 == from % 4 and (to + k) % 4 == 0 then up (store32 m (to + k) (load32 m (from + k))) (k + 4)
+        else if k < n then up (store8 m (to + k) (load8 m (from + k))) (k + 1)
+        else m;
+    down (m: Memory) (k: Int) -> Memory =
+        if k == 0 then m else down (store8 m (to + k - 1) (load8 m (from + k - 1))) (k - 1);
+    if to > from and to < from + n then down m n else up m 0
+)
+
+/// `strlen`
+length (m: Memory) (at: Int) -> Int = (
+    go (k: Int) -> Int = if load8 m (at + k) == 0 then k else go (k + 1);
+    go 0
+)
+
+/// `memcmp`
+compare (m: Memory) (a: Int) (b: Int) (n: Int) -> Int = (
+    go (k: Int) -> Int = (
+        if k == n then 0
+        else (
+            d := load8 m (a + k) - load8 m (b + k);
+            if d == 0 then go (k + 1) else d
+        )
+    );
+    go 0
+)
+
+/// `strcmp`
+compare_text (m: Memory) (a: Int) (b: Int) -> Int = (
+    x := load8 m a;
+    d := x - load8 m b;
+    if d == 0 and x != 0 then compare_text m (a + 1) (b + 1) else d
+)
+
+@expect = (0x07070700, 0x00000707, 0x07070700, 5, 0, -7, -2)
+moved := (
+    m := fill (make 100) 1 7 5;
+    m := copy m 12 0 8;
+    m := store_int m 40 (-2);
+    (load32 m 0, load32 m 4, load32 m 12, length m 13, compare m 0 12 8, compare_text m 0 1, load_int m 40)
+)
