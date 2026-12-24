@@ -20,6 +20,7 @@ use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
 use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Diagnostic, Names, Span, TOP};
 use milo_syntax::hash::{HashMap, HashSet};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
@@ -157,6 +158,7 @@ pub struct Checker {
     exits: Vec<FnExits>,
     /// The parameters of the functions being inferred.
     params: Vec<VarId>,
+    from_params: RefCell<coverage::FromParams>,
     /// The parameters of the lambdas in them.
     lambda_params: Vec<VarId>,
     /// Inferred defaults with a single value, like `False`: the field, where its type would go,
@@ -246,6 +248,7 @@ impl Checker {
             exits: Vec::new(),
             params: Vec::new(),
             lambda_params: Vec::new(),
+            from_params: RefCell::default(),
             narrow_defaults: HashMap::default(),
             options: HashSet::default(),
             written: Vec::new(),
@@ -1114,7 +1117,7 @@ impl Checker {
         }
         let lambda_inputs = Rc::new(self.reached_from(&self.lambda_params));
         self.owners.push(Owner { ty: shown, inputs: Rc::default(), lambda_inputs });
-        self.params.clear();
+        self.forget_params();
         self.lambda_params.clear();
         self.written.clear();
         self.untested.clear();
@@ -1126,6 +1129,14 @@ impl Checker {
             self.notes.push((id.span, Noted::Global(id.name.clone())));
             self.top.push(BindingInfo { name: id.name, span: id.span, scheme, shown: ty.clone() });
         }
+    }
+
+    /// The definitions that were being inferred are done.
+    fn forget_params(&mut self) {
+        self.params.clear();
+        self.from_params = RefCell::default();
+        self.s.grown.clear();
+        self.s.shrunk.clear();
     }
 
     fn infer_scc(&mut self, scc: &[usize], groups: &[(String, Vec<(&Item, &Def)>)], decls: &HashMap<String, &TypeExpr>) {
@@ -1202,7 +1213,7 @@ impl Checker {
                 }
             }
         }
-        self.params.clear();
+        self.forget_params();
         self.lambda_params.clear();
         self.written.clear();
         self.untested.clear();

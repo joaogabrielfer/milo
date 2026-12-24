@@ -151,6 +151,10 @@ pub struct Solver {
     /// What changed since the first of the open `save`s, and how many are open.
     changes: Vec<Change>,
     saves: u32,
+    /// Variables with a new upper bound, and ones that lost bounds, with how many they kept.
+    /// Whoever remembers what those bounds lead to looks here (see `Checker::from_params`).
+    pub grown: Vec<VarId>,
+    pub shrunk: Vec<(VarId, usize)>,
     /// Constraints already processed (keeps the pair alive so the pointers stay unique).
     cache: HashMap<(usize, usize), (Ty, Ty)>,
     /// Memoized sum expansions, so a recursive type (`List Int` inside `Cons`) expands
@@ -196,6 +200,8 @@ impl Solver {
     pub fn new() -> Self {
         Self {
             vars: Vec::new(),
+            grown: Vec::new(),
+            shrunk: Vec::new(),
             ctors: HashMap::default(),
             sums: HashMap::default(),
             op_vars: Vec::new(),
@@ -455,7 +461,11 @@ impl Solver {
         for c in self.changes.drain(saved.changes..).rev() {
             match c {
                 Change::Lower(v) => drop(self.vars[v.0 as usize].lower.pop()),
-                Change::Upper(v) => drop(self.vars[v.0 as usize].upper.pop()),
+                Change::Upper(v) => {
+                    let upper = &mut self.vars[v.0 as usize].upper;
+                    upper.pop();
+                    self.shrunk.push((v, upper.len()));
+                }
                 Change::Cached(key) => drop(self.cache.remove(&key)),
             }
         }
@@ -486,6 +496,7 @@ impl Solver {
     fn add_upper(&mut self, v: VarId, t: Ty) {
         self.changed(Change::Upper(v));
         self.vars[v.0 as usize].upper.push(t);
+        self.grown.push(v);
     }
 
     /// Notes that `lhs <: rhs` is taken care of; `false` if it was already.

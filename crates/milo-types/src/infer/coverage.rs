@@ -53,6 +53,16 @@ impl Match {
 /// Variables whose values come from outside the code being checked.
 pub(super) type Inputs = HashSet<VarId>;
 
+/// The variables that `Checker::inputs` gives, as far as somebody asked: how many of the bounds of
+/// each were looked at, and of the parameters and of the solver's news.
+#[derive(Default)]
+pub(super) struct FromParams {
+    looked: HashMap<VarId, usize>,
+    params: usize,
+    grown: usize,
+    shrunk: usize,
+}
+
 /// Stop looking for uncovered values when a match splits into more cases than this.
 const MAX_CASES: usize = 2000;
 
@@ -160,7 +170,7 @@ impl Checker {
     /// unannotated parameter, or a value from a call that is still being inferred.
     pub(super) fn needs_shape(&self, s: &Ty) -> bool {
         match &s.kind {
-            TyKind::Var(v) => !self.s.has_values(s) || self.inputs().contains(v),
+            TyKind::Var(v) => !self.s.has_values(s) || self.is_input(*v),
             TyKind::Filter(b, _) => self.needs_shape(b),
             TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Union(xs) => xs.iter().any(|x| self.needs_shape(x)),
             _ => false,
@@ -326,6 +336,34 @@ impl Checker {
     /// out of them.
     pub(super) fn inputs(&self) -> Inputs {
         self.reached_from(&self.params)
+    }
+
+    /// Whether `inputs` has `v`. Each match asks this, so what earlier questions found is kept,
+    /// and only bounds that are new since then are looked at.
+    fn is_input(&self, v: VarId) -> bool {
+        let known = &mut *self.from_params.borrow_mut();
+        let lost = self.s.shrunk[known.shrunk..].iter().any(|(v, n)| known.looked.get(v).is_some_and(|looked| looked > n));
+        if lost {
+            *known = FromParams { grown: self.s.grown.len(), ..FromParams::default() };
+        }
+        let mut work: Vec<VarId> = self.params[known.params..].iter().copied().filter(|v| known.looked.insert(*v, 0).is_none()).collect();
+        work.extend(self.s.grown[known.grown..].iter().filter(|v| known.looked.contains_key(v)));
+        (known.params, known.grown, known.shrunk) = (self.params.len(), self.s.grown.len(), self.s.shrunk.len());
+        while let Some(v) = work.pop() {
+            let upper = &self.s.vars[v.0 as usize].upper;
+            let from = known.looked.insert(v, upper.len()).unwrap_or(0);
+            for u in &upper[from.min(upper.len())..] {
+                reached_vars(u, &mut |w| {
+                    if !known.looked.contains_key(&w) {
+                        known.looked.insert(w, 0);
+                        work.push(w);
+                    }
+                });
+            }
+        }
+        let found = known.looked.contains_key(&v);
+        debug_assert_eq!(found, self.inputs().contains(&v));
+        found
     }
 
     /// `roots`, and every variable that their values flow into.

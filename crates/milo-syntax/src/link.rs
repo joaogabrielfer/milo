@@ -110,8 +110,9 @@ fn drop_unread(items: &mut Vec<Item>) {
     };
     let mut needed: HashSet<String> = HashSet::new();
     let mut waiting: Vec<String> = items.iter().filter(|i| of_file(i).is_none()).flat_map(reads).collect();
+    let files: HashMap<String, &Item> = items.iter().filter_map(|i| Some((of_file(i)?, i))).collect();
     while let Some(name) = waiting.pop() {
-        if let Some(item) = items.iter().find(|i| of_file(i).as_ref() == Some(&name)) {
+        if let Some(item) = files.get(&name) {
             if needed.insert(name) {
                 waiting.extend(reads(item));
             }
