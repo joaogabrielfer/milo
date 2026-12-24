@@ -362,6 +362,33 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **Names are shown once, at the end.** Messages and types are made with the linked names. Then `Names::show` turns each into what the file of the diagnostic calls it: `geo.Shape`, or `Shape` after `use geo { Shape }`, or `Shape` inside `geometry.milo`. Nobody can write a `~`, so nothing from the source is taken for such a name. A message must never cut a name by itself, or the rest can't be translated.
 
+## Implicits and effects (M5, planned)
+
+`docs/03` is the specification. This is how the compiler gets there.
+
+**Evidence is an ordinary argument.** A function with `.{S: Showable 'T}` is a function with one more parameter, which comes first. After checking, a pass writes every inserted `.{…}` into the syntax tree (the *elaboration*), and `milo-hir` lowers `f.{a} x` to the call `f a x`. The IR, its passes and the VM don't know about implicits. Inlining and constants then remove most of the evidence, and the elaborated tree is what `std.milo` shows.
+
+**A type says what it needs.** `Needs(members, T)` is a type whose uses have to be given a module for each member. A use instantiates it, takes it apart, and leaves a *requirement*: a signature, the place it is for, and the candidates in scope there.
+
+**Requirements wait until their group is inferred,** like the failures of `?` (`decide_failures`), since the arguments may say later what `'T` is. Then each one is decided:
+
+1. Candidates are tried from the innermost scope out, with `save`, `constrain` and `restore`. One that fits is the answer, and two in the same scope are `$ambiguousImplicit`.
+2. A producer fits if its result does and its own requirements can be met. A requirement that comes back to itself fails.
+3. If none fits and the type still depends on a parameter of an inferred function, the function takes it as a parameter of its own (*forwarding*), once for each group.
+4. Otherwise it is `$unresolvedImplicit`, with the chain of functions that forwarded it.
+
+| Slice | What | Needs |
+|---|---|---|
+| **5.1** | `.{…}` in definitions, types and calls; `@implicit`, `implicit T = …`, `implicit e`; the search, in one file | |
+| **5.2** | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
+| **5.3** | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
+| **5.4** | Result types that come from evidence (`S.R`); operators, `Showable`, `Eq` and `Ord` as signatures; derivation | 5.2, 5.3, and the `docs/` changes for `experiments/derivation` |
+| **5.5** | Effects: `Writes`, the root (`Interacts`), a fake root for `@test`, `Panics` | 5.3 |
+| **5.6** | `Pure` | 5.5 |
+| **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |
+
+**Speed is part of 5.4.** `x + 1` on an `Int` must stay one instruction, so operators on known primitives are decided without a search, and the elaboration leaves them as they are.
+
 ## Recursive types
 
 `infer/recursive.rs`. Most `::` types are replaced by their right side. One that contains itself (`Tree :: { kids: List Tree }`) can't be, so it stays a name: a `Sum` with a `body` instead of variants. `Solver::unfold` gives the body, with the arguments filled in.
