@@ -1,0 +1,66 @@
+// Arrays: a tree with four parts at each step. An update makes a new array, but if nobody has the
+// old one, the VM does it in place.
+
+/// The leaves have the elements, and `Fork` has four trees of the same size.
+Tree T ::= Four T T T T | Fork (Tree T) (Tree T) (Tree T) (Tree T)
+Array T ::= Array Int Int (Tree T)
+
+/// `n` times `x`.
+make n x := (
+    go size tree := if size * 4 >= n then Array n size tree else go (size * 4) (Fork tree tree tree tree);
+    go 1 (Four x x x x)
+)
+
+size (Array n _ _) := n
+
+find tree step i := case tree of
+    | Four a b c d => (
+        k := i % 4;
+        if k < 2 then (if k == 0 then a else b) else if k == 2 then c else d
+    )
+    | Fork a b c d => (
+        k := i / step % 4;
+        find (if k < 2 then (if k == 0 then a else b) else if k == 2 then c else d) (step / 4) i
+    )
+
+/// Element `i`, from 0.
+get (Array n step tree) i :=
+    if i < 0 or i >= n then panic "array index $(i) of $(n)" else find tree step i
+
+put tree step i x := case tree of
+    | Four a b c d => (
+        k := i % 4;
+        if k < 2 then (if k == 0 then Four x b c d else Four a x c d)
+        else if k == 2 then Four a b x d else Four a b c x
+    )
+    | Fork a b c d => (
+        k := i / step % 4;
+        if k < 2 then (if k == 0 then Fork (put a (step / 4) i x) b c d else Fork a (put b (step / 4) i x) c d)
+        else if k == 2 then Fork a b (put c (step / 4) i x) d else Fork a b c (put d (step / 4) i x)
+    )
+
+/// With `x` at `i`.
+set (Array n step tree) i x :=
+    if i < 0 or i >= n then panic "array index $(i) of $(n)" else Array n step (put tree step i x)
+
+/// With `f` of what is at `i`.
+update a i f := (x := get a i; set a i (f x))
+
+fill a _ [] := a
+fill a i [x, ..xs] := fill (set a i x) (i + 1) xs
+
+count [] n := n
+count [_, ..xs] n := count xs (n + 1)
+
+/// `blank` is only there if the list is empty.
+from_list xs blank := fill (make (count xs 0) blank) 0 xs
+
+to_list a := (
+    go i acc := if i < 0 then acc else go (i - 1) [get a i, ..acc];
+    go (size a - 1) []
+)
+
+@expect = [0, 0, 7, 0, 0, 9]
+some := to_list (set (set (make 6 0) 2 7) 5 9)
+@expect = (17, 99, 100)
+more := (a := from_list [3, 17, 4] 0; b := set (make 100 0) 99 99; (get a 1, get b 99, size b))

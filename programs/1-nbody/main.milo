@@ -1,0 +1,92 @@
+// The orbits of the Sun and four planets, as in the Computer Language Benchmarks Game.
+list := import "../std/list.milo"
+
+Body :: { x: Float; y: Float; z: Float; vx: Float; vy: Float; vz: Float; mass: Float }
+
+pi := 3.141592653589793
+solar_mass := 4.0 * pi * pi
+year := 365.24
+
+bodies: List Body = [
+    { x := 0.0; y := 0.0; z := 0.0; vx := 0.0; vy := 0.0; vz := 0.0; mass := solar_mass },
+    {
+        x := 4.84143144246472090; y := -1.16032004402742839; z := -0.103622044471123109
+        vx := 0.00166007664274403694 * year; vy := 0.00769901118419740425 * year; vz := -0.0000690460016972063023 * year
+        mass := 0.000954791938424326609 * solar_mass
+    },
+    {
+        x := 8.34336671824457987; y := 4.12479856412430479; z := -0.403523417114321381
+        vx := -0.00276742510726411831 * year; vy := 0.00499852801234917238 * year; vz := 0.0000230417297573763929 * year
+        mass := 0.000285885980666130812 * solar_mass
+    },
+    {
+        x := 12.8943695621391310; y := -15.1111514016986312; z := -0.223307578892655734
+        vx := 0.00296460137564761618 * year; vy := 0.00237847173959480950 * year; vz := -0.0000296589568540237556 * year
+        mass := 0.0000436624404335156298 * solar_mass
+    },
+    {
+        x := 15.3796971148509165; y := -25.9193146099879641; z := 0.179258772950371181
+        vx := 0.00268067772490389322 * year; vy := 0.00162824170038242295 * year; vz := -0.0000951592254519715870 * year
+        mass := 0.0000515138902046611451 * solar_mass
+    }
+]
+
+/// Newton's method, since there is no `sqrt` yet.
+sqrt (x: Float) -> Float = (
+    go (guess: Float) (n: Int) -> Float = (
+        next := 0.5 * (guess + x / guess);
+        if n == 0 or next == guess then next else go next (n - 1)
+    );
+    if x == 0.0 then 0.0 else go (if x > 1.0 then x * 0.5 else 1.0) 60
+)
+
+/// How `a` moves because of the others.
+pull (a: Body) (others: List Body) (dt: Float) -> Body = (
+    go (rest: List Body) (vx: Float) (vy: Float) (vz: Float) -> Body = case rest of
+        | [] => { ..a; =vx; =vy; =vz }
+        | [b, ..rest] => (
+            (dx, dy, dz) := (a.x - b.x, a.y - b.y, a.z - b.z);
+            d2 := dx * dx + dy * dy + dz * dz;
+            if d2 == 0.0 then go rest vx vy vz
+            else (
+                by := b.mass * dt / (d2 * sqrt d2);
+                go rest (vx - dx * by) (vy - dy * by) (vz - dz * by)
+            )
+        );
+    go others a.vx a.vy a.vz
+)
+
+advance (all: List Body) (dt: Float) -> List Body = (
+    move (b: Body) -> Body = { ..b; x = b.x + dt * b.vx; y = b.y + dt * b.vy; z = b.z + dt * b.vz };
+    list.map all (\(b: Body) => move (pull b all dt))
+)
+
+energy (all: List Body) -> Float = (
+    pairs (b: Body) (rest: List Body) (e: Float) -> Float = case rest of
+        | [] => e
+        | [c, ..rest] => (
+            (dx, dy, dz) := (b.x - c.x, b.y - c.y, b.z - c.z);
+            pairs b rest (e - b.mass * c.mass / sqrt (dx * dx + dy * dy + dz * dz))
+        );
+    go (rest: List Body) (e: Float) -> Float = case rest of
+        | [] => e
+        | [b, ..rest] => go rest (pairs b rest (e + 0.5 * b.mass * (b.vx * b.vx + b.vy * b.vy + b.vz * b.vz)));
+    go all 0.0
+)
+
+/// Gives the Sun a speed that keeps the centre of mass in its place.
+at_rest (all: List Body) -> List Body = (
+    sum (part: Body -> Float) -> Float = list.fold all 0.0 (\(acc: Float) (b: Body) => acc + part b * b.mass);
+    (px, py, pz) := (sum (\b => b.vx), sum (\b => b.vy), sum (\b => b.vz));
+    case all of
+        | [] => []
+        | [sun, ..planets] => [{ ..sun; vx := -px / solar_mass; vy := -py / solar_mass; vz := -pz / solar_mass }, ..planets]
+)
+
+run (n: Int) (all: List Body) -> List Body = if n == 0 then all else run (n - 1) (advance all 0.01)
+
+main () := (
+    start := at_rest bodies;
+    println "$(energy start)";
+    println "$(energy (run 20_000 start))"
+)

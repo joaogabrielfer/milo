@@ -1,0 +1,19 @@
+# Programs
+
+Real programs in Milo, to test the language, the compiler and the superoptimizer on more than small benchmarks. They only use what the compiler has before M5: no implicits, no effects, and no way to read a file.
+
+| Program | What it exercises | Compared with |
+|---|---|---|
+| [`1-nbody`](./1-nbody) | `Float`, modules updated in a loop | C |
+| [`2-json`](./2-json) | Text, recursive types, maps | `jq`, Python |
+| [`3-chess`](./3-chess) | Integers and branches, deep recursion | C |
+| [`4-inflate`](./4-inflate) | Bits, arrays, big inputs | `gzip` |
+| [`5-milo`](./5-milo) | A Milo compiler in Milo | `milo` |
+
+## How they are laid out
+- **`main.milo`** is the program. It prints its result, and nothing about time.
+- **`gen.py`** writes `data.milo`, the input as a Milo value (a list of byte codes, usually). It isn't committed when it is big.
+- **`run.json`** says how to check and time it: `{"setup": [cmd…], "milo": "main.milo", "others": {"name": cmd}}`. Commands run in the program's directory. The Milo program and the others have to print the same, unless `"same": false`.
+- **[`std/`](./std)** is a temporary standard library.
+
+`python3 programs/bench.py [name…]` checks and times everything.

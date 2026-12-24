@@ -1,0 +1,76 @@
+// Maps from keys that `<` can compare to anything: balanced trees.
+
+Map K V ::= Empty | Entry Int (Map K V) K V (Map K V)
+
+size Empty := 0
+size (Entry n _ _ _ _) := n
+
+entry (l: Map 'K 'V) (k: 'K) (v: 'V) (r: Map 'K 'V) -> Map 'K 'V = Entry (size l + size r + 1) l k v r
+
+// No side may have more than three times what the other has.
+balance (l: Map 'K 'V) (k: 'K) (v: 'V) (r: Map 'K 'V) -> Map 'K 'V = (
+    (a, b) := (size l, size r);
+    if a + b < 2 then Entry (a + b + 1) l k v r
+    else if b > 3 * a then rotate_left l k v r
+    else if a > 3 * b then rotate_right l k v r
+    else Entry (a + b + 1) l k v r
+)
+rotate_left (l: Map 'K 'V) (k: 'K) (v: 'V) (r: Map 'K 'V) -> Map 'K 'V = case r of
+    | Entry _ rl rk rv rr => (
+        if size rl < 2 * size rr then entry (entry l k v rl) rk rv rr
+        else case rl of
+            | Entry _ a mk mv b => entry (entry l k v a) mk mv (entry b rk rv rr)
+            | Empty => entry l k v r
+    )
+    | Empty => entry l k v r
+rotate_right (l: Map 'K 'V) (k: 'K) (v: 'V) (r: Map 'K 'V) -> Map 'K 'V = case l of
+    | Entry _ ll lk lv lr => (
+        if size lr < 2 * size ll then entry ll lk lv (entry lr k v r)
+        else case lr of
+            | Entry _ a mk mv b => entry (entry ll lk lv a) mk mv (entry b k v r)
+            | Empty => entry l k v r
+    )
+    | Empty => entry l k v r
+
+/// With `value` for `key`, in place of what was there.
+insert map key value := case map of
+    | Empty => Entry 1 Empty key value Empty
+    | Entry n l k v r =>
+        if key < k then balance (insert l key value) k v r
+        else if key > k then balance l k v (insert r key value)
+        else Entry n l key value r
+
+/// `Some value`, or `None`.
+get map key := case map of
+    | Empty => None
+    | Entry _ l k v r => if key < k then get l key else if key > k then get r key else Some v
+
+/// What is there for `key`, or `other`.
+get_or map key other := case map of
+    | Empty => other
+    | Entry _ l k v r => if key < k then get_or l key other else if key > k then get_or r key other else v
+
+has map key := case map of
+    | Empty => False
+    | Entry _ l k _ r => if key < k then has l key else if key > k then has r key else True
+
+/// `step acc key value` for each, by key.
+fold map acc step := case map of
+    | Empty => acc
+    | Entry _ l k v r => fold r (step (fold l acc step) k v) step
+
+entries map := (
+    go map acc := case map of
+        | Empty => acc
+        | Entry _ l k v r => go l [(k, v), ..go r acc];
+    go map []
+)
+
+@expect = [("a", 3), ("b", 2), ("c", 4)]
+some := entries (insert (insert (insert (insert Empty "b" 2) "a" 1) "a" 3) "c" 4)
+@expect = (Some 49, None, 1000)
+many := (
+    fill n map := if n == 0 then map else fill (n - 1) (insert map ((n * 7919) % 1009) (n * n));
+    m := fill 1000 Empty;
+    (get m (7 * 7919 % 1009), get m 2000, size m)
+)

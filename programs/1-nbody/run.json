@@ -1,0 +1,6 @@
+{
+  "setup": ["mkdir -p out && gcc -O2 -o out/nbody nbody.c -lm"],
+  "milo": "main.milo",
+  "same": false,
+  "others": { "C (gcc -O2)": "out/nbody 20000" }
+}

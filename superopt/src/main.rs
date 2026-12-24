@@ -1,0 +1,266 @@
+//! `milo-superopt`: the opt-in superoptimizer of Milo programs. See `../README.md`.
+
+mod flow;
+mod regions;
+
+use core_lang::Type;
+use milo_driver::{all_types, compile_file, exit_status, has_errors, imported_files, render_diagnostics, InMemoryDb, SourceDb};
+use milo_ir::IrProgram;
+use milo_syntax::FileId;
+use milo_vm::{BufferedIo, StdIo, Vm};
+use regions::{apply, find, show, Types};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::{exit, Command};
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "\
+milo-superopt run <file> [--superopt[=egg|hybrid]] [--cache <file>]   run, with what is proven already
+milo-superopt optimize <file> [--no-model]                            look for better code and prove it
+milo-superopt bench <file> [--rounds <n>]                             time no-opt, egg and hybrid on the VM
+milo-superopt report <file>                                           list the regions and the changes
+milo-superopt --dump-pure-ir <out.json> <file>...                     pure IR, to train on";
+
+fn main() {
+    let run = std::thread::Builder::new().stack_size(1 << 30).spawn(command).expect("a thread can start");
+    if run.join().is_err() {
+        exit(101);
+    }
+}
+
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("error: {message}");
+    exit(2)
+}
+
+struct Args {
+    files: Vec<String>,
+    options: HashMap<String, String>,
+}
+
+fn args() -> Args {
+    let (mut files, mut options) = (Vec::new(), HashMap::new());
+    let mut rest = std::env::args().skip(1).peekable();
+    while let Some(a) = rest.next() {
+        match a.strip_prefix("--") {
+            Some(o) if ["dump-pure-ir", "cache", "rounds"].contains(&o) => {
+                options.insert(o.to_string(), rest.next().unwrap_or_else(|| fail(format!("--{o} needs a value"))));
+            }
+            Some(o) => {
+                let (name, value) = o.split_once('=').unwrap_or((o, ""));
+                options.insert(name.to_string(), value.to_string());
+            }
+            None => files.push(a),
+        }
+    }
+    Args { files, options }
+}
+
+fn command() {
+    let mut a = args();
+    if let Some(out) = a.options.get("dump-pure-ir") {
+        return dump(&a.files, out);
+    }
+    if a.files.len() < 2 {
+        fail(format!("usage:\n{USAGE}"));
+    }
+    let what = a.files.remove(0);
+    let path = a.files[0].clone();
+    let cache = a.options.get("cache").map_or_else(|| home().join("proven.jsonl"), PathBuf::from);
+    let (mut program, types) = load(&path);
+    match what.as_str() {
+        "run" => {
+            if let Some(mode) = a.options.get("superopt") {
+                improve(&mut program, &types, &Proven::read(&cache), mode != "egg");
+            }
+            match Vm::compile(&program).run_main(&mut StdIo) {
+                Ok(v) => {
+                    let (code, message) = exit_status(&v);
+                    message.iter().for_each(|m| eprintln!("{m}"));
+                    exit(code);
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    exit(1);
+                }
+            }
+        }
+        "optimize" => {
+            let work = home().join("target").join(format!("regions-{}.json", std::process::id()));
+            let n = write_regions(&find(&program, &types), &work);
+            println!("{n} regions of {path}");
+            let project = std::env::var("ISONET_JEPA").map_or_else(|_| PathBuf::from(env!("ISONET_JEPA")), PathBuf::from);
+            let mut python = Command::new(project.join(".venv/bin/python"));
+            python.arg(home().join("optimize.py")).arg(&work).arg(&cache).env("PYTHONPATH", &project).env("ISONET_JEPA", &project);
+            if a.options.contains_key("no-model") {
+                python.arg("--no-model");
+            }
+            let status = python.status().unwrap_or_else(|e| fail(format!("can't run {}: {e}", project.display())));
+            let _ = std::fs::remove_file(&work);
+            exit(status.code().unwrap_or(1));
+        }
+        "report" => {
+            for r in find(&program, &types) {
+                println!("{:30} {}", r.milo.name, show(&r.milo.body));
+            }
+            for (name, model) in [("egg", false), ("hybrid", true)] {
+                let mut p = program.clone();
+                let r = improve(&mut p, &types, &Proven::read(&cache), model);
+                println!("\n{name}: {} of {} regions are better", r.improved, r.regions);
+                r.changes.iter().for_each(|c| println!("  {c}"));
+            }
+        }
+        "bench" => bench(&program, &types, &cache, a.options.get("rounds").map_or(7, |n| n.parse().unwrap_or(7))),
+        _ => fail(format!("usage:\n{USAGE}")),
+    }
+}
+
+/// This directory. The tool is used from the repository.
+fn home() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The program as it would run, and what the checker says about the types in it.
+fn load(path: &str) -> (IrProgram, Types) {
+    let read = |p: &str| std::fs::read_to_string(p);
+    let mut db = InMemoryDb::new();
+    let root = db.add_file(path, read(path).unwrap_or_else(|e| fail(format!("could not read `{path}`: {e}"))));
+    let mut waiting = vec![root];
+    let mut files = vec![root];
+    while let Some(file) = waiting.pop() {
+        for name in imported_files(&db, file) {
+            for name in [name.clone(), format!("{name}.milo")] {
+                if db.find(&name).is_none() {
+                    if let Ok(src) = read(&name) {
+                        let id = db.add_file(name, src);
+                        waiting.push(id);
+                        files.push(id);
+                    }
+                }
+            }
+        }
+    }
+    let out = compile_file(&db, root);
+    let Some(mut program) = out.program.filter(|_| !has_errors(&out.diagnostics)) else {
+        eprint!("{}", render_diagnostics(&db, &out.diagnostics));
+        exit(1);
+    };
+    milo_opt::optimize(&mut program);
+    (program, types(&db, &files))
+}
+
+fn types(db: &InMemoryDb, files: &[FileId]) -> Types {
+    let mut out = Types::new();
+    for &f in files {
+        for t in all_types(db, f).unwrap_or_default() {
+            let ty = match t.ty.as_str() {
+                "Int" => Some(Type::Int),
+                "Bool" => Some(Type::Bool),
+                "Int * Int" => Some(Type::pair(Type::Int, Type::Int)),
+                "Int * Bool" => Some(Type::pair(Type::Int, Type::Bool)),
+                "Bool * Int" => Some(Type::pair(Type::Bool, Type::Int)),
+                "Some Int | None" | "Option Int" => Some(Type::option(Type::Int)),
+                // One number, or a few of them.
+                other if other.split(" | ").all(|p| p.parse::<i64>().is_ok()) => Some(Type::Int),
+                "True" | "False" | "True | False" => Some(Type::Bool),
+                _ => None,
+            };
+            out.entry(t.span).and_modify(|old| if *old != ty { *old = None }).or_insert(ty);
+        }
+    }
+    out
+}
+
+/// Better versions that were proven, by the tokens of what they are for.
+struct Proven(HashMap<Vec<u8>, Vec<(String, Vec<u8>)>>);
+
+impl Proven {
+    fn read(path: &PathBuf) -> Proven {
+        let mut all = HashMap::new();
+        for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+            // Only proofs where an overflow stops both.
+            if v["trap_overflow"] != true {
+                continue;
+            }
+            let better = v["proven"].as_array().into_iter().flatten().map(|c| (c["by"].as_str().unwrap_or("").to_string(), tokens(&c["tokens"])));
+            all.insert(tokens(&v["orig_tokens"]), better.collect());
+        }
+        Proven(all)
+    }
+}
+
+fn tokens(v: &serde_json::Value) -> Vec<u8> {
+    v.as_array().into_iter().flatten().filter_map(|n| n.as_u64()).map(|n| n as u8).collect()
+}
+
+fn improve(program: &mut IrProgram, types: &Types, proven: &Proven, model: bool) -> regions::Report {
+    let report = apply(program, types, &|l| {
+        let all = proven.0.get(&l.core_tokens).into_iter().flatten();
+        all.filter(|(by, _)| model || by == "egg").map(|(_, t)| t.clone()).collect()
+    });
+    // Folds what it left behind. In a debug build this also checks the new code.
+    milo_opt::optimize(program);
+    report
+}
+
+fn write_regions(found: &[regions::Region], out: &PathBuf) -> usize {
+    let mut seen = HashSet::new();
+    let list: Vec<_> = found
+        .iter()
+        .filter(|r| seen.insert(r.lowered.core_tokens.clone()))
+        .map(|r| serde_json::json!({ "name": r.milo.name, "core_tokens": r.lowered.core_tokens, "type_tokens": r.lowered.type_tokens, "show": show(&r.milo.body) }))
+        .collect();
+    let _ = std::fs::create_dir_all(out.parent().expect("it is in a directory"));
+    std::fs::write(out, serde_json::Value::from(list.clone()).to_string()).unwrap_or_else(|e| fail(e));
+    list.len()
+}
+
+fn dump(files: &[String], out: &str) {
+    let mut seen = HashSet::new();
+    let mut all = Vec::new();
+    for path in files {
+        let (program, types) = load(path);
+        let stem = path.trim_end_matches(".milo").replace('/', ".");
+        for mut r in find(&program, &types) {
+            if seen.insert(r.lowered.core_tokens.clone()) {
+                r.milo.name = format!("{stem}:{}", r.milo.name);
+                all.push(r.milo);
+            }
+        }
+    }
+    std::fs::write(out, serde_json::to_string_pretty(&all).expect("it is plain data")).unwrap_or_else(|e| fail(e));
+    println!("{} pure functions in {out}", all.len());
+}
+
+fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {
+    let proven = Proven::read(cache);
+    let mut versions = vec![("no-opt", program.clone(), 0)];
+    let mut regions = 0;
+    for (name, model) in [("egg + Z3", false), ("hybrid", true)] {
+        let mut p = program.clone();
+        let r = improve(&mut p, types, &proven, model);
+        regions = r.regions;
+        versions.push((name, p, r.improved));
+    }
+    let mut best = vec![Duration::MAX; versions.len()];
+    let mut printed: Vec<String> = vec![String::new(); versions.len()];
+    for _ in 0..rounds {
+        for (i, (_, p, _)) in versions.iter().enumerate() {
+            let mut vm = Vm::compile(p);
+            let mut io = BufferedIo::default();
+            let start = Instant::now();
+            let end = vm.run_main(&mut io);
+            best[i] = best[i].min(start.elapsed());
+            printed[i] = format!("{}{}", io.out, end.err().map(|e| e.to_string()).unwrap_or_default());
+        }
+    }
+    println!("{regions} regions");
+    for (i, (name, _, improved)) in versions.iter().enumerate() {
+        let gain = 100.0 * (1.0 - best[i].as_secs_f64() / best[0].as_secs_f64());
+        println!("{name:10} {:9.2} ms  {gain:+5.1}%  {improved} better", best[i].as_secs_f64() * 1e3);
+        if printed[i] != printed[0] {
+            fail(format!("{name} prints something else"));
+        }
+    }
+}

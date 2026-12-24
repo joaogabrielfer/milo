@@ -1,0 +1,3 @@
+{"orig_tokens": [9, 3, 9, 8, 3, 3, 9, 3, 10, 3, 45, 15, 46, 44], "trap_overflow": true, "model": true, "show": "rem#20011((a0 Mul 7919))", "proven": []}
+{"orig_tokens": [9, 3, 9, 8, 3, 3, 24, 10, 3, 44, 45, 76], "trap_overflow": true, "model": true, "show": "(rem#2(a0) Eq 0)", "proven": []}
+{"orig_tokens": [9, 3, 9, 8, 3, 3, 28, 24, 10, 3, 44, 45, 76, 76, 45], "trap_overflow": true, "model": true, "show": "(if (rem#2(a0) Eq 0) then 0 else a0)", "proven": []}

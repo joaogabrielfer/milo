@@ -1,0 +1,55 @@
+// Text as lists of character codes, since `String` can't be taken apart yet without a `for`.
+
+array := import "./array.milo"
+
+printable := [
+    " ", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?",
+    "@", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O",
+    "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_",
+    "`", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o",
+    "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~"
+]
+
+table := array.from_list printable " "
+
+/// The character with an ASCII code. Others that can't be printed are `?`.
+char code :=
+    if code >= 32 and code < 127 then array.get table (code - 32)
+    else if code == 10 then "\n"
+    else if code == 9 then "\t"
+    else if code == 13 then "\r"
+    else "?"
+
+/// The text of a list of codes.
+from_codes codes := (
+    go [] acc := acc;
+    go [c, ..rest] acc := go rest (acc <> char c);
+    go codes ""
+)
+
+join [] _ := ""
+join [first, ..rest] between := (
+    go [] acc := acc;
+    go [x, ..xs] acc := go xs (acc <> between <> x);
+    go rest first
+)
+
+is_digit c := c >= 48 and c <= 57
+is_letter c := (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95
+is_space c := c == 32 or (c >= 9 and c <= 13)
+
+/// The number at the start of `codes`, and what comes after it.
+number codes := (
+    go codes n := case codes of
+        | [c, ..rest] if is_digit c => go rest (n * 10 + c - 48)
+        | _ => (n, codes);
+    go codes 0
+)
+
+@expect = "Hi, \$5!\n"
+greeting := from_codes [72, 105, 44, 32, 36, 53, 33, 10]
+@expect = (120, [43])
+read := number [49, 50, 48, 43]
+@expect = "a, b, c"
+joined := join ["a", "b", "c"] ", "

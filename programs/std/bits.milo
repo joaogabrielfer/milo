@@ -1,0 +1,27 @@
+// Bits of numbers that aren't negative. `Int` has no operators for them, so this is arithmetic.
+
+/// `2 ^ n`, for `n` from 0 to 62.
+power n := (
+    go n acc := if n == 0 then acc else if n >= 8 then go (n - 8) (acc * 256) else go (n - 1) (acc * 2);
+    go n 1
+)
+
+shift_left x n := x * power n
+shift_right x n := x / power n
+/// The lowest `n` bits.
+low x n := x % power n
+
+// Two bits at a time.
+both a b := if a == 3 then b else if b == 3 then a else if a == b then a else 0
+bit_and a b := (
+    go a b unit acc :=
+        if a == 0 or b == 0 then acc else go (a / 4) (b / 4) (unit * 4) (acc + both (a % 4) (b % 4) * unit);
+    go a b 1 0
+)
+bit_or a b := a + b - bit_and a b
+bit_xor a b := a + b - 2 * bit_and a b
+
+@expect = (0b1000, 0b1110, 0b0110)
+three := (bit_and 0b1100 0b1010, bit_or 0b1100 0b1010, bit_xor 0b1100 0b1010)
+@expect = 4_042_322_160
+wide := bit_xor 0xFFFF_FFFF 0x0F0F_0F0F

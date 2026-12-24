@@ -1,0 +1,77 @@
+// Lists. The list comes first, as in the standard library of the docs.
+
+reverse_onto [] acc := acc
+reverse_onto [x, ..xs] acc := reverse_onto xs [x, ..acc]
+/// The same elements, last first.
+reverse xs := reverse_onto xs []
+
+/// `f` of every element.
+map xs f := (
+    go [] acc := reverse acc;
+    go [x, ..rest] acc := go rest [f x, ..acc];
+    go xs []
+)
+
+/// The elements that `keep` says `True` for.
+filter xs keep := (
+    go [] acc := reverse acc;
+    go [x, ..rest] acc := go rest (if keep x then [x, ..acc] else acc);
+    go xs []
+)
+
+/// `step (step start x0) x1` and so on.
+fold [] acc _ := acc
+fold [x, ..xs] acc step := fold xs (step acc x) step
+
+length xs := fold xs 0 (\n _ => n + 1)
+sum xs := fold xs 0 (\a b => a + b)
+
+any [] _ := False
+any [x, ..xs] test := test x or any xs test
+
+all [] _ := True
+all [x, ..xs] test := test x and all xs test
+
+/// The first `n`.
+take xs n := (
+    go left n acc := case left of
+        | [x, ..rest] if n > 0 => go rest (n - 1) [x, ..acc]
+        | _ => reverse acc;
+    go xs n []
+)
+
+/// What comes after the first `n`.
+drop [] _ := []
+drop [x, ..xs] n := if n <= 0 then [x, ..xs] else drop xs (n - 1)
+
+/// `[f from, f (from + 1), …]`, up to and without `to`.
+tabulate from to f := (
+    go i acc := if i < from then acc else go (i - 1) [f i, ..acc];
+    go (to - 1) []
+)
+
+/// In order, by `before a b`. Equal elements stay in their order.
+sort xs before := (
+    merge [] ys acc := reverse_onto acc ys;
+    merge xs [] acc := reverse_onto acc xs;
+    merge [x, ..xs] [y, ..ys] acc :=
+        if before y x then merge [x, ..xs] ys [y, ..acc] else merge xs [y, ..ys] [x, ..acc];
+    // The first `n` of `xs` in order, and the rest.
+    go xs n := case xs of
+        | [x, ..rest] if n == 1 => ([x], rest)
+        | _ => (
+            half := n / 2;
+            (a, rest) := go xs half;
+            (b, rest) := go rest (n - half);
+            (merge a b [], rest)
+        );
+    n := length xs;
+    if n < 2 then xs else ((sorted, _) := go xs n; sorted)
+)
+
+@expect = [1, 2, 3, 4, 5]
+sorted := sort [4, 1, 5, 3, 2] (\a b => a < b)
+@expect = ([1, 2], [3])
+split := (take [1, 2, 3] 2, drop [1, 2, 3] 2)
+@expect = [0, 1, 4, 9]
+squares := tabulate 0 4 (\i => i * i)
