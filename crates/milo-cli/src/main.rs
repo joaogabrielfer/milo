@@ -16,6 +16,18 @@ fn render_cfg() -> RenderConfig {
 }
 
 fn main() {
+    // The compiler goes through nested expressions and types with calls, so a long list literal
+    // or a deep type needs more than the 8 MB of the main thread. Pages that aren't touched
+    // cost nothing.
+    const STACK: usize = 1 << 30;
+    let compiler = std::thread::Builder::new().stack_size(STACK).spawn(run_command);
+    if compiler.expect("a thread can start").join().is_err() {
+        // The panic has been printed already.
+        process::exit(101);
+    }
+}
+
+fn run_command() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         print_usage();

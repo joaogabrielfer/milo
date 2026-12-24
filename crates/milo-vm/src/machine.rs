@@ -1,0 +1,724 @@
+//! Runs bytecode.
+
+use crate::code::{Chunk, Cmp, FieldUse, ModuleSpec, Op, Src};
+use crate::compile::{compile, function, Program};
+use crate::value::{last, list, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
+use crate::{RuntimeError, RuntimeIo};
+use milo_ir::{BuiltinId, FnId, IrExpr, IrProgram};
+use std::cmp::Ordering;
+use std::mem::take;
+use std::rc::Rc;
+
+type Result<T> = std::result::Result<T, RuntimeError>;
+
+#[derive(Debug)]
+pub struct Vm {
+    program: Program,
+    /// The functions by id, and then the top-level values.
+    chunks: Vec<Chunk>,
+    globals: Vec<Value>,
+    global_names: Vec<String>,
+    /// Which globals have a value yet. Only checked until initialization ends.
+    global_ready: Vec<bool>,
+    initialized: bool,
+    /// The top-level values in evaluation order, with the chunk that computes each.
+    value_inits: Vec<(u16, usize)>,
+    main_fn: Option<FnId>,
+    max_frame_depth: usize,
+}
+
+/// A function that waits for the one it called.
+struct Frame {
+    chunk: u32,
+    ip: u32,
+    /// Where its registers start.
+    base: usize,
+    /// The register for the result.
+    to: u32,
+    captures: Captures,
+}
+
+#[cold]
+fn fail<T>(message: impl Into<String>) -> Result<T> {
+    Err(RuntimeError { message: message.into() })
+}
+
+impl Vm {
+    pub fn compile(program: &IrProgram) -> Self {
+        let info = Program::new(program);
+        let mut chunks = Vec::with_capacity(program.functions.len() + program.init_order.len());
+        chunks.extend(program.functions.iter().map(|f| compile(&info, &f.name, f.arity, &f.body)));
+        let mut value_inits = Vec::with_capacity(program.init_order.len());
+        for &slot in &program.init_order {
+            let g = &program.globals[slot as usize];
+            let init = g.init.as_ref().expect("only values are listed in `init_order`");
+            value_inits.push((slot, chunks.len()));
+            chunks.push(compile(&info, &g.name, 0, init));
+        }
+
+        // Functions are ready from the start: a value may call one defined further down.
+        let mut globals = vec![Value::Unit; program.globals.len()];
+        let mut global_ready = vec![false; program.globals.len()];
+        for g in &program.globals {
+            if let Some(id) = g.fn_id {
+                globals[g.slot as usize] = function(id);
+                global_ready[g.slot as usize] = true;
+            }
+        }
+        Self {
+            program: info,
+            chunks,
+            globals,
+            global_names: program.globals.iter().map(|g| g.name.clone()).collect(),
+            global_ready,
+            initialized: false,
+            value_inits,
+            main_fn: program.main_fn,
+            max_frame_depth: 0,
+        }
+    }
+
+    /// Maximum call-frame depth reached during execution (verifies constant-stack tail calls!).
+    pub fn max_frame_depth(&self) -> usize {
+        self.max_frame_depth
+    }
+
+    pub fn initialize(&mut self, io: &mut dyn RuntimeIo) -> Result<()> {
+        for (slot, chunk) in self.value_inits.clone() {
+            self.globals[slot as usize] = self.call(chunk, Vec::new(), io)?;
+            self.global_ready[slot as usize] = true;
+        }
+        self.initialized = true;
+        Ok(())
+    }
+
+    pub fn run_main(&mut self, io: &mut dyn RuntimeIo) -> Result<Value> {
+        self.initialize(io)?;
+        let Some(main) = self.main_fn else {
+            return Ok(Value::Unit);
+        };
+        let args = if self.chunks[main.0 as usize].arity == 1 { vec![Value::Unit] } else { Vec::new() };
+        self.call(main.0 as usize, args, io)
+    }
+
+    pub fn eval_expr(&mut self, expr: &IrExpr, io: &mut dyn RuntimeIo) -> Result<Value> {
+        self.chunks.push(compile(&self.program, "<eval>", 0, expr));
+        let result = self.call(self.chunks.len() - 1, Vec::new(), io);
+        // Nothing can refer to it.
+        self.chunks.pop();
+        result
+    }
+
+    pub fn call_fn(&mut self, fn_id: FnId, args: Vec<Value>, io: &mut dyn RuntimeIo) -> Result<Value> {
+        self.call(fn_id.0 as usize, args, io)
+    }
+
+    pub fn get_global(&self, slot: u16) -> &Value {
+        &self.globals[slot as usize]
+    }
+
+    fn call(&mut self, chunk: usize, args: Vec<Value>, io: &mut dyn RuntimeIo) -> Result<Value> {
+        check_arity(&self.chunks[chunk], args.len())?;
+        let mut depth = self.max_frame_depth;
+        let result = self.run(chunk, args, io, &mut depth);
+        self.max_frame_depth = depth;
+        result
+    }
+
+    fn run(&self, entry: usize, args: Vec<Value>, io: &mut dyn RuntimeIo, max_depth: &mut usize) -> Result<Value> {
+        // The registers of each function that waits, and then those of the one that runs. A
+        // function may have what others left in its registers: it never reads one before
+        // writing it.
+        let mut stack = args;
+        let mut frames: Vec<Frame> = Vec::with_capacity(32);
+        let mut current = entry;
+        let mut start = 0;
+        let mut base = 0;
+        let mut captures: Captures = None;
+        *max_depth = (*max_depth).max(1);
+
+        'function: loop {
+            let chunk = &self.chunks[current];
+            let end = base + chunk.regs as usize;
+            if stack.len() < end {
+                stack.resize(end.max(stack.len() * 2), Value::Unit);
+            }
+            let regs = &mut stack[base..end];
+            let (code, consts) = (&chunk.code[..], &chunk.consts[..]);
+            let captured = captures.as_ref().map_or(&[][..], |c| &c.0[..]);
+            let mut ip = start;
+
+            macro_rules! see {
+                ($s:expr) => {
+                    see($s, regs, consts, captured)
+                };
+            }
+            macro_rules! get {
+                ($s:expr) => {
+                    get($s, regs, consts, captured)
+                };
+            }
+            // Runs a function whose arguments are in place.
+            macro_rules! enter {
+                ($to:expr, $id:expr, $first:expr, $captures:expr) => {{
+                    let new = $captures;
+                    frames.push(Frame { chunk: current as u32, ip: ip as u32, base, to: $to, captures: std::mem::replace(&mut captures, new) });
+                    *max_depth = (*max_depth).max(frames.len() + 1);
+                    base += $first as usize;
+                    current = $id as usize;
+                    start = 0;
+                    continue 'function;
+                }};
+            }
+            // The same in place of the one that runs.
+            macro_rules! replace {
+                ($id:expr, $first:expr, $count:expr, $captures:expr) => {{
+                    let new = $captures;
+                    let (first, count) = ($first as usize, $count as usize);
+                    for i in 0..count {
+                        regs.swap(i, first + i);
+                    }
+                    clear(&mut regs[count..]);
+                    captures = new;
+                    current = $id as usize;
+                    start = 0;
+                    continue 'function;
+                }};
+            }
+            // A function that calls itself last: a loop.
+            macro_rules! again {
+                ($first:expr) => {{
+                    let (first, count) = ($first as usize, chunk.arity as usize);
+                    for i in 0..count {
+                        regs.swap(i, first + i);
+                    }
+                    clear(&mut regs[count..]);
+                    ip = 0;
+                }};
+            }
+            macro_rules! give_back {
+                ($value:expr) => {{
+                    let value = $value;
+                    clear(regs);
+                    let Some(f) = frames.pop() else { return Ok(value) };
+                    (current, start, base, captures) = (f.chunk as usize, f.ip as usize, f.base, f.captures);
+                    stack[base + f.to as usize] = value;
+                    continue 'function;
+                }};
+            }
+            macro_rules! arithmetic {
+                ($to:expr, $a:expr, $b:expr, $checked:ident, $op:tt) => {{
+                    let v = match (see!($a), see!($b)) {
+                        (Value::Int(x), Value::Int(y)) => match x.$checked(*y) {
+                            Some(r) => Value::Int(r),
+                            None => return overflow(*x, stringify!($op), *y),
+                        },
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x $op y),
+                        (a, b) => return wrong_operands(stringify!($op), a, b),
+                    };
+                    set(&mut regs[$to as usize], v);
+                }};
+            }
+
+            loop {
+                let op = &code[ip];
+                ip += 1;
+                match *op {
+                    Op::Move { to, from } => {
+                        let v = get!(from);
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::Global { to, slot } => {
+                        // A value stored in a function that runs too early, which the static
+                        // check of `$cyclicValue` can't see.
+                        if !self.initialized && !self.global_ready[slot as usize] {
+                            return fail(format!("`{}` is used before it has a value", self.global_names[slot as usize]));
+                        }
+                        set(&mut regs[to as usize], self.globals[slot as usize].clone());
+                    }
+                    Op::Sibling { to, id } => {
+                        let closure = ClosureObj { fn_id: FnId(id), captures: captures.clone() };
+                        set(&mut regs[to as usize], Value::Closure(Rc::new(closure)));
+                    }
+                    Op::Closure { to, id, first, count } => {
+                        let captures = ManyFields(row(regs, first, count as u32).collect());
+                        let closure = ClosureObj { fn_id: FnId(id), captures: Some(Rc::new(captures)) };
+                        set(&mut regs[to as usize], Value::Closure(Rc::new(closure)));
+                    }
+
+                    Op::Make1 { to, tag, a } => {
+                        let a = get!(a);
+                        set(&mut regs[to as usize], Value::Ctor1(tag, Rc::new(Fields([a]))));
+                    }
+                    Op::Make2 { to, tag, a, b } => {
+                        // `a` first: if both are the same local, `b` is the one that takes it.
+                        let a = get!(a);
+                        let b = get!(b);
+                        set(&mut regs[to as usize], Value::Ctor2(Tag(tag as u32), Rc::new(Fields([a, b]))));
+                    }
+                    Op::Tuple2 { to, a, b } => {
+                        let a = get!(a);
+                        let b = get!(b);
+                        set(&mut regs[to as usize], Value::Tuple2(Rc::new(Fields([a, b]))));
+                    }
+                    Op::Make { to, tag, first, count } => {
+                        let v = Value::ctor(tag, row(regs, first, count as u32));
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::Tuple { to, first, count } => {
+                        let v = Value::tuple(row(regs, first, count));
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::Module { to, spec, first } => {
+                        let spec = &chunk.modules[spec as usize];
+                        let v = module(spec, row(regs, first, spec.shape.names.len() as u32));
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::Range { to, start, end, inclusive } => {
+                        regs[to as usize] = match (see!(start), see!(end)) {
+                            (Value::Int(start), Value::Int(end)) => {
+                                Value::Range(Rc::new(RangeObj { start: *start, end: *end, inclusive }))
+                            }
+                            (s, e) => return fail(format!("range bounds must be Int, got `{s}` and `{e}`")),
+                        };
+                    }
+                    Op::ListStart { list } => {
+                        set(&mut regs[list as usize], Value::Internal(Box::new(Internal::Elements(Vec::new()))));
+                    }
+                    Op::ListPush { list, item } => {
+                        let item = get!(item);
+                        if let Value::Internal(i) = &mut regs[list as usize] && let Internal::Elements(items) = &mut **i {
+                            items.push(item);
+                        }
+                    }
+                    Op::ListEnd { to, list: from, tail } => {
+                        let tail = get!(tail);
+                        if let Value::Internal(i) = take(&mut regs[from as usize]) && let Internal::Elements(items) = *i {
+                            set(&mut regs[to as usize], list(items, tail));
+                        }
+                    }
+
+                    Op::TupleGet { to, tuple, index } => {
+                        let tuple = see!(tuple);
+                        let Some(items) = tuple.as_tuple() else {
+                            return fail(format!("cannot destructure non-tuple `{tuple}`"));
+                        };
+                        let v = items[index as usize].clone();
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::GetField { to, module, field } => {
+                        let (from, field) = (see!(module), &chunk.fields[field as usize]);
+                        let Some(v) = field_of(from, field) else {
+                            return fail(format!("`{from}` has no field `{}`", field.name.text()));
+                        };
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::Part { to, of, index } => {
+                        let parts = regs[of as usize].payload().expect("a pattern has tested it");
+                        let v = parts[index as usize].clone();
+                        set(&mut regs[to as usize], v);
+                    }
+
+                    Op::JumpNotTuple { value, len, at } => {
+                        if regs[value as usize].as_tuple().is_none_or(|t| t.len() != len as usize) {
+                            ip = at as usize;
+                        }
+                    }
+                    Op::JumpNotCtor { value, tag, at } => {
+                        if regs[value as usize].tag() != Some(tag) {
+                            ip = at as usize;
+                        }
+                    }
+                    Op::JumpNotType { value, test, at } => {
+                        if !chunk.tests[test as usize].passes(&regs[value as usize]) {
+                            ip = at as usize;
+                        }
+                    }
+                    Op::JumpNotModule { value, at } => {
+                        if !matches!(regs[value as usize], Value::Module(_) | Value::Range(_)) {
+                            ip = at as usize;
+                        }
+                    }
+                    Op::JumpField { value, field, has, at } => {
+                        if field_of(&regs[value as usize], &chunk.fields[field as usize]).is_some() == has {
+                            ip = at as usize;
+                        }
+                    }
+                    Op::JumpNotInRange { value, first, inclusive, at } => {
+                        let first = first as usize;
+                        let inside = match (&regs[value as usize], &regs[first], &regs[first + 1]) {
+                            (Value::Int(v), Value::Int(s), Value::Int(e)) => v >= s && if inclusive { v <= e } else { v < e },
+                            _ => false,
+                        };
+                        if !inside {
+                            ip = at as usize;
+                        }
+                    }
+                    Op::Switch { value, table } => {
+                        let table = &chunk.tables[table as usize];
+                        let at = regs[value as usize].tag().and_then(|t| table.at.get(t.0.wrapping_sub(table.first) as usize));
+                        ip = *at.unwrap_or(&table.other) as usize;
+                    }
+
+                    Op::IterInit { to, source } => regs[to as usize] = iterator(get!(source))?,
+                    Op::IterNext { iter, to, at } => {
+                        let Value::Internal(i) = &mut regs[iter as usize] else {
+                            unreachable!("made by `IterInit`");
+                        };
+                        match next(i)? {
+                            Some(v) => set(&mut regs[to as usize], v),
+                            None => ip = at as usize,
+                        }
+                    }
+                    Op::ConcatAll { to, first, count } => {
+                        let parts = &regs[first as usize..(first + count) as usize];
+                        let mut text = String::with_capacity(parts.iter().map(|p| if let Value::String(s) = p { s.len() } else { 0 }).sum());
+                        for p in parts {
+                            let Value::String(s) = p else {
+                                return fail(format!("cannot interpolate non-string `{p}`"));
+                            };
+                            text.push_str(s);
+                        }
+                        set(&mut regs[to as usize], Value::string(text));
+                    }
+                    Op::MatchFail => return fail("non-exhaustive pattern match"),
+
+                    Op::Neg { to, a } => {
+                        regs[to as usize] = match see!(a) {
+                            Value::Int(n) => match n.checked_neg() {
+                                Some(n) => Value::Int(n),
+                                None => return fail("integer overflow in unary negation"),
+                            },
+                            Value::Float(x) => Value::Float(-x),
+                            other => return fail(format!("cannot negate `{other}`")),
+                        };
+                    }
+                    Op::Not { to, a } => {
+                        regs[to as usize] = match see!(a) {
+                            Value::Bool(b) => Value::Bool(!b),
+                            other => return not_bool(other, true),
+                        };
+                    }
+                    Op::Add { to, a, b } => arithmetic!(to, a, b, checked_add, +),
+                    Op::Sub { to, a, b } => arithmetic!(to, a, b, checked_sub, -),
+                    Op::Mul { to, a, b } => arithmetic!(to, a, b, checked_mul, *),
+                    Op::Div { to, a, b } => {
+                        if let (Value::Int(_), Value::Int(0)) = (see!(a), see!(b)) {
+                            return fail("integer division by zero");
+                        }
+                        arithmetic!(to, a, b, checked_div, /)
+                    }
+                    Op::Rem { to, a, b } => {
+                        if let (Value::Int(_), Value::Int(0)) = (see!(a), see!(b)) {
+                            return fail("integer remainder by zero");
+                        }
+                        arithmetic!(to, a, b, checked_rem, %)
+                    }
+                    Op::Concat { to, a, b } => {
+                        let a = get!(a);
+                        let v = concat(a, see!(b))?;
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::Compare { cmp, to, a, b } => {
+                        let v = compare(cmp, see!(a), see!(b))?;
+                        set(&mut regs[to as usize], Value::Bool(v));
+                    }
+
+                    Op::Jump { at } => ip = at as usize,
+                    Op::JumpBool { value, when, not, at } => match see!(value) {
+                        Value::Bool(b) => {
+                            if *b == when {
+                                ip = at as usize;
+                            }
+                        }
+                        other => return not_bool(other, not),
+                    },
+                    Op::JumpCompare { cmp, when, a, b, at } => {
+                        if compare(cmp, see!(a), see!(b))? == when {
+                            ip = at as usize;
+                        }
+                    }
+
+                    Op::Call { to, callee, first, count } => match see!(callee) {
+                        Value::Closure(c) => {
+                            check_arity(&self.chunks[c.fn_id.0 as usize], count as usize)?;
+                            let (id, new) = (c.fn_id.0, c.captures.clone());
+                            enter!(to, id, first, new)
+                        }
+                        other => {
+                            let callee = other.clone();
+                            let v = apply(callee, row(regs, first, count as u32).collect(), io)?;
+                            set(&mut regs[to as usize], v);
+                        }
+                    },
+                    Op::CallFn { to, id, first } => enter!(to, id, first, None),
+                    Op::CallSibling { to, id, first } => enter!(to, id, first, captures.clone()),
+                    Op::CallBuiltin { to, builtin, arg } => {
+                        let v = run_builtin(builtin, see!(arg), io)?;
+                        set(&mut regs[to as usize], v);
+                    }
+                    Op::TailCall { callee, first, count } => match see!(callee) {
+                        Value::Closure(c) => {
+                            check_arity(&self.chunks[c.fn_id.0 as usize], count as usize)?;
+                            let (id, new) = (c.fn_id.0, c.captures.clone());
+                            replace!(id, first, count, new)
+                        }
+                        other => {
+                            let callee = other.clone();
+                            give_back!(apply(callee, row(regs, first, count as u32).collect(), io)?)
+                        }
+                    },
+                    // With the same id, the captures are the same too.
+                    Op::TailFn { id, first } | Op::TailSibling { id, first } if id as usize == current => again!(first),
+                    Op::TailFn { id, first } => replace!(id, first, self.chunks[id as usize].arity, None),
+                    Op::TailSibling { id, first } => {
+                        replace!(id, first, self.chunks[id as usize].arity, take(&mut captures))
+                    }
+                    Op::Return { value } => give_back!(get!(value)),
+                    Op::Todo => return fail("todo: not yet implemented"),
+                    Op::TodoText { text } => return fail(format!("todo: {}", see!(text))),
+                }
+            }
+        }
+    }
+}
+
+/// Looks at an operand.
+#[inline(always)]
+fn see<'a>(s: Src, regs: &'a [Value], consts: &'a [Value], captured: &'a [Value]) -> &'a Value {
+    match s.kind() {
+        Src::COPY | Src::TAKE => &regs[s.index()],
+        Src::CONST => &consts[s.index()],
+        _ => &captured[s.index()],
+    }
+}
+
+/// Reads an operand, and moves it out of its register if it can.
+#[inline(always)]
+fn get(s: Src, regs: &mut [Value], consts: &[Value], captured: &[Value]) -> Value {
+    match s.kind() {
+        Src::TAKE => take(&mut regs[s.index()]),
+        _ => see(s, regs, consts, captured).clone(),
+    }
+}
+
+/// Writes a register. Most of the time there is nothing to free in it, and then this is only a
+/// test and a store.
+#[inline(always)]
+fn set(r: &mut Value, v: Value) {
+    if r.is_shared() {
+        *r = v;
+    } else {
+        std::mem::forget(std::mem::replace(r, v));
+    }
+}
+
+/// Moves the values out of registers in a row.
+fn row(regs: &mut [Value], first: u32, count: u32) -> impl ExactSizeIterator<Item = Value> {
+    regs[first as usize..(first + count) as usize].iter_mut().map(take)
+}
+
+/// Lets go of what is in the registers.
+#[inline(always)]
+fn clear(regs: &mut [Value]) {
+    for r in regs {
+        if r.is_shared() {
+            *r = Value::Unit;
+        }
+    }
+}
+
+fn check_arity(chunk: &Chunk, count: usize) -> Result<()> {
+    if count == chunk.arity as usize {
+        return Ok(());
+    }
+    fail(format!("function `{}` expects {} argument(s), got {count}", chunk.name, chunk.arity))
+}
+
+#[cold]
+fn overflow<T>(a: i64, op: &str, b: i64) -> Result<T> {
+    fail(format!("integer overflow in `{a} {op} {b}`"))
+}
+
+#[cold]
+fn wrong_operands<T>(op: &str, a: &Value, b: &Value) -> Result<T> {
+    fail(match op {
+        "+" => format!("cannot add `{a}` and `{b}`"),
+        "-" => format!("cannot subtract `{a}` and `{b}`"),
+        "*" => format!("cannot multiply `{a}` and `{b}`"),
+        "/" => format!("cannot divide `{a}` by `{b}`"),
+        _ => format!("cannot compute `{a} % {b}`"),
+    })
+}
+
+#[cold]
+fn not_bool<T>(v: &Value, not: bool) -> Result<T> {
+    let what = if not { "`not`" } else { "`if` condition" };
+    fail(format!("{what} expects Bool, got `{v}`"))
+}
+
+#[inline(always)]
+fn compare(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
+    let order = match (a, b) {
+        (Value::Int(a), Value::Int(b)) => a.cmp(b),
+        _ => return compare_others(cmp, a, b),
+    };
+    Ok(holds(cmp, order))
+}
+
+#[inline(always)]
+fn holds(cmp: Cmp, order: Ordering) -> bool {
+    match cmp {
+        Cmp::Eq => order.is_eq(),
+        Cmp::Ne => order.is_ne(),
+        Cmp::Lt => order.is_lt(),
+        Cmp::Le => order.is_le(),
+        Cmp::Gt => order.is_gt(),
+        Cmp::Ge => order.is_ge(),
+    }
+}
+
+fn compare_others(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
+    let order = match (a, b) {
+        _ if cmp == Cmp::Eq => return Ok(a == b),
+        _ if cmp == Cmp::Ne => return Ok(a != b),
+        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+        (Value::String(a), Value::String(b)) => a.cmp(b),
+        _ => return fail(format!("cannot compare `{a}` and `{b}`")),
+    };
+    Ok(holds(cmp, order))
+}
+
+fn concat(a: Value, b: &Value) -> Result<Value> {
+    match (a, b) {
+        (Value::String(mut a), Value::String(b)) => {
+            // Text that nobody else has can grow where it is.
+            if let Some(text) = Rc::get_mut(&mut a) {
+                text.push_str(b);
+                return Ok(Value::String(a));
+            }
+            let mut text = String::with_capacity(a.len() + b.len());
+            text.push_str(&a);
+            text.push_str(b);
+            Ok(Value::string(text))
+        }
+        (a, b) => match a.as_proper_list() {
+            // Only `Nil` and other lists are ever at the end of a list, so its start is enough.
+            Some(items) if matches!(b.tag(), Some(NIL | CONS)) => Ok(list(items.into_iter().cloned(), b.clone())),
+            _ => fail(format!("cannot concatenate `{a}` and `{b}`")),
+        },
+    }
+}
+
+/// Reads a field. The ones of a module are always in the same place if it has the same shape.
+#[inline]
+fn field_of(v: &Value, field: &FieldUse) -> Option<Value> {
+    let Value::Module(m) = v else { return v.field(field.name) };
+    let (shape, at) = field.seen.get();
+    if shape == m.shape.id {
+        return Some(m.values.0[at as usize].clone());
+    }
+    let at = m.shape.index(field.name)?;
+    field.seen.set((m.shape.id, at as u32));
+    Some(m.values.0[at].clone())
+}
+
+fn module(spec: &ModuleSpec, values: impl Iterator<Item = Value>) -> Value {
+    if spec.if_present.is_empty() {
+        return Value::Module(Rc::new(ModuleObj { shape: spec.shape.clone(), values: ManyFields(values.collect()) }));
+    }
+    let (mut names, mut found): (Vec<Name>, Vec<Value>) = (Vec::new(), Vec::new());
+    for ((v, name), copy) in values.zip(&spec.shape.names).zip(&spec.if_present) {
+        if let Some(v) = if *copy { v.field(*name) } else { Some(v) } {
+            names.push(*name);
+            found.push(v);
+        }
+    }
+    let shape = if names.len() == spec.shape.names.len() { spec.shape.clone() } else { Rc::new(Shape::new(names)) };
+    Value::Module(Rc::new(ModuleObj { shape, values: ManyFields(found.into()) }))
+}
+
+/// What a `for` keeps while it goes through `source`.
+fn iterator(source: Value) -> Result<Value> {
+    let numbers = |next, end, inclusive| {
+        let done = if inclusive { next > end } else { next >= end };
+        Internal::Numbers { next, end, inclusive, done }
+    };
+    let i = match source {
+        Value::Range(r) => numbers(r.start, r.end, r.inclusive),
+        Value::Ctor0(NIL) | Value::Ctor2(CONS, _) => Internal::List(source),
+        Value::String(text) => Internal::Text { text, at: 0 },
+        // A range that was written as a module.
+        other => match (other.field(Name::new("first")), other.field(Name::new("last"))) {
+            (Some(Value::Int(start)), Some(Value::Int(end))) => numbers(start, end, true),
+            _ => return fail(format!("cannot iterate over `{other}` in `for`")),
+        },
+    };
+    Ok(Value::Internal(Box::new(i)))
+}
+
+#[inline]
+fn next(i: &mut Internal) -> Result<Option<Value>> {
+    Ok(match i {
+        Internal::Numbers { done: true, .. } => None,
+        Internal::Numbers { next, end, inclusive, done } => {
+            let n = *next;
+            *done = n == last(*end, *inclusive);
+            *next = n.wrapping_add(1);
+            Some(Value::Int(n))
+        }
+        Internal::List(rest) => match take(rest) {
+            Value::Ctor2(CONS, mut cell) => {
+                // A cell that nobody else has is about to go, so its fields can move out.
+                let [head, tail] = match Rc::get_mut(&mut cell) {
+                    Some(Fields(own)) => own.each_mut().map(take),
+                    None => cell.0.clone(),
+                };
+                *rest = tail;
+                Some(head)
+            }
+            Value::Ctor0(NIL) => None,
+            other => return fail(format!("malformed list tail `{other}` in `for`")),
+        },
+        Internal::Text { text, at } => text[*at..].chars().next().map(|c| {
+            *at += c.len_utf8();
+            Value::string(c)
+        }),
+        Internal::Elements(_) => unreachable!("not an iterator"),
+    })
+}
+
+/// Calls something that isn't a closure.
+fn apply(callee: Value, args: Vec<Value>, io: &mut dyn RuntimeIo) -> Result<Value> {
+    match callee {
+        Value::Builtin(b) => match &args[..] {
+            [arg] => run_builtin(b, arg, io),
+            _ => fail(format!("`{}` expects 1 argument, got {}", b.name(), args.len())),
+        },
+        Value::CtorFn(tag, arity) if args.len() == arity as usize => Ok(Value::ctor(tag, args.into_iter())),
+        Value::CtorFn(tag, arity) => {
+            fail(format!("constructor `{}` expects {arity} argument(s), got {}", tag.name(), args.len()))
+        }
+        other => fail(format!("cannot call non-function value `{other}`")),
+    }
+}
+
+fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<Value> {
+    let line = || {
+        let mut text = arg.show_text();
+        text.push('\n');
+        text
+    };
+    match b {
+        BuiltinId::Println => io.write_out(&line()),
+        BuiltinId::Eprintln => io.write_err(&line()),
+        BuiltinId::Show => {
+            return Ok(match arg {
+                Value::String(_) => arg.clone(),
+                _ => Value::string(arg.show_text()),
+            });
+        }
+        BuiltinId::Panic => return fail(format!("panic: {arg}")),
+    }
+    Ok(Value::Unit)
+}

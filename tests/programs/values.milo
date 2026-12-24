@@ -1,0 +1,88 @@
+// Values that move instead of being copied, and the ways to take them apart. Each of these goes
+// wrong if a value is moved out while something still needs it.
+
+Shape ::= Dot | Circle Int | Rect Int Int | Box Int Int Int | Many Int Int Int Int
+
+twice x := (x, x)
+
+@expect = "([1], [1])"
+value1 := show (twice [1])
+
+// A text that somebody else has isn't changed when it grows.
+grow s := (
+    a := s <> "!";
+    b := s <> "?";
+    "$(s) $(a) $(b) $(a <> b) $(a)"
+)
+
+@expect = "hi hi! hi? hi!hi? hi!"
+value2 := grow "hi"
+
+// A guard that fails leaves the parts for the next branch.
+pick xs := case xs of
+    | [x, ..rest] if len rest > 1 => (x, rest, xs)
+    | [x, ..rest] => (x, xs, rest)
+    | [] => (0, xs, xs)
+
+len xs := case xs of
+    | [] => 0
+    | [_, ..rest] => 1 + len rest
+
+@expect = "(1, [2, 3], [1, 2, 3])"
+value3 := show (pick [1, 2, 3])
+
+@expect = "(1, [1, 2], [2])"
+value4 := show (pick [1, 2])
+
+area (s: Shape) := case s of
+    | Dot => 0
+    | Circle 0 => -1
+    | Circle r => r
+    | Rect a b if a == b => a * 100
+    | Rect a b => a * b
+    | Box a _ c => a + c
+    | Many a b c d => a + b * c - d
+
+@expect = [0, -1, 3, 200, 6, 5, 8]
+value5 := [area Dot, area (Circle 0), area (Circle 3), area (Rect 2 2), area (Rect 2 3), area (Box 1 9 4), area (Many 1 3 3 2)]
+
+// The tuple is never made, and both orders of evaluation are the same as if it was.
+both (a: Shape) (b: Shape) := case (a, b) of
+    | (Dot, Dot) => "dots"
+    | (Circle x, Rect y _) | (Rect y _, Circle x) => "$(show x) in $(show y)"
+    | (Dot, _) | (_, Dot) => "a dot"
+    | (x, y) => "$(show x) and $(show y)"
+
+@expect = ["dots", "1 in 2", "1 in 2", "a dot", "a dot", "Circle 1 and Circle 2"]
+value6 := [
+    both Dot Dot,
+    both (Circle 1) (Rect 2 3),
+    both (Rect 2 3) (Circle 1),
+    both Dot (Circle 1),
+    both (Circle 1) Dot,
+    both (Circle 1) (Circle 2),
+]
+
+// Each closure keeps its own value.
+adders n acc := if n == 0 then acc else adders (n - 1) [\x => x + n, ..acc]
+
+sum_with fs x := case fs of
+    | [] => 0
+    | [f, ..rest] => f x + sum_with rest x
+
+@expect = 36
+value7 := sum_with (adders 3 []) 10
+
+// The same place reads a field of modules with different fields.
+name_of m := m.name
+
+@expect = ["a", "b", "c", "a"]
+value8 := [name_of { name := "a" }, name_of { size := 1; name := "b" }, name_of { a := 1; b := 2; name := "c" }, name_of { name := "a" }]
+
+in_order (a: Bool) (b: Bool) (c: Bool) := if a and not b or c and (b or not a) then "yes" else "no"
+
+@expect = ["yes", "no", "no", "yes", "yes"]
+value9 := [in_order True False False, in_order True True False, in_order False False False, in_order False False True, in_order True True True]
+
+@expect = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+value10 := (x := 10; [1, 2, 3, 4, 5, 6, 7, 8, 9, x, x + 1])

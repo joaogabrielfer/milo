@@ -461,9 +461,9 @@ pub fn run_program(
 /// What the process reports for the result of `main ()` (docs/04, Program Entry Point): the
 /// exit code, and the message for standard error.
 pub fn exit_status(result: &Value) -> (i32, Option<String>) {
-    match result {
-        Value::Bool(false) => (1, None),
-        Value::Ctor { id, fields, .. } if *id == milo_ir::CTOR_ERR => match &fields[..] {
+    match (result, result.as_ctor()) {
+        (Value::Bool(false), _) => (1, None),
+        (_, Some((milo_ir::CTOR_ERR, fields))) => match fields {
             [Value::Unit] | [] => (1, Some("error".into())),
             [e, ..] => (1, Some(format!("error: {e}"))),
         },
@@ -552,7 +552,7 @@ pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
                 passed: false,
                 detail: Some("test returned `False`".into()),
             }),
-            Ok(other @ Value::Ctor { id, .. }) if id == milo_ir::CTOR_ERR => {
+            Ok(other) if other.as_ctor().is_some_and(|(id, _)| id == milo_ir::CTOR_ERR) => {
                 results.push(TestCaseResult {
                     name: format!("@test {}", test.name),
                     passed: false,
