@@ -6,7 +6,8 @@ use crate::packages::{defines, Packages};
 use crate::types::*;
 use milo_syntax::Span;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
@@ -71,8 +72,20 @@ pub struct Mismatch {
     pub path: Vec<Rc<str>>,
 }
 
-/// Everything that a failed constraint may have changed.
-pub type Saved = (Vec<VarState>, HashMap<(usize, usize), (Ty, Ty)>, Vec<OpVar>);
+/// A place to go back to, from `Solver::save`.
+pub struct Saved {
+    vars: usize,
+    op_vars: usize,
+    changes: usize,
+}
+
+/// Something that `Solver::restore` undoes. Variables only ever get more bounds, except for new
+/// ones, which go away as a whole.
+enum Change {
+    Lower(VarId),
+    Upper(VarId),
+    Cached((usize, usize)),
+}
 
 /// See `Solver::shared_bounds`.
 #[derive(Default)]
@@ -131,6 +144,9 @@ pub struct Solver {
     pub ctors: HashMap<Rc<str>, CtorInfo>,
     pub sums: HashMap<Rc<str>, SumInfo>,
     pub op_vars: Vec<OpVar>,
+    /// What changed since the first of the open `save`s, and how many are open.
+    changes: Vec<Change>,
+    saves: u32,
     /// Constraints already processed (keeps the pair alive so the pointers stay unique).
     cache: HashMap<(usize, usize), (Ty, Ty)>,
     /// Memoized sum expansions, so a recursive type (`List Int` inside `Cons`) expands
@@ -174,10 +190,12 @@ impl Solver {
     pub fn new() -> Self {
         Self {
             vars: Vec::new(),
-            ctors: HashMap::new(),
-            sums: HashMap::new(),
+            ctors: HashMap::default(),
+            sums: HashMap::default(),
             op_vars: Vec::new(),
-            cache: HashMap::new(),
+            changes: Vec::new(),
+            saves: 0,
+            cache: HashMap::default(),
             expansions: RefCell::default(),
             narrow: RefCell::default(),
             showing: RefCell::default(),
@@ -186,7 +204,7 @@ impl Solver {
             trials: Cell::new(0),
             next_skolem: 0,
             level: 0,
-            non_errors: HashSet::new(),
+            non_errors: HashSet::default(),
             packages: Packages::default(),
             shown_inside: RefCell::default(),
         }
@@ -416,12 +434,59 @@ impl Solver {
         Mismatch { found: found.clone(), expected: expected.clone(), kind, path: Vec::new() }
     }
 
-    pub fn save(&self) -> Saved {
-        (self.vars.clone(), self.cache.clone(), self.op_vars.clone())
+    /// Starts something that may have to be undone. Every `save` needs its `restore` or `keep`.
+    pub fn save(&mut self) -> Saved {
+        self.saves += 1;
+        Saved { vars: self.vars.len(), op_vars: self.op_vars.len(), changes: self.changes.len() }
     }
 
+    /// Undoes everything since `saved`.
     pub fn restore(&mut self, saved: Saved) {
-        (self.vars, self.cache, self.op_vars) = saved;
+        for c in self.changes.drain(saved.changes..).rev() {
+            match c {
+                Change::Lower(v) => drop(self.vars[v.0 as usize].lower.pop()),
+                Change::Upper(v) => drop(self.vars[v.0 as usize].upper.pop()),
+                Change::Cached(key) => drop(self.cache.remove(&key)),
+            }
+        }
+        self.vars.truncate(saved.vars);
+        self.op_vars.truncate(saved.op_vars);
+        self.saves -= 1;
+    }
+
+    /// Ends the last `save` without undoing anything. An outer one still can.
+    pub fn keep(&mut self) {
+        self.saves -= 1;
+        if self.saves == 0 {
+            self.changes.clear();
+        }
+    }
+
+    fn changed(&mut self, c: Change) {
+        if self.saves > 0 {
+            self.changes.push(c);
+        }
+    }
+
+    fn add_lower(&mut self, v: VarId, t: Ty) {
+        self.changed(Change::Lower(v));
+        self.vars[v.0 as usize].lower.push(t);
+    }
+
+    fn add_upper(&mut self, v: VarId, t: Ty) {
+        self.changed(Change::Upper(v));
+        self.vars[v.0 as usize].upper.push(t);
+    }
+
+    /// Notes that `lhs <: rhs` is taken care of; `false` if it was already.
+    fn remember(&mut self, lhs: &Ty, rhs: &Ty) -> bool {
+        let key = (Rc::as_ptr(lhs) as usize, Rc::as_ptr(rhs) as usize);
+        if self.cache.contains_key(&key) {
+            return false;
+        }
+        self.changed(Change::Cached(key));
+        self.cache.insert(key, (lhs.clone(), rhs.clone()));
+        true
     }
 
     /// Records `lhs <: rhs` for the first of the `pairs` where it can hold.
@@ -430,7 +495,10 @@ impl Solver {
         for (l, r) in pairs {
             let saved = self.save();
             match self.constrain(&l, &r) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    self.keep();
+                    return Ok(());
+                }
                 Err(e) => failed = failed.or(Some(e)),
             }
             self.restore(saved);
@@ -514,11 +582,9 @@ impl Solver {
             return None;
         }
         // Assume that it holds while looking inside: that is what it means for recursive types.
-        let key = (Rc::as_ptr(lhs) as usize, Rc::as_ptr(rhs) as usize);
-        if self.cache.contains_key(&key) {
+        if !self.remember(lhs, rhs) {
             return Some(Ok(()));
         }
-        self.cache.insert(key, (lhs.clone(), rhs.clone()));
         let (l, r) = (l.unwrap_or_else(|| lhs.clone()), r.unwrap_or(other));
         Some(self.constrain(&l, &r).map_err(|mut e| {
             // Report the types as written.
@@ -540,16 +606,16 @@ impl Solver {
         match (&lhs.kind, &rhs.kind) {
             // Record unknown bounds on variables, so displays show `?` rather than nothing.
             (TyKind::Unknown, TyKind::Var(v)) => {
-                let st = &mut self.vars[v.0 as usize];
-                if !st.lower.iter().any(|b| matches!(b.kind, TyKind::Unknown)) {
-                    st.lower.push(lhs.clone());
+                let bounds = &self.vars[v.0 as usize].lower;
+                if !bounds.iter().any(|b| matches!(b.kind, TyKind::Unknown)) {
+                    self.add_lower(*v, lhs.clone());
                 }
                 return Ok(());
             }
             (TyKind::Var(v), TyKind::Unknown) => {
-                let st = &mut self.vars[v.0 as usize];
-                if !st.upper.iter().any(|b| matches!(b.kind, TyKind::Unknown)) {
-                    st.upper.push(rhs.clone());
+                let bounds = &self.vars[v.0 as usize].upper;
+                if !bounds.iter().any(|b| matches!(b.kind, TyKind::Unknown)) {
+                    self.add_upper(*v, rhs.clone());
                 }
                 return Ok(());
             }
@@ -572,11 +638,9 @@ impl Solver {
         }
         let involves_var = matches!(lhs.kind, TyKind::Var(_)) || matches!(rhs.kind, TyKind::Var(_));
         if involves_var {
-            let key = (Rc::as_ptr(lhs) as usize, Rc::as_ptr(rhs) as usize);
-            if self.cache.contains_key(&key) {
+            if !self.remember(lhs, rhs) {
                 return Ok(());
             }
-            self.cache.insert(key, (lhs.clone(), rhs.clone()));
         } else if let Some(r) = self.constrain_unfolded(lhs, rhs) {
             return r;
         }
@@ -586,14 +650,14 @@ impl Solver {
                 let a = *a;
                 let a_level = self.vars[a.0 as usize].level;
                 if self.level_of(rhs) <= a_level {
-                    self.vars[a.0 as usize].upper.push(rhs.clone());
-                    let lowers = self.vars[a.0 as usize].lower.clone();
-                    for lb in &lowers {
-                        self.constrain(lb, rhs)?;
+                    self.add_upper(a, rhs.clone());
+                    for i in 0..self.vars[a.0 as usize].lower.len() {
+                        let bound = self.vars[a.0 as usize].lower[i].clone();
+                        self.constrain(&bound, rhs)?;
                     }
                     Ok(())
                 } else {
-                    let r2 = self.extrude(rhs, false, a_level, &mut HashMap::new());
+                    let r2 = self.extrude(rhs, false, a_level, &mut HashMap::default());
                     self.constrain(lhs, &r2)
                 }
             }
@@ -601,14 +665,14 @@ impl Solver {
                 let b = *b;
                 let b_level = self.vars[b.0 as usize].level;
                 if self.level_of(lhs) <= b_level {
-                    self.vars[b.0 as usize].lower.push(lhs.clone());
-                    let uppers = self.vars[b.0 as usize].upper.clone();
-                    for ub in &uppers {
-                        self.constrain(lhs, ub)?;
+                    self.add_lower(b, lhs.clone());
+                    for i in 0..self.vars[b.0 as usize].upper.len() {
+                        let bound = self.vars[b.0 as usize].upper[i].clone();
+                        self.constrain(lhs, &bound)?;
                     }
                     Ok(())
                 } else {
-                    let l2 = self.extrude(lhs, true, b_level, &mut HashMap::new());
+                    let l2 = self.extrude(lhs, true, b_level, &mut HashMap::default());
                     self.constrain(&l2, rhs)
                 }
             }
@@ -901,12 +965,12 @@ impl Solver {
                     self.op_vars[i as usize].inside = Some(v);
                 }
                 if positive {
-                    self.vars[v.0 as usize].upper.push(nv.clone());
+                    self.add_upper(v, nv.clone());
                     let lowers = self.vars[v.0 as usize].lower.clone();
                     let lowers: Vec<Ty> = lowers.iter().map(|b| self.extrude(b, positive, level, seen)).collect();
                     self.vars[nid.0 as usize].lower = lowers;
                 } else {
-                    self.vars[v.0 as usize].lower.push(nv.clone());
+                    self.add_lower(v, nv.clone());
                     let uppers = self.vars[v.0 as usize].upper.clone();
                     let uppers: Vec<Ty> = uppers.iter().map(|b| self.extrude(b, positive, level, seen)).collect();
                     self.vars[nid.0 as usize].upper = uppers;
@@ -938,8 +1002,8 @@ impl Solver {
         let TyKind::Var(c) = copy.kind else { unreachable!() };
         let info = self.op_of(op).expect("`op` is an operator").clone();
         self.mark_op(&copy, OpVar { inside: Some(op), ..info });
-        self.vars[c.0 as usize].lower.push(operand.clone());
-        self.vars[w.0 as usize].upper.push(copy);
+        self.add_lower(c, operand.clone());
+        self.add_upper(w, copy);
     }
 
     /// The variable with all the operands of the operator `v`.
@@ -960,7 +1024,7 @@ impl Solver {
     /// Instantiates a type generalized at `gen_level`: every variable above it is copied
     /// to `at_level`. `inst_span` is the use site, for operator diagnostics.
     pub fn instantiate(&mut self, t: &Ty, gen_level: u32, at_level: u32, inst_span: Span) -> Ty {
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         self.freshen(t, gen_level, at_level, inst_span, &mut map)
     }
 
@@ -1005,7 +1069,7 @@ impl Solver {
     /// The concrete heads that flow into `v` through lower bounds.
     pub fn lower_heads(&self, v: VarId) -> Vec<(String, Span)> {
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.collect_lower_heads(v, &mut seen, &mut out);
         out
     }
@@ -1054,8 +1118,8 @@ impl Solver {
     }
 
     fn render(&self, t: &Ty, positive: bool, naming: &mut Naming) -> String {
-        naming.bounds = HashMap::new();
-        self.shared_bounds(t, positive, &mut naming.bounds, &mut HashSet::new());
+        naming.bounds = HashMap::default();
+        self.shared_bounds(t, positive, &mut naming.bounds, &mut HashSet::default());
         std::mem::swap(&mut *self.display_bounds.borrow_mut(), &mut naming.bounds);
         naming.linked = self.linked(t, positive);
         naming.same = self.same_names(t, positive, &naming.linked);
@@ -1086,14 +1150,14 @@ impl Solver {
 
     /// Variables that hold what the users of a value of type `t` give it.
     pub fn input_vars(&self, t: &Ty) -> HashSet<VarId> {
-        let mut occ: HashMap<VarId, (bool, bool)> = HashMap::new();
-        self.occurrences(t, true, &mut occ, &mut HashSet::new(), &mut Vec::new());
+        let mut occ: HashMap<VarId, (bool, bool)> = HashMap::default();
+        self.occurrences(t, true, &mut occ, &mut HashSet::default(), &mut Vec::new());
         occ.into_iter().filter(|(_, (_, n))| *n).map(|(v, _)| v).collect()
     }
 
     fn linked(&self, t: &Ty, positive: bool) -> HashSet<VarId> {
-        let mut occ: HashMap<VarId, (bool, bool)> = HashMap::new();
-        self.occurrences(t, positive, &mut occ, &mut HashSet::new(), &mut Vec::new());
+        let mut occ: HashMap<VarId, (bool, bool)> = HashMap::default();
+        self.occurrences(t, positive, &mut occ, &mut HashSet::default(), &mut Vec::new());
         occ.into_iter().filter(|(_, (p, n))| *p && *n).map(|(v, _)| v).collect()
     }
 

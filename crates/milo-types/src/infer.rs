@@ -18,7 +18,7 @@ use modules::{has_inferred_default, is_structural, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
 use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Diagnostic, Names, Span, TOP};
-use std::collections::{HashMap, HashSet};
+use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
@@ -69,16 +69,16 @@ struct TvCtx {
 
 impl TvCtx {
     fn flex(level: u32) -> Self {
-        Self { mode: TvMode::Flex(level), vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new() }
+        Self { mode: TvMode::Flex(level), vars: HashMap::default(), params: Vec::new(), bound: HashMap::default(), literals: false, named: false, printed: false, members: HashMap::default() }
     }
     fn printed(self) -> Self {
         Self { printed: true, ..self }
     }
     fn rigid() -> Self {
-        Self { mode: TvMode::Rigid, vars: HashMap::new(), params: Vec::new(), bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new() }
+        Self { mode: TvMode::Rigid, vars: HashMap::default(), params: Vec::new(), bound: HashMap::default(), literals: false, named: false, printed: false, members: HashMap::default() }
     }
     fn template(params: Vec<String>) -> Self {
-        Self { mode: TvMode::Template, vars: HashMap::new(), params, bound: HashMap::new(), literals: false, named: false, printed: false, members: HashMap::new() }
+        Self { mode: TvMode::Template, vars: HashMap::default(), params, bound: HashMap::default(), literals: false, named: false, printed: false, members: HashMap::default() }
     }
 }
 
@@ -234,9 +234,9 @@ impl Checker {
         let mut c = Self {
             s: Solver::new(),
             scopes: Vec::new(),
-            globals: HashMap::new(),
-            aliases: HashMap::new(),
-            alias_kinds: HashMap::new(),
+            globals: HashMap::default(),
+            aliases: HashMap::default(),
+            alias_kinds: HashMap::default(),
             alias_use: None,
             rereading: Vec::new(),
             diags: Vec::new(),
@@ -245,11 +245,11 @@ impl Checker {
             exits: Vec::new(),
             params: Vec::new(),
             lambda_params: Vec::new(),
-            narrow_defaults: HashMap::new(),
-            options: HashSet::new(),
+            narrow_defaults: HashMap::default(),
+            options: HashSet::default(),
             written: Vec::new(),
             untested: Vec::new(),
-            untested_names: HashMap::new(),
+            untested_names: HashMap::default(),
             matches: Vec::new(),
             failing: Vec::new(),
             facts: Facts::default(),
@@ -259,8 +259,8 @@ impl Checker {
             expected: Vec::new(),
             names: Names::default(),
             body_level: 0,
-            paths: HashMap::new(),
-            unknown_paths: HashSet::new(),
+            paths: HashMap::default(),
+            unknown_paths: HashSet::default(),
             returning: false,
             pending: Vec::new(),
             declaring: false,
@@ -352,7 +352,7 @@ impl Checker {
                     }
                     let pnames: Vec<String> = params.iter().map(|p| p.name.name.clone()).collect();
                     let mut vs: Vec<(String, Vec<Ty>)> = Vec::new();
-                    let mut constructors: HashMap<String, TypeMember> = HashMap::new();
+                    let mut constructors: HashMap<String, TypeMember> = HashMap::default();
                     for p in params {
                         let arity = self.param_arity(p);
                         if arity > 0 {
@@ -513,12 +513,12 @@ impl Checker {
                                     return self.wrong_type_args(name, takes, targs.len(), sp);
                                 }
                                 let (names, body) = applied(&body, targs.len());
-                                return self.expand_alias(name, &body, names.into_iter().zip(targs).collect(), HashMap::new(), cx, sp);
+                                return self.expand_alias(name, &body, names.into_iter().zip(targs).collect(), HashMap::default(), cx, sp);
                             }
                             if params.len() != targs.len() {
                                 return self.wrong_type_args(name, params.len(), targs.len(), sp);
                             }
-                            return self.expand_alias(name, &body, params.into_iter().zip(targs).collect(), HashMap::new(), cx, sp);
+                            return self.expand_alias(name, &body, params.into_iter().zip(targs).collect(), HashMap::default(), cx, sp);
                         }
                         if let Some((_, takes)) = BUILTIN_TYPES.iter().find(|(n, _)| *n == name) {
                             return self.wrong_type_args(name, *takes, targs.len(), sp);
@@ -753,7 +753,7 @@ impl Checker {
     // ---- Scopes ------------------------------------------------------------------------
 
     fn push(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
 
     fn pop(&mut self) {
@@ -1002,7 +1002,7 @@ impl Checker {
         self.register_types(&file.items);
         self.declaring = false;
 
-        let mut decls: HashMap<String, &TypeExpr> = HashMap::new();
+        let mut decls: HashMap<String, &TypeExpr> = HashMap::default();
         for item in &file.items {
             if let ItemKind::Decl { name, ty } = &item.kind {
                 decls.insert(name.name.clone(), ty);
@@ -1034,7 +1034,7 @@ impl Checker {
             groups.push((id.name.clone(), vec![(item, def)]));
         }
 
-        let mut index: HashMap<String, usize> = HashMap::new();
+        let mut index: HashMap<String, usize> = HashMap::default();
         for (i, (name, clauses)) in groups.iter().enumerate() {
             match &clauses[0].1.lhs {
                 DefLhs::Pat(p) => index.extend(bound_names(p).into_iter().map(|n| (n, i))),
@@ -2285,7 +2285,7 @@ impl Checker {
             ex.blocks.push((exit.clone(), false));
         }
         let mut result = prim(Prim::Unit, sp);
-        let mut decls: HashMap<String, TypeExpr> = HashMap::new();
+        let mut decls: HashMap<String, TypeExpr> = HashMap::default();
         // A statement that never finishes: the rest of the block adds nothing to its value.
         let mut unreachable = false;
         for s in stmts {
@@ -2441,7 +2441,7 @@ impl Checker {
 
     fn check_op_vars(&mut self) {
         let ops = self.s.op_vars.clone();
-        let mut reported: HashSet<(u32, u32)> = HashSet::new();
+        let mut reported: HashSet<(u32, u32)> = HashSet::default();
         for o in ops {
             let heads = self.s.lower_heads(o.var);
             let kinds: Vec<&str> = match o.class {

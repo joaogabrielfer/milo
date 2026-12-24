@@ -144,7 +144,7 @@ impl Checker {
         let wanted = self.wanted.take().and_then(|t| self.declared_module(&t, &mut Vec::new()));
         let puns: Vec<Option<Item>> = members.iter().map(pun_item).collect();
         let mut groups: Vec<MemberGroup<'_>> = Vec::new();
-        let mut decls: HashMap<&str, &TypeExpr> = HashMap::new();
+        let mut decls: HashMap<&str, &TypeExpr> = HashMap::default();
         for (m, pun) in members.iter().zip(&puns) {
             let item = match (m, pun) {
                 (_, Some(item)) | (ModuleMember::Item(item), _) => item,
@@ -210,7 +210,7 @@ impl Checker {
                 g.given = ty.map(|t| self.s.open(&t));
             }
         }
-        let mut own: HashMap<String, Ty> = HashMap::new();
+        let mut own: HashMap<String, Ty> = HashMap::default();
         for scc in strongly_connected(&deps) {
             if let MemberGroup::Pattern(p, item, def) = &groups[scc[0]] {
                 let binds = self.pattern_def(p, item, def);
@@ -388,7 +388,7 @@ impl Checker {
     }
 
     fn reject_ambiguous(&mut self, spreads: &[(Span, Option<Record>)], own: &HashMap<String, Ty>, types: &[TypeMember]) {
-        let mut from: HashMap<Rc<str>, (Span, &TypeMember)> = HashMap::new();
+        let mut from: HashMap<Rc<str>, (Span, &TypeMember)> = HashMap::default();
         for (span, r) in spreads {
             for m in r.iter().flat_map(|r| &r.types).filter(|m| !types.iter().any(|t| t.name == m.name)) {
                 let Some((before, other)) = from.insert(m.name.clone(), (*span, m)) else { continue };
@@ -404,7 +404,7 @@ impl Checker {
                 );
             }
         }
-        let mut from: HashMap<Rc<str>, Span> = HashMap::new();
+        let mut from: HashMap<Rc<str>, Span> = HashMap::default();
         for (span, r) in spreads {
             // The type of a constructor says it already.
             let fields = r.iter().flat_map(|r| &r.fields).filter(|f| !is_type_name(&f.name));
@@ -1107,7 +1107,7 @@ fn listed(names: &[String]) -> String {
 
 /// The members marked `@private`, and where they are defined.
 fn private_names(members: &[ModuleMember]) -> HashMap<String, Span> {
-    let mut names = HashMap::new();
+    let mut names = HashMap::default();
     for m in members {
         let ModuleMember::Item(item) = m else { continue };
         if !item.attrs.iter().any(|a| a.is("private")) {

@@ -11,7 +11,7 @@ mod types;
 
 use milo_syntax::ast::{File, TypeExpr};
 use milo_syntax::{Diagnostic, Span};
-use std::collections::{HashMap, HashSet};
+use milo_syntax::hash::{HashMap, HashSet};
 
 pub use table::{TypeAt, TypeTable};
 

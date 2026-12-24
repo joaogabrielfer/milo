@@ -986,8 +986,8 @@ impl<'a> Closing<'a> {
             inputs,
             path: Vec::new(),
             reached: usize::MAX,
-            done: HashMap::new(),
-            has_values: HashMap::new(),
+            done: HashMap::default(),
+            has_values: HashMap::default(),
             budget: 20_000,
         }
     }

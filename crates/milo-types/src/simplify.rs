@@ -8,7 +8,7 @@
 
 use crate::solve::Solver;
 use crate::types::*;
-use std::collections::{HashMap, HashSet};
+use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 type Together = HashMap<VarId, HashSet<VarId>>;
@@ -26,11 +26,11 @@ struct Walk<'a> {
 impl Solver {
     /// The variables of `t` that can take another one's name.
     pub fn same_names(&self, t: &Ty, positive: bool, linked: &HashSet<VarId>) -> HashMap<VarId, VarId> {
-        let mut same: HashMap<VarId, VarId> = HashMap::new();
+        let mut same: HashMap<VarId, VarId> = HashMap::default();
         if linked.len() < 2 {
             return same;
         }
-        let mut w = Walk { s: self, linked, together: Default::default(), seen: HashSet::new(), budget: 5_000 };
+        let mut w = Walk { s: self, linked, together: Default::default(), seen: HashSet::default(), budget: 5_000 };
         w.visit(t, positive);
         if w.budget == 0 {
             return same;

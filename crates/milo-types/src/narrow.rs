@@ -8,7 +8,8 @@
 
 use crate::solve::{merge_records, Solver};
 use crate::types::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// An interned pattern set: a type with no inference variables.
@@ -423,7 +424,7 @@ impl Solver {
     }
 
     fn each_known_upper<T>(&self, v: VarId, mut f: impl FnMut(&Ty) -> Option<T>) -> Option<T> {
-        let mut seen = HashSet::from([v]);
+        let mut seen = HashSet::from_iter([v]);
         let mut todo = VecDeque::from([v]);
         while let Some(v) = todo.pop_front() {
             for u in &self.vars[v.0 as usize].upper {

@@ -8,7 +8,7 @@ use crate::narrow::*;
 use crate::solve::{Naming, Solver};
 use crate::types::*;
 use milo_syntax::{FileId, Names, Span};
-use std::collections::{HashMap, HashSet};
+use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A place in the source with a type.
@@ -80,7 +80,7 @@ impl TypeTable {
 
     /// Every place in `file`, in source order, the outer ones first.
     pub fn all(&self, file: FileId) -> Vec<TypeAt> {
-        let mut last: HashMap<Span, &Noted> = HashMap::new();
+        let mut last: HashMap<Span, &Noted> = HashMap::default();
         for (span, noted) in &self.notes {
             if span.file == file && span.start < span.end {
                 last.insert(*span, noted);

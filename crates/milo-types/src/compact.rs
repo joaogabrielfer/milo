@@ -9,7 +9,8 @@ use crate::narrow::{is_open, is_void, FilterOp};
 use crate::solve::{OpVar, Solver};
 use crate::types::*;
 use milo_syntax::Span;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use milo_syntax::hash::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -101,14 +102,14 @@ impl Solver {
         let mut c = Compact {
             s: self,
             level,
-            reach: HashMap::new(),
+            reach: HashMap::default(),
             places: Vec::new(),
-            passed: HashMap::new(),
-            links: HashMap::new(),
-            ops: HashMap::new(),
-            built: HashMap::new(),
-            building: HashMap::new(),
-            same: HashMap::new(),
+            passed: HashMap::default(),
+            links: HashMap::default(),
+            ops: HashMap::default(),
+            built: HashMap::default(),
+            building: HashMap::default(),
+            same: HashMap::default(),
         };
         c.find(t, None);
         if c.reach.values().any(|r| r.ends.iter().any(|t| matches!(t.kind, TyKind::Filter(..)))) {
@@ -180,7 +181,7 @@ impl Compact<'_> {
 
     /// Goes through the places again, with what values have passed on the way to each.
     fn find_passed(&self, t: &Ty) -> HashMap<VarId, Vec<Passed>> {
-        let mut found: HashMap<Place, Vec<Passed>> = HashMap::new();
+        let mut found: HashMap<Place, Vec<Passed>> = HashMap::default();
         let mut todo = vec![(t.clone(), Side::Out, Passed::new())];
         while let Some((t, side, mut passed)) = todo.pop() {
             let TyKind::Var(v) = t.kind else {
@@ -207,7 +208,7 @@ impl Compact<'_> {
                 todo.extend(self.reach[&(v, side)].ends.iter().map(|x| (x.clone(), side, passed.clone())));
             }
         }
-        let mut out: HashMap<VarId, Vec<Passed>> = HashMap::new();
+        let mut out: HashMap<VarId, Vec<Passed>> = HashMap::default();
         for ((v, _), passed) in found.into_iter().filter(|((_, side), _)| *side == Side::In) {
             for w in &self.reach[&(v, Side::In)].vars {
                 let all = out.entry(*w).or_default();
@@ -358,7 +359,7 @@ impl Compact<'_> {
     /// Keeps the operators that inputs can reach, since a use may give them a mix of types. An
     /// operator that another one stands in for (it has the same inputs and more) can go.
     fn keep_ops(&mut self) {
-        let mut inputs: HashMap<VarId, BTreeSet<Place>> = HashMap::new();
+        let mut inputs: HashMap<VarId, BTreeSet<Place>> = HashMap::default();
         for p in self.places.iter().filter(|p| p.1 == Side::In) {
             for v in &self.reach[p].vars {
                 inputs.entry(*v).or_default().insert(*p);

@@ -9,7 +9,7 @@
 
 use crate::solve::{Mismatch, MismatchKind, Solver};
 use crate::types::*;
-use std::collections::{HashMap, HashSet};
+use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// What `open` and `extrude` keep about abstract types.
@@ -305,7 +305,7 @@ impl Solver {
     /// `t` (a module) with its hidden types `own` packed again.
     pub fn repacked(&mut self, t: &Ty, own: Vec<(u32, Rc<str>)>, level: u32) -> Ty {
         let r = record(t).expect("a module").clone();
-        self.pack(t, &r, own, level, &mut HashMap::new())
+        self.pack(t, &r, own, level, &mut HashMap::default())
     }
 
     /// Packs a module that defines abstract types of an inner level.

@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod diag;
 pub mod free;
+pub mod hash;
 pub mod lexer;
 pub mod lift;
 pub mod link;

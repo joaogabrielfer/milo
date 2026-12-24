@@ -7,8 +7,7 @@
 //! just a local isn't read where it is written, but when the instruction that needs it runs.
 
 use milo_ir::{BlockId, CaptureSource, IrExpr, IrExprKind, IrPat, IrStmt, CTOR_CONS};
-use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+use milo_syntax::hash::{HashMap, HashSet};
 
 /// Literal lists longer than this are built element by element (see `long_list`).
 const LONG_LIST: usize = 8;
@@ -133,43 +132,15 @@ impl Locals {
 /// Which expression something is about.
 type At = *const IrExpr;
 
-/// The keys are addresses and small numbers: mixing the bits a little is enough.
-#[derive(Default)]
-struct Mix(u64);
-
-impl Hasher for Mix {
-    fn finish(&self) -> u64 {
-        self.0 ^ (self.0 >> 32)
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        bytes.iter().for_each(|b| self.write_u64(*b as u64));
-    }
-
-    fn write_u32(&mut self, n: u32) {
-        self.write_u64(n as u64);
-    }
-
-    fn write_usize(&mut self, n: usize) {
-        self.write_u64(n as u64);
-    }
-
-    fn write_u64(&mut self, n: u64) {
-        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    }
-}
-
-type Mixed = BuildHasherDefault<Mix>;
-
 #[derive(Debug, Default)]
 pub(crate) struct Uses {
     /// Reads of a local after which nobody reads it.
-    last: HashSet<At, Mixed>,
+    last: HashSet<At>,
     /// The same for the captures of a new closure, by position.
-    last_captures: HashSet<(At, usize), Mixed>,
+    last_captures: HashSet<(At, usize)>,
     /// Locals that are another name for the value in an earlier one.
-    same: HashMap<u32, u32, Mixed>,
-    scrutinees: HashMap<At, Vec<u32>, Mixed>,
+    same: HashMap<u32, u32>,
+    scrutinees: HashMap<At, Vec<u32>>,
     /// The locals of the program, and the ones added for scrutinees.
     pub(crate) locals: u32,
 }

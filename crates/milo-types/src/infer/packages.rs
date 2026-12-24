@@ -65,7 +65,7 @@ pub(super) struct TypeReads {
 
 impl TypeReads {
     pub(super) fn new(items: &[Item]) -> Self {
-        let mut by_name: HashMap<String, Reads> = HashMap::new();
+        let mut by_name: HashMap<String, Reads> = HashMap::default();
         for item in items {
             let (names, types): (Vec<&Ident>, Vec<&TypeExpr>) = match &item.kind {
                 ItemKind::TypeDef { name, body, .. } => (vec![name], vec![body]),
@@ -85,7 +85,7 @@ impl TypeReads {
     /// The values that something needs, with the ones that its types need.
     pub(super) fn values(&self, reads: Reads) -> Vec<String> {
         let mut values: Vec<String> = reads.values.into_iter().map(|(n, _)| n).collect();
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: HashSet<&str> = HashSet::default();
         let mut work: Vec<&str> = reads.types.iter().map(String::as_str).collect();
         while let Some(name) = work.pop() {
             let Some((name, inner)) = self.by_name.get_key_value(name) else { continue };
@@ -136,7 +136,7 @@ impl Checker {
 
     pub(super) fn sig_type(&mut self, members: &[SigMember], cx: &mut TvCtx, sp: Span) -> Ty {
         let saved = cx.members.clone();
-        let mut first: HashMap<&str, Span> = HashMap::new();
+        let mut first: HashMap<&str, Span> = HashMap::default();
         let mut hidden: Vec<u32> = Vec::new();
         let mut types: Vec<TypeMember> = Vec::new();
         let mut manifest: Vec<Manifest> = Vec::new();
@@ -409,7 +409,7 @@ impl Checker {
         if params.len() != args.len() {
             return self.wrong_type_args(name, params.len(), args.len(), sp);
         }
-        let (mut bound, mut constructors) = (HashMap::new(), HashMap::new());
+        let (mut bound, mut constructors) = (HashMap::default(), HashMap::default());
         for ((p, arity), a) in params.into_iter().zip(kinds).zip(args) {
             if arity == 0 {
                 let t = self.ty_of(a, cx);
@@ -1032,7 +1032,7 @@ impl Checker {
             return t;
         }
         self.returning = true;
-        let t = self.s.extrude(&t, true, self.s.level, &mut HashMap::new());
+        let t = self.s.extrude(&t, true, self.s.level, &mut HashMap::default());
         self.report_escaped(0, span);
         self.returning = false;
         t
