@@ -18,5 +18,6 @@ Real programs in Milo, to test the language, the compiler and the superoptimizer
 - **`gen.py`** writes `data.milo`, the input as a Milo value (a list of byte codes, usually). It isn't committed when it is big.
 - **`run.json`** says how to check and time it: `{"setup": [cmd…], "milo": "main.milo", "others": {"name": cmd}}`. Commands run in the program's directory. The Milo program and the others have to print the same, unless `"same": false`.
 - **[`std/`](./std)** is a temporary standard library.
+- **[`IDIOMS.md`](./IDIOMS.md)** says how the programs should be written.
 
 `python3 programs/bench.py [name…]` checks and times everything.
