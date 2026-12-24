@@ -114,6 +114,8 @@ pub(crate) struct Lift {
     /// The same, for the names of any file that hide one of the prelude.
     pub stem: String,
     pub several: bool,
+    /// The types and constructors that the file defines just like the prelude does.
+    pub repeated: HashSet<String>,
     /// The files that its import paths lead to.
     pub imports: HashMap<String, usize>,
 

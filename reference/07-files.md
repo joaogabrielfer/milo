@@ -305,6 +305,43 @@ mine := show 1
 theirs := labels.label 1
 ```
 
+It works the same for types and constructors, also without imports:
+
+```milo
+Range :: { start: Int; count: Int }
+
+r: Range = { start = 5; count = 2 }
+
+@expect = 5
+mine := r.start
+
+// `1..=3` is still the prelude's.
+@expect = 3
+theirs := (1..=3).last
+```
+
+**Repeating what the prelude says doesn't hide it.** `Option T ::= Some T | None` is the `Option` that every file has. With anything different in it, it is a new type:
+
+```milo
+Option T ::= Some T | None
+Ordering ::= Lower | Same | Higher
+
+first (xs: List 'T) -> Option 'T = case xs of
+    | [x, .._] => Some x
+    | [] => None
+
+next (xs: List Int) -> Option Int = (
+    x := first xs ?;        // so `?` works on it
+    Some (x + 1)
+)
+
+@expect = Some 2
+found := next [1]
+
+@expect_error = $typeMismatch
+other: Ordering = Less
+```
+
 ## Not Yet Implemented
 
 - **Implicits.** `use` will also activate the implicits of a module (M5). Until then `use implicit m` and `except implicit` are accepted, and make no difference.

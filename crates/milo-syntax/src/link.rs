@@ -137,6 +137,38 @@ pub(crate) struct Found {
     hidden: Vec<(Ident, Expr)>,
 }
 
+/// Whether `item` says what the prelude says, like `Option T ::= Some T | None`. Then it is the
+/// same type, and not another one that hides it.
+fn repeats_prelude(item: &Item) -> bool {
+    fn show(ty: &TypeExpr, params: &[TypeParam]) -> String {
+        match &ty.kind {
+            TypeKind::Named { path, args } if path.len() == 1 => {
+                let name = &path[0].name;
+                let name = params.iter().position(|p| p.name.name == *name).map_or(name.clone(), |i| i.to_string());
+                let args: String = args.iter().map(|a| format!(" {}", show(a, params))).collect();
+                if args.is_empty() { name } else { format!("({name}{args})") }
+            }
+            _ => "?".into(),
+        }
+    }
+    let ItemKind::QuickEnum { name, params, variants } = &item.kind else { return false };
+    let variant = |v: &CtorDecl| {
+        let payload = v.params.iter().map(|p| match p {
+            CtorParam::Type(ty) | CtorParam::Named { ty, .. } => format!(" {}", show(ty, params)),
+            CtorParam::Untyped(_) => " ?".into(),
+        });
+        v.name.name.clone() + &payload.collect::<String>()
+    };
+    let variants: Vec<String> = variants.iter().map(variant).collect();
+    matches!(
+        (name.name.as_str(), params.len(), variants.join(" | ").as_str()),
+        ("Bool", 0, "True | False")
+            | ("Ordering", 0, "Less | Equal | Greater")
+            | ("Option", 1, "Some 0 | None")
+            | ("List", 1, "Nil | Cons 0 (List 0)")
+    )
+}
+
 fn private_def(name: &Ident, body: Expr) -> Item {
     let span = name.span;
     let private = Attr { path: vec![Ident { name: "private".into(), span }], value: None, ty: None, is_doc_comment: false, span };
@@ -595,8 +627,14 @@ impl Lift {
     /// What a definition at the top of the file is called in the whole program.
     fn global_name(&self, name: &str) -> String {
         // Other files mean the prelude's `show`, whatever the file that is run calls `show`.
-        let hides = || PRELUDE_TYPES.contains(&name) || PRELUDE_VALUES.contains(&name);
-        if self.is_imported() || self.several && hides() { join(&self.stem, name) } else { name.to_string() }
+        let hides = || PRELUDE_TYPES.contains(&name) || self.several && PRELUDE_VALUES.contains(&name);
+        if self.repeated.contains(name) {
+            name.to_string()
+        } else if self.is_imported() || hides() { 
+            join(&self.stem, name)
+        } else {
+            name.to_string()
+        }
     }
 
     /// `geometry~`, or `geometry~2` for another file with that name.
@@ -627,6 +665,7 @@ impl Lift {
             items.iter_mut().for_each(|i| i.attrs.retain(|a| !test(a)));
         }
         self.reject_duplicates(items.iter());
+        self.repeated = items.iter().filter(|i| repeats_prelude(i)).flat_map(declared).map(|(id, _)| id.name.clone()).collect();
 
         // The types and values that it defines.
         // Another file means the prelude's `show`, whatever this one calls `show`.
@@ -927,6 +966,19 @@ mod tests {
         // The other file's `show` is the prelude's.
         assert_eq!(names(&[("a", ""), ("main", "use \"./a.milo\"\nshow x := x")]), ["main~.show"]);
         assert_eq!(names(&[("main", "show x := x")]), ["show"]);
+    }
+
+    #[test]
+    fn a_type_can_hide_one_of_the_prelude() {
+        for src in ["Range :: { start: Int }", "Ordering ::= Less | Greater", "Option T ::= None | Some T", "Option T ::= Some Int | None"] {
+            let found = names(&[("main", src)]);
+            assert!(found.iter().all(|n| n.starts_with("main~.")), "{found:?}");
+        }
+        // What the prelude says already is the same type.
+        for src in ["Ordering ::= Less | Equal | Greater", "Option A ::= Some A | None", "List T ::= Nil | Cons T (List T)", "Bool ::= True | False"] {
+            let found = names(&[("a", src), ("main", "use \"./a.milo\"")]);
+            assert!(found.iter().all(|n| !n.contains('~')), "{found:?}");
+        }
     }
 
     #[test]
