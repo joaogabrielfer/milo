@@ -12,14 +12,12 @@
 Blocks :: {
     /// Some bytes, and the permission to use them.
     Block: LinearType
-    allocate: Layout -> Fallible Block OutOfMemory
+    allocate: Layout -> Fallible Block $outOfMemory
     release: Block -> ()
 }
 
 /// How much memory a value takes, and what its address must be a multiple of.
 Layout :: { size: Int; align: Int }
-
-OutOfMemory
 
 /// What programs ask for: typed memory. It works like an effect. A function that allocates needs
 /// one, and the caller can choose which.
@@ -37,7 +35,7 @@ Allocates :: {
 
     /// Values of one type next to each other, with nothing in between.
     Array: Type -> LinearType
-    try_array: (Int, 'T) -> Fallible (Array 'T) OutOfMemory
+    try_array: (Int, 'T) -> Fallible (Array 'T) $outOfMemory
     length: Array 'T -> Array 'T * Int
     /// `None` if the index is outside. The array comes back either way.
     at: (Array 'T, Int) -> Array 'T * Option 'T
@@ -62,7 +60,7 @@ system_memory :> Allocates = typed system_blocks
 /// No memory at all: whatever runs with it is shown not to need any.
 no_blocks :> Blocks = {
     Block :: ()
-    allocate _ = Err OutOfMemory
+    allocate _ = Err $outOfMemory
     release _ = ()
 }
 
