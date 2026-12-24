@@ -32,10 +32,10 @@ Best of several runs on the VM, in ms. Differences under 1% are noise.
 | Milo in Milo | 24 | 0 / 0 | 165 | 168 | 167 |
 | bzip2 | 1431 | 1 / 1 | 6924 | 6920 | 6944 |
 
-“Hybrid” also has what LLVM found (`llvm_pairs.py`). LLVM gave another version for 1,873 parts, all proven, and almost none does fewer operations than the first. **So the search isn't what is missing.** The time goes to calls, memory, tuples and `case`, which are outside of the parts.
+“Hybrid” also has what LLVM found (`llvm_pairs.py`). LLVM gave another version for 1,873 parts, all proven, but in these five programs only 9 parts get a version with fewer operations. **So the search isn't what is missing.** The time goes to calls, memory, tuples and `case`, which are outside of the parts.
 
 - **The model found versions of 8 parts where egg found none,** and one of them made a program do less work (in `3-chess`).
-- **People and LLVM don't leave silly arithmetic behind.** bzip2 went through `clang -O2` before it became Milo.
+- **People and LLVM don't leave silly arithmetic behind.** The arithmetic of a C program is already what it needs.
 - **The cost isn't in the arithmetic.** It is in calls, allocations and walks through trees, where this can't look.
 
 ## What would make it useful

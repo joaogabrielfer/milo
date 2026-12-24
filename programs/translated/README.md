@@ -6,7 +6,7 @@
 |---|---|---|---|
 | [`6-bzip2`](../6-bzip2) | 7,300 lines | 6,300 lines | The same bytes as bzip2, both ways |
 | [`7-sqlite`](../7-sqlite) | 276,600 lines (with comments and parts that are left out) | 88,700 lines | The same rows as `sqlite3` |
-| [`corpus`](./corpus) | 17 libraries, and about 90 programs of TheAlgorithms/C | 50,000 lines, and 80,000 more of what `-O2` makes of them | The same C code as WebAssembly |
+| [`corpus`](./corpus) | 17 libraries and 80 programs of TheAlgorithms/C, of which 94 are right | 47,000 lines, and 64,000 more of what `-O2` makes of them | The same C code as WebAssembly |
 
 This is a loop of bzip2, as it comes out:
 
