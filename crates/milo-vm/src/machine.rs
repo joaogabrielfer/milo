@@ -38,6 +38,17 @@ struct Frame {
     captures: Captures,
 }
 
+/// How many calls can wait for the one that they made, and how many registers they can use
+/// together. Without a limit, a recursion that never ends would use all the memory of the
+/// machine. This is up to about 1 GB; a tail call doesn't wait, so loops have no limit.
+const MOST_CALLS: usize = 1_000_000;
+const MOST_REGISTERS: usize = 1 << 26;
+
+#[cold]
+fn too_deep<T>(calls: usize) -> Result<T> {
+    fail(format!("stack overflow: {calls} calls are waiting for another one to return"))
+}
+
 #[cold]
 fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(RuntimeError { message: message.into() })
@@ -141,6 +152,9 @@ impl Vm {
             let chunk = &self.chunks[current];
             let end = base + chunk.regs as usize;
             if stack.len() < end {
+                if end > MOST_REGISTERS && !frames.is_empty() {
+                    return too_deep(frames.len());
+                }
                 stack.resize(end.max(stack.len() * 2), Value::Unit);
             }
             let regs = &mut stack[base..end];
@@ -162,6 +176,9 @@ impl Vm {
             macro_rules! enter {
                 ($to:expr, $id:expr, $first:expr, $captures:expr) => {{
                     let new = $captures;
+                    if frames.len() == MOST_CALLS {
+                        return too_deep(MOST_CALLS);
+                    }
                     frames.push(Frame { chunk: current as u32, ip: ip as u32, base, to: $to, captures: std::mem::replace(&mut captures, new) });
                     *max_depth = (*max_depth).max(frames.len() + 1);
                     base += $first as usize;

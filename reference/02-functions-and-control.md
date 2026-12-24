@@ -80,6 +80,23 @@ sum_to n acc := if n == 0 then acc else sum_to (n - 1) (acc + n)
 sum_one_million := sum_to 1_000_000 0
 ```
 
+**Other calls have a limit.** A call that isn't in tail position waits for the one it makes. When 1,000,000 calls wait, or fewer with a lot of locals, the program stops with a runtime error. A recursion that never ends stops there too.
+
+```milo
+count_down n := if n == 0 then 0 else 1 + count_down (n - 1)
+
+@expect = 900000
+within_the_limit := count_down 900_000
+
+forever n := 1 + forever (n + 1)
+```
+
+`forever 0` prints:
+
+```text
+runtime error: stack overflow: 1000000 calls are waiting for another one to return
+```
+
 ## Pipes, Composition, and Partial-Application Holes
 
 - **`|>`** supplies its left operand as the **first** argument of the right-hand call (`x |> f a b` becomes `f x a b`). When the right-hand call directly contains a hole `_`, `|>` fills that first hole instead (`x |> f 10 _` becomes `f 10 x`).

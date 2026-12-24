@@ -117,3 +117,20 @@ fn loops_keep_what_the_next_round_needs() {
         "t 1 [1, 2]\nt 3 [1]\nt 2 [1, 2]\nt 3 [2]\nat\nñt\n",
     );
 }
+
+/// A recursion that never ends stops with an error, and not when the memory runs out.
+#[test]
+fn recursion_has_a_limit() {
+    let many = "stack overflow: 1000000 calls are waiting for another one to return";
+    stops("f x := 1 + f (x + 1)\nmain () := (println \"a\"; println (show (f 0)))\n", &format!("a\n{many}"));
+    stops("main () := (k := 1; f x := k + f (x + 1); println (show (f 0)))\n", many);
+    prints("count n := if n == 0 then 0 else 1 + count (n - 1)\nmain () := println (show (count 900_000))\n", "900000\n");
+
+    // Calls with a lot of locals stop earlier.
+    let params: Vec<String> = (0..200).map(|i| format!("(x{i}: Int)")).collect();
+    let args: Vec<String> = (0..200).map(|i| format!("x{i}")).collect();
+    let zeros = "0 ".repeat(200);
+    let src = format!("f {} -> Int = 1 + f {}\nmain () := println (show (f {zeros}))\n", params.join(" "), args.join(" "));
+    let error = run(&src).0.unwrap_err();
+    assert!(error.starts_with("stack overflow: ") && error != many, "{error}");
+}
