@@ -1,5 +1,6 @@
 //! Runs bytecode.
 
+use crate::cells::{self, row, set};
 use crate::code::{Chunk, Cmp, FieldUse, ModuleSpec, Op, Src};
 use crate::compile::{compile, function, Program};
 use crate::value::{last, list, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
@@ -265,30 +266,31 @@ impl Vm {
 
                     Op::Make1 { to, tag, a } => {
                         let a = get!(a);
-                        set(&mut regs[to as usize], Value::Ctor1(tag, Rc::new(Fields([a]))));
+                        cells::ctor1(&mut regs[to as usize], tag, [a]);
                     }
                     Op::Make2 { to, tag, a, b } => {
                         // `a` first: if both are the same local, `b` is the one that takes it.
                         let a = get!(a);
                         let b = get!(b);
-                        set(&mut regs[to as usize], Value::Ctor2(Tag(tag as u32), Rc::new(Fields([a, b]))));
+                        cells::ctor2(&mut regs[to as usize], Tag(tag as u32), [a, b]);
                     }
                     Op::Tuple2 { to, a, b } => {
                         let a = get!(a);
                         let b = get!(b);
-                        set(&mut regs[to as usize], Value::Tuple2(Rc::new(Fields([a, b]))));
+                        cells::tuple2(&mut regs[to as usize], [a, b]);
                     }
                     Op::Make { to, tag, first, count } => {
-                        let v = Value::ctor(tag, row(regs, first, count as u32));
-                        set(&mut regs[to as usize], v);
+                        cells::make(regs, to, Some(tag), first, count as u32);
                     }
                     Op::Tuple { to, first, count } => {
-                        let v = Value::tuple(row(regs, first, count));
-                        set(&mut regs[to as usize], v);
+                        cells::make(regs, to, None, first, count);
                     }
                     Op::Module { to, spec, first } => {
                         let spec = &chunk.modules[spec as usize];
-                        let v = module(spec, row(regs, first, spec.shape.names.len() as u32));
+                        let mut v = take(&mut regs[to as usize]);
+                        if !cells::refill_module(&mut v, spec, regs, first) {
+                            v = module(spec, row(regs, first, spec.shape.names.len() as u32));
+                        }
                         set(&mut regs[to as usize], v);
                     }
                     Op::Range { to, start, end, inclusive } => {
@@ -335,6 +337,8 @@ impl Vm {
                         let v = parts[index as usize].clone();
                         set(&mut regs[to as usize], v);
                     }
+
+                    Op::Unpack { of, first, mask } => cells::unpack(regs, of, first, mask),
 
                     Op::JumpNotTuple { value, len, at } => {
                         if regs[value as usize].as_tuple().is_none_or(|t| t.len() != len as usize) {
@@ -517,22 +521,6 @@ fn get(s: Src, regs: &mut [Value], consts: &[Value], captured: &[Value]) -> Valu
         Src::TAKE => take(&mut regs[s.index()]),
         _ => see(s, regs, consts, captured).clone(),
     }
-}
-
-/// Writes a register. Most of the time there is nothing to free in it, and then this is only a
-/// test and a store.
-#[inline(always)]
-fn set(r: &mut Value, v: Value) {
-    if r.is_shared() {
-        *r = v;
-    } else {
-        std::mem::forget(std::mem::replace(r, v));
-    }
-}
-
-/// Moves the values out of registers in a row.
-fn row(regs: &mut [Value], first: u32, count: u32) -> impl ExactSizeIterator<Item = Value> {
-    regs[first as usize..(first + count) as usize].iter_mut().map(take)
 }
 
 /// Lets go of what is in the registers.

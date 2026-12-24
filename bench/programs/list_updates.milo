@@ -1,0 +1,9 @@
+// A new version of a list that nobody else has, over and over: each cell is used again.
+// prints: 202010000
+build n acc := if n == 0 then acc else build (n - 1) [n, ..acc]
+bump [] := []
+bump [x, ..xs] := [x + 1, ..bump xs]
+sum [] acc := acc
+sum [x, ..xs] acc := sum xs (acc + x)
+times n xs := if n == 0 then xs else times (n - 1) (bump xs)
+main () := println "$(sum (times 100 (build 20_000 [])) 0)"

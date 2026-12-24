@@ -1,11 +1,14 @@
 //! The virtual machine: `compile` turns Core IR into bytecode, and `machine` runs it.
 
+mod cells;
 mod code;
 mod compile;
 mod machine;
 mod uses;
 mod value;
 
+#[cfg(debug_assertions)]
+pub use cells::reused_cells;
 pub use machine::Vm;
 pub use value::Value;
 

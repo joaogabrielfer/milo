@@ -72,6 +72,7 @@ pub(crate) fn compile(program: &Program, name: &str, arity: u16, body: &IrExpr) 
         defined: Vec::new(),
         top: arity as u32,
         exits: Vec::new(),
+        cells: Cells::default(),
     };
     c.expr(body, Out::Return);
     c.chunk.regs = c.chunk.regs.max(c.top);
@@ -136,6 +137,56 @@ struct Compiler<'p> {
     top: Reg,
     /// The open blocks, and the jumps to the end of each.
     exits: Vec<(BlockId, Out, Jumps)>,
+    cells: Cells,
+}
+
+/// The cells of constructors and tuples that later ones may be built in. This only says where to
+/// look: when the program runs, there is one if nothing else had the value. A register is in one
+/// of the two lists at most, and only once. If it were in `empty` twice, a second value could
+/// replace the first one before anything reads that.
+#[derive(Debug, Clone, Default)]
+struct Cells {
+    /// The registers of values that were taken apart, and how many parts each had.
+    empty: Vec<(Reg, usize)>,
+    /// Values that a pattern has matched but may still be read: the local, its register, and the
+    /// number of parts.
+    whole: Vec<(u32, Reg, usize)>,
+}
+
+impl Cells {
+    /// Nobody needs the value in `r` any more.
+    fn add_empty(&mut self, r: Reg, size: usize) {
+        self.whole.retain(|w| w.1 != r);
+        if self.empty.iter().all(|e| e.0 != r) {
+            self.empty.push((r, size));
+        }
+    }
+
+    fn add_whole(&mut self, local: u32, r: Reg, size: usize) {
+        if self.whole.iter().all(|w| w.1 != r) {
+            self.whole.push((local, r, size));
+        }
+    }
+
+    /// The register of an empty cell with this size.
+    fn take(&mut self, size: usize) -> Option<Reg> {
+        let i = self.empty.iter().rposition(|e| e.1 == size)?;
+        Some(self.empty.remove(i).0)
+    }
+
+    /// Forgets the registers from `top` on.
+    fn release(&mut self, top: Reg) {
+        self.empty.retain(|e| e.0 < top);
+        self.whole.retain(|w| w.1 < top);
+    }
+}
+
+/// A value to take apart once the whole pattern matches: what `Op::Unpack` needs, and the size.
+struct Unpack {
+    of: Reg,
+    first: Reg,
+    mask: u32,
+    size: usize,
 }
 
 /// A place to go back to in `top` and `defined`.
@@ -172,6 +223,7 @@ impl Compiler<'_> {
         for local in self.defined.drain(mark.1..) {
             self.regs[local as usize] = None;
         }
+        self.cells.release(mark.0);
     }
 
     fn temp(&mut self) -> Reg {
@@ -248,7 +300,7 @@ impl Compiler<'_> {
                 let mark = self.mark();
                 let to = self.temp();
                 let s = self.make(e, to);
-                if s.kind() == Src::CONST {
+                if s != Src::take(to) {
                     self.release(mark);
                 }
                 s
@@ -277,7 +329,7 @@ impl Compiler<'_> {
         }
     }
 
-    /// A constructor or a tuple, in `to`, unless it is a constant.
+    /// A constructor or a tuple. It is a constant, or in `to`, or where it found an empty cell.
     fn make(&mut self, e: &IrExpr, to: Reg) -> Src {
         let mark = self.mark();
         let (tag, args) = match &e.kind {
@@ -292,13 +344,14 @@ impl Compiler<'_> {
             Some(tag) => Value::ctor(tag, fields.into_iter()),
             None => Value::tuple(fields.into_iter()),
         };
-        if let [_] | [_, _] = &args[..] {
+        let to = if let [_] | [_, _] = &args[..] {
             let srcs: Vec<Src> = args.iter().map(|a| self.operand(a)).collect();
             if srcs.iter().all(|s| s.kind() == Src::CONST) {
                 let v = build(srcs.iter().map(|s| self.chunk.consts[s.index()].clone()).collect());
                 self.release(mark);
                 return self.constant(v);
             }
+            let to = self.cells.take(args.len()).unwrap_or(to);
             let op = match (tag, &srcs[..]) {
                 (Some(tag), [a]) => Op::Make1 { to, tag, a: *a },
                 (Some(tag), [a, b]) if tag.0 <= u16::MAX as u32 => Op::Make2 { to, tag: tag.0 as u16, a: *a, b: *b },
@@ -314,15 +367,36 @@ impl Compiler<'_> {
                 }
             };
             self.emit(op);
+            to
         } else if let Some(values) = args.iter().map(|a| self.literal(a)).collect() {
             return self.constant(build(values));
         } else {
             let first = self.in_row(args);
+            let to = self.cells.take(args.len()).unwrap_or(to);
             let op = self.make_row(tag, first, args.len(), to);
             self.emit(op);
-        }
+            to
+        };
         self.release(mark);
         Src::take(to)
+    }
+
+    /// Before a branch starts, frees the parts of the matched values that it doesn't read. What
+    /// is inside them may have no other owner then, so it can be reused too.
+    fn reclaim(&mut self, branch: &IrExpr) {
+        if matches!(branch.kind, IrExprKind::Local(_)) || self.literal(branch).is_some() {
+            return;
+        }
+        for (local, of, size) in self.cells.whole.clone() {
+            if self.uses.is_dead(branch, local) {
+                self.unpack(Unpack { of, first: 0, mask: 0, size });
+            }
+        }
+    }
+
+    fn unpack(&mut self, Unpack { of, first, mask, size }: Unpack) {
+        self.emit(Op::Unpack { of, first, mask });
+        self.cells.add_empty(of, size);
     }
 
     fn make_row(&self, tag: Option<Tag>, first: Reg, count: usize, to: Reg) -> Op {
@@ -358,10 +432,15 @@ impl Compiler<'_> {
             (IrExprKind::If { cond, then_branch, else_branch }, _) => {
                 let mut to_else = Vec::new();
                 self.branch(cond, false, &mut to_else);
+                let before = self.cells.clone();
+                self.reclaim(then_branch);
                 self.expr(then_branch, out);
                 let to_end = self.jump_over(out);
                 self.land(to_else);
+                self.cells = before.clone();
+                self.reclaim(else_branch);
                 self.expr(else_branch, out);
+                self.cells = before;
                 self.land(to_end);
             }
             (IrExprKind::Case { branches, pass_through, .. }, _) => self.case(e, branches, *pass_through, out),
@@ -478,7 +557,17 @@ impl Compiler<'_> {
                     if_present: if any { fields.iter().map(|f| f.if_present).collect() } else { Vec::new() },
                 });
                 let spec = self.chunk.modules.len() as u32 - 1;
-                self.emit(Op::Module { to, spec, first });
+                // `{ ..p; x = … }` can be built in `p` if this is the last time that `p` is read.
+                let old = fields.iter().find_map(|f| match &f.value.kind {
+                    IrExprKind::GetField { module, .. } if self.uses.is_last(module) => match module.kind {
+                        IrExprKind::Local(s) => Some(self.slot(s)),
+                        _ => None,
+                    },
+                    _ => None,
+                });
+                let cell = old.unwrap_or(to);
+                self.emit(Op::Module { to: cell, spec, first });
+                self.move_to(to, Src::take(cell));
             }
             IrExprKind::GetField { module, name } => {
                 let module = self.operand(module);
@@ -647,7 +736,7 @@ impl Compiler<'_> {
         let parts: Vec<&IrExpr> = parts.map_or(vec![&**scrutinee], |xs| xs.iter().collect());
         let homes = self.uses.scrutinees(e).to_vec();
         let mut regs = Vec::with_capacity(parts.len());
-        for (x, home) in parts.iter().zip(homes) {
+        for (x, &home) in parts.iter().zip(&homes) {
             let r = self.define(home);
             if !matches!(x.kind, IrExprKind::Local(_)) {
                 self.expr(x, Out::Into(r));
@@ -661,13 +750,36 @@ impl Compiler<'_> {
         }
         let mut ends = Vec::new();
         let mut may_fail = true;
+        let before = self.cells.clone();
         for (i, b) in branches.iter().enumerate() {
+            self.cells = before.clone();
             if let Some(t) = &table {
                 t.land(&mut self.chunk, i);
             }
             let mark = self.mark();
             let mut fails = Vec::new();
-            if split {
+            let columns = columns(&b.pat, split);
+            // The parts of the scrutinee that nobody reads once the pattern matches.
+            let free: Vec<bool> = columns
+                .iter()
+                .zip(&homes)
+                .map(|(p, home)| {
+                    let once = homes.iter().filter(|h| *h == home).count() == 1;
+                    once && b.guard.is_none() && parts_of(p) > 0 && can_take_apart(p) && self.uses.is_dead(&b.body, *home)
+                })
+                .collect();
+            if free.contains(&true) {
+                let (mut defaults, mut unpack) = (Vec::new(), Vec::new());
+                for ((p, value), free) in columns.iter().zip(&regs).zip(&free) {
+                    if *free {
+                        self.take_apart(p, *value, &mut unpack, &mut fails);
+                    } else {
+                        self.tests(p, *value, &mut defaults, &mut fails);
+                    }
+                }
+                self.defaults(&mut defaults);
+                unpack.into_iter().for_each(|u| self.unpack(u));
+            } else if split {
                 self.parts(&b.pat, &regs, &mut fails);
             } else {
                 self.pattern(&b.pat, regs[0], &mut fails);
@@ -675,6 +787,12 @@ impl Compiler<'_> {
             if let Some(g) = &b.guard {
                 self.branch(g, false, &mut fails);
             }
+            for (i, p) in columns.iter().enumerate() {
+                if parts_of(p) > 0 && !free[i] {
+                    self.cells.add_whole(homes[i], regs[i], parts_of(p));
+                }
+            }
+            self.reclaim(&b.body);
             self.expr(&b.body, out);
             may_fail = !fails.is_empty();
             if may_fail || table.is_some() || i + 1 < branches.len() {
@@ -683,6 +801,7 @@ impl Compiler<'_> {
             self.land(fails);
             self.release(mark);
         }
+        self.cells = before;
         if let Some(t) = &table {
             t.land(&mut self.chunk, branches.len());
         }
@@ -895,6 +1014,43 @@ impl Compiler<'_> {
         }
     }
 
+    /// Tests a value that nobody reads later. Its parts move out once everything has matched,
+    /// because the next branch needs them if something doesn't.
+    fn take_apart(&mut self, p: &IrPat, value: Reg, unpack: &mut Vec<Unpack>, fails: &mut Jumps) {
+        let (test, parts) = match p {
+            IrPat::Wild | IrPat::Bind(_) => return,
+            IrPat::Tuple(ps) => (Op::JumpNotTuple { value, len: ps.len() as u32, at: 0 }, ps),
+            IrPat::Ctor { ctor_id, args } => (Op::JumpNotCtor { value, tag: self.program.tag(*ctor_id), at: 0 }, args),
+            _ => return self.tests(p, value, &mut Vec::new(), fails),
+        };
+        fails.push(self.emit(test));
+        if parts.is_empty() {
+            return;
+        }
+        let first = self.top;
+        let mut mask = 0;
+        for (i, p) in parts.iter().enumerate() {
+            let at = self.temp();
+            if let IrPat::Bind(s) = p {
+                let local = self.uses.home(*s);
+                self.regs[local as usize] = Some(at);
+                self.defined.push(local);
+            }
+            if matches!(p, IrPat::Bind(_)) || parts_of(p) > 0 {
+                mask |= 1 << i;
+            }
+        }
+        // Before the ones inside it: they only have one owner once they have moved out.
+        unpack.push(Unpack { of: value, first, mask, size: parts.len() });
+        for (i, p) in parts.iter().enumerate() {
+            if !matches!(p, IrPat::Wild | IrPat::Bind(_)) {
+                let to = first + i as u32;
+                self.emit(Op::Part { to, of: value, index: i as u32 });
+                self.take_apart(p, to, unpack, fails);
+            }
+        }
+    }
+
     fn module_field<'a>(
         &mut self,
         f: &'a IrPatField,
@@ -925,6 +1081,35 @@ impl Compiler<'_> {
                 self.land(done);
             }
         }
+    }
+}
+
+/// The pattern for each part of the scrutinee; none if there isn't one for each.
+fn columns(p: &IrPat, split: bool) -> Vec<&IrPat> {
+    match p {
+        IrPat::Tuple(ps) if split => ps.iter().collect(),
+        _ if split => Vec::new(),
+        _ => vec![p],
+    }
+}
+
+/// How many parts a value has if `p` matches it; 0 if the pattern doesn't say.
+fn parts_of(p: &IrPat) -> usize {
+    match p {
+        IrPat::Tuple(ps) | IrPat::Ctor { args: ps, .. } => ps.len(),
+        IrPat::As { pat, .. } => parts_of(pat),
+        _ => 0,
+    }
+}
+
+/// Whether `take_apart` knows this pattern and the ones inside it.
+fn can_take_apart(p: &IrPat) -> bool {
+    use IrPat::*;
+    match p {
+        // `Op::Unpack` has a bit for each part.
+        Tuple(ps) | Ctor { args: ps, .. } => ps.len() <= 32 && ps.iter().all(can_take_apart),
+        Wild | Bind(_) | Int(_) | Float(_) | Bool(_) | String(_) | Atom(_) | Unit => true,
+        As { .. } | TypeTest { .. } | Range { .. } | Module(_) | Or(_) => false,
     }
 }
 

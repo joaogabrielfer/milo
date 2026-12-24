@@ -8,7 +8,7 @@ cargo run --release -p milo-bench compile         # only the names that contain 
 cargo run --release -p milo-bench -- --save       # and make this the new baseline
 ```
 
-- **`programs/`** has one small program for each thing that the VM does: calls, tail loops, lists, constructors, `case`, closures, modules, strings, floats, `for`, errors. The first lines say what a program is about and what it prints, and the benchmark checks that.
+- **`programs/`** has one small program for each thing that the VM does: calls, tail loops, lists, constructors, `case`, closures, modules, strings, floats, `for`, errors, and updates in place. The first lines say what a program is about and what it prints, and the benchmark checks that.
 - **`compile/unit.milo`** is a piece of a program. Copies of it make files of 2,000 and 8,000 lines, where each part uses the one before. Twice the lines should take twice the time.
 - **`baseline.tsv`** has the times in microseconds. Save it again after a change that makes something faster, in the same commit.
 

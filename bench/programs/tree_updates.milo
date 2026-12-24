@@ -1,0 +1,24 @@
+// The same for a tree: once every node, and once only the path to a new one.
+// prints: 1376199 200210055
+Tree ::= Leaf | Node Tree Int Tree
+
+grow n := if n == 0 then Leaf else Node (grow (n - 1)) n (grow (n - 1))
+
+bump Leaf := Leaf
+bump (Node l v r) := Node (bump l) (v + 1) (bump r)
+
+times n t := if n == 0 then t else times (n - 1) (bump t)
+
+insert t x := case t of
+    | Leaf => Node Leaf x Leaf
+    | Node l v r =>
+        if x < v then Node (insert l x) v r
+        else if x > v then Node l v (insert r x)
+        else t
+
+fill n t := if n == 0 then t else fill (n - 1) (insert t ((n * 7919) % 20_011))
+
+total Leaf := 0
+total (Node l v r) := total l + v + total r
+
+main () := println "$(total (times 40 (grow 15))) $(total (fill 100_000 Leaf))"

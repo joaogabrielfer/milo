@@ -141,6 +141,8 @@ pub(crate) struct Uses {
     /// Locals that are another name for the value in an earlier one.
     same: HashMap<u32, u32>,
     scrutinees: HashMap<At, Vec<u32>>,
+    /// What is read from the start of each branch on.
+    live: HashMap<At, Locals>,
     /// The locals of the program, and the ones added for scrutinees.
     pub(crate) locals: u32,
 }
@@ -168,6 +170,11 @@ impl Uses {
     /// The local that holds the value of `slot`.
     pub(crate) fn home(&self, slot: u16) -> u32 {
         self.same.get(&(slot as u32)).copied().unwrap_or(slot as u32)
+    }
+
+    /// Whether nobody reads `local` from the start of `branch` on.
+    pub(crate) fn is_dead(&self, branch: &IrExpr, local: u32) -> bool {
+        self.live.get(&(branch as At)).is_some_and(|l| !l.has(local))
     }
 
     fn new_local(&mut self) -> u32 {
@@ -230,6 +237,8 @@ impl Walk {
                 let mut other = live.clone();
                 self.expr(then_branch, live);
                 self.expr(else_branch, &mut other);
+                self.starts(then_branch, live);
+                self.starts(else_branch, &other);
                 live.add_all(&other);
                 self.expr(cond, live);
             }
@@ -273,6 +282,7 @@ impl Walk {
                 for b in branches.iter().rev() {
                     let mut before = live.clone();
                     self.expr(&b.body, &mut before);
+                    self.starts(&b.body, &before);
                     before.add_all(&next);
                     if let Some(g) = &b.guard {
                         self.expr(g, &mut before);
@@ -319,6 +329,12 @@ impl Walk {
             }
             // At most one child.
             _ => e.for_each_child(&mut |x| self.expr(x, live)),
+        }
+    }
+
+    fn starts(&mut self, branch: &IrExpr, live: &Locals) {
+        if self.keep == 0 {
+            self.uses.live.insert(branch, live.clone());
         }
     }
 
