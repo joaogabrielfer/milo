@@ -647,15 +647,15 @@ impl<'a> Lexer<'a> {
                     .chars()
                     .filter(|&c| c != '_')
                     .collect();
-                match i64::from_str_radix(&cleaned, radix) {
-                    Ok(n) => self.push_token(
+                match int(&cleaned, radix) {
+                    Some(n) => self.push_token(
                         TokenKind::Int(n),
                         start,
                         self.pos,
                         preceded_by_newline,
                         preceded_by_space,
                     ),
-                    Err(_) => {
+                    None => {
                         self.diagnostics.push(Diagnostic::error(
                             "$invalidNumber",
                             format!("invalid integer literal `{}`", &self.src[start..self.pos]),
@@ -737,15 +737,15 @@ impl<'a> Lexer<'a> {
                 }
             }
         } else {
-            match cleaned.parse::<i64>() {
-                Ok(n) => self.push_token(
+            match int(&cleaned, 10) {
+                Some(n) => self.push_token(
                     TokenKind::Int(n),
                     start,
                     self.pos,
                     preceded_by_newline,
                     preceded_by_space,
                 ),
-                Err(_) => {
+                None => {
                     self.diagnostics.push(Diagnostic::error(
                         "$invalidNumber",
                         format!(
@@ -765,4 +765,11 @@ impl<'a> Lexer<'a> {
             }
         }
     }
+}
+
+/// The value of some digits. One more than the largest `Int` is `i64::MIN`, for a `-` before it:
+/// the parser reports it anywhere else.
+fn int(digits: &str, radix: u32) -> Option<i64> {
+    let n = u64::from_str_radix(digits, radix).ok()?;
+    i64::try_from(n).ok().or((n == 1 << 63).then_some(i64::MIN))
 }

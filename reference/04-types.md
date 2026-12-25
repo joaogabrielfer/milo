@@ -282,10 +282,20 @@ either (o: Option Int) := case o of
 none_case := either None
 ```
 
-- **Literals and ranges are exact.** After `| 0..=9 =>`, what is left of an `Int` is everything else, so the match needs a final `_`. The smallest `Int` can't be written yet (`std.int.MIN` arrives with modules), so ranges alone never cover `Int`.
+- **Literals and ranges are exact.** After `| 0..=9 =>`, what is left of an `Int` is everything else, so the match needs a final `_`, or ranges up to both ends of `Int`, as below.
 - **A guard may fail,** so a guarded branch covers nothing.
 - **An unannotated scrutinee** gets the type its branches describe: constructors stand for their whole sum, and literals for `Int`, `Float` or `String`.
 - **`with` never needs to cover everything:** the rest passes through.
+
+```milo
+size (n: Int) := case n of
+    | -9_223_372_036_854_775_808..<0 => "negative"
+    | 0..=9 => "digit"
+    | 10..=9_223_372_036_854_775_807 => "large"
+
+@expect = "digit"
+small := size 7
+```
 
 ## Branches Must Be Reachable
 

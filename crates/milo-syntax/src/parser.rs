@@ -12,7 +12,7 @@ pub struct ParseResult {
 
 pub fn parse(file_id: FileId, src: &str) -> ParseResult {
     let lexed = lex(file_id, src);
-    let mut parser = Parser::new(lexed.tokens, lexed.diagnostics);
+    let mut parser = Parser::new(src, lexed.tokens, lexed.diagnostics);
     let file = parser.parse_file();
     ParseResult {
         file,
@@ -20,7 +20,8 @@ pub fn parse(file_id: FileId, src: &str) -> ParseResult {
     }
 }
 
-struct Parser {
+struct Parser<'a> {
+    src: &'a str,
     tokens: Vec<Token>,
     pos: usize,
     diagnostics: Vec<Diagnostic>,
@@ -30,16 +31,20 @@ struct Parser {
     layout_stack: Vec<Option<u32>>,
     /// The implicits that `deriving` stands for, to add after the type.
     derived: Vec<Item>,
+    /// The token of a smallest `Int` that has its `-`.
+    negated: Option<usize>,
 }
 
-impl Parser {
-    fn new(tokens: Vec<Token>, diagnostics: Vec<Diagnostic>) -> Self {
+impl<'a> Parser<'a> {
+    fn new(src: &'a str, tokens: Vec<Token>, diagnostics: Vec<Diagnostic>) -> Self {
         Self {
+            src,
             tokens,
             pos: 0,
             diagnostics,
             layout_stack: Vec::new(),
             derived: Vec::new(),
+            negated: None,
         }
     }
 
@@ -1535,16 +1540,7 @@ impl Parser {
 
     fn parse_unary(&mut self) -> Expr {
         if self.eat(&TokenKind::Minus).is_some() {
-            let start = self.tokens[self.pos - 1].span;
-            let expr = self.parse_unary();
-            let span = start.merge(expr.span);
-            return Expr {
-                kind: ExprKind::Unary {
-                    op: UnaryOp::Neg,
-                    expr: Box::new(expr),
-                },
-                span,
-            };
+            return self.parse_negated(|p| p.parse_unary());
         }
         if self.eat(&TokenKind::Not).is_some() {
             let start = self.tokens[self.pos - 1].span;
@@ -1559,6 +1555,43 @@ impl Parser {
             };
         }
         self.parse_app()
+    }
+
+    /// What comes after a unary `-`. The smallest `Int` is one literal with it, since its digits
+    /// alone don't fit.
+    fn parse_negated(&mut self, operand: impl FnOnce(&mut Self) -> Expr) -> Expr {
+        let start = self.tokens[self.pos - 1].span;
+        let smallest = self.at(&TokenKind::Int(i64::MIN));
+        if smallest {
+            self.negated = Some(self.pos);
+        }
+        let expr = operand(self);
+        let span = start.merge(expr.span);
+        if smallest && matches!(expr.kind, ExprKind::Int(_)) {
+            return Expr { span, ..expr };
+        }
+        Expr {
+            kind: ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr: Box::new(expr),
+            },
+            span,
+        }
+    }
+
+    /// Takes an integer. `9223372036854775808` fits only after a `-`.
+    fn bump_int(&mut self, n: i64) -> i64 {
+        let fits = n != i64::MIN || self.negated == Some(self.pos);
+        let span = self.bump().span;
+        if fits {
+            return n;
+        }
+        let text = &self.src[span.start as usize..span.end as usize];
+        self.diagnostics.push(
+            Diagnostic::error("$invalidNumber", format!("integer literal `{text}` out of 64-bit signed range"), span)
+                .with_note(format!("only `-{text}` fits, with the `-` directly before the number")),
+        );
+        0
     }
 
     fn parse_app(&mut self) -> Expr {
@@ -1705,7 +1738,7 @@ impl Parser {
         let tok = self.cur().clone();
         match tok.kind {
             TokenKind::Int(n) => {
-                self.bump();
+                let n = self.bump_int(n);
                 Expr {
                     kind: ExprKind::Int(n),
                     span: tok.span,
@@ -2394,16 +2427,7 @@ impl Parser {
 
     fn parse_range_pat_bound(&mut self) -> Expr {
         if self.eat(&TokenKind::Minus).is_some() {
-            let start = self.tokens[self.pos - 1].span;
-            let inner = self.parse_primary();
-            let span = start.merge(inner.span);
-            Expr {
-                kind: ExprKind::Unary {
-                    op: UnaryOp::Neg,
-                    expr: Box::new(inner),
-                },
-                span,
-            }
+            self.parse_negated(|p| p.parse_primary())
         } else {
             self.parse_primary()
         }
@@ -2484,7 +2508,7 @@ impl Parser {
                 }
             }
             TokenKind::Int(n) => {
-                self.bump();
+                let n = self.bump_int(n);
                 Pat {
                     kind: PatKind::Int(n),
                     span: tok.span,
@@ -2878,7 +2902,7 @@ impl Parser {
                 }
             }
             TokenKind::Int(n) => {
-                self.bump();
+                let n = self.bump_int(n);
                 TypeExpr {
                     kind: TypeKind::IntLit(n),
                     span: tok.span,

@@ -786,3 +786,42 @@ local () := (sub (a, b) c := a - b - c; sub (9, 2) 3 == 4)
         assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
     }
 }
+
+/// One more than the largest `Int` is a literal only after a unary `-`.
+#[test]
+fn golden_diag_smallest_int() {
+    let src = r#"a := 9223372036854775808
+b := 1 - 9223372036854775808
+c := -(9223372036854775808)
+d := 0x8000000000000000
+e := -9223372036854775809
+f n := case n of
+    | 9_223_372_036_854_775_808 => 1
+    | 0..=9223372036854775808 => 2
+    | _ => 3
+G :: 9223372036854775808
+h := "$(9223372036854775808)"
+"#;
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("smallest.milo", src);
+    let out = compile_file(&db, id);
+    assert_golden("diag_smallest_int.golden", &render_diagnostics(&db, &out.diagnostics));
+}
+
+#[test]
+fn the_ends_of_int() {
+    let path = repo_root().join("tests/programs/integers.milo");
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("integers.milo", fs::read_to_string(path).unwrap());
+    let report = test_file(&db, id);
+    assert!(report.all_passed(), "{report:#?}");
+    assert_eq!(report.results.len(), 6);
+
+    // There is no `Int` for these.
+    for expr in ["-low", "- -9223372036854775808", "low - 1", "low / -1"] {
+        let mut db = InMemoryDb::new();
+        let id = db.add_file("negated.milo", format!("low := -9223372036854775808\nmain () := println (show ({expr}))\n"));
+        let Err(RunFailure::Runtime(e)) = run_file(&db, id, &mut BufferedIo::default()) else { panic!("`{expr}` has a value") };
+        assert!(e.message.starts_with("integer overflow"), "{expr}: {e}");
+    }
+}

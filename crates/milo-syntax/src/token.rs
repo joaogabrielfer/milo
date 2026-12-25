@@ -128,7 +128,8 @@ impl fmt::Display for TokenKind {
             TokenKind::UpperIdent(s) => write!(f, "name `{s}`"),
             TokenKind::TypeVar(s) => write!(f, "type variable `'{s}`"),
             TokenKind::Atom(s) => write!(f, "atom `${s}`"),
-            TokenKind::Int(n) => write!(f, "integer `{n}`"),
+            // Its digits, without a sign.
+            TokenKind::Int(n) => write!(f, "integer `{}`", n.unsigned_abs()),
             TokenKind::Float(x) => write!(f, "float `{x}`"),
             TokenKind::String(_) => write!(f, "string literal"),
             TokenKind::StrStart(_) => write!(f, "interpolated string"),
