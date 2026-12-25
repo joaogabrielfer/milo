@@ -7,7 +7,8 @@
 //! wrong is a line in the table and not the end of the machine.
 
 use milo_driver::{compile_stages, render_diagnostics, InMemoryDb};
-use milo_vm::{BufferedIo, Vm};
+use milo_native::Native;
+use milo_vm::{BufferedIo, RuntimeError, Value, Vm};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,7 +62,7 @@ fn smallest(mut measure: impl FnMut() -> Vec<(&'static str, Duration)>) -> Times
     best
 }
 
-fn compile(name: &str, src: &str) -> (Vec<(&'static str, Duration)>, Vm) {
+fn compile(name: &str, src: &str) -> (Vec<(&'static str, Duration)>, Vm, Native) {
     let mut db = InMemoryDb::new();
     let id = db.add_file(name, src);
     let (out, mut stages) = compile_stages(&db, id);
@@ -72,7 +73,10 @@ fn compile(name: &str, src: &str) -> (Vec<(&'static str, Duration)>, Vm) {
     let start = Instant::now();
     let vm = Vm::compile(&program);
     stages.push(("bytecode", start.elapsed()));
-    (stages, vm)
+    let start = Instant::now();
+    let native = Native::compile(&program);
+    stages.push(("native", start.elapsed()));
+    (stages, vm, native)
 }
 
 /// Runs one benchmark in this process and prints its times.
@@ -87,14 +91,17 @@ fn measure(root: &Path, name: &str) {
             let src = fs::read_to_string(&path).expect("a program");
             let expected = src.lines().find_map(|l| l.strip_prefix("// prints: ")).expect("a line `// prints: …`");
             smallest(|| {
-                let (_, mut vm) = compile(name, &src);
-                let mut io = BufferedIo::default();
-                let start = Instant::now();
-                let result = vm.run_main(&mut io);
-                let time = start.elapsed();
-                assert!(result.is_ok(), "{result:?}");
-                assert_eq!(io.out.trim_end(), expected, "wrong output");
-                vec![("run", time)]
+                let (_, mut vm, mut native) = compile(name, &src);
+                let time = |run: &mut dyn FnMut(&mut BufferedIo) -> Result<Value, RuntimeError>| {
+                    let mut io = BufferedIo::default();
+                    let start = Instant::now();
+                    let result = run(&mut io);
+                    let time = start.elapsed();
+                    assert!(result.is_ok(), "{result:?}");
+                    assert_eq!(io.out.trim_end(), expected, "wrong output");
+                    time
+                };
+                vec![("run", time(&mut |io| vm.run_main(io))), ("native", time(&mut |io| native.run_main(io)))]
             })
         }
     };
@@ -163,7 +170,8 @@ fn main() {
             continue;
         }
         let times = read_times(&String::from_utf8_lossy(&out.stdout));
-        let total: f64 = times.values().sum();
+        // The VM doesn't need machine code.
+        let total: f64 = times.iter().filter(|((_, stage), _)| stage != "native").map(|(_, us)| us).sum();
         for ((name, stage), us) in &times {
             let before = saved.get(&(name.clone(), stage.clone())).copied();
             let ratio = before.map_or(1.0, |b| us / b);
@@ -177,7 +185,8 @@ fn main() {
             let before = before.map_or("-".to_string(), milliseconds);
             println!("{name:<24} {stage:<10} {:>10} {before:>10}  {change}", milliseconds(*us));
         }
-        if times.len() > 1 {
+        // The two ways to run a program aren't parts of something.
+        if name.starts_with("compile/") {
             println!("{name:<24} {:<10} {:>10}", "= total", milliseconds(total));
         }
         saved.extend(times);

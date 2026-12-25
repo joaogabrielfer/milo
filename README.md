@@ -26,7 +26,7 @@ main () := fizzbuzz 100
 
 ## The compiler
 
-The compiler is written in Rust (edition 2024, no `unsafe`) and runs programs on a bytecode VM.
+The compiler is written in Rust (edition 2024) and runs programs on a bytecode VM, or as machine code that [Cranelift](https://cranelift.dev) makes (`--native`). Only `milo-native` has `unsafe` code.
 
 | Crate | Role |
 |---|---|
@@ -35,6 +35,7 @@ The compiler is written in Rust (edition 2024, no `unsafe`) and runs programs on
 | `milo-types` | The type checker |
 | `milo-ir` | Core IR |
 | `milo-vm` | Bytecode compiler and VM |
+| `milo-native` | From bytecode to machine code, with Cranelift |
 | `milo-driver` | Pipeline, source database, test runner |
 | `milo-cli` | The `milo` binary |
 
@@ -45,6 +46,7 @@ Milestones M0–M4 are implemented: functions, closures, guaranteed tail calls, 
 ```text
 cargo test                                          # compiler tests, golden snapshots, reference doctests
 cargo run -p milo-cli -- run examples/fizzbuzz.milo # run `main ()`
+cargo run --release -p milo-cli -- run --native examples/fizzbuzz.milo # the same, in machine code
 cargo run -p milo-cli -- test examples/m2_patterns.milo  # check `@expect`, `@expect_type`, `@test` and `@expect_error` bindings
 ```
 

@@ -1,11 +1,18 @@
 //! The virtual machine: `compile` turns Core IR into bytecode, and `machine` runs it.
 
-mod cells;
-mod code;
-mod compile;
-mod machine;
+// These are public for `milo-native`, which turns bytecode into machine code and leaves the rest
+// to what the VM uses.
+#[doc(hidden)]
+pub mod cells;
+#[doc(hidden)]
+pub mod code;
+#[doc(hidden)]
+pub mod compile;
+#[doc(hidden)]
+pub mod machine;
 mod uses;
-mod value;
+#[doc(hidden)]
+pub mod value;
 
 #[cfg(debug_assertions)]
 pub use cells::reused_cells;

@@ -1,0 +1,200 @@
+//! Machine code has to do what the VM does. Both run the same programs here, and everything that a
+//! program can show is compared: what it prints, its result, and the error that stops it.
+
+use milo_driver::{compile_file, run_program_with, test_file_with, Backend, InMemoryDb, RunFailure};
+use milo_ir::IrProgram;
+use milo_syntax::FileId;
+use milo_vm::BufferedIo;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// As `milo` does, on a large stack.
+fn on_a_large_stack(f: fn()) {
+    std::thread::Builder::new().stack_size(1 << 28).spawn(f).unwrap().join().unwrap();
+}
+
+fn compiled(db: &InMemoryDb, file: FileId) -> IrProgram {
+    let compiled = compile_file(db, file);
+    compiled.program.unwrap_or_else(|| panic!("doesn't compile: {:?}", compiled.diagnostics))
+}
+
+/// What a program prints and its result, or what it prints and the error.
+fn run(backend: Backend, program: &IrProgram) -> (String, Result<String, String>) {
+    let mut io = BufferedIo::default();
+    let result = match run_program_with(backend, program.clone(), &mut io, Vec::new()) {
+        Ok(out) => Ok(out.value.to_string()),
+        Err(RunFailure::Runtime(e)) => Err(e.message),
+        Err(RunFailure::Compile(_)) => unreachable!("it is compiled"),
+    };
+    (io.out, result)
+}
+
+/// Runs `main ()` and the tests of a file in both ways. Returns how many tests there were.
+fn same(name: &str, db: &InMemoryDb, file: FileId) -> usize {
+    let program = compiled(db, file);
+    assert_eq!(run(Backend::Native, &program), run(Backend::Vm, &program), "{name}");
+    let [native, vm] = [Backend::Native, Backend::Vm].map(|b| {
+        let report = test_file_with(b, db, file);
+        report.results.into_iter().map(|r| (r.name, r.passed, r.detail)).collect::<Vec<_>>()
+    });
+    assert_eq!(native, vm, "the tests of {name}");
+    vm.len()
+}
+
+fn source(src: &str) -> IrProgram {
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    compiled(&db, file)
+}
+
+fn milo_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            milo_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "milo") {
+            out.push(path);
+        }
+    }
+    out.sort();
+}
+
+#[test]
+fn programs() {
+    on_a_large_stack(|| {
+        let mut tests = 0;
+        let mut files = Vec::new();
+        milo_files(&root().join("tests/programs"), &mut files);
+        for path in files {
+                let mut db = InMemoryDb::new();
+                // Imports are relative to the file.
+                let mut near = Vec::new();
+                milo_files(path.parent().unwrap(), &mut near);
+                let mut main = None;
+                for p in near {
+                    let id = db.add_file(p.to_str().unwrap(), fs::read_to_string(&p).unwrap());
+                    if p == path {
+                        main = Some(id);
+                    }
+                }
+                let name = path.display().to_string();
+                if compile_file(&db, main.unwrap()).program.is_some() {
+                    tests += same(&name, &db, main.unwrap());
+                }
+        }
+        assert!(tests > 300, "only {tests} tests");
+    });
+}
+
+/// The examples of the reference.
+#[test]
+fn reference() {
+    on_a_large_stack(|| {
+        let mut blocks = 0;
+        for entry in fs::read_dir(root().join("reference")).unwrap() {
+            let path = entry.unwrap().path();
+            let text = fs::read_to_string(&path).unwrap();
+            let mut files: Vec<(String, String)> = Vec::new();
+            for block in text.split("```milo\n").skip(1) {
+                let code = block.split("```").next().unwrap();
+                // A block may be a file for the ones after it.
+                let first = code.lines().next().unwrap_or_default();
+                if let Some(name) = first.strip_prefix("// ").filter(|n| n.ends_with(".milo") && !n.contains(' ')) {
+                    files.push((format!("reference/{name}"), code.into()));
+                    continue;
+                }
+                let mut db = InMemoryDb::new();
+                for (name, code) in &files {
+                    db.add_file(name, code);
+                }
+                let id = db.add_file("reference/block.milo", code);
+                same(&format!("{}:\n{code}", path.display()), &db, id);
+                blocks += 1;
+            }
+        }
+        assert!(blocks > 100, "only {blocks} blocks");
+    });
+}
+
+/// Programs that stop, in every way that machine code has to look for.
+#[test]
+fn errors() {
+    let programs = [
+        ("main () := (println \"a\"; println (show (1 / 0)))", "integer division by zero"),
+        ("f x y := x % y\nmain () := (println \"a\"; println (show (f 1 0)))", "integer remainder by zero"),
+        ("f x y := x + y\nmain () := println (show (f 9223372036854775807 1))", "integer overflow in `9223372036854775807 + 1`"),
+        ("f x y := x - y\nmain () := println (show (f (0 - 9223372036854775807) 2))", "integer overflow in `-9223372036854775807 - 2`"),
+        ("f x y := x * y\nmain () := println (show (f 4_000_000_000 4_000_000_000))", "integer overflow in `4000000000 * 4000000000`"),
+        // The only division that doesn't fit.
+        ("f x y := x / y\nmain () := println (show (f (0 - 9223372036854775807 - 1) (0 - 1)))", "integer overflow in `-9223372036854775808 / -1`"),
+        ("f x := -x\nmain () := println (show (f (0 - 9223372036854775807 - 1)))", "integer overflow in unary negation"),
+        ("main () := (println \"a\"; todo)", "todo: not yet implemented"),
+        ("main () := (println \"a\"; todo \"later\")", "todo: later"),
+        ("k := run (\\x => late + x)\nrun f := f 1\nlate := 5 + run (\\_ => k)\nmain () := ()", "`late` is used before it has a value"),
+        ("f n := if n == 0 then 0 else 1 + f (n - 1)\nmain () := println (show (f 2_000_000))", ""),
+    ];
+    for (src, expected) in programs {
+        let src = &format!("{src}\n");
+        let program = source(src);
+        let [native, vm] = [Backend::Native, Backend::Vm].map(|b| run(b, &program));
+        assert_eq!(native.0, vm.0, "{src}");
+        let (native, vm) = (native.1.expect_err(src), vm.1.expect_err(src));
+        if expected.is_empty() {
+            // How many calls there is room for is not the same.
+            for e in [native, vm] {
+                assert!(e.contains("calls"), "{src}{e}");
+            }
+        } else {
+            assert_eq!(native, expected, "{src}");
+            assert_eq!(vm, expected, "{src}");
+        }
+    }
+}
+
+/// Machine code uses the stack of its thread, which is small here.
+#[test]
+fn tail_calls_take_no_stack() {
+    let loops = [
+        "go n := if n == 0 then \"done\" else go (n - 1)\nmain () := println (go 3_000_000)\n",
+        "even n := if n == 0 then \"done\" else odd (n - 1) 0 0 0 0\nodd n a b c d := if n == 0 then \"odd\" else even (n - 1)\nmain () := println (even 3_000_000)\n",
+        "main () := (k := 1; go n := if n == 0 then \"done\" else go (n - k); println (go 3_000_000))\n",
+        "step f n := if n == 0 then \"done\" else f f (n - 1)\nmain () := println (step step 3_000_000)\n",
+        "main () := (k := 1; m := { a n := if n == 0 then \"done\" else b (n - k) 7; b n m := if n == m then a n else a n }; println (m.a 3_000_000))\n",
+    ];
+    for src in loops {
+        let program = source(src);
+        assert_eq!(run(Backend::Native, &program).0, "done\n", "{src}");
+    }
+}
+
+/// Every number of values that machine code treats in its own way, with and without other owners.
+#[test]
+fn cells() {
+    let mut src = String::from("main () := (\n");
+    let mut functions = String::new();
+    for n in 1..=5 {
+        let names = |p: &str| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
+        let head = format!("K{n} {}", names("a").join(" "));
+        functions += &format!("T{n} ::= K{n}{}\n", " (List Int)".repeat(n));
+        // Changes one part and keeps the others: in place if nobody else has the value.
+        let more: Vec<String> = names("a").iter().enumerate().map(|(i, a)| if i == 0 { format!("[1, ..{a}]") } else { a.clone() }).collect();
+        functions += &format!(
+            "more{n} v := case v of\n  | {head} => K{n} {}\n",
+            more.iter().map(|m| format!("({m})")).collect::<Vec<_>>().join(" ")
+        );
+        functions += &format!("go{n} v n := if n == 0 then v else go{n} (more{n} v) (n - 1)\n");
+        functions += &format!("last{n} v := case v of\n  | {head} => a{}\n", n - 1);
+        let first = format!("K{n}{}", " [7]".repeat(n));
+        src += &format!("  v{n} := {first};\n  println (show (go{n} v{n} 3));\n  println (show v{n});\n  println (show (go{n} ({first}) 3));\n  println (show (last{n} (go{n} v{n} 2)));\n");
+    }
+    src += "  println \"end\"\n)\n";
+    let src = functions + &src;
+    let program = source(&src);
+    let native = run(Backend::Native, &program);
+    assert_eq!(native, run(Backend::Vm, &program), "{src}");
+    assert!(native.0.contains("K3 [1, 1, 1, 7] [7] [7]\nK3 [7] [7] [7]\n"), "{}", native.0);
+}

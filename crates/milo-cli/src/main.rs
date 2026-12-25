@@ -1,6 +1,6 @@
 use milo_driver::{
-    all_types, compile_file, exit_status, has_errors, imported_files, infer_types, optimized_file, lex_file, parse_file, render_diagnostics_with, run_program,
-    test_file, type_at, InMemoryDb, RunFailure, SourceDb, TypeAt,
+    all_types, compile_file, exit_status, has_errors, imported_files, infer_types, optimized_file, lex_file, parse_file, render_diagnostics_with, run_program_with,
+    test_file_with, Backend, type_at, InMemoryDb, RunFailure, SourceDb, TypeAt,
 };
 use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
 use std::env;
@@ -28,7 +28,15 @@ fn main() {
 }
 
 fn run_command() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = env::args().skip(1).collect();
+    // `--native` is for `run` and `test`. What comes later is a file.
+    let backend = match args.get(1) {
+        Some(flag) if flag == "--native" && matches!(args[0].as_str(), "run" | "test") => {
+            args.remove(1);
+            Backend::Native
+        }
+        _ => Backend::default(),
+    };
     if args.is_empty() {
         print_usage();
         process::exit(2);
@@ -64,7 +72,7 @@ fn run_command() {
                 process::exit(1);
             };
             let mut io = milo_vm::StdIo;
-            match run_program(program, &mut io, Vec::new()) {
+            match run_program_with(backend, program, &mut io, Vec::new()) {
                 Ok(out) => {
                     let (code, message) = exit_status(&out.value);
                     if let Some(message) = message {
@@ -90,7 +98,7 @@ fn run_command() {
             let mut passed = 0usize;
             for path in &args[1..] {
                 let (db, file) = load_file(path);
-                let report = test_file(&db, file);
+                let report = test_file_with(backend, &db, file);
                 print_diagnostics(&db, &report.diagnostics);
                 if has_errors(&report.diagnostics) {
                     failed += 1;
@@ -286,6 +294,7 @@ fn print_usage() {
     eprintln!("  milo check <file>                  Report errors and warnings");
     eprintln!("  milo run <file>                    Execute `main ()` on the Milo VM");
     eprintln!("  milo test <file...>                Run `@expect`, `@expect_type`, `@test` and `@expect_error` bindings");
+    eprintln!("  milo run --native, milo test --native   The same, in machine code");
     eprintln!("  milo type-at <file>:<line>:<col>   Show the type of what is at a position");
     eprintln!("  milo dump <tokens|ast|ir|optimized-ir|types|all-types> <file>   Inspect compiler representations");
 }

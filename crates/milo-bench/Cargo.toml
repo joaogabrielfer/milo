@@ -8,6 +8,7 @@ license.workspace = true
 milo-driver = { path = "../milo-driver" }
 milo-opt = { path = "../milo-opt" }
 milo-vm = { path = "../milo-vm" }
+milo-native = { path = "../milo-native" }
 
 [lints]
 workspace = true

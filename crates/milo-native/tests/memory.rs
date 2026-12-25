@@ -1,0 +1,81 @@
+//! What machine code allocates is freed, however long a program runs. This is a file of its own
+//! because it counts what the whole process allocates.
+
+use milo_driver::{compile_file, InMemoryDb};
+use milo_native::Native;
+use milo_vm::BufferedIo;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+struct Counted;
+
+thread_local! {
+    /// How many allocations of this thread are still there.
+    static LIVE: Cell<i64> = const { Cell::new(0) };
+}
+
+// SAFETY: does what `System` does.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        LIVE.with(|n| n.set(n.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        LIVE.with(|n| n.set(n.get() - 1));
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTED: Counted = Counted;
+
+/// How many allocations are left once `main ()` has run.
+fn left(src: &str) -> i64 {
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    let compiled = compile_file(&db, file);
+    let mut program = compiled.program.unwrap_or_else(|| panic!("{src}\ndoesn't compile: {:?}", compiled.diagnostics));
+    milo_opt::optimize(&mut program);
+    let mut native = Native::compile(&program);
+    let mut io = BufferedIo::default();
+    let before = LIVE.with(Cell::get);
+    native.run_main(&mut io).unwrap_or_else(|e| panic!("{src}\n{e}"));
+    drop(io);
+    LIVE.with(Cell::get) - before
+}
+
+#[test]
+fn everything_is_freed() {
+    // Each does something `N` times.
+    let programs = [
+        // Lists, with and without another owner.
+        "build n acc := if n == 0 then acc else build (n - 1) [n, ..acc]\nsum xs acc := case xs of\n  | [] => acc\n  | [x, ..rest] => sum rest (acc + x)\nmain () := (xs := build N []; println (show (sum xs 0 + sum xs 0)))\n",
+        // Trees that change in place, and ones that are shared.
+        "Tree ::= Leaf | Node Tree Int Tree\nput t k := case t of\n  | Leaf => Node Leaf k Leaf\n  | Node l x r => if k < x then Node (put l k) x r else Node l x (put r k)\ngo n t old := if n == 0 then t else go (n - 1) (put t (n * 7919 % 1009)) t\nmain () := (t := go N Leaf Leaf; case t of\n  | Leaf => println \"empty\"\n  | Node _ x _ => println (show x))\n",
+        // Closures, with captures that are used after them.
+        "twice f x := f (f x)\ngo n xs acc := if n == 0 then acc else (add := \\y => case xs of\n  | [] => y\n  | [x, .._] => x + y; go (n - 1) xs (twice add acc))\nmain () := println (show (go N [1, 2] 0))\n",
+        // Local functions that have the captures of the ones around them.
+        "main () := (k := [1]; m := { a n := if n == 0 then k else b (n - 1); b n := if n == 0 then k else (c := a; c (n - 1)) }; println (show (m.a N)))\n",
+        // Tuples and strings.
+        "go n p := case p of\n  | (a, s, xs) => if n == 0 then (a, s, xs) else go (n - 1) (a + 1, (if a % 10 == 0 then \"\" else s <> \"x\"), [s, ..(if a % 5 == 0 then [] else xs)])\nmain () := println (show (go N (0, \"\", [])))\n",
+        // Modules.
+        "go n m := if n == 0 then m.x else go (n - 1) { x := [n, ..(if n % 9 == 0 then [] else m.x)]; y := m }.y\nmain () := println (show (go N { x := [0] }))\n",
+        // `for`, which has a value that a program can't see.
+        "go n acc := if n == 0 then acc else (for i in 0..<3 => (x := [i]; if x == [7] then println \"no\" else ()); go (n - 1) (acc + 1))\nmain () := println (show (go N 0))\n",
+        // Five parts, which are in memory of another kind.
+        "Five ::= Five Int (List Int) Int Int (List Int)\ngo n v := if n == 0 then v else (case v of\n  | Five a xs b c ys => go (n - 1) (Five (a + 1) ys b c (if a % 3 == 0 then [a] else xs)))\nmain () := println (show (go N (Five 0 [] 1 2 [])))\n",
+        // Leaves a function early, with values in many places.
+        "find xs k := case xs of\n  | [] => Err [k]\n  | [x, ..rest] => if x == k then [x] else find rest k\ngo n acc := if n == 0 then acc else (case find [1, 2, 3] (n % 5) of\n  | Err ks => go (n - 1) (acc + 1)\n  | found => go (n - 1) acc)\nmain () := println (show (go N 0))\n",
+    ];
+    for src in programs {
+        let [few, many] = ["40", "4_000"].map(|n| {
+            let src = src.replace('N', "\0").replace("\0ode", "Node").replace('\0', n);
+            // Names are kept from the first time on.
+            left(&src);
+            left(&src)
+        });
+        assert_eq!(few, many, "{src}");
+        assert!(many <= 2, "{many} allocations are left by\n{src}");
+    }
+}

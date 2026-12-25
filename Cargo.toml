@@ -7,6 +7,7 @@ members = [
     "crates/milo-ir",
     "crates/milo-opt",
     "crates/milo-vm",
+    "crates/milo-native",
     "crates/milo-driver",
     "crates/milo-cli",
     "crates/milo-bench",
@@ -24,3 +25,7 @@ unsafe_code = "forbid"
 [profile.profiling]
 inherits = "release"
 debug = 1
+
+# Cranelift is too slow without optimizations, and nobody debugs it here.
+[profile.dev.package."*"]
+opt-level = 2

@@ -11,6 +11,7 @@ milo-types = { path = "../milo-types" }
 milo-ir = { path = "../milo-ir" }
 milo-opt = { path = "../milo-opt" }
 milo-vm = { path = "../milo-vm" }
+milo-native = { path = "../milo-native" }
 
 [lints]
 workspace = true
