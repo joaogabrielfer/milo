@@ -1,0 +1,1583 @@
+// Fast single-pass streaming JSON parser, validator, compact checksummer, and query engine.
+// Same inputs, error checking, and output as main.milo; optimised for the Milo bytecode VM.
+
+use "./data.milo" { bytes }
+
+// ---- Result types (only returned at value boundaries, never inside per-byte loops) -------------
+
+SkipRes ::= SkipOk (List Int) Int Int Int | SkipErr Int String
+KeyRes ::= KeyOk (List Int) Int Int Int Int Int | KeyErr Int String
+StrRes ::= StrOk (List Int) Int Int Int Int Int String | StrErr Int String
+NumRes ::= NumInt (List Int) Int Int Int Int | NumFloat (List Int) Int Int Int Float | NumErr Int String
+HexRes ::= HexOk (List Int) Int Int | HexErr Int String
+FracRes ::= FracOk (List Int) Int Float Int | FracErr Int String
+ExpRes ::= ExpOk (List Int) Int Int | ExpErr Int String
+
+// Query accumulator structures (tiny: 4-6 groups, <=5 VIPs)
+RegGroup ::= RG Int Int String Int Int Bool Int
+CatGroup ::= CG Int Int String Int Int Int Bool Float
+TierGroup ::= TG Int Int String Int Int
+VipEntry ::= VE Int (List Int) Bool Int Int
+PendItem ::= PI Int Int String Int Int Bool Float
+
+// Per-object parse results
+CustRes ::= CustOk (List Int) Int Int Int (List Int) Int Int String | CustErr Int String
+ItemRes ::= ItemOk (List Int) Int Int Int (List CatGroup) | ItemErr Int String
+ItemPendRes ::= ItemPendOk (List Int) Int Int Int PendItem | ItemPendErr Int String
+ItemsArrRes ::= ItemsArrOk (List Int) Int Int Int Int (List CatGroup) (List PendItem) | ItemsArrErr Int String
+OrderRes ::= OrderOk (List Int) Int Int Int (List RegGroup) (List VipEntry) Int Int (List CatGroup) (List TierGroup) | OrderErr Int String
+DocRes ::= DocOk Int Int Bool (List RegGroup) (List VipEntry) (List CatGroup) (List TierGroup) | DocErr Int String
+
+// ---- Small numeric / ASCII helpers -------------------------------------------------------------
+
+digit_to_float (d: Int) -> Float =
+    if d < 5 then (
+        if d < 2 then (if d == 0 then 0.0 else 1.0)
+        else if d == 2 then 2.0
+        else if d == 3 then 3.0
+        else 4.0
+    ) else (
+        if d < 7 then (if d == 5 then 5.0 else 6.0)
+        else if d == 7 then 7.0
+        else if d == 8 then 8.0
+        else 9.0
+    )
+
+leading_digit (scaled: Float) -> Int =
+    if scaled < 5.0 then (
+        if scaled < 2.0 then (if scaled < 1.0 then 0 else 1)
+        else if scaled < 3.0 then 2
+        else if scaled < 4.0 then 3
+        else 4
+    ) else (
+        if scaled < 7.0 then (if scaled < 6.0 then 5 else 6)
+        else if scaled < 8.0 then 7
+        else if scaled < 9.0 then 8
+        else 9
+    )
+
+int_to_float_neg (n: Int) -> Float =
+    if n > -10 then digit_to_float (-n)
+    else int_to_float_neg (n / 10) * 10.0 + digit_to_float (-(n % 10))
+
+power_of_ten (exp: Int) -> Float = (
+    go (base: Float) (rem: Int) (acc: Float) -> Float =
+        if rem <= 0 then acc
+        else if rem % 2 == 1 then go (base * base) (rem / 2) (acc * base)
+        else go (base * base) (rem / 2) acc;
+    if exp > 308 then 1.0e308 else go 10.0 exp 1.0
+)
+
+scale_by_ten (val: Float) (exp: Int) -> Float =
+    if exp == 0 then val
+    else if exp > 0 then (
+        if exp == 1 then val * 10.0
+        else if exp == 2 then val * 100.0
+        else val * power_of_ten exp
+    ) else (
+        if exp == -1 then val / 10.0
+        else if exp == -2 then val / 100.0
+        else if exp == -3 then val / 1000.0
+        else if exp < -308 then val / power_of_ten 308 / power_of_ten (-exp - 308)
+        else val / power_of_ten (-exp)
+    )
+
+hex_digit (c: Int) -> Int =
+    if c >= 48 and c <= 57 then c - 48
+    else if c >= 97 and c <= 102 then c - 87
+    else if c >= 65 and c <= 70 then c - 55
+    else -1
+
+hex_char_code (n: Int) -> Int = if n < 10 then 48 + n else 87 + n
+
+// ASCII code -> 1-char string (only called for ~15 group keys, 5 VIP names, or rare fallbacks)
+ascii_char (c: Int) -> String =
+    if c < 64 then (
+        if c < 48 then (
+            if c < 40 then (
+                if c < 36 then (
+                    if c < 34 then (if c == 32 then " " else if c == 33 then "!" else if c == 10 then "\n" else if c == 9 then "\t" else if c == 13 then "\r" else "?")
+                    else if c == 34 then "\"" else "#"
+                ) else (
+                    if c < 38 then (if c == 36 then "\$" else "%")
+                    else if c == 38 then "&" else "'"
+                )
+            ) else (
+                if c < 44 then (
+                    if c < 42 then (if c == 40 then "(" else ")")
+                    else if c == 42 then "*" else "+"
+                ) else (
+                    if c < 46 then (if c == 44 then "," else "-")
+                    else if c == 46 then "." else "/"
+                )
+            )
+        ) else (
+            if c < 56 then (
+                if c < 52 then (
+                    if c < 50 then (if c == 48 then "0" else "1")
+                    else if c == 50 then "2" else "3"
+                ) else (
+                    if c < 54 then (if c == 52 then "4" else "5")
+                    else if c == 54 then "6" else "7"
+                )
+            ) else (
+                if c < 60 then (
+                    if c < 58 then (if c == 56 then "8" else "9")
+                    else if c == 58 then ":" else ";"
+                ) else (
+                    if c < 62 then (if c == 60 then "<" else "=")
+                    else if c == 62 then ">" else "?"
+                )
+            )
+        )
+    ) else if c < 96 then (
+        if c < 80 then (
+            if c < 72 then (
+                if c < 68 then (
+                    if c < 66 then (if c == 64 then "@" else "A")
+                    else if c == 66 then "B" else "C"
+                ) else (
+                    if c < 70 then (if c == 68 then "D" else "E")
+                    else if c == 70 then "F" else "G"
+                )
+            ) else (
+                if c < 76 then (
+                    if c < 74 then (if c == 72 then "H" else "I")
+                    else if c == 74 then "J" else "K"
+                ) else (
+                    if c < 78 then (if c == 76 then "L" else "M")
+                    else if c == 78 then "N" else "O"
+                )
+            )
+        ) else (
+            if c < 88 then (
+                if c < 84 then (
+                    if c < 82 then (if c == 80 then "P" else "Q")
+                    else if c == 82 then "R" else "S"
+                ) else (
+                    if c < 86 then (if c == 84 then "T" else "U")
+                    else if c == 86 then "V" else "W"
+                )
+            ) else (
+                if c < 92 then (
+                    if c < 90 then (if c == 88 then "X" else "Y")
+                    else if c == 90 then "Z" else "["
+                ) else (
+                    if c < 94 then (if c == 92 then "\\" else "]")
+                    else if c == 94 then "^" else "_"
+                )
+            )
+        )
+    ) else if c < 127 then (
+        if c < 112 then (
+            if c < 104 then (
+                if c < 100 then (
+                    if c < 98 then (if c == 96 then "`" else "a")
+                    else if c == 98 then "b" else "c"
+                ) else (
+                    if c < 102 then (if c == 100 then "d" else "e")
+                    else if c == 102 then "f" else "g"
+                )
+            ) else (
+                if c < 108 then (
+                    if c < 106 then (if c == 104 then "h" else "i")
+                    else if c == 106 then "j" else "k"
+                ) else (
+                    if c < 110 then (if c == 108 then "l" else "m")
+                    else if c == 110 then "n" else "o"
+                )
+            )
+        ) else (
+            if c < 120 then (
+                if c < 116 then (
+                    if c < 114 then (if c == 112 then "p" else "q")
+                    else if c == 114 then "r" else "s"
+                ) else (
+                    if c < 118 then (if c == 116 then "t" else "u")
+                    else if c == 118 then "v" else "w"
+                )
+            ) else (
+                if c < 124 then (
+                    if c < 122 then (if c == 120 then "x" else "y")
+                    else if c == 122 then "z" else "{"
+                ) else (
+                    if c < 126 then (if c == 124 then "|" else "}")
+                    else "~"
+                )
+            )
+        )
+    ) else "?"
+
+unpack_word (w: Int) (acc: String) -> String =
+    if w <= 1 then acc
+    else unpack_word (w / 128) (ascii_char (w % 128) <> acc)
+
+unpack_str (w0: Int) (w1: Int) -> String =
+    unpack_word w0 "" <> unpack_word w1 ""
+
+// ---- Streaming float checksum (exact match to json.float_to_codes + printer.feed_bytes) --------
+
+feed_uint_hash (n: Int) (len: Int) (hash: Int) -> Int * Int = (
+    // n > 0; write digits most-significant first without list allocation
+    go (pow: Int) (rem: Int) (l: Int) (h: Int) -> Int * Int =
+        if pow == 0 then (l, h % 1000000007)
+        else (
+            d := rem / pow;
+            nl := l + 1;
+            go (pow / 10) (rem % pow) nl (h + (48 + d) * nl)
+        );
+    find_pow (p: Int) -> Int =
+        if p <= n / 10 then find_pow (p * 10) else p;
+    if n < 10 then (
+        nl := len + 1;
+        (nl, (hash + (48 + n) * nl) % 1000000007)
+    ) else go (find_pow 1) n len hash
+)
+
+feed_frac_digits (rem: Float) (left: Int) (len: Int) (hash: Int) -> Int * Int =
+    if rem == 0.0 or left == 0 then (len, hash % 1000000007)
+    else (
+        scaled := rem * 10.0;
+        d := leading_digit scaled;
+        nl := len + 1;
+        feed_frac_digits (scaled - digit_to_float d) (left - 1) nl (hash + (48 + d) * nl)
+    )
+
+split_big_float (value: Float) -> Int * Float = (
+    grow (pi: Int) (pf: Float) -> Int * Float =
+        if pf * 2.0 <= value and pi < 2305843009213693952 then grow (pi * 2) (pf * 2.0)
+        else (pi, pf);
+    walk (pi: Int) (pf: Float) (acc: Int) (rem: Float) -> Int * Float =
+        if pi == 0 then (acc, rem)
+        else if rem >= pf then walk (pi / 2) (pf * 0.5) (acc + pi) (rem - pf)
+        else walk (pi / 2) (pf * 0.5) acc rem;
+    (pi, pf) := grow 1 1.0;
+    walk pi pf 0 value
+)
+
+feed_float (len: Int) (hash: Int) (value: Float) -> Int * Int =
+    if value < 0.0 then (
+        nl := len + 1;
+        feed_float nl ((hash + 45 * nl) % 1000000007) (-value)
+    ) else if value < 10.0 then (
+        // Fast path for 0.0 <= value < 10.0 (all weights and discounts!)
+        whole := leading_digit value;
+        rem := value - digit_to_float whole;
+        l1 := len + 1;
+        h1 := hash + (48 + whole) * l1;
+        l2 := l1 + 1;
+        h2 := h1 + 46 * l2;
+        if rem == 0.0 then (
+            l3 := l2 + 1;
+            (l3, (h2 + 48 * l3) % 1000000007)
+        ) else feed_frac_digits rem 15 l2 h2
+    ) else (
+        (whole, rem) := split_big_float value;
+        (l1, h1) := feed_uint_hash whole len hash;
+        l2 := l1 + 1;
+        h2 := h1 + 46 * l2;
+        if rem == 0.0 then (
+            l3 := l2 + 1;
+            (l3, (h2 + 48 * l3) % 1000000007)
+        ) else feed_frac_digits rem 15 l2 h2
+    )
+
+// ---- Unicode escape parsing & canonical checksum feeding ---------------------------------------
+
+parse_hex4 (xs: List Int) (pos: Int) -> HexRes = case xs of
+    | [a, b, c, d, ..rest] => (
+        va := hex_digit a;
+        vb := hex_digit b;
+        vc := hex_digit c;
+        vd := hex_digit d;
+        if va >= 0 and vb >= 0 and vc >= 0 and vd >= 0 then
+            HexOk rest (pos + 4) (((va * 16 + vb) * 16 + vc) * 16 + vd)
+        else HexErr pos "invalid hex digit in \\u escape"
+    )
+    | _ => HexErr pos "incomplete \\u escape"
+
+parse_unicode (xs: List Int) (pos: Int) -> HexRes = case parse_hex4 xs pos of
+    | HexErr ep em => HexErr ep em
+    | HexOk r1 p1 hi =>
+        if hi >= 55296 and hi <= 56319 then (case r1 of
+            | [92, 117, ..after_tag] => (case parse_hex4 after_tag (p1 + 2) of
+                | HexErr ep em => HexErr ep em
+                | HexOk r2 p2 lo =>
+                    if lo >= 56320 and lo <= 57343 then
+                        HexOk r2 p2 (65536 + (hi - 55296) * 1024 + (lo - 56320))
+                    else HexErr p1 "invalid low surrogate in \\u escape")
+            | _ => HexErr p1 "missing low surrogate after high surrogate")
+        else if hi >= 56320 and hi <= 57343 then
+            HexErr pos "unexpected lone low surrogate in \\u escape"
+        else HexOk r1 p1 hi
+
+feed_escaped_cp (cp: Int) (len: Int) (hash: Int) -> Int * Int =
+    if cp >= 32 then (
+        if cp == 34 then (
+            l1 := len + 1; l2 := l1 + 1;
+            (l2, (hash + 92 * l1 + 34 * l2) % 1000000007)
+        ) else if cp == 92 then (
+            l1 := len + 1; l2 := l1 + 1;
+            (l2, (hash + 92 * l1 + 92 * l2) % 1000000007)
+        ) else (
+            l1 := len + 1;
+            (l1, (hash + cp * l1) % 1000000007)
+        )
+    ) else if cp == 10 then (
+        l1 := len + 1; l2 := l1 + 1; (l2, (hash + 92 * l1 + 110 * l2) % 1000000007)
+    ) else if cp == 13 then (
+        l1 := len + 1; l2 := l1 + 1; (l2, (hash + 92 * l1 + 114 * l2) % 1000000007)
+    ) else if cp == 9 then (
+        l1 := len + 1; l2 := l1 + 1; (l2, (hash + 92 * l1 + 116 * l2) % 1000000007)
+    ) else if cp == 8 then (
+        l1 := len + 1; l2 := l1 + 1; (l2, (hash + 92 * l1 + 98 * l2) % 1000000007)
+    ) else if cp == 12 then (
+        l1 := len + 1; l2 := l1 + 1; (l2, (hash + 92 * l1 + 102 * l2) % 1000000007)
+    ) else (
+        // \u00xx
+        h0 := hex_char_code (cp / 16);
+        h1 := hex_char_code (cp % 16);
+        l1 := len + 1; l2 := l1 + 1; l3 := l2 + 1; l4 := l3 + 1; l5 := l4 + 1; l6 := l5 + 1;
+        nh := (hash + 92 * l1 + 117 * l2 + 48 * l3 + 48 * l4 + h0 * l5 + h1 * l6) % 1000000007;
+        (l6, nh)
+    )
+
+// ---- Hot string scanners (zero allocations inside the per-byte loop) ---------------------------
+
+// Skip & checksum a JSON string body (after opening '"').
+skip_str (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [c, ..rest] =>
+        if c >= 32 then (
+            if c != 34 and c != 92 then (
+                nl := len + 1;
+                skip_str rest (pos + 1) nl (hash + c * nl)
+            ) else if c == 34 then (
+                nl := len + 1;
+                SkipOk rest (pos + 1) nl ((hash + 34 * nl) % 1000000007)
+            ) else (case rest of
+                | [] => SkipErr (pos + 1) "unterminated escape sequence"
+                | [e, ..r2] =>
+                    if e == 34 or e == 92 or e == 110 or e == 116 or e == 114 or e == 98 or e == 102 then (
+                        l1 := len + 1; l2 := l1 + 1;
+                        skip_str r2 (pos + 2) l2 ((hash + 92 * l1 + e * l2) % 1000000007)
+                    ) else if e == 47 then (
+                        l1 := len + 1;
+                        skip_str r2 (pos + 2) l1 ((hash + 47 * l1) % 1000000007)
+                    ) else if e == 117 then (case parse_unicode r2 (pos + 2) of
+                        | HexErr ep em => SkipErr ep em
+                        | HexOk r3 p3 cp => (
+                            (nl, nh) := feed_escaped_cp cp len (hash % 1000000007);
+                            skip_str r3 p3 nl nh
+                        ))
+                    else SkipErr (pos + 1) "invalid escape character")
+        ) else SkipErr pos "unescaped control character in string"
+    | [] => SkipErr pos "unterminated string"
+
+// Skip whitespace after a key, require ':', feed ':', skip whitespace, return KeyOk.
+after_key_colon (xs: List Int) (pos: Int) (len: Int) (hash: Int) (w0: Int) (w1: Int) -> KeyRes =
+    case xs of
+        | [58, 32, ..rest] => (
+            nl := len + 1;
+            after_colon_ws rest (pos + 2) nl ((hash + 58 * nl) % 1000000007) w0 w1
+        )
+        | [58, ..rest] => (
+            nl := len + 1;
+            after_colon_ws rest (pos + 1) nl ((hash + 58 * nl) % 1000000007) w0 w1
+        )
+        | [c, ..rest] =>
+            if c == 32 or c == 10 or c == 13 or c == 9 then
+                after_key_colon rest (pos + 1) len hash w0 w1
+            else KeyErr pos "expected ':' after object key"
+        | [] => KeyErr pos "expected ':' after object key"
+
+after_colon_ws (xs: List Int) (pos: Int) (len: Int) (hash: Int) (w0: Int) (w1: Int) -> KeyRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 or c == 10 or c == 13 or c == 9 then
+                    after_colon_ws rest (pos + 1) len hash w0 w1
+                else KeyOk xs pos len hash w0 w1
+            ) else KeyOk xs pos len hash w0 w1
+        | [] => KeyOk xs pos len hash w0 w1
+
+// Scan object key (after opening '"'), pack up to 16 ASCII bytes into (w0, w1), then consume ':'.
+scan_key_colon (xs: List Int) (pos: Int) (len: Int) (hash: Int) (w0: Int) (w1: Int) (n: Int) -> KeyRes =
+    case xs of
+        | [c, ..rest] =>
+            if c >= 32 then (
+                if c != 34 and c != 92 then (
+                    nl := len + 1;
+                    nh := hash + c * nl;
+                    if c < 128 then (
+                        if n < 8 then scan_key_colon rest (pos + 1) nl nh (w0 * 128 + c) w1 (n + 1)
+                        else if n < 16 then scan_key_colon rest (pos + 1) nl nh w0 (w1 * 128 + c) (n + 1)
+                        else scan_key_colon rest (pos + 1) nl nh 0 0 17
+                    ) else scan_key_colon rest (pos + 1) nl nh 0 0 17
+                ) else if c == 34 then (
+                    nl := len + 1;
+                    after_key_colon rest (pos + 1) nl ((hash + 34 * nl) % 1000000007) w0 w1
+                ) else (case rest of
+                    | [] => KeyErr (pos + 1) "unterminated escape sequence"
+                    | [e, ..r2] =>
+                        if e == 34 or e == 92 or e == 110 or e == 116 or e == 114 or e == 98 or e == 102 then (
+                            cp := if e == 34 then 34 else if e == 92 then 92 else if e == 110 then 10
+                                else if e == 116 then 9 else if e == 114 then 13 else if e == 98 then 8 else 12;
+                            l1 := len + 1; l2 := l1 + 1;
+                            nh := (hash + 92 * l1 + e * l2) % 1000000007;
+                            if n < 8 then scan_key_colon r2 (pos + 2) l2 nh (w0 * 128 + cp) w1 (n + 1)
+                            else if n < 16 then scan_key_colon r2 (pos + 2) l2 nh w0 (w1 * 128 + cp) (n + 1)
+                            else scan_key_colon r2 (pos + 2) l2 nh 0 0 17
+                        ) else if e == 47 then (
+                            l1 := len + 1;
+                            nh := (hash + 47 * l1) % 1000000007;
+                            if n < 8 then scan_key_colon r2 (pos + 2) l1 nh (w0 * 128 + 47) w1 (n + 1)
+                            else if n < 16 then scan_key_colon r2 (pos + 2) l1 nh w0 (w1 * 128 + 47) (n + 1)
+                            else scan_key_colon r2 (pos + 2) l1 nh 0 0 17
+                        ) else if e == 117 then (case parse_unicode r2 (pos + 2) of
+                            | HexErr ep em => KeyErr ep em
+                            | HexOk r3 p3 cp => (
+                                (nl, nh) := feed_escaped_cp cp len (hash % 1000000007);
+                                if cp < 128 then (
+                                    if n < 8 then scan_key_colon r3 p3 nl nh (w0 * 128 + cp) w1 (n + 1)
+                                    else if n < 16 then scan_key_colon r3 p3 nl nh w0 (w1 * 128 + cp) (n + 1)
+                                    else scan_key_colon r3 p3 nl nh 0 0 17
+                                ) else scan_key_colon r3 p3 nl nh 0 0 17
+                            ))
+                        else KeyErr (pos + 1) "invalid escape character")
+            ) else KeyErr pos "unescaped control character in string"
+        | [] => KeyErr pos "unterminated string"
+
+// Slow fallback: build decoded String when a group-key string is >16 chars or has non-ASCII.
+scan_str_slow (xs: List Int) (pos: Int) (len: Int) (hash: Int) (acc: String) -> StrRes =
+    case xs of
+        | [c, ..rest] =>
+            if c >= 32 then (
+                if c != 34 and c != 92 then (
+                    nl := len + 1;
+                    scan_str_slow rest (pos + 1) nl (hash + c * nl) (acc <> ascii_char c)
+                ) else if c == 34 then (
+                    nl := len + 1;
+                    StrOk rest (pos + 1) nl ((hash + 34 * nl) % 1000000007) 0 0 acc
+                ) else (case rest of
+                    | [] => StrErr (pos + 1) "unterminated escape sequence"
+                    | [e, ..r2] =>
+                        if e == 34 or e == 92 or e == 110 or e == 116 or e == 114 or e == 98 or e == 102 then (
+                            s := if e == 34 then "\"" else if e == 92 then "\\" else if e == 110 then "\n"
+                                else if e == 116 then "\t" else if e == 114 then "\r" else "?";
+                            l1 := len + 1; l2 := l1 + 1;
+                            scan_str_slow r2 (pos + 2) l2 ((hash + 92 * l1 + e * l2) % 1000000007) (acc <> s)
+                        ) else if e == 47 then (
+                            l1 := len + 1;
+                            scan_str_slow r2 (pos + 2) l1 ((hash + 47 * l1) % 1000000007) (acc <> "/")
+                        ) else if e == 117 then (case parse_unicode r2 (pos + 2) of
+                            | HexErr ep em => StrErr ep em
+                            | HexOk r3 p3 cp => (
+                                (nl, nh) := feed_escaped_cp cp len (hash % 1000000007);
+                                scan_str_slow r3 p3 nl nh (acc <> ascii_char cp)
+                            ))
+                        else StrErr (pos + 1) "invalid escape character")
+            ) else StrErr pos "unescaped control character in string"
+        | [] => StrErr pos "unterminated string"
+
+// Fast string value scanner for group keys / status / tier: packs <=16 ASCII bytes into (w0, w1),
+// only falls back to scan_str_slow if >16 chars or non-ASCII or control escape.
+scan_str_val (xs: List Int) (pos: Int) (len: Int) (hash: Int) (w0: Int) (w1: Int) (n: Int) -> StrRes =
+    case xs of
+        | [c, ..rest] =>
+            if c >= 32 then (
+                if c != 34 and c != 92 then (
+                    nl := len + 1;
+                    nh := hash + c * nl;
+                    if c < 128 and n < 16 then (
+                        if n < 8 then scan_str_val rest (pos + 1) nl nh (w0 * 128 + c) w1 (n + 1)
+                        else scan_str_val rest (pos + 1) nl nh w0 (w1 * 128 + c) (n + 1)
+                    ) else scan_str_slow rest (pos + 1) nl nh (unpack_str w0 w1 <> ascii_char c)
+                ) else if c == 34 then (
+                    nl := len + 1;
+                    StrOk rest (pos + 1) nl ((hash + 34 * nl) % 1000000007) w0 w1 ""
+                ) else scan_str_slow xs pos len (hash % 1000000007) (unpack_str w0 w1)
+            ) else StrErr pos "unescaped control character in string"
+        | [] => StrErr pos "unterminated string"
+
+// ---- Hot number parser (zero float ops on integers, exact overflow & RFC 8259 checks) ----------
+
+parse_exp (xs: List Int) (pos: Int) -> ExpRes = (
+    read_d (ys: List Int) (p: Int) (acc: Int) (seen: Bool) -> ExpRes = case ys of
+        | [c, ..rest] =>
+            if c >= 48 and c <= 57 then (
+                next := if acc < 10000 then acc * 10 + (c - 48) else acc;
+                read_d rest (p + 1) next True
+            ) else if seen then ExpOk ys p acc
+            else ExpErr p "expected digit in exponent"
+        | [] =>
+            if seen then ExpOk [] p acc
+            else ExpErr p "expected digit in exponent";
+    case xs of
+        | [43, ..rest] => read_d rest (pos + 1) 0 False
+        | [45, ..rest] => (case read_d rest (pos + 1) 0 False of
+            | ExpErr ep em => ExpErr ep em
+            | ExpOk r p v => ExpOk r p (-v))
+        | _ => read_d xs pos 0 False
+)
+
+parse_frac (xs: List Int) (pos: Int) -> FracRes = (
+    go (ys: List Int) (p: Int) (acc: Float) (digits: Int) -> FracRes = case ys of
+        | [c, ..rest] =>
+            if c >= 48 and c <= 57 then (
+                if digits < 18 then go rest (p + 1) (acc * 10.0 + digit_to_float (c - 48)) (digits + 1)
+                else go rest (p + 1) acc digits
+            ) else if digits > 0 then FracOk ys p acc digits
+            else FracErr p "expected digit after decimal point"
+        | [] =>
+            if digits > 0 then FracOk [] p acc digits
+            else FracErr p "expected digit after decimal point";
+    go xs pos 0.0 0
+)
+
+finish_dec (initial: Float) (xs: List Int) (pos: Int) (neg: Bool) (len0: Int) (hash0: Int) -> NumRes = (
+    step_exp (val: Float) (ys: List Int) (p: Int) -> NumRes = case ys of
+        | [c, ..rest] =>
+            if c == 101 or c == 69 then (case parse_exp rest (p + 1) of
+                | ExpErr ep em => NumErr ep em
+                | ExpOk r2 p2 e => (
+                    fv := scale_by_ten val e;
+                    final_v := if neg then -fv else fv;
+                    (nl, nh) := feed_float len0 hash0 final_v;
+                    NumFloat r2 p2 nl nh final_v
+                ))
+            else (
+                final_v := if neg then -val else val;
+                (nl, nh) := feed_float len0 hash0 final_v;
+                NumFloat ys p nl nh final_v
+            )
+        | [] => (
+            final_v := if neg then -val else val;
+            (nl, nh) := feed_float len0 hash0 final_v;
+            NumFloat [] p nl nh final_v
+        );
+    case xs of
+        | [46, ..rest] => (case parse_frac rest (pos + 1) of
+            | FracErr ep em => NumErr ep em
+            | FracOk r1 p1 fv flen => step_exp (initial + scale_by_ten fv (-flen)) r1 p1)
+        | _ => step_exp initial xs pos
+)
+
+read_ov_digits (xs: List Int) (pos: Int) (facc: Float) (neg: Bool) (orig_pos: Int) (len0: Int) (hash0: Int) -> NumRes =
+    case xs of
+        | [c, ..rest] =>
+            if c >= 48 and c <= 57 then
+                read_ov_digits rest (pos + 1) (facc * 10.0 + digit_to_float (c - 48)) neg orig_pos len0 hash0
+            else if c == 46 or c == 101 or c == 69 then
+                finish_dec facc xs pos neg len0 hash0
+            else NumErr orig_pos "integer overflow"
+        | [] => NumErr orig_pos "integer overflow"
+
+read_int_digits (xs: List Int) (pos: Int) (int_acc: Int) (l: Int) (h: Int) (neg: Bool) (orig_pos: Int) (len0: Int) (hash0: Int) -> NumRes =
+    case xs of
+        | [c, ..rest] =>
+            if c >= 48 and c <= 57 then (
+                d := c - 48;
+                if int_acc >= -92233720368547757 then (
+                    nl := l + 1;
+                    read_int_digits rest (pos + 1) (int_acc * 10 - d) nl (h + c * nl) neg orig_pos len0 hash0
+                ) else (
+                    max_last := if neg then 8 else 7;
+                    if int_acc < -922337203685477580 or (int_acc == -922337203685477580 and d > max_last) then
+                        read_ov_digits rest (pos + 1) (int_to_float_neg int_acc * 10.0 + digit_to_float d) neg orig_pos len0 hash0
+                    else (
+                        nl := l + 1;
+                        read_int_digits rest (pos + 1) (int_acc * 10 - d) nl (h + c * nl) neg orig_pos len0 hash0
+                    )
+                )
+            ) else if c == 46 or c == 101 or c == 69 then
+                finish_dec (int_to_float_neg int_acc) xs pos neg len0 hash0
+            else NumInt xs pos l (h % 1000000007) (if neg then int_acc else -int_acc)
+        | [] => NumInt [] pos l (h % 1000000007) (if neg then int_acc else -int_acc)
+
+parse_num (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> NumRes = (
+    parse_body (ys: List Int) (sp: Int) (neg: Bool) -> NumRes = case ys of
+        | [c, ..rest] =>
+            if c >= 49 and c <= 57 then (
+                d := c - 48;
+                if neg then (
+                    l1 := len + 1; h1 := hash + 45 * l1;
+                    l2 := l1 + 1; h2 := h1 + c * l2;
+                    read_int_digits rest (sp + 1) (-d) l2 h2 True pos len hash
+                ) else (
+                    l1 := len + 1; h1 := hash + c * l1;
+                    read_int_digits rest (sp + 1) (-d) l1 h1 False pos len hash
+                )
+            ) else if c == 48 then (case rest of
+                | [c2, .._] =>
+                    if c2 >= 48 and c2 <= 57 then NumErr (sp + 1) "leading zero in number"
+                    else if c2 == 46 or c2 == 101 or c2 == 69 then
+                        finish_dec 0.0 rest (sp + 1) neg len hash
+                    else (
+                        nl := len + 1;
+                        NumInt rest (sp + 1) nl ((hash + 48 * nl) % 1000000007) 0
+                    )
+                | [] => (
+                    nl := len + 1;
+                    NumInt [] (sp + 1) nl ((hash + 48 * nl) % 1000000007) 0
+                ))
+            else NumErr sp "expected digit in number"
+        | [] => NumErr sp "expected digit in number";
+    case xs of
+        | [45, ..rest] => parse_body rest (pos + 1) True
+        | _ => parse_body xs pos False
+)
+
+// ---- Generic JSON value validator + checksummer (for unread fields) ----------------------------
+
+skip_arr_after (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [c, ..rest] =>
+        if c <= 32 then (
+            if c == 32 then (case rest of
+                | [32, 32, 32, ..r4] => skip_arr_after r4 (pos + 4) len hash
+                | _ => skip_arr_after rest (pos + 1) len hash)
+            else if c == 10 then (case rest of
+                | [32, 32, 32, 32, 32, 32, ..r7] => skip_arr_after r7 (pos + 7) len hash
+                | [32, 32, 32, 32, ..r5] => skip_arr_after r5 (pos + 5) len hash
+                | _ => skip_arr_after rest (pos + 1) len hash)
+            else if c == 13 or c == 9 then skip_arr_after rest (pos + 1) len hash
+            else SkipErr pos "expected ',' or ']' in array"
+        ) else if c == 44 then (
+            nl := len + 1;
+            skip_arr_elem rest (pos + 1) nl ((hash + 44 * nl) % 1000000007)
+        ) else if c == 93 then (
+            nl := len + 1;
+            SkipOk rest (pos + 1) nl ((hash + 93 * nl) % 1000000007)
+        ) else SkipErr pos "expected ',' or ']' in array"
+    | [] => SkipErr pos "expected ',' or ']' in array"
+
+skip_arr_elem (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes =
+    case skip_val xs pos len hash of
+        | SkipErr ep em => SkipErr ep em
+        | SkipOk r p l h => skip_arr_after r p l h
+
+skip_arr_start (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [c, ..rest] =>
+        if c <= 32 then (
+            if c == 32 then (case rest of
+                | [32, 32, 32, ..r4] => skip_arr_start r4 (pos + 4) len hash
+                | _ => skip_arr_start rest (pos + 1) len hash)
+            else if c == 10 then (case rest of
+                | [32, 32, 32, 32, 32, 32, ..r7] => skip_arr_start r7 (pos + 7) len hash
+                | [32, 32, 32, 32, ..r5] => skip_arr_start r5 (pos + 5) len hash
+                | _ => skip_arr_start rest (pos + 1) len hash)
+            else if c == 13 or c == 9 then skip_arr_start rest (pos + 1) len hash
+            else skip_arr_elem xs pos len hash
+        ) else if c == 93 then (
+            nl := len + 1;
+            SkipOk rest (pos + 1) nl ((hash + 93 * nl) % 1000000007)
+        ) else skip_arr_elem xs pos len hash
+    | [] => SkipErr pos "unexpected end of input"
+
+skip_obj_colon (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [58, ..rest] => (
+        nl := len + 1;
+        case skip_val rest (pos + 1) nl ((hash + 58 * nl) % 1000000007) of
+            | SkipErr ep em => SkipErr ep em
+            | SkipOk r p l h => skip_obj_after r p l h
+    )
+    | [c, ..rest] =>
+        if c == 32 or c == 10 or c == 13 or c == 9 then skip_obj_colon rest (pos + 1) len hash
+        else SkipErr pos "expected ':' after object key"
+    | [] => SkipErr pos "expected ':' after object key"
+
+skip_obj_entry (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [c, ..rest] =>
+        if c <= 32 then (
+            if c == 32 then (case rest of
+                | [32, 32, 32, ..r4] => skip_obj_entry r4 (pos + 4) len hash
+                | _ => skip_obj_entry rest (pos + 1) len hash)
+            else if c == 10 then (case rest of
+                | [32, 32, 32, 32, 32, 32, ..r7] => skip_obj_entry r7 (pos + 7) len hash
+                | [32, 32, 32, 32, ..r5] => skip_obj_entry r5 (pos + 5) len hash
+                | _ => skip_obj_entry rest (pos + 1) len hash)
+            else if c == 13 or c == 9 then skip_obj_entry rest (pos + 1) len hash
+            else SkipErr pos "expected string key in object"
+        ) else if c == 34 then (
+            nl := len + 1;
+            case skip_str rest (pos + 1) nl (hash + 34 * nl) of
+                | SkipErr ep em => SkipErr ep em
+                | SkipOk r p l h => skip_obj_colon r p l h
+        ) else SkipErr pos "expected string key in object"
+    | [] => SkipErr pos "expected string key in object"
+
+skip_obj_after (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [c, ..rest] =>
+        if c <= 32 then (
+            if c == 32 then (case rest of
+                | [32, 32, 32, ..r4] => skip_obj_after r4 (pos + 4) len hash
+                | _ => skip_obj_after rest (pos + 1) len hash)
+            else if c == 10 then (case rest of
+                | [32, 32, 32, 32, 32, 32, ..r7] => skip_obj_after r7 (pos + 7) len hash
+                | [32, 32, 32, 32, ..r5] => skip_obj_after r5 (pos + 5) len hash
+                | _ => skip_obj_after rest (pos + 1) len hash)
+            else if c == 13 or c == 9 then skip_obj_after rest (pos + 1) len hash
+            else SkipErr pos "expected ',' or '}' in object"
+        ) else if c == 44 then (
+            nl := len + 1;
+            skip_obj_entry rest (pos + 1) nl ((hash + 44 * nl) % 1000000007)
+        ) else if c == 125 then (
+            nl := len + 1;
+            SkipOk rest (pos + 1) nl ((hash + 125 * nl) % 1000000007)
+        ) else SkipErr pos "expected ',' or '}' in object"
+    | [] => SkipErr pos "expected ',' or '}' in object"
+
+skip_obj_start (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [c, ..rest] =>
+        if c <= 32 then (
+            if c == 32 then (case rest of
+                | [32, 32, 32, ..r4] => skip_obj_start r4 (pos + 4) len hash
+                | _ => skip_obj_start rest (pos + 1) len hash)
+            else if c == 10 then (case rest of
+                | [32, 32, 32, 32, 32, 32, ..r7] => skip_obj_start r7 (pos + 7) len hash
+                | [32, 32, 32, 32, ..r5] => skip_obj_start r5 (pos + 5) len hash
+                | _ => skip_obj_start rest (pos + 1) len hash)
+            else if c == 13 or c == 9 then skip_obj_start rest (pos + 1) len hash
+            else SkipErr pos "expected string key in object"
+        ) else if c == 125 then (
+            nl := len + 1;
+            SkipOk rest (pos + 1) nl ((hash + 125 * nl) % 1000000007)
+        ) else if c == 34 then (
+            nl := len + 1;
+            case skip_str rest (pos + 1) nl (hash + 34 * nl) of
+                | SkipErr ep em => SkipErr ep em
+                | SkipOk r p l h => skip_obj_colon r p l h
+        ) else SkipErr pos "expected string key in object"
+    | [] => SkipErr pos "expected string key in object"
+
+skip_val (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> SkipRes = case xs of
+    | [c, ..rest] =>
+        if c <= 32 then (
+            if c == 32 then (case rest of
+                | [32, 32, 32, ..r4] => skip_val r4 (pos + 4) len hash
+                | _ => skip_val rest (pos + 1) len hash)
+            else if c == 10 then (case rest of
+                | [32, 32, 32, 32, 32, 32, ..r7] => skip_val r7 (pos + 7) len hash
+                | [32, 32, 32, 32, ..r5] => skip_val r5 (pos + 5) len hash
+                | _ => skip_val rest (pos + 1) len hash)
+            else if c == 13 or c == 9 then skip_val rest (pos + 1) len hash
+            else SkipErr pos "unexpected token"
+        ) else if c == 34 then (
+            nl := len + 1;
+            skip_str rest (pos + 1) nl (hash + 34 * nl)
+        ) else if (c >= 48 and c <= 57) or c == 45 then (
+            case parse_num xs pos len hash of
+                | NumInt r p l h _ => SkipOk r p l h
+                | NumFloat r p l h _ => SkipOk r p l h
+                | NumErr ep em => SkipErr ep em
+        ) else if c == 110 then (case rest of
+            | [117, 108, 108, ..r4] =>
+                SkipOk r4 (pos + 4) (len + 4) ((hash + 443 * len + 1100) % 1000000007)
+            | _ => SkipErr pos "unexpected token"
+        ) else if c == 123 then (
+            nl := len + 1;
+            skip_obj_start rest (pos + 1) nl ((hash + 123 * nl) % 1000000007)
+        ) else if c == 91 then (
+            nl := len + 1;
+            skip_arr_start rest (pos + 1) nl ((hash + 91 * nl) % 1000000007)
+        ) else if c == 116 then (case rest of
+            | [114, 117, 101, ..r4] =>
+                SkipOk r4 (pos + 4) (len + 4) ((hash + 448 * len + 1099) % 1000000007)
+            | _ => SkipErr pos "unexpected token"
+        ) else if c == 102 then (case rest of
+            | [97, 108, 115, 101, ..r5] =>
+                SkipOk r5 (pos + 5) (len + 5) ((hash + 523 * len + 1585) % 1000000007)
+            | _ => SkipErr pos "unexpected token"
+        ) else SkipErr pos "unexpected token"
+    | [] => SkipErr pos "unexpected end of input"
+
+// Parse a JSON value whose key_string representation is needed (region, category, tier).
+parse_key_val (xs: List Int) (pos: Int) (len: Int) (hash: Int) -> StrRes = case xs of
+    | [34, ..rest] => (
+        nl := len + 1;
+        scan_str_val rest (pos + 1) nl (hash + 34 * nl) 1 1 0
+    )
+    | [c, ..rest] =>
+        if (c >= 48 and c <= 57) or c == 45 then (case parse_num xs pos len hash of
+            | NumInt r p l h v => StrOk r p l h 0 0 (show v)
+            | NumFloat r p l h v => StrOk r p l h 0 0 (show v)
+            | NumErr ep em => StrErr ep em)
+        else if c == 116 then (case rest of
+            | [114, 117, 101, ..r4] =>
+                StrOk r4 (pos + 4) (len + 4) ((hash + 448 * len + 1099) % 1000000007) 0 0 "true"
+            | _ => StrErr pos "unexpected token")
+        else if c == 102 then (case rest of
+            | [97, 108, 115, 101, ..r5] =>
+                StrOk r5 (pos + 5) (len + 5) ((hash + 523 * len + 1585) % 1000000007) 0 0 "false"
+            | _ => StrErr pos "unexpected token")
+        else (case skip_val xs pos len hash of
+            | SkipErr ep em => StrErr ep em
+            | SkipOk r p l h => StrOk r p l h 0 0 "null")
+    | [] => StrErr pos "unexpected end of input"
+
+// ---- Query accumulator updates -----------------------------------------------------------------
+
+add_reg_group (gs: List RegGroup) (w0: Int) (w1: Int) (s: String) (has_tot: Bool) (tot: Int) -> List RegGroup =
+    case gs of
+        | [] => (
+            name := if w0 > 0 then unpack_str w0 w1 else s;
+            [RG w0 w1 name 1 (if has_tot then tot else 0) has_tot tot]
+        )
+        | [(RG gw0 gw1 gname gcnt grev ghm gmax) as g, ..rest] =>
+            if (if w0 > 0 then gw0 == w0 and gw1 == w1 else gname == s) then (
+                nrev := if has_tot then grev + tot else grev;
+                nmax := if has_tot then (if ghm then (if tot > gmax then tot else gmax) else tot) else gmax;
+                nhm := ghm or has_tot;
+                [RG gw0 gw1 gname (gcnt + 1) nrev nhm nmax, ..rest]
+            ) else [g, ..add_reg_group rest w0 w1 s has_tot tot]
+
+add_cat_group (gs: List CatGroup) (w0: Int) (w1: Int) (s: String) (qty: Int) (sales: Int) (has_w: Bool) (w: Float) -> List CatGroup =
+    case gs of
+        | [] => (
+            name := if w0 > 0 then unpack_str w0 w1 else s;
+            [CG w0 w1 name 1 qty sales has_w w]
+        )
+        | [(CG gw0 gw1 gname glines gunits gsales ghw gmw) as g, ..rest] =>
+            if (if w0 > 0 then gw0 == w0 and gw1 == w1 else gname == s) then (
+                nmw := if has_w then (if ghw then (if w > gmw then w else gmw) else w) else gmw;
+                nhw := ghw or has_w;
+                [CG gw0 gw1 gname (glines + 1) (gunits + qty) (gsales + sales) nhw nmw, ..rest]
+            ) else [g, ..add_cat_group rest w0 w1 s qty sales has_w w]
+
+add_tier_group (gs: List TierGroup) (w0: Int) (w1: Int) (s: String) (has_tot: Bool) (tot: Int) -> List TierGroup =
+    case gs of
+        | [] => (
+            name := if w0 > 0 then unpack_str w0 w1 else s;
+            [TG w0 w1 name 1 (if has_tot then tot else 0)]
+        )
+        | [(TG gw0 gw1 gname gord gtot) as g, ..rest] =>
+            if (if w0 > 0 then gw0 == w0 and gw1 == w1 else gname == s) then
+                [TG gw0 gw1 gname (gord + 1) (if has_tot then gtot + tot else gtot), ..rest]
+            else [g, ..add_tier_group rest w0 w1 s has_tot tot]
+
+flush_pending_items (ps: List PendItem) (cg: List CatGroup) -> List CatGroup = case ps of
+    | [] => cg
+    | [PI w0 w1 s qty sales hw w, ..rest] =>
+        flush_pending_items rest (add_cat_group cg w0 w1 s qty sales hw w)
+
+insert_vip_list (vs: List VipEntry) (nv: VipEntry) (ntot: Int) (limit: Int) -> List VipEntry =
+    if limit == 0 then []
+    else case vs of
+        | [] => [nv]
+        | [(VE _ _ _ vtot _) as v, ..rest] =>
+            if ntot > vtot then [nv, ..take_vips vs (limit - 1)]
+            else [v, ..insert_vip_list rest nv ntot (limit - 1)]
+
+take_vips (vs: List VipEntry) (n: Int) -> List VipEntry =
+    if n <= 0 then []
+    else case vs of
+        | [] => []
+        | [v, ..rest] => [v, ..take_vips rest (n - 1)]
+
+last_vip_tot (vs: List VipEntry) -> Int = case vs of
+    | [VE _ _ _ t _] => t
+    | [_, ..rest] => last_vip_tot rest
+    | [] => 0
+
+// ---- Specialized object parsers (customer, item, order, orders array, top document) ------------
+
+// Parse customer object body (after '{'). Extracts `name` (pointer into bytes) and `tier` (packed key).
+parse_cust_fields (xs: List Int) (pos: Int) (len: Int) (hash: Int) (first: Bool) (ns: List Int) (has_ns: Bool) (tw0: Int) (tw1: Int) (ts: String) -> CustRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_cust_fields r4 (pos + 4) len hash first ns has_ns tw0 tw1 ts
+                    | _ => parse_cust_fields rest (pos + 1) len hash first ns has_ns tw0 tw1 ts)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, 32, 32, 32, 32, ..r9] => parse_cust_fields r9 (pos + 9) len hash first ns has_ns tw0 tw1 ts
+                    | [32, 32, 32, 32, 32, 32, ..r7] => parse_cust_fields r7 (pos + 7) len hash first ns has_ns tw0 tw1 ts
+                    | _ => parse_cust_fields rest (pos + 1) len hash first ns has_ns tw0 tw1 ts)
+                else if c == 13 or c == 9 then parse_cust_fields rest (pos + 1) len hash first ns has_ns tw0 tw1 ts
+                else CustErr pos "expected string key in object"
+            ) else if c == 125 and first then (
+                nl := len + 1;
+                CustOk rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) ns tw0 tw1 ts
+            ) else if c == 34 then (
+                nl := len + 1;
+                case scan_key_colon rest (pos + 1) nl (hash + 34 * nl) 1 1 0 of
+                    | KeyErr ep em => CustErr ep em
+                    | KeyOk r1 p1 l1 h1 kw0 kw1 =>
+                        if kw0 == 500725477 and kw1 == 1 and not has_ns then (
+                            // "name"
+                            case skip_val r1 p1 l1 h1 of
+                                | SkipErr ep em => CustErr ep em
+                                | SkipOk r2 p2 l2 h2 => parse_cust_after r2 p2 l2 h2 r1 True tw0 tw1 ts
+                        ) else if kw0 == 513438450 and kw1 == 1 and tw0 == -1 then (
+                            // "tier"
+                            case parse_key_val r1 p1 l1 h1 of
+                                | StrErr ep em => CustErr ep em
+                                | StrOk r2 p2 l2 h2 vw0 vw1 vs => parse_cust_after r2 p2 l2 h2 ns has_ns vw0 vw1 vs
+                        ) else (
+                            // "id" or unknown / duplicate
+                            case skip_val r1 p1 l1 h1 of
+                                | SkipErr ep em => CustErr ep em
+                                | SkipOk r2 p2 l2 h2 => parse_cust_after r2 p2 l2 h2 ns has_ns tw0 tw1 ts
+                        )
+            ) else CustErr pos "expected string key in object"
+        | [] => CustErr pos "expected string key in object"
+
+parse_cust_after (xs: List Int) (pos: Int) (len: Int) (hash: Int) (ns: List Int) (has_ns: Bool) (tw0: Int) (tw1: Int) (ts: String) -> CustRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_cust_after r4 (pos + 4) len hash ns has_ns tw0 tw1 ts
+                    | _ => parse_cust_after rest (pos + 1) len hash ns has_ns tw0 tw1 ts)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, 32, 32, ..r7] => parse_cust_after r7 (pos + 7) len hash ns has_ns tw0 tw1 ts
+                    | _ => parse_cust_after rest (pos + 1) len hash ns has_ns tw0 tw1 ts)
+                else if c == 13 or c == 9 then parse_cust_after rest (pos + 1) len hash ns has_ns tw0 tw1 ts
+                else CustErr pos "expected ',' or '}' in object"
+            ) else if c == 44 then (
+                nl := len + 1;
+                parse_cust_fields rest (pos + 1) nl ((hash + 44 * nl) % 1000000007) False ns has_ns tw0 tw1 ts
+            ) else if c == 125 then (
+                nl := len + 1;
+                CustOk rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) ns tw0 tw1 ts
+            ) else CustErr pos "expected ',' or '}' in object"
+        | [] => CustErr pos "expected ',' or '}' in object"
+
+// Parse an item object (after '{') and return extracted fields as PendItem.
+parse_item_fields (xs: List Int) (pos: Int) (len: Int) (hash: Int) (first: Bool) (cw0: Int) (cw1: Int) (cs: String) (hq: Bool) (qty: Int) (hu: Bool) (uc: Int) (hw: Bool) (w: Float) -> ItemPendRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_item_fields r4 (pos + 4) len hash first cw0 cw1 cs hq qty hu uc hw w
+                    | _ => parse_item_fields rest (pos + 1) len hash first cw0 cw1 cs hq qty hu uc hw w)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, 32, 32, 32, 32, 32, 32, ..r11] => parse_item_fields r11 (pos + 11) len hash first cw0 cw1 cs hq qty hu uc hw w
+                    | [32, 32, 32, 32, 32, 32, 32, 32, ..r9] => parse_item_fields r9 (pos + 9) len hash first cw0 cw1 cs hq qty hu uc hw w
+                    | _ => parse_item_fields rest (pos + 1) len hash first cw0 cw1 cs hq qty hu uc hw w)
+                else if c == 13 or c == 9 then parse_item_fields rest (pos + 1) len hash first cw0 cw1 cs hq qty hu uc hw w
+                else ItemPendErr pos "expected string key in object"
+            ) else if c == 125 and first then (
+                nl := len + 1;
+                fcw0 := if cw0 == -1 then 0 else cw0;
+                fcs := if cw0 == -1 then "null" else cs;
+                ItemPendOk rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) (PI fcw0 cw1 fcs qty (if hq and hu then qty * uc else 0) hw w)
+            ) else if c == 34 then (
+                nl := len + 1;
+                case scan_key_colon rest (pos + 1) nl (hash + 34 * nl) 1 1 0 of
+                    | KeyErr ep em => ItemPendErr ep em
+                    | KeyOk r1 p1 l1 h1 kw0 kw1 =>
+                        if kw0 == 128220262997686649 and kw1 == 1 and cw0 == -1 then (
+                            // "category"
+                            case parse_key_val r1 p1 l1 h1 of
+                                | StrErr ep em => ItemPendErr ep em
+                                | StrOk r2 p2 l2 h2 vw0 vw1 vs => parse_item_after r2 p2 l2 h2 vw0 vw1 vs hq qty hu uc hw w
+                        ) else if kw0 == 3963513 and kw1 == 1 and not hq then (
+                            // "qty"
+                            case parse_num r1 p1 l1 h1 of
+                                | NumInt r2 p2 l2 h2 v => parse_item_after r2 p2 l2 h2 cw0 cw1 cs True v hu uc hw w
+                                | NumFloat r2 p2 l2 h2 _ => parse_item_after r2 p2 l2 h2 cw0 cw1 cs True 0 hu uc hw w
+                                | NumErr _ _ => (case skip_val r1 p1 l1 h1 of
+                                    | SkipErr ep em => ItemPendErr ep em
+                                    | SkipOk r2 p2 l2 h2 => parse_item_after r2 p2 l2 h2 cw0 cw1 cs True 0 hu uc hw w)
+                        ) else if kw0 == 138410162816348910 and kw1 == 31347 and not hu then (
+                            // "unit_cents"
+                            case parse_num r1 p1 l1 h1 of
+                                | NumInt r2 p2 l2 h2 v => parse_item_after r2 p2 l2 h2 cw0 cw1 cs hq qty True v hw w
+                                | NumFloat r2 p2 l2 h2 _ => parse_item_after r2 p2 l2 h2 cw0 cw1 cs hq qty True 0 hw w
+                                | NumErr _ _ => (case skip_val r1 p1 l1 h1 of
+                                    | SkipErr ep em => ItemPendErr ep em
+                                    | SkipOk r2 p2 l2 h2 => parse_item_after r2 p2 l2 h2 cw0 cw1 cs hq qty True 0 hw w)
+                        ) else if kw0 == 8514189259892 and kw1 == 1 and not hw then (
+                            // "weight"
+                            case parse_num r1 p1 l1 h1 of
+                                | NumFloat r2 p2 l2 h2 v => parse_item_after r2 p2 l2 h2 cw0 cw1 cs hq qty hu uc True v
+                                | NumInt r2 p2 l2 h2 _ => parse_item_after r2 p2 l2 h2 cw0 cw1 cs hq qty hu uc False w
+                                | NumErr _ _ => (case skip_val r1 p1 l1 h1 of
+                                    | SkipErr ep em => ItemPendErr ep em
+                                    | SkipOk r2 p2 l2 h2 => parse_item_after r2 p2 l2 h2 cw0 cw1 cs hq qty hu uc False w)
+                        ) else (
+                            // "sku" or unknown / duplicate
+                            case skip_val r1 p1 l1 h1 of
+                                | SkipErr ep em => ItemPendErr ep em
+                                | SkipOk r2 p2 l2 h2 => parse_item_after r2 p2 l2 h2 cw0 cw1 cs hq qty hu uc hw w
+                        )
+            ) else ItemPendErr pos "expected string key in object"
+        | [] => ItemPendErr pos "expected string key in object"
+
+parse_item_after (xs: List Int) (pos: Int) (len: Int) (hash: Int) (cw0: Int) (cw1: Int) (cs: String) (hq: Bool) (qty: Int) (hu: Bool) (uc: Int) (hw: Bool) (w: Float) -> ItemPendRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_item_after r4 (pos + 4) len hash cw0 cw1 cs hq qty hu uc hw w
+                    | _ => parse_item_after rest (pos + 1) len hash cw0 cw1 cs hq qty hu uc hw w)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, 32, 32, 32, 32, ..r9] => parse_item_after r9 (pos + 9) len hash cw0 cw1 cs hq qty hu uc hw w
+                    | [32, 32, 32, 32, 32, 32, ..r7] => parse_item_after r7 (pos + 7) len hash cw0 cw1 cs hq qty hu uc hw w
+                    | _ => parse_item_after rest (pos + 1) len hash cw0 cw1 cs hq qty hu uc hw w)
+                else if c == 13 or c == 9 then parse_item_after rest (pos + 1) len hash cw0 cw1 cs hq qty hu uc hw w
+                else ItemPendErr pos "expected ',' or '}' in object"
+            ) else if c == 44 then (
+                nl := len + 1;
+                parse_item_fields rest (pos + 1) nl ((hash + 44 * nl) % 1000000007) False cw0 cw1 cs hq qty hu uc hw w
+            ) else if c == 125 then (
+                nl := len + 1;
+                fcw0 := if cw0 == -1 then 0 else cw0;
+                fcs := if cw0 == -1 then "null" else cs;
+                ItemPendOk rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) (PI fcw0 cw1 fcs qty (if hq and hu then qty * uc else 0) hw w)
+            ) else ItemPendErr pos "expected ',' or '}' in object"
+        | [] => ItemPendErr pos "expected ',' or '}' in object"
+
+// Parse `items` array (after '[').
+// mode: 0 = skip items (status already known not paid/shipped), 1 = stream directly into cg, 2 = collect into pend.
+parse_items_arr (xs: List Int) (pos: Int) (len: Int) (hash: Int) (first: Bool) (mode: Int) (cnt: Int) (cg: List CatGroup) (pend: List PendItem) -> ItemsArrRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_items_arr r4 (pos + 4) len hash first mode cnt cg pend
+                    | _ => parse_items_arr rest (pos + 1) len hash first mode cnt cg pend)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, 32, 32, 32, 32, ..r9] => parse_items_arr r9 (pos + 9) len hash first mode cnt cg pend
+                    | [32, 32, 32, 32, 32, 32, ..r7] => parse_items_arr r7 (pos + 7) len hash first mode cnt cg pend
+                    | _ => parse_items_arr rest (pos + 1) len hash first mode cnt cg pend)
+                else if c == 13 or c == 9 then parse_items_arr rest (pos + 1) len hash first mode cnt cg pend
+                else parse_items_elem xs pos len hash mode cnt cg pend
+            ) else if c == 93 and first then (
+                nl := len + 1;
+                ItemsArrOk rest (pos + 1) nl ((hash + 93 * nl) % 1000000007) cnt cg pend
+            ) else parse_items_elem xs pos len hash mode cnt cg pend
+        | [] => ItemsArrErr pos "unexpected end of input"
+
+parse_items_elem (xs: List Int) (pos: Int) (len: Int) (hash: Int) (mode: Int) (cnt: Int) (cg: List CatGroup) (pend: List PendItem) -> ItemsArrRes =
+    if mode == 0 then (case skip_val xs pos len hash of
+        | SkipErr ep em => ItemsArrErr ep em
+        | SkipOk r p l h => parse_items_after r p l h mode (cnt + 1) cg pend)
+    else case xs of
+        | [123, ..rest] => (
+            nl := len + 1;
+            case parse_item_fields rest (pos + 1) nl ((hash + 123 * nl) % 1000000007) True (-1) 0 "" False 0 False 0 False 0.0 of
+                | ItemPendErr ep em => ItemsArrErr ep em
+                | ItemPendOk r p l h ((PI w0 w1 s qty sales hw w) as item) =>
+                    if mode == 1 then
+                        parse_items_after r p l h mode (cnt + 1) (add_cat_group cg w0 w1 s qty sales hw w) pend
+                    else
+                        parse_items_after r p l h mode (cnt + 1) cg [item, ..pend]
+        )
+        | _ => (case skip_val xs pos len hash of
+            | SkipErr ep em => ItemsArrErr ep em
+            | SkipOk r p l h =>
+                if mode == 1 then
+                    parse_items_after r p l h mode (cnt + 1) (add_cat_group cg 0 0 "null" 0 0 False 0.0) pend
+                else
+                    parse_items_after r p l h mode (cnt + 1) cg [PI 0 0 "null" 0 0 False 0.0, ..pend])
+
+parse_items_after (xs: List Int) (pos: Int) (len: Int) (hash: Int) (mode: Int) (cnt: Int) (cg: List CatGroup) (pend: List PendItem) -> ItemsArrRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_items_after r4 (pos + 4) len hash mode cnt cg pend
+                    | _ => parse_items_after rest (pos + 1) len hash mode cnt cg pend)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, 32, 32, ..r7] => parse_items_after r7 (pos + 7) len hash mode cnt cg pend
+                    | _ => parse_items_after rest (pos + 1) len hash mode cnt cg pend)
+                else if c == 13 or c == 9 then parse_items_after rest (pos + 1) len hash mode cnt cg pend
+                else ItemsArrErr pos "expected ',' or ']' in array"
+            ) else if c == 44 then (
+                nl := len + 1;
+                parse_items_arr rest (pos + 1) nl ((hash + 44 * nl) % 1000000007) False mode cnt cg pend
+            ) else if c == 93 then (
+                nl := len + 1;
+                ItemsArrOk rest (pos + 1) nl ((hash + 93 * nl) % 1000000007) cnt cg pend
+            ) else ItemsArrErr pos "expected ',' or ']' in array"
+        | [] => ItemsArrErr pos "expected ',' or ']' in array"
+
+// Classify status string packed (w0, w1) -> 1=paid, 2=shipped, 3=cancelled, 4=refunded, 0=other.
+classify_status (w0: Int) (w1: Int) -> Int =
+    if w0 == 504919268 and w1 == 1 then 1
+    else if w0 == 1072327137440484 and w1 == 1 then 2
+    else if w0 == 128220056298141285 and w1 == 228 then 3
+    else if w0 == 136681627758179044 and w1 == 1 then 4
+    else 0
+
+// Finish one order: update region_revenue, top_vip, category_sales (if pending), tier_summary.
+finish_order (xs: List Int) (pos: Int) (len: Int) (hash: Int)
+    (oid: Int) (status: Int) (rw0: Int) (rw1: Int) (rs: String) (prio: Int)
+    (cns: List Int) (tw0: Int) (tw1: Int) (ts: String) (icnt: Int) (pend: List PendItem)
+    (htot: Bool) (tot: Int)
+    (rg: List RegGroup) (vips: List VipEntry) (vcnt: Int) (vmin: Int) (cg: List CatGroup) (tg: List TierGroup) -> OrderRes = (
+    // 1. region_revenue (status == "paid")
+    rg1 := if status == 1 then (
+        frw0 := if rw0 == -1 then 0 else rw0;
+        frs := if rw0 == -1 then "null" else rs;
+        add_reg_group rg frw0 rw1 frs htot tot
+    ) else rg;
+    // 2. top_vip (priority == true and tier in {"gold", "platinum"})
+    is_gold := tw0 == 486274660 and tw1 == 1;
+    is_plat := tw0 == 135586342099466989 and tw1 == 1;
+    (vips1, vcnt1, vmin1) :=
+        if prio == 1 and (is_gold or is_plat) then (
+            if vcnt == 5 and tot <= vmin then (vips, vcnt, vmin)
+            else (
+                ficnt := if icnt < 0 then 0 else icnt;
+                nv := insert_vip_list vips (VE oid cns is_plat tot ficnt) tot 5;
+                nc := if vcnt < 5 then vcnt + 1 else 5;
+                nm := if nc == 5 then last_vip_tot nv else 0;
+                (nv, nc, nm)
+            )
+        ) else (vips, vcnt, vmin);
+    // 3. category_sales pending items (only non-empty if "items" preceded "status")
+    cg1 := if (status == 1 or status == 2) and not (pend is []) then flush_pending_items pend cg else cg;
+    // 4. tier_summary (status != "cancelled" and status != "refunded")
+    tg1 := if status != 3 and status != 4 then (
+        ftw0 := if tw0 == -1 then 0 else tw0;
+        fts := if tw0 == -1 then "null" else ts;
+        add_tier_group tg ftw0 tw1 fts htot tot
+    ) else tg;
+    OrderOk xs pos len hash rg1 vips1 vcnt1 vmin1 cg1 tg1
+)
+
+// Parse an order object body (after '{').
+parse_order_fields (xs: List Int) (pos: Int) (len: Int) (hash: Int) (first: Bool)
+    (oid: Int) (hoid: Bool) (status: Int) (rw0: Int) (rw1: Int) (rs: String) (prio: Int)
+    (hcust: Bool) (cns: List Int) (tw0: Int) (tw1: Int) (ts: String)
+    (icnt: Int) (pend: List PendItem) (htot: Bool) (tot: Int)
+    (rg: List RegGroup) (vips: List VipEntry) (vcnt: Int) (vmin: Int) (cg: List CatGroup) (tg: List TierGroup) -> OrderRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_order_fields r4 (pos + 4) len hash first oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                    | _ => parse_order_fields rest (pos + 1) len hash first oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, 32, 32, ..r7] => parse_order_fields r7 (pos + 7) len hash first oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                    | [32, 32, 32, 32, ..r5] => parse_order_fields r5 (pos + 5) len hash first oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                    | _ => parse_order_fields rest (pos + 1) len hash first oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                else if c == 13 or c == 9 then parse_order_fields rest (pos + 1) len hash first oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                else OrderErr pos "expected string key in object"
+            ) else if c == 125 and first then (
+                nl := len + 1;
+                finish_order rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) oid status rw0 rw1 rs prio cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+            ) else if c == 34 then (
+                nl := len + 1;
+                case scan_key_colon rest (pos + 1) nl (hash + 34 * nl) 1 1 0 of
+                    | KeyErr ep em => OrderErr ep em
+                    | KeyOk r1 p1 l1 h1 kw0 kw1 =>
+                        if kw0 < 10000000000000 then (
+                            // Short keys (len <= 6): id, items, region, status
+                            if kw0 == 8380760275699 and kw1 == 1 and status == -1 then (
+                                // "status"
+                                case r1 of
+                                    | [34, ..rs1] => (
+                                        sl := l1 + 1;
+                                        case scan_str_val rs1 (p1 + 1) sl (h1 + 34 * sl) 1 1 0 of
+                                            | StrErr ep em => OrderErr ep em
+                                            | StrOk r2 p2 l2 h2 vw0 vw1 _ =>
+                                                parse_order_after r2 p2 l2 h2 oid hoid (classify_status vw0 vw1) rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                                    )
+                                    | _ => (case skip_val r1 p1 l1 h1 of
+                                        | SkipErr ep em => OrderErr ep em
+                                        | SkipOk r2 p2 l2 h2 =>
+                                            parse_order_after r2 p2 l2 h2 oid hoid 0 rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                            ) else if kw0 == 8342386407406 and kw1 == 1 and rw0 == -1 then (
+                                // "region"
+                                if status == 1 or status == -1 then (case parse_key_val r1 p1 l1 h1 of
+                                    | StrErr ep em => OrderErr ep em
+                                    | StrOk r2 p2 l2 h2 vw0 vw1 vs =>
+                                        parse_order_after r2 p2 l2 h2 oid hoid status vw0 vw1 vs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                                else (case skip_val r1 p1 l1 h1 of
+                                    | SkipErr ep em => OrderErr ep em
+                                    | SkipOk r2 p2 l2 h2 =>
+                                        parse_order_after r2 p2 l2 h2 oid hoid status 0 0 "" prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                            ) else if kw0 == 62790399731 and kw1 == 1 and icnt == -1 then (
+                                // "items"
+                                mode := if status == 1 or status == 2 then 1 else if status == -1 then 2 else 0;
+                                case r1 of
+                                    | [91, ..ra1] => (
+                                        al := l1 + 1;
+                                        case parse_items_arr ra1 (p1 + 1) al ((h1 + 91 * al) % 1000000007) True mode 0 cg pend of
+                                            | ItemsArrErr ep em => OrderErr ep em
+                                            | ItemsArrOk r2 p2 l2 h2 cnt cg2 pend2 =>
+                                                parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts cnt pend2 htot tot rg vips vcnt vmin cg2 tg
+                                    )
+                                    | _ => (case skip_val r1 p1 l1 h1 of
+                                        | SkipErr ep em => OrderErr ep em
+                                        | SkipOk r2 p2 l2 h2 => (
+                                            // Non-array items: flat_map treats as [other]
+                                            cg2 := if mode == 1 then add_cat_group cg 0 0 "null" 0 0 False 0.0 else cg;
+                                            pend2 := if mode == 2 then [PI 0 0 "null" 0 0 False 0.0, ..pend] else pend;
+                                            parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts (-2) pend2 htot tot rg vips vcnt vmin cg2 tg
+                                        ))
+                            ) else if kw0 == 29924 and kw1 == 1 and not hoid then (
+                                // "id"
+                                case parse_num r1 p1 l1 h1 of
+                                    | NumInt r2 p2 l2 h2 v =>
+                                        parse_order_after r2 p2 l2 h2 v True status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                                    | NumFloat r2 p2 l2 h2 _ =>
+                                        parse_order_after r2 p2 l2 h2 0 True status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                                    | NumErr _ _ => (case skip_val r1 p1 l1 h1 of
+                                        | SkipErr ep em => OrderErr ep em
+                                        | SkipOk r2 p2 l2 h2 =>
+                                            parse_order_after r2 p2 l2 h2 0 True status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                            ) else (
+                                // "note" or unknown / duplicate
+                                case skip_val r1 p1 l1 h1 of
+                                    | SkipErr ep em => OrderErr ep em
+                                    | SkipOk r2 p2 l2 h2 =>
+                                        parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                            )
+                        ) else (
+                            // Long keys (len >= 8): customer, priority, total_cents, discount
+                            if kw0 == 128308193611444978 and kw1 == 1 and not hcust then (
+                                // "customer"
+                                case r1 of
+                                    | [123, ..rc1] => (
+                                        cl := l1 + 1;
+                                        case parse_cust_fields rc1 (p1 + 1) cl ((h1 + 123 * cl) % 1000000007) True [] False (-1) 0 "" of
+                                            | CustErr ep em => OrderErr ep em
+                                            | CustOk r2 p2 l2 h2 ns2 tw02 tw12 ts2 =>
+                                                parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio True ns2 tw02 tw12 ts2 icnt pend htot tot rg vips vcnt vmin cg tg
+                                    )
+                                    | _ => (case skip_val r1 p1 l1 h1 of
+                                        | SkipErr ep em => OrderErr ep em
+                                        | SkipOk r2 p2 l2 h2 =>
+                                            parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio True [] (-1) 0 "" icnt pend htot tot rg vips vcnt vmin cg tg)
+                            ) else if kw0 == 135613003933055609 and kw1 == 1 and prio == -1 then (
+                                // "priority"
+                                case r1 of
+                                    | [116, 114, 117, 101, ..r2] =>
+                                        parse_order_after r2 (p1 + 4) (l1 + 4) ((h1 + 448 * l1 + 1099) % 1000000007) oid hoid status rw0 rw1 rs 1 hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                                    | [102, 97, 108, 115, 101, ..r2] =>
+                                        parse_order_after r2 (p1 + 5) (l1 + 5) ((h1 + 523 * l1 + 1585) % 1000000007) oid hoid status rw0 rw1 rs 0 hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                                    | _ => (case skip_val r1 p1 l1 h1 of
+                                        | SkipErr ep em => OrderErr ep em
+                                        | SkipOk r2 p2 l2 h2 =>
+                                            parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs 0 hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                            ) else if kw0 == 137851983793484261 and kw1 == 3914355 and not htot then (
+                                // "total_cents"
+                                case parse_num r1 p1 l1 h1 of
+                                    | NumInt r2 p2 l2 h2 v =>
+                                        parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend True v rg vips vcnt vmin cg tg
+                                    | NumFloat r2 p2 l2 h2 _ =>
+                                        parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend False 0 rg vips vcnt vmin cg tg
+                                    | NumErr _ _ => (case skip_val r1 p1 l1 h1 of
+                                        | SkipErr ep em => OrderErr ep em
+                                        | SkipOk r2 p2 l2 h2 =>
+                                            parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend False 0 rg vips vcnt vmin cg tg)
+                            ) else (
+                                // "discount" or unknown / duplicate
+                                case skip_val r1 p1 l1 h1 of
+                                    | SkipErr ep em => OrderErr ep em
+                                    | SkipOk r2 p2 l2 h2 =>
+                                        parse_order_after r2 p2 l2 h2 oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                            )
+                        )
+            ) else OrderErr pos "expected string key in object"
+        | [] => OrderErr pos "expected string key in object"
+
+parse_order_after (xs: List Int) (pos: Int) (len: Int) (hash: Int)
+    (oid: Int) (hoid: Bool) (status: Int) (rw0: Int) (rw1: Int) (rs: String) (prio: Int)
+    (hcust: Bool) (cns: List Int) (tw0: Int) (tw1: Int) (ts: String)
+    (icnt: Int) (pend: List PendItem) (htot: Bool) (tot: Int)
+    (rg: List RegGroup) (vips: List VipEntry) (vcnt: Int) (vmin: Int) (cg: List CatGroup) (tg: List TierGroup) -> OrderRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_order_after r4 (pos + 4) len hash oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                    | _ => parse_order_after rest (pos + 1) len hash oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, ..r5] => parse_order_after r5 (pos + 5) len hash oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                    | _ => parse_order_after rest (pos + 1) len hash oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg)
+                else if c == 13 or c == 9 then parse_order_after rest (pos + 1) len hash oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+                else OrderErr pos "expected ',' or '}' in object"
+            ) else if c == 44 then (
+                nl := len + 1;
+                parse_order_fields rest (pos + 1) nl ((hash + 44 * nl) % 1000000007) False oid hoid status rw0 rw1 rs prio hcust cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+            ) else if c == 125 then (
+                nl := len + 1;
+                finish_order rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) oid status rw0 rw1 rs prio cns tw0 tw1 ts icnt pend htot tot rg vips vcnt vmin cg tg
+            ) else OrderErr pos "expected ',' or '}' in object"
+        | [] => OrderErr pos "expected ',' or '}' in object"
+
+// Parse the `orders` array (after '[').
+parse_orders_arr (xs: List Int) (pos: Int) (len: Int) (hash: Int) (first: Bool)
+    (rg: List RegGroup) (vips: List VipEntry) (vcnt: Int) (vmin: Int) (cg: List CatGroup) (tg: List TierGroup) -> OrderRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_orders_arr r4 (pos + 4) len hash first rg vips vcnt vmin cg tg
+                    | _ => parse_orders_arr rest (pos + 1) len hash first rg vips vcnt vmin cg tg)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, ..r5] => parse_orders_arr r5 (pos + 5) len hash first rg vips vcnt vmin cg tg
+                    | _ => parse_orders_arr rest (pos + 1) len hash first rg vips vcnt vmin cg tg)
+                else if c == 13 or c == 9 then parse_orders_arr rest (pos + 1) len hash first rg vips vcnt vmin cg tg
+                else parse_orders_elem xs pos len hash rg vips vcnt vmin cg tg
+            ) else if c == 93 and first then (
+                nl := len + 1;
+                OrderOk rest (pos + 1) nl ((hash + 93 * nl) % 1000000007) rg vips vcnt vmin cg tg
+            ) else parse_orders_elem xs pos len hash rg vips vcnt vmin cg tg
+        | [] => OrderErr pos "unexpected end of input"
+
+parse_orders_elem (xs: List Int) (pos: Int) (len: Int) (hash: Int)
+    (rg: List RegGroup) (vips: List VipEntry) (vcnt: Int) (vmin: Int) (cg: List CatGroup) (tg: List TierGroup) -> OrderRes =
+    case xs of
+        | [123, ..rest] => (
+            nl := len + 1;
+            case parse_order_fields rest (pos + 1) nl ((hash + 123 * nl) % 1000000007) True 0 False (-1) (-1) 0 "" (-1) False [] (-1) 0 "" (-1) [] False 0 rg vips vcnt vmin cg tg of
+                | OrderErr ep em => OrderErr ep em
+                | OrderOk r p l h rg2 vips2 vcnt2 vmin2 cg2 tg2 =>
+                    parse_orders_after r p l h rg2 vips2 vcnt2 vmin2 cg2 tg2
+        )
+        | _ => (case skip_val xs pos len hash of
+            | SkipErr ep em => OrderErr ep em
+            | SkipOk r p l h => (
+                // Non-object order element: status != cancelled/refunded -> tier = "null"
+                tg2 := add_tier_group tg 0 0 "null" False 0;
+                parse_orders_after r p l h rg vips vcnt vmin cg tg2
+            ))
+
+parse_orders_after (xs: List Int) (pos: Int) (len: Int) (hash: Int)
+    (rg: List RegGroup) (vips: List VipEntry) (vcnt: Int) (vmin: Int) (cg: List CatGroup) (tg: List TierGroup) -> OrderRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 then (case rest of
+                    | [32, 32, 32, ..r4] => parse_orders_after r4 (pos + 4) len hash rg vips vcnt vmin cg tg
+                    | _ => parse_orders_after rest (pos + 1) len hash rg vips vcnt vmin cg tg)
+                else if c == 10 then (case rest of
+                    | [32, 32, 32, 32, ..r5] => parse_orders_after r5 (pos + 5) len hash rg vips vcnt vmin cg tg
+                    | _ => parse_orders_after rest (pos + 1) len hash rg vips vcnt vmin cg tg)
+                else if c == 13 or c == 9 then parse_orders_after rest (pos + 1) len hash rg vips vcnt vmin cg tg
+                else OrderErr pos "expected ',' or ']' in array"
+            ) else if c == 44 then (
+                nl := len + 1;
+                parse_orders_arr rest (pos + 1) nl ((hash + 44 * nl) % 1000000007) False rg vips vcnt vmin cg tg
+            ) else if c == 93 then (
+                nl := len + 1;
+                OrderOk rest (pos + 1) nl ((hash + 93 * nl) % 1000000007) rg vips vcnt vmin cg tg
+            ) else OrderErr pos "expected ',' or ']' in array"
+        | [] => OrderErr pos "expected ',' or ']' in array"
+
+// Check trailing whitespace after top-level value.
+check_trailing (xs: List Int) (pos: Int) (len: Int) (hash: Int) (has_orders: Bool)
+    (rg: List RegGroup) (vips: List VipEntry) (cg: List CatGroup) (tg: List TierGroup) -> DocRes =
+    case xs of
+        | [] => DocOk len hash has_orders rg vips cg tg
+        | [c, ..rest] =>
+            if c == 32 or c == 10 or c == 13 or c == 9 then
+                check_trailing rest (pos + 1) len hash has_orders rg vips cg tg
+            else DocErr pos "trailing content after JSON value"
+
+// Parse top-level object body (after '{').
+parse_top_fields (xs: List Int) (pos: Int) (len: Int) (hash: Int) (first: Bool) (seen_ord: Bool) (has_ord_arr: Bool)
+    (rg: List RegGroup) (vips: List VipEntry) (cg: List CatGroup) (tg: List TierGroup) -> DocRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 or c == 10 or c == 13 or c == 9 then
+                    parse_top_fields rest (pos + 1) len hash first seen_ord has_ord_arr rg vips cg tg
+                else DocErr pos "expected string key in object"
+            ) else if c == 125 and first then (
+                nl := len + 1;
+                check_trailing rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) has_ord_arr rg vips cg tg
+            ) else if c == 34 then (
+                nl := len + 1;
+                case scan_key_colon rest (pos + 1) nl (hash + 34 * nl) 1 1 0 of
+                    | KeyErr ep em => DocErr ep em
+                    | KeyOk r1 p1 l1 h1 kw0 kw1 =>
+                        if kw0 == 8242790496627 and kw1 == 1 and not seen_ord then (
+                            // "orders"
+                            case r1 of
+                                | [91, ..ra1] => (
+                                    al := l1 + 1;
+                                    case parse_orders_arr ra1 (p1 + 1) al ((h1 + 91 * al) % 1000000007) True rg vips 0 0 cg tg of
+                                        | OrderErr ep em => DocErr ep em
+                                        | OrderOk r2 p2 l2 h2 rg2 vips2 _ _ cg2 tg2 =>
+                                            parse_top_after r2 p2 l2 h2 True True rg2 vips2 cg2 tg2
+                                )
+                                | _ => (case skip_val r1 p1 l1 h1 of
+                                    | SkipErr ep em => DocErr ep em
+                                    | SkipOk r2 p2 l2 h2 => parse_top_after r2 p2 l2 h2 True False rg vips cg tg)
+                        ) else (case skip_val r1 p1 l1 h1 of
+                            | SkipErr ep em => DocErr ep em
+                            | SkipOk r2 p2 l2 h2 => parse_top_after r2 p2 l2 h2 seen_ord has_ord_arr rg vips cg tg)
+            ) else DocErr pos "expected string key in object"
+        | [] => DocErr pos "expected string key in object"
+
+parse_top_after (xs: List Int) (pos: Int) (len: Int) (hash: Int) (seen_ord: Bool) (has_ord_arr: Bool)
+    (rg: List RegGroup) (vips: List VipEntry) (cg: List CatGroup) (tg: List TierGroup) -> DocRes =
+    case xs of
+        | [c, ..rest] =>
+            if c <= 32 then (
+                if c == 32 or c == 10 or c == 13 or c == 9 then
+                    parse_top_after rest (pos + 1) len hash seen_ord has_ord_arr rg vips cg tg
+                else DocErr pos "expected ',' or '}' in object"
+            ) else if c == 44 then (
+                nl := len + 1;
+                parse_top_fields rest (pos + 1) nl ((hash + 44 * nl) % 1000000007) False seen_ord has_ord_arr rg vips cg tg
+            ) else if c == 125 then (
+                nl := len + 1;
+                check_trailing rest (pos + 1) nl ((hash + 125 * nl) % 1000000007) has_ord_arr rg vips cg tg
+            ) else DocErr pos "expected ',' or '}' in object"
+        | [] => DocErr pos "expected ',' or '}' in object"
+
+parse_doc (xs: List Int) (pos: Int) -> DocRes = case xs of
+    | [c, ..rest] =>
+        if c == 32 or c == 10 or c == 13 or c == 9 then parse_doc rest (pos + 1)
+        else if c == 123 then parse_top_fields rest (pos + 1) 1 123 True False False [] [] [] []
+        else (case skip_val xs pos 0 0 of
+            | SkipErr ep em => DocErr ep em
+            | SkipOk r p l h => check_trailing r p l h False [] [] [] [])
+    | [] => DocErr pos "unexpected end of input"
+
+// ---- Output formatting & sorting (runs only on ~20 tiny output rows at the very end) -----------
+
+escape_cp_str (cp: Int) -> String =
+    if cp == 34 then "\\\""
+    else if cp == 92 then "\\\\"
+    else if cp == 10 then "\\n"
+    else if cp == 13 then "\\r"
+    else if cp == 9 then "\\t"
+    else if cp == 8 then "\\b"
+    else if cp == 12 then "\\f"
+    else if cp >= 0 and cp <= 31 then
+        "\\u00$(ascii_char (hex_char_code (cp / 16)))$(ascii_char (hex_char_code (cp % 16)))"
+    else ascii_char cp
+
+// Format a validated JSON string starting at `xs` (after opening '"') as compact JSON.
+format_str_from_bytes (xs: List Int) (acc: String) -> String = case xs of
+    | [34, .._] => "\"$(acc)\""
+    | [92, e, ..rest] =>
+        if e == 34 then format_str_from_bytes rest (acc <> "\\\"")
+        else if e == 92 then format_str_from_bytes rest (acc <> "\\\\")
+        else if e == 47 then format_str_from_bytes rest (acc <> "/")
+        else if e == 98 then format_str_from_bytes rest (acc <> "\\b")
+        else if e == 102 then format_str_from_bytes rest (acc <> "\\f")
+        else if e == 110 then format_str_from_bytes rest (acc <> "\\n")
+        else if e == 114 then format_str_from_bytes rest (acc <> "\\r")
+        else if e == 116 then format_str_from_bytes rest (acc <> "\\t")
+        else if e == 117 then (case parse_unicode rest 0 of
+            | HexOk r _ cp => format_str_from_bytes r (acc <> escape_cp_str cp)
+            | HexErr _ _ => "\"$(acc)\"")
+        else "\"$(acc)\""
+    | [c, ..rest] => format_str_from_bytes rest (acc <> ascii_char c)
+    | [] => "\"$(acc)\""
+
+format_vip_name (xs: List Int) -> String = case xs of
+    | [] => "null"
+    | [34, ..rest] => format_str_from_bytes rest ""
+    | [116, .._] => "true"
+    | [102, .._] => "false"
+    | [110, .._] => "null"
+    | [c, .._] =>
+        if (c >= 48 and c <= 57) or c == 45 then (case parse_num xs 0 0 0 of
+            | NumInt _ _ _ _ v => show v
+            | NumFloat _ _ _ _ v => show v
+            | NumErr _ _ => "null")
+        else "null"
+
+// Insertion sorts for the tiny group lists (4-6 elements), matching map_mod + list.sort tie-breaking.
+insert_reg (g: RegGroup) (gs: List RegGroup) -> List RegGroup = case gs of
+    | [] => [g]
+    | [h, ..rest] => (
+        RG _ _ gn _ gr _ _ := g;
+        RG _ _ hn _ hr _ _ := h;
+        if gr > hr or (gr == hr and gn < hn) then [g, h, ..rest]
+        else [h, ..insert_reg g rest]
+    )
+
+sort_reg (gs: List RegGroup) (acc: List RegGroup) -> List RegGroup = case gs of
+    | [] => acc
+    | [g, ..rest] => sort_reg rest (insert_reg g acc)
+
+insert_cat (g: CatGroup) (gs: List CatGroup) -> List CatGroup = case gs of
+    | [] => [g]
+    | [h, ..rest] => (
+        CG _ _ gn _ _ gsa _ _ := g;
+        CG _ _ hn _ _ hsa _ _ := h;
+        if gsa > hsa or (gsa == hsa and gn < hn) then [g, h, ..rest]
+        else [h, ..insert_cat g rest]
+    )
+
+sort_cat (gs: List CatGroup) (acc: List CatGroup) -> List CatGroup = case gs of
+    | [] => acc
+    | [g, ..rest] => sort_cat rest (insert_cat g acc)
+
+insert_tier (g: TierGroup) (gs: List TierGroup) -> List TierGroup = case gs of
+    | [] => [g]
+    | [h, ..rest] => (
+        TG _ _ gn _ _ := g;
+        TG _ _ hn _ _ := h;
+        if gn < hn then [g, h, ..rest]
+        else [h, ..insert_tier g rest]
+    )
+
+sort_tier (gs: List TierGroup) (acc: List TierGroup) -> List TierGroup = case gs of
+    | [] => acc
+    | [g, ..rest] => sort_tier rest (insert_tier g acc)
+
+fmt_reg_list (gs: List RegGroup) (first: Bool) (acc: String) -> String = case gs of
+    | [] => "[$(acc)]"
+    | [RG _ _ name cnt rev hm mx, ..rest] => (
+        sep := if first then "" else ",";
+        mx_s := if hm then show mx else "null";
+        item := "{\"key\":\"$(name)\",\"count\":$(cnt),\"revenue\":$(rev),\"max_order\":$(mx_s)}";
+        fmt_reg_list rest False (acc <> sep <> item)
+    )
+
+fmt_vip_list (vs: List VipEntry) (first: Bool) (acc: String) -> String = case vs of
+    | [] => "[$(acc)]"
+    | [VE oid cns is_plat tot icnt, ..rest] => (
+        sep := if first then "" else ",";
+        tier_s := if is_plat then "platinum" else "gold";
+        item := "{\"id\":$(oid),\"customer\":$(format_vip_name cns),\"tier\":\"$(tier_s)\",\"total_cents\":$(tot),\"item_count\":$(icnt)}";
+        fmt_vip_list rest False (acc <> sep <> item)
+    )
+
+fmt_cat_list (gs: List CatGroup) (first: Bool) (acc: String) -> String = case gs of
+    | [] => "[$(acc)]"
+    | [CG _ _ name lines units sales hw mw, ..rest] => (
+        sep := if first then "" else ",";
+        mw_s := if hw then show mw else "null";
+        item := "{\"key\":\"$(name)\",\"lines\":$(lines),\"units\":$(units),\"sales_cents\":$(sales),\"max_weight\":$(mw_s)}";
+        fmt_cat_list rest False (acc <> sep <> item)
+    )
+
+fmt_tier_list (gs: List TierGroup) (first: Bool) (acc: String) -> String = case gs of
+    | [] => "[$(acc)]"
+    | [TG _ _ name ords tot, ..rest] => (
+        sep := if first then "" else ",";
+        item := "{\"key\":\"$(name)\",\"orders\":$(ords),\"total_cents\":$(tot)}";
+        fmt_tier_list rest False (acc <> sep <> item)
+    )
+
+run_bytes (bs: List Int) := case parse_doc bs 0 of
+    | DocErr pos msg => println "parse error at $(pos): $(msg)"
+    | DocOk len hash has_ord rg vips cg tg => (
+        if has_ord then (
+            println (fmt_reg_list (sort_reg rg []) True "");
+            println (fmt_vip_list vips True "");
+            println (fmt_cat_list (sort_cat cg []) True "");
+            println (fmt_tier_list (sort_tier tg []) True "")
+        ) else (
+            println "null";
+            println "null";
+            println "null";
+            println "null"
+        );
+        println "$(len) $(hash)"
+    )
+
+bench_n (n: Int) (acc: Int) -> Int =
+    if n <= 0 then acc
+    else case parse_doc bytes 0 of
+        | DocOk len hash _ _ _ _ _ => bench_n (n - 1) (acc + len + hash)
+        | DocErr _ _ => acc
+
+main () := (
+    _ := bench_n 4 0;
+    run_bytes bytes
+)
