@@ -146,6 +146,24 @@ all_good xs := (
 @expect = [Err $bad, "end"]
 goods := [all_good [1, Err $bad, 3], all_good [1]]
 
+// A `?` in a block inside, on something generic.
+inner x := (
+    ( _ := x ?; () );
+    "end"
+)
+
+@expect = [Err $bad, "end"]
+@expect_type = List (String | Err $bad)
+inners := [inner (Err $bad), inner 1]
+
+inner_first xs := (
+    ( _ := (case xs of | [x, .._] => x | [] => 0) ?; () );
+    "end"
+)
+
+@expect = Err $bad
+inner_firsts := inner_first [Err $bad]
+
 // ---- `Fallible` keeps success and failure apart ----
 
 and_then: (Fallible 'A 'E, 'A -> Fallible 'B 'F) -> Fallible 'B ('E | 'F)

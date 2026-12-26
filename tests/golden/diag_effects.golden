@@ -63,16 +63,16 @@ error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
   = note: a value outside of functions is made once, before `main`, so it can't have effects
 
 error[$missingField]: this module lacks the type `Channel`
-   --> main.milo:9:27
-   |
- 9 | no_channel: Writes $out = { write _ = () }
-   |                           ^^^^^^^^^^^^^^^^ missing `Channel`
-   ::: std/prelude.milo:74:5
-   |
-74 |     Channel :: C
-   |     ------- `Channel` is declared here
-   |
-   = help: say which type it is, as in `Channel :: …`
+    --> main.milo:9:27
+    |
+  9 | no_channel: Writes $out = { write _ = () }
+    |                           ^^^^^^^^^^^^^^^^ missing `Channel`
+    ::: std/prelude.milo:101:5
+    |
+101 |     Channel :: C
+    |     ------- `Channel` is declared here
+    |
+    = help: say which type it is, as in `Channel :: …`
 
 error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
    --> main.milo:12:57
@@ -83,16 +83,16 @@ error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
    = help: a function with its result type written lists its effects: `only_err .{W: Writes $out}`
 
 error[$typeMismatch]: mismatched types in the field `panic`
-   --> main.milo:13:21
-   |
-13 | goes_on: Panics = { panic _ = () }
-   |                     ^^^^^ expected `Pure (String -> Void)`, found `Any -> ()`
-   ::: std/prelude.milo:79:35
-   |
-79 | Panics :: Pure { panic: String -> Void }
-   |                                   ---- `Void` is expected because of this
-   |
-   = note: `()` is not a `Void`
+    --> main.milo:13:21
+    |
+ 13 | goes_on: Panics = { panic _ = () }
+    |                     ^^^^^ expected `Pure (String -> Void)`, found `Any -> ()`
+    ::: std/prelude.milo:106:35
+    |
+106 | Panics :: Pure { panic: String -> Void }
+    |                                   ---- `Void` is expected because of this
+    |
+    = note: `()` is not a `Void`
 
 error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
    --> main.milo:15:16

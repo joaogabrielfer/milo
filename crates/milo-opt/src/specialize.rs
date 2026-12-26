@@ -17,6 +17,7 @@ use crate::fold::is_constant;
 use crate::inline::{first_free_block, locals_of};
 use crate::after_items;
 use milo_ir::*;
+use milo_syntax::Span;
 use std::collections::HashMap;
 
 /// The copies of a program have at most this many expressions for each one that it has, and
@@ -216,6 +217,7 @@ impl Specializer<'_> {
             Native::Order | Native::FloatOrder => "compare",
             Native::Out | Native::Err => "write",
             Native::Root => "panic",
+            Native::Walk => "uncons",
         };
         if let Some(Known::Global(f)) = fields.get(member) {
             self.native.insert(*f, native);
@@ -512,6 +514,15 @@ impl Specializer<'_> {
                 pat.for_each_expr_mut(&mut |x| self.expr(b, x));
                 return self.expr(b, body);
             }
+            IrExprKind::Loop { slot, init, body } => {
+                self.expr(b, init);
+                *slot = b.place(*slot);
+                self.expr(b, body);
+                if let Some(new) = self.walk(&mut e.kind) {
+                    e.kind = new;
+                }
+                return;
+            }
             _ => e.for_each_child_mut(&mut |x| self.expr(b, x)),
         }
         let new = match &mut e.kind {
@@ -689,6 +700,31 @@ impl Specializer<'_> {
             _ => {}
         }
         None
+    }
+
+    /// A loop that takes a list, a range or a string apart with the prelude's module for it is a
+    /// `For`, which makes nothing on the way. `milo-hir` writes them all in one way (`loop_with`).
+    fn walk(&self, looped: &mut IrExprKind) -> Option<IrExprKind> {
+        let IrExprKind::Loop { slot, init, body } = looped else { return None };
+        let IrExprKind::Case { scrutinee, branches, pass_through: false } = &mut body.kind else { return None };
+        let IrExprKind::Call { callee, args, .. } = &scrutinee.kind else { return None };
+        let IrExprKind::Global(uncons) = callee.kind else { return None };
+        let of_slot = matches!(&args[..], [IrExpr { kind: IrExprKind::Local(s), .. }] if s == slot);
+        if !of_slot || self.native.get(&uncons) != Some(&Native::Walk) {
+            return None;
+        }
+        let [end, again] = &mut branches[..] else { return None };
+        let ends = matches!(&end.pat, IrPat::Ctor { ctor_id: CTOR_NIL, .. }) && matches!(&end.body.kind, IrExprKind::EarlyReturn { value, .. } if matches!(value.kind, IrExprKind::Unit));
+        let IrPat::Ctor { ctor_id: CTOR_CONS, args } = &mut again.pat else { return None };
+        let [_, IrPat::Bind(rest)] = args[..] else { return None };
+        let IrExprKind::Block { stmts, result, .. } = &mut again.body.kind else { return None };
+        if !ends || end.guard.is_some() || again.guard.is_some() || !matches!(result.kind, IrExprKind::Local(s) if s == rest) {
+            return None;
+        }
+        let [IrStmt::Expr(each)] = &mut stmts[..] else { return None };
+        let unit = || IrExprKind::Unit.at(Span::dummy());
+        let each = std::mem::replace(each, unit());
+        Some(IrExprKind::For { pat: args.swap_remove(0), source: Box::new(std::mem::replace(init, unit())), body: Box::new(each) })
     }
 
     fn is_native(&self, k: Known) -> bool {

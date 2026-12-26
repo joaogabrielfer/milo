@@ -8,7 +8,7 @@
 //!   one out of a definition where it isn't called.
 
 use crate::{sources, FnCtx, Lowerer};
-use milo_ir::{BuiltinId, FnId, IrBinOp, IrExpr, IrExprKind, IrFn, IrStmt, IrUnaryOp, Native, CTOR_GREATER, CTOR_LESS};
+use milo_ir::{BlockId, BuiltinId, FnId, IrBinOp, IrBranch, IrExpr, IrExprKind, IrFn, IrPat, IrStmt, IrUnaryOp, Native, CTOR_CONS, CTOR_GREATER, CTOR_LESS, CTOR_NIL};
 use milo_syntax::ast::*;
 use milo_syntax::{evidence_name, is_prelude, pun_expr, union_module, Span, ROOT};
 use milo_types::Evidence;
@@ -73,6 +73,7 @@ pub(crate) fn native_of(item: &Item, def: &Def) -> Option<Native> {
     match signature.as_str() {
         "Showable" => Some(Native::Show),
         "Eq" => Some(Native::Eq),
+        "Sequence" => Some(Native::Walk),
         "Writes" => match &of?.kind {
             TypeKind::Atom(a) if a == "out" => Some(Native::Out),
             _ => Some(Native::Err),
@@ -337,6 +338,37 @@ impl Lowerer {
     /// `a * b`, `-a` and the others, with the module that does it.
     pub(crate) fn combine_with(&mut self, module: IrExpr, member: &str, args: Vec<IrExpr>, is_tail: bool, span: Span) -> IrExpr {
         call(member_of(module, member, span), args, is_tail, span)
+    }
+
+    /// `for pat in source => body`, with the module that takes `source` apart. `body` leaves the
+    /// block `id` by itself if it fails.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn loop_with(&mut self, module: IrExpr, source: IrExpr, pat: IrPat, body: IrExpr, id: BlockId, from: Span, span: Span) -> IrExpr {
+        let ctx = self.fn_stack.last_mut().expect("inside a context");
+        let (left, rest) = (ctx.alloc_local(None), ctx.alloc_local(None));
+        let mut stmts = Vec::new();
+        let module = match module.kind {
+            IrExprKind::Global(_) | IrExprKind::Local(_) | IrExprKind::Capture(_) => module,
+            // Made once, and before the first item.
+            _ => {
+                let slot = ctx.alloc_local(None);
+                stmts.push(IrStmt::StoreLocal { slot, value: module });
+                IrExprKind::Local(slot).at(span)
+            }
+        };
+        let next = call(member_of(module, "uncons", from), vec![IrExprKind::Local(left).at(from)], false, from);
+        let end = IrExprKind::EarlyReturn { target: Some(id), value: Box::new(IrExprKind::Unit.at(span)) }.at(span);
+        let again = IrExprKind::Block { id: self.fresh_block(), stmts: vec![IrStmt::Expr(body)], result: Box::new(IrExprKind::Local(rest).at(span)) }.at(span);
+        let case = IrExprKind::Case {
+            scrutinee: Box::new(next),
+            branches: vec![
+                IrBranch { pat: IrPat::Ctor { ctor_id: CTOR_NIL, args: Vec::new() }, guard: None, body: end, span },
+                IrBranch { pat: IrPat::Ctor { ctor_id: CTOR_CONS, args: vec![pat, IrPat::Bind(rest)] }, guard: None, body: again, span },
+            ],
+            pass_through: false,
+        };
+        let looped = IrExprKind::Loop { slot: left, init: Box::new(source), body: Box::new(case.at(span)) }.at(span);
+        IrExprKind::Block { id, stmts, result: Box::new(looped) }.at(span)
     }
 
     /// `a == b`, `a < b` and the others, with the module that compares.

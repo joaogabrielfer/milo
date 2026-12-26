@@ -47,6 +47,8 @@ struct Members {
     unknown: bool,
     /// It has a variable nothing is known about, at this level.
     open: Option<u32>,
+    /// The variables of `open`.
+    waits_for: Vec<VarId>,
 }
 
 fn ctor(name: &str, payload: Vec<Ty>, sp: Span) -> Ty {
@@ -89,7 +91,15 @@ impl Checker {
 
     fn members(&self, t: &Ty, inputs: &Inputs) -> Members {
         let mut m = Members::default();
-        self.collect_members(t, &[], inputs, &mut Vec::new(), &mut m);
+        let mut seen = Vec::new();
+        self.collect_members(t, &[], inputs, &mut seen, &mut m);
+        // What an undecided place gives may not have got here yet.
+        for v in self.undecided() {
+            if !m.waits_for.contains(&v) && self.flows_to(v).0.iter().any(|w| seen.contains(w)) {
+                m.open = Some(m.open.unwrap_or(0).max(self.s.vars[v.0 as usize].level));
+                m.waits_for.push(v);
+            }
+        }
         m
     }
 
@@ -105,6 +115,13 @@ impl Checker {
                     return;
                 }
                 seen.push(*v);
+                // Whatever `'T` is, the errors that `?` takes from it are errors.
+                if let Some(o) = ops.iter().find(|o| o.keep && matches!(&self.s.pat_type(o.pat).kind, TyKind::Ctor(c, _) if &**c == "Err")) {
+                    if inputs.contains(v) || self.s.vars[v.0 as usize].lower.is_empty() {
+                        m.known.push(self.s.pat_type(o.pat));
+                        return;
+                    }
+                }
                 let st = &self.s.vars[v.0 as usize];
                 if !inputs.contains(v) && !st.lower.is_empty() {
                     return st.lower.iter().for_each(|l| self.collect_members(l, ops, inputs, seen, m));
@@ -113,7 +130,10 @@ impl Checker {
                     Some(b) if !matches!(b.kind, TyKind::Unknown | TyKind::Any) => {
                         self.collect_members(&b, ops, inputs, seen, m);
                     }
-                    _ => m.open = Some(m.open.unwrap_or(0).max(st.level)),
+                    _ => {
+                        m.open = Some(m.open.unwrap_or(0).max(st.level));
+                        m.waits_for.push(*v);
+                    }
                 }
             }
             TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Inter(_) => m.generic = true,
@@ -283,10 +303,14 @@ impl Checker {
             let inputs = self.inputs();
             let members: Vec<Members> = waiting.iter().map(|&i| self.members(&self.failing[i].t, &inputs)).collect();
             // Deciding one can settle others: take a settled one if there is one, then one
-            // that something is known about.
+            // that something is known about. What another gives is known after that one.
+            let given = self.undecided();
+            let first = |m: &Members| !m.waits_for.iter().any(|v| given.contains(v));
             let k = members
                 .iter()
                 .position(|m| m.open.is_none())
+                .or_else(|| members.iter().position(|m| !m.known.is_empty() && first(m)))
+                .or_else(|| members.iter().position(first))
                 .or_else(|| members.iter().position(|m| !m.known.is_empty()))
                 .unwrap_or(0);
             let (row, exits) = (self.row_so_far(&members[k]), self.may_exit(&members[k]));
@@ -299,6 +323,14 @@ impl Checker {
             self.apply(&f);
             self.failing.insert(waiting[k], f);
         }
+    }
+
+    /// The variables for what all undecided places give: values, and failures that leave.
+    fn undecided(&self) -> Vec<VarId> {
+        let var = |t: &Ty| if let TyKind::Var(v) = t.kind { Some(v) } else { None };
+        let mut all = self.undecided_results();
+        all.extend(self.failing.iter().filter(|f| !f.decided).filter_map(|f| f.out.as_ref()).filter_map(|(t, _)| var(t)));
+        all
     }
 
     /// The variables for what the undecided `?`s give.
@@ -314,7 +346,7 @@ impl Checker {
     /// The row if the undecided part adds nothing new.
     fn row_so_far(&self, m: &Members) -> TryRow {
         let open = if m.known.is_empty() { m.open } else { None };
-        self.row(&Members { known: m.known.clone(), generic: m.generic, unknown: m.unknown, open })
+        self.row(&Members { known: m.known.clone(), generic: m.generic, unknown: m.unknown, open, waits_for: Vec::new() })
     }
 
     /// Checks the decisions of a finished group, and hands them to `milo-hir`.

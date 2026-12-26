@@ -170,6 +170,10 @@ pub(super) struct Implicits {
     /// The type variables that callers choose: parameters without a type, and `'T`.
     pub(super) generic: Vec<VarId>,
     /// How the source calls them.
+    /// The types that modules which aren't chosen yet will say.
+    awaited: Vec<VarId>,
+    /// Where the source of each `for` that asks for a `Sequence` is.
+    pub(super) walked: HashMap<Span, Span>,
     pub(super) written_vars: HashMap<VarId, Rc<str>>,
     /// Parameters that may get their type from what is around their function.
     pub(super) given: Vec<VarId>,
@@ -255,6 +259,24 @@ enum Found {
 fn member_vars(t: &Ty) -> Vec<(VarId, Rc<str>)> {
     let of = |m: &TypeMember| if let TyKind::Var(v) = m.ty.kind { Some((v, m.name.clone())) } else { None };
     record(t).map_or_else(Vec::new, |r| r.types.iter().filter_map(of).collect())
+}
+
+/// The variables that a module for `need` says: its types, and what its functions only give.
+/// Without types, a module is found by all that its functions mention.
+fn said_vars(need: &Ty) -> Vec<VarId> {
+    let Some(r) = record(need).filter(|r| !r.types.is_empty()) else { return Vec::new() };
+    let mut taken = Vec::new();
+    for f in &r.fields {
+        match &f.ty.kind {
+            TyKind::Fn(params, _) => params.iter().for_each(|p| vars_in(p, &mut taken)),
+            _ => vars_in(&f.ty, &mut taken),
+        }
+    }
+    let mut all = Vec::new();
+    vars_in(need, &mut all);
+    let own: Vec<VarId> = member_vars(need).into_iter().map(|(v, _)| v).collect();
+    all.retain(|v| own.contains(v) || !taken.contains(v));
+    all
 }
 
 /// What `S.R` is where a type is read that `S` is an implicit parameter of.
@@ -506,7 +528,7 @@ impl Checker {
         let needs = self.needs_of(&def.implicits, &mut tv);
         let t = self.ty_of(te, &mut tv);
         // One that takes implicits can name their types, which aren't known here.
-        let t = if def.implicits.is_empty() { self.with_written_types(&t, &def.body) } else { t };
+        let t = if def.implicits.is_empty() { self.with_written_types(&t, &def.body, &tv) } else { t };
         self.s.level -= 1;
         self.diags.truncate(errors);
         if matches!(t.kind, TyKind::Unknown) {
@@ -516,8 +538,11 @@ impl Checker {
     }
 
     /// `t` with the types that the module literal `body` writes for the ones that `t` leaves open.
-    fn with_written_types(&mut self, t: &Ty, body: &Expr) -> Ty {
+    fn with_written_types(&mut self, t: &Ty, body: &Expr, tv: &TvCtx) -> Ty {
         let (TyKind::Exists(..), ExprKind::Module { members }) = (&t.kind, &unwrap_parens(body).kind) else { return t.clone() };
+        let around = std::mem::replace(&mut self.type_vars, tv.vars.clone());
+        self.let_mention(members);
+        self.type_vars = around;
         let known = Record { types: self.types_of_literal(members), ..Record::default() };
         self.s.instantiate_hidden(t, &known).unwrap_or_else(|_| t.clone())
     }
@@ -874,12 +899,25 @@ impl Checker {
             let asks = |r: &Requirement| matches!(groups.get(r.owner).unwrap_or(&groups[0]).unmet, Unmet::Forward | Unmet::Defer);
             waiting.sort_by_key(|r| !(r.native && !asks(r) && self.operands(&r.need.ty).is_some()));
             let mut progress = false;
+            // What modules that aren't chosen yet will say gets to these.
+            let mut awaited: Vec<(usize, Vec<VarId>)> = Vec::new();
+            if waiting.len() > 1 {
+                for r in &waiting {
+                    let gets = said_vars(&r.need.ty).into_iter().flat_map(|v| self.flows_to(v).0).collect::<Vec<_>>();
+                    awaited.extend((!gets.is_empty()).then_some((r.slot, gets)));
+                }
+            }
             for r in waiting {
+                self.implicits.awaited = awaited.iter().filter(|(slot, _)| *slot != r.slot).flat_map(|(_, vs)| vs.iter().copied()).collect();
                 match self.decide(&r, groups, false) {
-                    true => progress = true,
+                    true => {
+                        progress = true;
+                        awaited.retain(|(slot, _)| *slot != r.slot);
+                    }
                     false => self.implicits.requirements.push(r),
                 }
             }
+            self.implicits.awaited.clear();
             if !progress {
                 return;
             }
@@ -1053,8 +1091,8 @@ impl Checker {
         let mut own = Vec::new();
         vars_in(need, &mut own);
         // The module says what its types are.
-        let says = member_vars(need);
-        own.retain(|v| !says.iter().any(|(s, _)| s == v));
+        let says = said_vars(need);
+        own.retain(|v| !says.contains(v));
         if self.waits_for_failures(&own) {
             return false;
         }
@@ -1081,11 +1119,14 @@ impl Checker {
         while i < all.len() {
             let v = all[i];
             i += 1;
+            if self.implicits.awaited.contains(&v) {
+                return false;
+            }
             let state = &self.s.vars[v.0 as usize];
             let mut more = Vec::new();
             state.lower.iter().for_each(|l| vars_in(l, &mut more));
             for w in more {
-                if !all.contains(&w) && !says.iter().any(|(s, _)| *s == w) {
+                if !all.contains(&w) && !says.contains(&w) {
                     all.push(w);
                 }
             }
@@ -1133,7 +1174,7 @@ impl Checker {
     fn is_settled(&mut self, v: VarId) -> bool {
         let (mut seen, mut known, mut i) = (vec![v], false, 0);
         while i < seen.len() {
-            if self.implicits.generic.contains(&seen[i]) || self.implicits.given.contains(&seen[i]) {
+            if self.implicits.awaited.contains(&seen[i]) || self.implicits.generic.contains(&seen[i]) || self.implicits.given.contains(&seen[i]) {
                 return false;
             }
             for l in &self.s.vars[seen[i].0 as usize].lower {
@@ -1345,6 +1386,7 @@ impl Checker {
                         let (_, of) = self.operands(&need.ty).expect("it is for an operator");
                         self.combines(signature, &of, &r.scope).then_some(Evidence::Native)
                     }
+                    Some(("Sequence", of)) => self.walks(&of, &r.scope).then_some(Evidence::Native),
                     Some((signature, of)) => self.native(signature, &of, &r.scope),
                     None => self.is_the_roots(need, &r.scope).then_some(Evidence::Native),
                 };
@@ -1510,7 +1552,7 @@ impl Checker {
     /// The signature that an operator needs one member of.
     fn whole_signature(&mut self, need: &Need) -> Ty {
         let Some(Written { name, args }) = &need.written else { return need.ty.clone() };
-        if effect(&need.ty).is_some() || is_arithmetic(name) {
+        if effect(&need.ty).is_some() || is_arithmetic(name) || **name == *"Sequence" {
             return need.ty.clone();
         }
         match self.template(name) {
@@ -1533,7 +1575,7 @@ impl Checker {
     /// Makes a module for a union out of those of its cases.
     fn search_cases(&mut self, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Option<Found> {
         let (signature, of) = self.subject(&need.ty)?;
-        if signature == "Ord" || is_arithmetic(signature) {
+        if matches!(signature, "Ord" | "Sequence") || is_arithmetic(signature) {
             return None;
         }
         let cases = self.cases(&of)?;
@@ -1905,13 +1947,29 @@ impl Checker {
                 let of: Vec<String> = of.iter().map(|t| self.written_name(t).unwrap_or_else(|| self.s.display(t, true))).collect();
                 format!("{signature} {}", of.join(" "))
             }
-            _ => self.shown_need(&r.need),
+            _ => match self.subject(&r.need.ty) {
+                // Not what else could go there.
+                Some(("Sequence", of)) if self.written_name(&of).is_some() => format!("Sequence {}", self.written_name(&of).expect("just found")),
+                Some(("Sequence", of)) if self.s.has_values(&of) => {
+                    let of = self.s.display(&of, true);
+                    if of.contains(' ') && !of.starts_with('{') { format!("Sequence ({of})") } else { format!("Sequence {of}") }
+                }
+                _ => self.shown_need(&r.need),
+            },
         };
         if let Some((d, part)) = self.derived_part(r.at) {
             return self.report_underived(r, &d, &part, &shown);
         }
         let mut d = Diagnostic::error("$unresolvedImplicit", format!("no implicit gives `{}: {shown}`", r.need.name), r.at)
             .with_label(format!("`{}` needs it", r.what));
+        if let Some(from) = self.implicits.walked.get(&r.at).copied() {
+            let of = self.subject(&r.need.ty).expect("it is a `Sequence`").1;
+            let sources = self.s.sources(&of);
+            if !sources.is_empty() && !sources.iter().any(|t| matches!(t.kind, TyKind::Unknown | TyKind::Skolem(..) | TyKind::Inter(_) | TyKind::Filter(..))) {
+                return self.report_not_walked(&of, &sources, from);
+            }
+            d.span = from;
+        }
         d = self.with_chain(d, r);
         if endless {
             d = d.with_note("a candidate that fits needs the same thing again, or something larger, without an end");
@@ -1953,6 +2011,26 @@ impl Checker {
             (None, None) => d = self.or_define_one(d, r, g, &shown),
         }
         self.push_once(d);
+    }
+
+    /// Reports a `for` over something that has no `Sequence`.
+    pub(super) fn report_not_walked(&mut self, of: &Ty, sources: &[Ty], from: Span) {
+        let shown = self.s.display(of, true);
+        let d = Diagnostic::error("$typeMismatch", format!("`for` can't loop over `{shown}`"), from).with_label(format!("this is `{shown}`"));
+        let walks = "`for` walks a list, a range (`1..=10`), a `String`, or a type with a `Sequence`";
+        let own = |t: &Ty| matches!(t.kind, TyKind::Sum(..) | TyKind::Ctor(..) | TyKind::Module(_) | TyKind::Abstract(..));
+        self.push_once(match sources {
+            _ if sources.iter().any(is_failure) => d.with_help("unwrap it first: `?` passes the failure on, and `?? default` replaces it"),
+            [t] if own(t) => {
+                // `P 1` is a `P`.
+                let sum = if let TyKind::Ctor(c, _) = &t.kind { self.s.sum_of(c).filter(|s| self.s.sums[s].n_params == 0) } else { None };
+                let of = sum.map_or_else(|| self.s.display(t, true), |s| s.to_string());
+                let of = if of.contains(' ') && !of.starts_with('{') { format!("({of})") } else { of };
+                d.with_help(format!("{walks}: `implicit Sequence {of} = {{ … }}`"))
+            }
+            [_, _, ..] => d.with_help("a loop goes over one kind of sequence: use `case` first to tell them apart"),
+            _ => d.with_help(walks),
+        });
     }
 
     /// What to say about a type that can't have a module of the signature, or not a derived one.
@@ -2105,7 +2183,7 @@ impl Checker {
     }
 
     /// The signature of the prelude that a module has, and the type that it is for.
-    fn subject(&self, module: &Ty) -> Option<(&'static str, Ty)> {
+    pub(super) fn subject(&self, module: &Ty) -> Option<(&'static str, Ty)> {
         let known = match module.kind {
             TyKind::Var(v) => self.flows_to(v).1.into_iter().find(|t| record(t).is_some())?,
             _ => module.clone(),
@@ -2114,6 +2192,11 @@ impl Checker {
             return Some((signature, of.remove(0)));
         }
         let r = record(&known)?;
+        if r.get_type("Item").is_some() {
+            if let Some(TyKind::Fn(params, _)) = r.get("uncons").map(|f| &f.ty.kind) {
+                return Some(("Sequence", params.first()?.clone()));
+            }
+        }
         let known = [("eq", "Eq"), ("compare", "Ord"), ("hash", "Hash"), ("show", "Showable"), ("error", "Error")];
         let (member, signature) = known.iter().find_map(|(n, signature)| Some((r.get(n)?, *signature)))?;
         if let TyKind::Fn(params, _) = &member.ty.kind { Some((signature, params.first()?.clone())) } else { None }

@@ -148,14 +148,7 @@ impl Checker {
     /// The type of `{ … }`. Its members see each other in any order, so they are inferred in
     /// groups, like the definitions of a file.
     pub(super) fn infer_module(&mut self, members: &[ModuleMember], sp: Span) -> Ty {
-        if !self.type_vars.is_empty() {
-            let vars = Rc::new(self.type_vars.clone());
-            for m in members {
-                if let ModuleMember::Type { global, .. } = m {
-                    self.mentions.insert(global.clone(), vars.clone());
-                }
-            }
-        }
+        self.let_mention(members);
         let wanted = self.wanted.take().and_then(|t| self.declared_module(&t, &mut Vec::new()));
         let puns: Vec<Option<Item>> = members.iter().map(pun_item).collect();
         let mut groups: Vec<MemberGroup<'_>> = Vec::new();
@@ -326,6 +319,18 @@ impl Checker {
             self.facts.modules.insert(sp, facts);
         }
         mk(TyKind::Module(Record { fields, types, exact: true, declared: false }), sp)
+    }
+
+    /// The types of a literal can mention the type variables of the definitions around it.
+    pub(super) fn let_mention(&mut self, members: &[ModuleMember]) {
+        if !self.type_vars.is_empty() {
+            let vars = Rc::new(self.type_vars.clone());
+            for m in members {
+                if let ModuleMember::Type { global, .. } = m {
+                    self.mentions.insert(global.clone(), vars.clone());
+                }
+            }
+        }
     }
 
     /// The types that a module literal declares for others to see.

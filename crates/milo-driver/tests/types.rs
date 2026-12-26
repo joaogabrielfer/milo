@@ -333,7 +333,7 @@ fn covered_programs_check_and_run() {
 /// What fails depends on the static type, and `Err` leaves a block at a loose statement.
 #[test]
 fn failing_programs_check_and_run() {
-    assert_program_passes("tests/programs/failures.milo", 16);
+    assert_program_passes("tests/programs/failures.milo", 19);
 }
 
 #[test]
@@ -533,7 +533,7 @@ option (x: Fallible (Option Int) $e) := x ?
         src,
         &[
             ("save", "Int -> String | Err $full"),
-            ("fill", "Any -> () | Err $full"),
+            ("fill", ".{Q: Sequence 'A} -> 'A -> () | Err $full"),
             ("after", "Bool -> Int | None"),
             ("stop", "Any -> Err $stop"),
             ("call", "(() -> Any) -> Int"),

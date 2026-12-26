@@ -6,6 +6,12 @@ use milo_ir::{IrExprKind, IrProgram};
 use milo_vm::BufferedIo;
 
 /// The body of `f` as `milo dump optimized-ir` shows it.
+fn whole(src: &str) -> String {
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    optimized_file(&db, file).program.unwrap_or_else(|| panic!("{src}")).dump()
+}
+
 fn optimized(src: &str) -> String {
     let mut db = InMemoryDb::new();
     let file = db.add_file("test.milo", src);
@@ -54,6 +60,20 @@ fn small_functions_go_where_they_are_called() {
     assert!(chain.contains("Mul 2") && !chain.contains("call"), "{chain}");
     // A function that calls itself stays, and so does one that is long.
     assert!(optimized("down n := if n == 0 then 0 else down (n - 1)\nf y := down y").contains("tail_call global#0"));
+}
+
+/// A loop that asks for a `Sequence` is the built-in one where the prelude gives it.
+#[test]
+fn loops_over_built_in_types_take_nothing_apart() {
+    let each = "stop x := if x == 3 then Err x else ()\neach xs := for x in xs => stop x\n";
+    for source in ["1..=9", "[1, 2]"] {
+        let got = whole(&format!("{each}f () := each ({source})\n"));
+        // `each` itself is still there, for a caller that nobody knows.
+        assert!(got.contains("(for ") && got.matches("(loop ").count() == 1, "{source}: {got}");
+    }
+    let own = "Up ::= Up Int\nimplicit Sequence Up = { Item :: Int; uncons (Up n) = Cons n (Up (n + 1)) }\n";
+    let got = whole(&format!("{own}{each}f () := each (Up 1)\n"));
+    assert!(!got.contains("(for ") && got.matches("(loop ").count() == 2, "{got}");
 }
 
 #[test]

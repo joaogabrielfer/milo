@@ -54,6 +54,8 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/arithmetic.milo", 31);
     assert_program_passes("tests/programs/effects.milo", 28);
     assert_program_passes("tests/programs/pure.milo", 36);
+    assert_program_passes("tests/programs/loops.milo", 18);
+    assert_program_passes("tests/programs/sequences.milo", 14);
     assert_program_passes("tests/programs/operators.milo", 26);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
@@ -132,6 +134,28 @@ fn golden_sequence_diagnostics() {
         of("f b := case next b of\n    | Nil => 0\n    | Cons _ rest => rest + 1\n"),
     ];
     assert_golden("diag_sequences.golden", &shown.join("\n"));
+}
+
+/// `for` over something that has no `Sequence`.
+#[test]
+fn golden_loop_diagnostics() {
+    let of = |src: &str| diagnostics("main.milo", &format!("P ::= P Int\n{src}"));
+    let shown = [
+        of("f () := for x in P 1 => println x\n"),
+        of("f (x: List Int | None) := for y in x => println y\n"),
+        of("f (x: List Int | P) := for y in x => ()\n"),
+        of("f (g: Int -> Int) := for y in g => ()\n"),
+        of("f (x: 'T) -> () = for y in x => ()\n"),
+        of("each xs f := for x in xs => f x\ny := each 5 println\n"),
+        // With an instance around, for something else.
+        of("implicit Sequence P = { Item :: Int; uncons p = Nil }\ny := for x in $a => ()\nz: () = for x in P 1 => x\n"),
+        // The items are what the instance says.
+        of("implicit Sequence P = { Item :: Int; uncons p = Nil }\ny := for x in P 1 => (_ := x <> \"a\"; ())\n"),
+        of("implicit Sequence P = { Item :: Int; uncons (P n) = Cons \"a\" (P n) }\n"),
+        // Two for one type.
+        of("implicit Sequence P = { Item :: Int; uncons p = Nil }\nimplicit Sequence P = { Item :: Int; uncons p = Cons 1 p }\ny := for x in P 1 => ()\n"),
+    ];
+    assert_golden("diag_loops.golden", &shown.join("\n"));
 }
 
 #[test]

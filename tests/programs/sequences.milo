@@ -33,6 +33,21 @@ first := case pop (Queue [7] []) of
 @expect = [1, 2]
 longer: List Int = Cons 1 [2]
 
+// Only the declaration says what the parameter is.
+Same ::= Same Int
+
+forever: Same -> Nil | Cons Int Same
+forever s = Cons 1 s
+
+with_any: ('S, Int) -> Nil | Cons Int 'S
+with_any s n = if n == 0 then Nil else Cons n s
+
+@expect = Cons 1 (Same 2)
+kept := forever (Same 2)
+
+@expect = Cons 3 "s"
+kept_any := with_any "s" 3
+
 Seq S :: {
     Item: Type
     next: S -> Nil | Cons Item S

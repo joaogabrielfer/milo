@@ -188,6 +188,15 @@ pub(crate) enum Known {
 /// The names a condition binds where it holds, and where it doesn't.
 type CondNames = (Vec<String>, Vec<String>);
 
+/// Whether `for` loops over something that is visibly a list, a range or a string.
+fn is_plain_source(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(e) => is_plain_source(e),
+        ExprKind::List { .. } | ExprKind::Range { .. } | ExprKind::String(_) => true,
+        _ => false,
+    }
+}
+
 impl Lift {
     /// Whether this is a file that another one loads.
     pub fn is_imported(&self) -> bool {
@@ -543,7 +552,18 @@ impl Lift {
 
     // ---- The walk ------------------------------------------------------------------------
 
+    /// What an attribute mentions says nothing about how the program is checked.
     fn attrs(&mut self, attrs: &mut [Attr]) {
+        if attrs.iter().all(|a| a.ty.is_none()) {
+            return self.each_attr(attrs);
+        }
+        let names = std::mem::take(&mut self.wanted.names);
+        self.each_attr(attrs);
+        let mentioned = std::mem::replace(&mut self.wanted.names, names);
+        self.wanted.mentioned.extend(mentioned);
+    }
+
+    fn each_attr(&mut self, attrs: &mut [Attr]) {
         for a in attrs {
             a.value.iter_mut().for_each(|e| self.expr(e, ""));
             a.ty.iter_mut().for_each(|t| self.ty(t));
@@ -1085,6 +1105,9 @@ impl Lift {
                 self.scoped(otherwise, |l| else_branch.iter_mut().for_each(|x| l.expr(x, "")));
             }
             ExprKind::For { pat, source, body } => {
+                if !is_plain_source(source) {
+                    self.wanted.sequence();
+                }
                 self.expr(source, "");
                 self.scoped([], |l| {
                     l.pat(pat);

@@ -259,7 +259,7 @@ fn of_builtin(b: BuiltinId) -> Effects {
         BuiltinId::Println | BuiltinId::Eprintln | BuiltinId::PrintOut | BuiltinId::PrintErr => Effects::WRITES,
         BuiltinId::ReadLine | BuiltinId::Args | BuiltinId::Now | BuiltinId::Entropy => Effects::READS,
         BuiltinId::Panic => Effects::STOPS,
-        BuiltinId::Show | BuiltinId::Quoted | BuiltinId::HashOf => Effects::NONE,
+        BuiltinId::Show | BuiltinId::Quoted | BuiltinId::FirstPiece | BuiltinId::HashOf => Effects::NONE,
     }
 }
 

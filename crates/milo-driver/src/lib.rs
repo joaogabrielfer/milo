@@ -190,6 +190,7 @@ fn keep_items(file: &File, keep: impl Fn(usize) -> bool) -> File {
         module_attrs: file.module_attrs.clone(),
         items: kept.into_iter().map(|(_, item)| item.clone()).collect(),
         hides_types: file.hides_types,
+        names_sequence: file.names_sequence,
         imports: file.imports.iter().filter(|(_, span)| !is_left(span)).cloned().collect(),
         names: file.names.clone(),
         derived: file.derived.clone(),

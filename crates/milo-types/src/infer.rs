@@ -232,6 +232,12 @@ pub struct Checker {
     hints: Vec<Vec<Ty>>,
     /// The type that is written for the module literal about to be inferred.
     wanted: Option<Ty>,
+    /// What a declaration says about parameters, which their variables don't have.
+    said: HashMap<VarId, Ty>,
+    /// See `File::names_sequence`.
+    names_sequence: bool,
+    /// See `File::hides_types`.
+    hides_types: bool,
     /// The type variables that the definitions around what is being inferred write.
     type_vars: HashMap<String, Ty>,
     /// For a type of a module literal, the ones that it can mention: `{ Item :: 'T }`.
@@ -271,7 +277,7 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Applicative", "Files", "Functor", "Logs", "Sequence", "Try", "Type",
+    "Applicative", "Files", "Functor", "Logs", "Try", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -315,6 +321,9 @@ impl Checker {
             type_reads: Rc::default(),
             hints: Vec::new(),
             wanted: None,
+            said: HashMap::default(),
+            names_sequence: false,
+            hides_types: false,
             type_vars: HashMap::default(),
             mentions: HashMap::default(),
             implicits: Implicits::default(),
@@ -895,6 +904,12 @@ impl Checker {
                 mk(TyKind::Fn(vec![prim(Prim::String, span)], status), span)
             }
             "~quoted" => mk_holding(TyKind::Fn(vec![prim(Prim::String, span)], prim(Prim::String, span)), span, pure),
+            "~first_piece" => {
+                let string = || prim(Prim::String, span);
+                let cons = mk(TyKind::Ctor(Rc::from("Cons"), vec![string(), string()]), span);
+                let gives = mk(TyKind::Union(vec![mk(TyKind::Ctor(Rc::from("Nil"), Vec::new()), span), cons]), span);
+                mk_holding(TyKind::Fn(vec![string()], gives), span, pure)
+            }
             "~hash_of" => {
                 let takes = [Prim::Int, Prim::Float, Prim::String, Prim::Atom].map(|p| prim(p, span)).to_vec();
                 mk_holding(TyKind::Fn(vec![mk(TyKind::Union(takes), span)], prim(Prim::Int, span)), span, pure)
@@ -1105,6 +1120,7 @@ impl Checker {
 
     pub fn check_file(&mut self, file: &File) {
         self.s.packages.used = file.hides_types;
+        (self.names_sequence, self.hides_types) = (file.names_sequence, file.hides_types);
         self.names = file.names.clone();
         self.derived = file.derived.clone();
         self.type_reads = Rc::new(TypeReads::new(&file.items));
@@ -1213,6 +1229,8 @@ impl Checker {
         let (now, later): (Vec<_>, Vec<_>) = std::mem::take(waiting).into_iter().partition(|scc| needed[scc[0]]);
         *waiting = later;
         for scc in &now {
+            // The prelude's modules say their types, also in a program that has no such module.
+            self.s.packages.used = self.hides_types || is_prelude(groups[scc[0]].1[0].0.span.file);
             self.enter_file(groups[scc[0]].1[0].0.span);
             match groups[scc[0]].1[..] {
                 [(item, def @ Def { lhs: DefLhs::Pat(p), .. })] => self.infer_top_pattern(p, item, def),
@@ -1252,6 +1270,7 @@ impl Checker {
         let lambda_inputs = Rc::new(self.reached_from(&self.lambda_params));
         self.owners.push(Owner { ty: shown, inputs: Rc::default(), lambda_inputs });
         self.params.clear();
+        self.said.clear();
         self.lambda_params.clear();
         self.written.clear();
         self.untested.clear();
@@ -1520,6 +1539,11 @@ impl Checker {
         }
         let given = given.map(|t| split_needs(&t).1.clone());
         if let Some(TyKind::Fn(given, _)) = given.as_ref().map(|t| &t.kind) {
+            for (p, g) in ps.iter().zip(given) {
+                if let TyKind::Var(v) = p.kind {
+                    self.said.insert(v, g.clone());
+                }
+            }
             for (i, g) in given.iter().enumerate().take(n).filter(|(_, g)| matches!(g.kind, TyKind::Needs(..)) || self.can_be_module(g)).map(|(i, g)| (i, g.clone())).collect::<Vec<_>>() {
                 let _ = self.s.constrain(&ps[i], &g);
                 rest[i] = g;
@@ -1897,43 +1921,6 @@ impl Checker {
     }
 
     /// The element type of `for … in source`, or `?` if the source isn't known yet.
-    fn element_type(&mut self, src: &Ty, span: Span) -> Ty {
-        let elem = self.fresh(span);
-        let list = |x: Ty| mk(TyKind::Sum(Rc::from("List"), vec![x]), span);
-        let sources = self.s.sources(src);
-        let range = mk(TyKind::Sum(Rc::from("Range"), vec![]), span);
-        let mut known = !sources.is_empty();
-        for t in &sources {
-            match &t.kind {
-                TyKind::Prim(Prim::String) => {
-                    let _ = self.s.constrain(&prim(Prim::String, span), &elem);
-                }
-                _ if self.s.is_module(t) && self.s.is_sub(t, &range) => {
-                    let _ = self.s.constrain(&prim(Prim::Int, span), &elem);
-                }
-                TyKind::Sum(n, _) if &**n == "List" => {}
-                TyKind::Ctor(c, _) if matches!(&**c, "Cons" | "Nil") => {}
-                TyKind::Unknown | TyKind::Any | TyKind::Skolem(..) | TyKind::Inter(_) | TyKind::Filter(..) => known = false,
-                _ => {
-                    let shown = self.s.display(t, true);
-                    self.diags.push(
-                        Diagnostic::error("$typeMismatch", format!("`for` can't loop over `{shown}`"), span)
-                            .with_label(format!("this is `{shown}`"))
-                            .with_help("`for` walks a list, a range (`1..=10`) or a `String`"),
-                    );
-                    return unknown();
-                }
-            }
-        }
-        if !known {
-            return unknown();
-        }
-        let set = list(mk(TyKind::Any, span));
-        let bound = self.s.when(&list(elem.clone()), &[self.s.op(&set, true)]);
-        let _ = self.s.constrain(src, &bound);
-        elem
-    }
-
     // ---- Expressions -------------------------------------------------------------------
 
     pub fn infer(&mut self, e: &Expr) -> Ty {
@@ -2125,7 +2112,7 @@ impl Checker {
             ExprKind::If { cond, then_branch, else_branch } => self.infer_if(cond, then_branch, else_branch.as_deref(), wanted.as_ref(), sp),
             ExprKind::For { pat, source, body } => {
                 let src = self.infer(source);
-                let elem = self.element_type(&src, source.span);
+                let elem = self.ask_to_walk(&src, source.span, sp);
                 self.push();
                 let mut tv = TvCtx::flex(self.s.level);
                 let binds = self.destructure(&elem, pat, &mut tv);
@@ -2149,6 +2136,13 @@ impl Checker {
 
     /// Whether every value that `t` is known to have isn't a list.
     fn is_no_list(&self, t: &Ty) -> bool {
+        let of = if let TyKind::Filter(b, _) = &t.kind { b } else { t };
+        if let TyKind::Var(v) = of.kind {
+            if let Some(said) = self.said.get(&v).filter(|_| !self.s.has_values(of)) {
+                // A generic one is no list either.
+                return matches!(said.kind, TyKind::Var(_)) && !self.s.has_values(said) || self.is_no_list(said);
+            }
+        }
         let sources = self.s.sources(t);
         !sources.is_empty()
             && sources.iter().all(|t| match &t.kind {

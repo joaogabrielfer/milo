@@ -24,7 +24,7 @@ pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
 
 /// The signatures that it has implicits of, each with a member that only it has.
 const SIGNATURES: &[(&str, &str)] =
-    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write")];
+    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Sequence", "uncons")];
 
 /// The signatures of the operators that give a result of another type, each with its member. The
 /// operators only look for modules of the ones that a program names: without another module, only
@@ -50,7 +50,7 @@ fn parts(signature: &str) -> impl Iterator<Item = String> {
 }
 
 /// Functions of the runtime that only the prelude uses.
-pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted", "print_out", "print_err", "stop", "next_line", "given_args", "time_now", "random_bits"];
+pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted", "first_piece", "print_out", "print_err", "stop", "next_line", "given_args", "time_now", "random_bits"];
 
 struct Prelude {
     items: Vec<Item>,
@@ -149,8 +149,12 @@ pub(crate) struct Wanted {
     pub is_prelude: bool,
     /// The names that no file defines.
     pub names: HashSet<String>,
+    /// The ones that only the types of `@expect_type` have.
+    pub mentioned: HashSet<String>,
     /// Something takes implicit arguments, so any implicit may be what fits.
     pub implicits: bool,
+    /// A `for` may be over something with a `Sequence`.
+    walks: bool,
     /// The sizes of its tuples, as bits.
     tuples: u128,
 }
@@ -178,6 +182,13 @@ impl Wanted {
         self.names.extend(["Eq", "Ord", "Showable"].map(str::to_string));
     }
 
+    /// `for` can be over any type that has a `Sequence`.
+    pub fn sequence(&mut self) {
+        if !self.is_prelude {
+            self.walks = true;
+        }
+    }
+
     /// Notes a member of a signature, because one of the prelude's fits any with the same members.
     pub fn member(&mut self, name: &str) {
         if let Some((signature, _)) = SIGNATURES.iter().find(|(_, member)| *member == name) {
@@ -197,21 +208,27 @@ impl Wanted {
         }
     }
 
-    /// Whether the program has the prelude's signatures of operators, whose modules say a type.
-    pub fn names_arithmetic(&self) -> bool {
-        ARITHMETIC.iter().any(|(s, _)| self.names.contains(*s))
+    /// Whether the program names `Sequence` or has a module like it.
+    pub fn names_sequence(&self) -> bool {
+        self.names.contains("Sequence")
+    }
+
+    /// Whether the program has signatures of the prelude whose modules say a type. One that only
+    /// has loops has no use for what the type checker does for those.
+    pub fn names_types(&self) -> bool {
+        self.names_sequence() || ARITHMETIC.iter().any(|(s, _)| self.names.contains(*s))
     }
 
     /// The items to put before the ones of the program.
     pub fn items(&self) -> Vec<Item> {
-        if self.names.is_empty() && !self.implicits {
+        if self.names.is_empty() && self.mentioned.is_empty() && !self.implicits && !self.walks {
             return Vec::new();
         }
         let p = prelude();
         let mut needed = vec![false; p.items.len()];
         let of = |name: &str| p.by_name.get(name).into_iter().flatten().copied();
-        let mut waiting: Vec<usize> = self.names.iter().flat_map(|n| of(n)).collect();
-        let mut implicits = self.implicits || self.names_arithmetic();
+        let mut waiting: Vec<usize> = self.names.iter().chain(&self.mentioned).map(String::as_str).chain(self.walks.then_some("Sequence")).flat_map(of).collect();
+        let mut implicits = self.implicits || self.walks || self.names_types();
         // Only what mentions a signature can need a module of it.
         let mut signatures: Vec<&str> = Vec::new();
         let mut about: Vec<usize> = Vec::new();

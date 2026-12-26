@@ -793,6 +793,14 @@ pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<
             write_quoted(s, &mut text);
             Ok(Value::string(text))
         }
+        BuiltinId::FirstPiece => {
+            let Value::String(s) = arg else { return fail(format!("`first_piece` expects a string, got {arg}")) };
+            let mut rest = s.chars();
+            Ok(match rest.next() {
+                Some(c) => Value::ctor(CONS, [Value::string(c), Value::string(rest.as_str())].into_iter()),
+                None => Value::Ctor0(NIL),
+            })
+        }
         BuiltinId::HashOf => hash_of(arg),
         BuiltinId::Panic => fail(format!("panic: {arg}")),
     }

@@ -56,6 +56,33 @@ Neg T :: Pure { neg: T -> T }
 /// Values that are equal by `equality` have the same `hash`.
 Hash T :: Pure { equality: Eq T; hash: T -> Int }
 
+/// What `for x in s` loops over. `uncons` gives the first item and the others.
+Sequence S :: {
+    Item: Type
+    uncons: S -> Nil | Cons Item S
+}
+
+@implicit
+list_sequence: Sequence (List 'T) = {
+    Item :: 'T
+    uncons xs = xs
+}
+
+@implicit
+range_sequence: Sequence Range = {
+    Item :: Int
+    // There may be no `Int` after the last one.
+    uncons r = if r.first < r.last then Cons r.first ((r.first + 1)..=r.last) else (
+        if r.first == r.last then Cons r.first (1..=0) else Nil
+    )
+}
+
+@implicit
+string_sequence: Sequence String = {
+    Item :: String
+    uncons s = first_piece s
+}
+
 // ---- Effects -------------------------------------------------------------------
 
 /// Why reading or writing failed. Most say which path it was about.

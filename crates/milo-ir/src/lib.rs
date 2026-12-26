@@ -70,6 +70,8 @@ pub enum BuiltinId {
     PrintErr,
     /// A string as the source writes it, with its quotes.
     Quoted,
+    /// The first character of a string and what is after it, as `Nil | Cons String String`.
+    FirstPiece,
     /// A number for an `Int`, `Float`, `String` or atom. Equal ones have the same.
     HashOf,
     ReadLine,
@@ -79,7 +81,7 @@ pub enum BuiltinId {
 }
 
 impl BuiltinId {
-    pub const ALL: [BuiltinId; 12] = [
+    pub const ALL: [BuiltinId; 13] = [
         BuiltinId::Println,
         BuiltinId::Eprintln,
         BuiltinId::Panic,
@@ -87,6 +89,7 @@ impl BuiltinId {
         BuiltinId::PrintOut,
         BuiltinId::PrintErr,
         BuiltinId::Quoted,
+        BuiltinId::FirstPiece,
         BuiltinId::HashOf,
         BuiltinId::ReadLine,
         BuiltinId::Args,
@@ -103,6 +106,7 @@ impl BuiltinId {
             BuiltinId::PrintOut => "print_out",
             BuiltinId::PrintErr => "print_err",
             BuiltinId::Quoted => "quoted",
+            BuiltinId::FirstPiece => "first_piece",
             BuiltinId::HashOf => "hash_of",
             BuiltinId::ReadLine => "next_line",
             BuiltinId::Args => "given_args",
@@ -279,6 +283,8 @@ pub enum Native {
     Err,
     /// `panic` is `BuiltinId::Panic`.
     Root,
+    /// `uncons`, again and again, gives what `IrExprKind::For` does.
+    Walk,
 }
 
 #[derive(Debug, Clone)]
@@ -373,6 +379,13 @@ pub enum IrExprKind {
         source: Box<IrExpr>,
         body: Box<IrExpr>,
     },
+    /// `body` again and again, with what it gave the last time in `slot`, and `init` at first. It
+    /// only ends by leaving a block around it, so it gives nothing itself.
+    Loop {
+        slot: u16,
+        init: Box<IrExpr>,
+        body: Box<IrExpr>,
+    },
     Case {
         scrutinee: Box<IrExpr>,
         branches: Vec<IrBranch>,
@@ -457,7 +470,7 @@ impl IrExpr {
             IrExprKind::MakeCtor { args: es, .. }
             | IrExprKind::ConcatAll(es)
             | IrExprKind::Tuple(es) => es.iter().for_each(f),
-            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } => {
+            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } | IrExprKind::Loop { init: a, body: b, .. } => {
                 f(a);
                 f(b);
             }
@@ -525,7 +538,7 @@ impl IrExpr {
             IrExprKind::MakeCtor { args: es, .. }
             | IrExprKind::ConcatAll(es)
             | IrExprKind::Tuple(es) => es.iter_mut().for_each(f),
-            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } => {
+            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } | IrExprKind::Loop { init: a, body: b, .. } => {
                 f(a);
                 f(b);
             }
@@ -802,6 +815,7 @@ fn fmt_expr(e: &IrExpr, ctors: &[IrCtor]) -> String {
                 fmt_expr(body, ctors)
             )
         }
+        IrExprKind::Loop { slot, init, body } => format!("(loop %{slot} = {} => {})", fmt_expr(init, ctors), fmt_expr(body, ctors)),
         IrExprKind::Case {
             scrutinee,
             branches,

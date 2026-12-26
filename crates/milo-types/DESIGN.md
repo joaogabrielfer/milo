@@ -405,7 +405,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.4** (done) | Derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`; result types that come from evidence (`S.R`); arithmetic and `<>`; definitions of operators | 5.2, 5.3 |
 | **5.5** (done) | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
 | **5.6** (done) | `Pure` | 5.5 |
-| **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |
+| **5.7** (`Sequence` done) | `Sequence` in `for`, `Try` in `?`, and `Error` in `!!` and `main` | 5.4 |
 
 ### Operators
 
@@ -426,6 +426,16 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **What can't be forwarded falls back to built-in types** (`combine_as_built_in`): in a function with a written type, `x * x` on an open parameter means numbers, as it does in a program without modules. So naming `Add` in one file breaks no checked function in another.
 - **`(*) a b := …` is a definition with the name `(*)`.** `lift.rs` turns the operators in its scope into calls, before anything looks for modules.
 - **An operator as a value** (`(+)`) is a lambda. Its operands have empty spans, since evidence is found by span and the operator has the only one.
+
+### Loops
+
+`for x in s` needs a `Sequence S` whose `Item` is a variable, the type of `x` (`ask_to_walk`).
+
+- **Lists, ranges and strings are walked by the runtime** (`walks`), like the built-in types of operators. When nothing else is around, no requirement is made.
+- **A known source is decided at once** (`decide_last`), so the body knows its items. An unknown one waits, and `x` counts as an input until then: `x ?` can fail.
+- **What a module says is waited for.** An `Eq 'A` whose `'A` comes from the `Item` of a module that isn't chosen yet is decided after it (`awaited`, `said_vars`).
+- **A program that never names `Sequence`** can only loop over what the prelude has. It isn't checked as one whose signatures hide types (`File::names_sequence`), which costs more, and its mistakes are reported at the loop.
+- **In the IR**, a loop with a module is a `Loop` with a state. `milo-opt` turns it into a `For` where the module is the prelude's, so a generic loop costs the same as one over a list.
 
 ### Effects
 
@@ -457,7 +467,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **`Pure 'T` that flows into a variable** isn't an upper bound of `'T`, since only the pure ones flow. `Solver::pure_into` has it, for the walks that ask what callers choose.
 - **An error is where the value is used.** What it captures can be in another function, and that place gets the second label.
 
-It costs 2–4% of the time to check a program.
+It costs 2–6% of the time to check a program.
 
 ## Recursive types
 

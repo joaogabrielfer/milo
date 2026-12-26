@@ -443,7 +443,7 @@ Ranges come in two forms:
 - `a..=b` — inclusive (`a` through `b`)
 - `a..<b` — half-open (`a` up to, not including, `b`)
 
-`for pat in source => body` iterates over `Range`, `List`, or `String` (yielding each UTF-8 character as a 1-character `String`), binds `pat` on every element, and evaluates `body` for its effects. The body is a loose statement: an `Err` stops the loop and becomes its value. Otherwise the loop evaluates to `()`.
+`for pat in source => body` iterates over `Range`, `List`, `String` (yielding each UTF-8 character as a 1-character `String`), or [a type of yours](./08-implicits.md#looping-over-your-types), binds `pat` on every element, and evaluates `body` for its effects. The body is a loose statement: an `Err` stops the loop and becomes its value. Otherwise the loop evaluates to `()`.
 
 ```milo
 @test

@@ -134,6 +134,83 @@ impl Checker {
         result
     }
 
+    /// The type of the items of `src`, for the `for` at `at`. `from` is where `src` is.
+    pub(super) fn ask_to_walk(&mut self, src: &Ty, from: Span, at: Span) -> Ty {
+        if matches!(src.kind, TyKind::Unknown) {
+            return unknown();
+        }
+        let item = self.fresh(from);
+        // The prelude and what is derived only walk what the runtime does.
+        if self.walks(src, &self.implicit_scope()) || self.template("Sequence").is_none() {
+            self.facts.evidence.insert(at, vec![Evidence::Native]);
+            self.items_of(src, &item, from);
+            return item;
+        }
+        let sources = self.s.sources(src);
+        let known = !sources.is_empty() && !sources.iter().any(|t| matches!(t.kind, TyKind::Unknown | TyKind::Skolem(..) | TyKind::Inter(_) | TyKind::Filter(..)));
+        if known && !self.names_sequence {
+            self.report_not_walked(src, &sources, from);
+            return unknown();
+        }
+        let t = if let TyKind::Var(_) = src.kind { src.clone() } else { self.fresh(from) };
+        let _ = self.s.constrain(src, &t);
+        let whole = subst(&self.template("Sequence").expect("just found"), std::slice::from_ref(&t));
+        let TyKind::Exists(_, body) = &whole.kind else { return unknown() };
+        let items: Vec<(u32, TypeMember)> =
+            Solver::hidden_members(&whole).into_iter().map(|(id, m)| (id, TypeMember { ty: item.clone(), ..m })).collect();
+        let ty = self.s.fill(body, &items);
+        let need = Need { name: Rc::from("Q"), ty, written: Some(Written { name: Rc::from("Sequence"), args: vec![(src.clone(), false)] }), from: None };
+        self.implicits.walked.insert(at, from);
+        self.require_native(need, at, "for", None);
+        if known {
+            // What the items are is known for the body.
+            self.decide_last();
+        }
+        if let TyKind::Var(v) = item.kind {
+            // Like a parameter, it can be anything until the module is known.
+            if !self.s.has_values(&item) {
+                self.params.push(v);
+            }
+        }
+        item
+    }
+
+    /// Whether the runtime walks all that `src` can be, and nothing in scope says that it is done in
+    /// another way.
+    pub(super) fn walks(&self, src: &Ty, scope: &Rc<Scope>) -> bool {
+        let sources = self.s.sources(src);
+        let mut heads = Vec::new();
+        for t in &sources {
+            let Some(h) = self.head(t) else { return false };
+            let fits = match &h {
+                Head::Prim(p) => *p == Prim::String,
+                Head::Named(n) => &**n == "List" && self.is_built_in(n),
+                Head::Module(_) => self.is_built_in("Range") && self.s.is_sub(t, &mk(TyKind::Sum(Rc::from("Range"), vec![]), DUMMY)),
+                _ => false,
+            };
+            if !fits {
+                return false;
+            }
+            heads.push(h);
+        }
+        !sources.is_empty() && !self.is_overridden("Sequence", &heads, scope)
+    }
+
+    /// Says that `item` is what the runtime gives for each item of `src`.
+    fn items_of(&mut self, src: &Ty, item: &Ty, at: Span) {
+        for t in &self.s.sources(src) {
+            match self.head(t) {
+                Some(Head::Prim(_)) => drop(self.s.constrain(&prim(Prim::String, at), item)),
+                Some(Head::Module(_)) => drop(self.s.constrain(&prim(Prim::Int, at), item)),
+                _ => {}
+            }
+        }
+        let list = |x: Ty| mk(TyKind::Sum(Rc::from("List"), vec![x]), at);
+        let set = list(mk(TyKind::Any, at));
+        let bound = self.s.when(&list(item.clone()), &[self.s.op(&set, true)]);
+        let _ = self.s.constrain(src, &bound);
+    }
+
     /// The type of `-x`, by the module for `x`.
     pub(super) fn ask_to_negate(&mut self, of: &Ty, at: Span) -> Ty {
         if self.is_any_number([of, of]) {
@@ -204,6 +281,10 @@ impl Checker {
 
     /// Says what the runtime gives where it combines what `need` is for.
     pub(super) fn combined(&mut self, need: &Need, scope: &Rc<Scope>) {
+        if let Some(("Sequence", of)) = self.subject(&need.ty) {
+            let item = record(&need.ty).and_then(|r| r.get_type("Item")).expect("it has one").ty.clone();
+            return self.items_of(&of, &item, of.prov);
+        }
         let Some((signature, of)) = self.operands(&need.ty).filter(|(s, _)| *s != "Neg") else { return };
         let Some(TyKind::Var(_)) = record(&need.ty).and_then(|r| r.get_type("R")).map(|m| &m.ty.kind) else { return };
         if self.combines(signature, &of, scope) {

@@ -91,7 +91,7 @@ fn inputs(e: &mut IrExpr) -> Option<Vec<u16>> {
                 called.push(s);
             }
         }
-        IrExprKind::Unary { .. } | IrExprKind::Binary { .. } | IrExprKind::ConcatAll(_) | IrExprKind::If { .. } | IrExprKind::Case { .. } | IrExprKind::For { .. } => work += 1,
+        IrExprKind::Unary { .. } | IrExprKind::Binary { .. } | IrExprKind::ConcatAll(_) | IrExprKind::If { .. } | IrExprKind::Case { .. } | IrExprKind::For { .. } | IrExprKind::Loop { .. } => work += 1,
         _ => {}
     });
     // One call or one `+` says nothing that the function that is called doesn't.
@@ -126,6 +126,7 @@ fn each_slot(e: &mut IrExpr, f: &mut dyn FnMut(&mut u16, bool)) {
             }
         }),
         IrExprKind::For { pat, .. } => pat.for_each_slot_mut(&mut |s| f(s, true)),
+        IrExprKind::Loop { slot, .. } => f(slot, true),
         IrExprKind::Case { branches, .. } => branches.iter_mut().for_each(|b| b.pat.for_each_slot_mut(&mut |s| f(s, true))),
         _ => {}
     });

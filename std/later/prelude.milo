@@ -23,39 +23,6 @@ List T ::= Nil | Cons T (List T)            // [1, 2] is Cons 1 (Cons 2 Nil)
 
 Range :: { first: Int; last: Int }          // built by `a..=b` and `a..<b`
 
-// ---- Sequences -----------------------------------------------------------------
-// `for x in xs => body` loops over `Sequence.uncons`:
-//
-//     loop s := case Q.uncons s of
-//         | Nil => ()
-//         | Cons x rest => (body; loop rest)
-
-Sequence S :: {
-    Item: Type
-    uncons: S -> Nil | Cons Item S
-}
-
-@implicit
-list_sequence: Sequence (List 'T) = {
-    Item :: 'T
-    uncons xs = xs                          // List already uses Nil | Cons
-}
-
-@implicit
-range_sequence: Sequence Range = {
-    Item :: Int
-    uncons r = if r.first > r.last then Nil else Cons r.first { ..r; first = r.first + 1 }
-}
-
-/// Strings are taken apart one grapheme at a time, each as a `String`.
-@implicit
-string_sequence: Sequence String = {
-    Item :: String
-    uncons s = case std.string.split_first s of
-        | None => Nil
-        | Some (first, rest) => Cons first rest
-}
-
 // ---- Error propagation (`Try`) -------------------------------------------------
 // `x ?` evaluates `case T.split x of | Continue v => v | Break f => (exit block with f)`.
 

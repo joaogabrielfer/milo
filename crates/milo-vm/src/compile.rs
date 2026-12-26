@@ -559,6 +559,18 @@ impl Compiler<'_> {
                 self.emit(Op::Range { to, start, end, inclusive: *inclusive });
             }
             IrExprKind::For { pat, source, body } => self.for_loop(e, pat, source, body, to),
+            IrExprKind::Loop { slot, init, body } => {
+                let state = self.slot(*slot);
+                self.expr(init, Out::Into(state));
+                // A round doesn't know which cells the one before it has used.
+                self.cells = Cells::default();
+                let start = self.here();
+                let mark = self.mark();
+                self.expr(body, Out::Into(state));
+                self.release(mark);
+                self.emit(Op::Jump { at: start });
+                self.cells = Cells::default();
+            }
             IrExprKind::TupleGet { tuple, index } => {
                 let tuple = self.operand(tuple);
                 self.emit(Op::TupleGet { to, tuple, index: *index as u32 });

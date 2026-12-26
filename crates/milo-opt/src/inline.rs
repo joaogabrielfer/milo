@@ -205,6 +205,7 @@ impl Inliner<'_> {
             }
             IrExprKind::EarlyReturn { target: Some(id), .. } => block(id),
             IrExprKind::For { pat, .. } => rename_slots(pat, base),
+            IrExprKind::Loop { slot, .. } => *slot += base,
             IrExprKind::Case { branches, .. } => branches.iter_mut().for_each(|b| rename_slots(&mut b.pat, base)),
             // What was last in the body isn't last in the caller.
             IrExprKind::Call { is_tail: t, .. } => *t &= is_tail,
@@ -244,6 +245,7 @@ pub(crate) fn locals_of(e: &mut IrExpr) -> u16 {
                 }
             }
             IrExprKind::For { pat, .. } => pat.for_each_slot_mut(&mut |s| see(*s)),
+            IrExprKind::Loop { slot, .. } => see(*slot),
             IrExprKind::Case { branches, .. } => branches.iter_mut().for_each(|b| b.pat.for_each_slot_mut(&mut |s| see(*s))),
             _ => {}
         }

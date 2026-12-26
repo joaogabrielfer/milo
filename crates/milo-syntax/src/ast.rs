@@ -14,6 +14,8 @@ pub struct File {
     /// Whether a signature anywhere in it has a type that it doesn't say (`T: Type`). Known
     /// once `link` has walked the file.
     pub hides_types: bool,
+    /// The program says how to loop over a type, or may: it names `Sequence`.
+    pub names_sequence: bool,
     /// The files that it imports, with `import` or `use`, and where.
     pub imports: Vec<(String, Span)>,
     /// What each file calls the names of the program.

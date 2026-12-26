@@ -1873,6 +1873,9 @@ impl Lowerer {
                 let id = self.fresh_block();
                 let ir_body = self.lower_loose(ir_body, id, body.span);
                 self.fn_stack.last_mut().unwrap().scopes.pop();
+                if let Some(module) = self.operator_module(expr.span) {
+                    return self.loop_with(module, ir_source, ir_pat, ir_body, id, source.span, expr.span);
+                }
                 let looped = IrExprKind::For {
                     pat: ir_pat,
                     source: Box::new(ir_source),
@@ -3284,6 +3287,7 @@ impl Lowerer {
             "panic" => Some(BuiltinId::Panic),
             "show" => Some(BuiltinId::Show),
             "~quoted" => Some(BuiltinId::Quoted),
+            "~first_piece" => Some(BuiltinId::FirstPiece),
             "~hash_of" => Some(BuiltinId::HashOf),
             "~print_out" => Some(BuiltinId::PrintOut),
             "~print_err" => Some(BuiltinId::PrintErr),

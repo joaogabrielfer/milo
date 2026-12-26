@@ -42,7 +42,7 @@ error[$typeMismatch]: `for` can't loop over `Int`
 6 | loop_over_int () := for x in 5 => println x
   |                              ^ this is `Int`
   |
-  = help: `for` walks a list, a range (`1..=10`) or a `String`
+  = help: `for` walks a list, a range (`1..=10`), a `String`, or a type with a `Sequence`
 
 error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
   --> narrowing.milo:7:44

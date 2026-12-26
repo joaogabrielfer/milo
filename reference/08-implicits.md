@@ -560,6 +560,7 @@ The prelude is a Milo file, [`std/prelude.milo`](../std/prelude.milo), that the 
 | `Ord T :: { compare: (T, T) -> Ordering }` | For `Int`, `Float`, `String` and lists |
 | `Hash T :: { equality: Eq T; hash: T -> Int }` | For what has an `Eq` |
 | `Error E :: { error: E -> String }` | For `IoError` |
+| `Sequence S :: { Item: Type; uncons: S -> Nil \| Cons Item S }` | For lists, ranges and strings |
 | `map_err x f` | Changes the error in an `Err` |
 | `unreachable why` | Stops the program, for a place that is never reached |
 
@@ -787,6 +788,71 @@ used := (ranges.morning, 8 - 12)
 - **Inside its own definition, the operator is already the new one,** because functions see themselves. `(+) a b := a + b` never ends.
 - **Each operator is on its own:** defining `(==)` doesn't change `!=`.
 - **Arithmetic, `<>` and comparisons can be defined.** `and`, `or`, pipes, `>>`, `<<` and `??` mean the same everywhere (`$notOverloadable`).
+
+## Looping Over Your Types
+
+`for x in s` works for every type that has a `Sequence`. Its `uncons` gives the first item and what is left:
+
+```milo
+Countdown ::= Countdown Int
+
+implicit Sequence Countdown = {
+    Item :: Int
+    uncons (Countdown n) = if n == 0 then Nil else Cons n (Countdown (n - 1))
+}
+
+@expect = Err 2
+stopped := for n in Countdown 5 => (if n == 2 then Err n else ())
+```
+
+- **Lists, ranges and strings** have one in the prelude, and a loop over them makes nothing on the way.
+- **A function that doesn't write its type asks its caller.** One that does lists `Sequence`, and `Q.Item` is the type of the items:
+
+```milo
+Countdown ::= Countdown Int
+implicit Sequence Countdown = {
+    Item :: Int
+    uncons (Countdown n) = if n == 0 then Nil else Cons n (Countdown (n - 1))
+}
+
+@expect_type = .{Q: Sequence 'A} -> ('A, Q.Item -> Any) -> ()
+each xs f := for x in xs => f x
+
+to_list .{Q: Sequence 'S} (s: 'S) -> List Q.Item = case Q.uncons s of
+    | Nil => []
+    | Cons x rest => [x, ..to_list rest]
+
+@expect = [[3, 2, 1], [7, 8]]
+lists := [to_list (Countdown 3), to_list (7..=8)]
+
+@expect = ["h", "i"]
+letters := to_list "hi"
+```
+
+- **An instance can be made from another**, as any implicit can:
+
+```milo
+Doubled S ::= Doubled S
+
+@implicit
+sequence_doubled .{Q: Sequence 'S & { Item :: Int }} -> Sequence (Doubled 'S) = {
+    Item :: Int
+    uncons (Doubled s) = case Q.uncons s of
+        | Nil => Nil
+        | Cons x rest => Cons (x * 2) (Doubled rest)
+}
+
+@expect = Err 6
+found := for x in Doubled (1..=10) => (if x > 5 then Err x else ())
+```
+
+- **A loop goes over one kind of sequence.** For a `List Int | Range`, both of the prelude's, that is no problem. With a type of yours in the union, use `case` first.
+- **What has no `Sequence`** can't be walked:
+
+```milo
+@expect_error = $typeMismatch
+over_a_number () := for x in 5 => println x
+```
 
 ## Deriving Instances
 
@@ -1091,7 +1157,7 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **The other signatures of the standard library.** `Files`, `Logs`, `Sequence` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
+- **The other signatures of the standard library.** `Files`, `Logs`, `Try` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
 - **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Signatures of types that take types** (`Functor 'F`).
 - **The files of `Interacts`.**

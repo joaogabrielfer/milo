@@ -92,6 +92,7 @@ pub fn expr(e: &IrExpr) -> String {
         IrExprKind::ConcatAll(es) => node("ConcatAll", [all(es)]),
         IrExprKind::Range { inclusive, start, end } => node("Range", [inclusive.to_string(), expr(start), expr(end)]),
         IrExprKind::For { pat, source, body } => node("For", [pattern(pat), expr(source), expr(body)]),
+        IrExprKind::Loop { slot: s, init, body } => node("Loop", [slot(*s), expr(init), expr(body)]),
         IrExprKind::Case { scrutinee, branches, pass_through } => {
             let branches = branches.iter().map(|b| array([pattern(&b.pat), or_null(b.guard.as_ref().map(expr)), expr(&b.body)]));
             node("Case", [expr(scrutinee), array(branches), pass_through.to_string()])
