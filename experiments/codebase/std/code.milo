@@ -1,0 +1,51 @@
+/// (Codebase experiment: see experiments/codebase/README.md.)
+/// A program's own code, as two effects: one to look, one to change. Runs on today's compiler,
+/// with a codebase that the caller provides.
+@module.doc = "Looking at code and changing it, one definition at a time"
+
+/// One version of a definition.
+Definition :: {
+    path: String                            // `shop.cart.total`
+    source: String                          // rendered for whoever reads it
+    type_text: String
+    own: String                             // hash: did this definition change?
+    full: String                            // hash: did it, or anything that it uses, change?
+}
+
+Edit ::=
+    | Define String String                  // a path, and its new source
+    | Rename String String
+    | Remove String
+
+/// What a change would do. Nothing is saved yet.
+Report :: {
+    edits: List Edit
+    base: String                            // the version that it was tried on
+    problems: List String
+    /// Definitions that mean something else now, though nobody edited them.
+    also_changed: List String
+    failed_tests: List String
+}
+
+ReadsCode :: {
+    find: String -> Option Definition
+    users: String -> List Definition
+    try_edits: List Edit -> Report          // looks at a copy, so it changes nothing
+}
+
+KeepError ::=
+    | HasProblems
+    | ChangedMeanwhile                      // the codebase isn't at `base` any more
+
+ChangesCode :: {
+    keep: (Report, String) -> Result () KeepError      // the text says why
+}
+
+find .{C: ReadsCode} (path: String) -> Option Definition = C.find path
+users .{C: ReadsCode} (path: String) -> List Definition = C.users path
+try_edits .{C: ReadsCode} (edits: List Edit) -> Report = C.try_edits edits
+keep .{C: ChangesCode} (report: Report) (why: String) -> Result () KeepError = C.keep report why
+
+/// Runs code that an agent wrote. It is given `ReadsCode` and nothing else. Once `Pure` is built,
+/// the parameter's type is `Pure (…)`, so that it can't bring other effects along.
+ask .{C: ReadsCode} (question: .{C: ReadsCode} -> () -> 'T) -> 'T = question.{C} ()

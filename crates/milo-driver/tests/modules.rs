@@ -498,26 +498,54 @@ fn derivation_experiment_runs_by_hand() {
     assert_program_passes("experiments/derivation/examples/by_hand.milo", 7);
 }
 
+/// Checks an example of an experiment, with the files that it imports.
+fn assert_experiment_passes(root: &str, library: &[&str], example: &str, expected: usize) {
+    let mut db = InMemoryDb::new();
+    let mut add = |file: &str| {
+        let path = format!("experiments/{root}/{file}");
+        let src = fs::read_to_string(repo_root().join(&path)).unwrap();
+        db.add_file(&path, src)
+    };
+    for file in library {
+        add(file);
+    }
+    let id = add(example);
+    let report = test_file(&db, id);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), expected);
+    for r in &report.results {
+        assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
+    }
+}
+
 /// The library part of the proposal for saved data. Only `deriving Storable` is written by hand.
 #[test]
 fn persistence_experiment_runs_today() {
     let library = ["std/storable.milo", "std/store.milo"];
-    for (example, expected) in [("examples/notes.milo", 11), ("examples/surprises.milo", 3)] {
-        let mut db = InMemoryDb::new();
-        let mut add = |file: &str| {
-            let path = format!("experiments/persistence/{file}");
-            let src = fs::read_to_string(repo_root().join(&path)).unwrap();
-            db.add_file(&path, src)
-        };
-        for file in library {
-            add(file);
-        }
-        let id = add(example);
-        let report = test_file(&db, id);
-        assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
-        assert_eq!(report.results.len(), expected);
-        for r in &report.results {
-            assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
-        }
-    }
+    assert_experiment_passes("persistence", &library, "examples/notes.milo", 11);
+    assert_experiment_passes("persistence", &library, "examples/surprises.milo", 3);
+}
+
+/// What an agent may do with a codebase is decided by the effects that it is given.
+#[test]
+fn codebase_experiment_runs_today() {
+    assert_experiment_passes("codebase", &["std/code.milo"], "examples/agent.milo", 3);
+}
+
+/// Both sides are fine on their own, and what a line-based merge makes of them isn't.
+#[test]
+fn a_clean_merge_can_change_what_code_means() {
+    assert_experiment_passes("codebase", &[], "examples/merge/theirs.milo", 1);
+
+    let read = |name: &str| {
+        fs::read_to_string(repo_root().join("experiments/codebase/examples/merge").join(name)).unwrap()
+    };
+    let (base, ours, theirs) = (read("base.milo"), read("ours.milo"), read("theirs.milo"));
+    // `theirs` only adds lines at the end, so this is the merge that Git makes.
+    let added = theirs.strip_prefix(&base).unwrap();
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("merged.milo", ours + added);
+    let report = test_file(&db, id);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert!(!report.results[0].passed);
 }

@@ -1,0 +1,19 @@
+/// Three versions of one file, for `git merge-file`. See experiments/codebase/README.md.
+Price ::= Price Int
+
+cents (Price n) := n
+
+same .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b
+
+implicit Eq Price = { eq a b = cents a == cents b }
+
+// ---- Cart ----
+
+first_price := Price 1999
+
+// ---- Offers ----
+
+offer := Price 1950
+
+@expect = False
+is_full_price := same offer first_price
