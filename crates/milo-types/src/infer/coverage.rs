@@ -659,7 +659,7 @@ impl Checker {
                     TyKind::Prim(p) => format!("any other `{}`", p.name()),
                     _ => "any other value".into(),
                 },
-                TyKind::Any | TyKind::Skolem(..) => "any value".into(),
+                TyKind::Any | TyKind::Skolem(..) | TyKind::Applied(..) => "any value".into(),
                 TyKind::Module(r) if r.fields.iter().any(|f| f.optional && m.needs_field(&f.name)) => {
                     let absent = r.fields.iter().find(|f| f.optional && m.needs_field(&f.name)).expect("just found");
                     format!("a module without `{}`", absent.name)
@@ -1100,6 +1100,9 @@ impl<'a> Closing<'a> {
             return unknown();
         }
         self.budget -= 1;
+        if let Some(now) = self.s.applied_now(t) {
+            return self.close_filtered(&now, ops);
+        }
         let mut all = |xs: &[Ty]| xs.iter().map(|x| self.close(x)).collect::<Vec<Ty>>();
         let kind = match &t.kind {
             TyKind::Var(v) => return self.close_var(*v, t, ops),
@@ -1108,6 +1111,7 @@ impl<'a> Closing<'a> {
                 return self.close_filtered(b, &ops);
             }
             TyKind::When(..) => return unknown(),
+            TyKind::Applied(h, xs) => TyKind::Applied(h.clone(), all(xs)),
             TyKind::Ctor(c, xs) => TyKind::Ctor(c.clone(), all(xs)),
             TyKind::Sum(n, xs) => TyKind::Sum(n.clone(), all(xs)),
             TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),

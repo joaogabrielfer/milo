@@ -90,6 +90,8 @@ pub struct Saved {
 enum Change {
     Lower(VarId),
     Upper(VarId),
+    /// The level that it had.
+    Level(VarId, u32),
     Cached((usize, usize)),
 }
 
@@ -283,9 +285,14 @@ impl Solver {
     }
 
     /// A recursive `::` type (or `Range`) as what it stands for, or `None` for any other type.
+    /// An `'F 'A` whose `'F` is known by now is also one of these.
     pub fn unfold(&self, t: &Ty) -> Option<Ty> {
         match &t.kind {
             TyKind::Sum(n, _) if self.is_alias(n) => self.expand(t),
+            TyKind::Applied(..) | TyKind::Filter(..) => {
+                let now = self.applied_now(t)?;
+                Some(self.unfold(&now).unwrap_or(now))
+            }
             _ => None,
         }
     }
@@ -469,7 +476,7 @@ impl Solver {
         Some(mk(rebuild(parts), first.prov))
     }
 
-    fn mismatch(found: &Ty, expected: &Ty) -> Mismatch {
+    pub fn mismatch(found: &Ty, expected: &Ty) -> Mismatch {
         Self::failed(found, expected, MismatchKind::Types)
     }
 
@@ -489,6 +496,7 @@ impl Solver {
             match c {
                 Change::Lower(v) => drop(self.vars[v.0 as usize].lower.pop()),
                 Change::Upper(v) => drop(self.vars[v.0 as usize].upper.pop()),
+                Change::Level(v, level) => self.vars[v.0 as usize].level = level,
                 Change::Cached(key) => drop(self.cache.remove(&key)),
             }
         }
@@ -523,7 +531,7 @@ impl Solver {
 
     /// Whether what is recorded now will be undone. Then levels don't matter, and a copy of a frozen
     /// variable on another level would let its bounds through.
-    fn in_trial(&self) -> bool {
+    pub fn in_trial(&self) -> bool {
         !self.frozen.is_empty()
     }
 
@@ -782,6 +790,13 @@ impl Solver {
                     let l2 = self.extrude(lhs, true, b_level, &mut HashMap::default());
                     self.constrain(&l2, rhs)
                 }
+            }
+            (TyKind::Family(a, x), TyKind::Family(b, y)) if a == b && x == y => Ok(()),
+            (TyKind::Applied(..), TyKind::Applied(..) | TyKind::When(..) | TyKind::Sum(..) | TyKind::Ctor(..) | TyKind::Union(_) | TyKind::Abstract(..))
+            | (TyKind::Sum(..) | TyKind::Ctor(..) | TyKind::Abstract(..) | TyKind::Union(_), TyKind::Applied(..))
+                if let Some(r) = self.constrain_applied(lhs, rhs) =>
+            {
+                r
             }
             // `x \ P <: R` is `x <: R | P`, recorded on `x` itself.
             (TyKind::Filter(b, ops), _) if matches!(b.kind, TyKind::Var(_)) => {
@@ -1068,6 +1083,12 @@ impl Solver {
             return t;
         }
         match &t.kind {
+            // Its parts are equal to something, so a copy that is more or less won't do.
+            TyKind::Applied(..) => {
+                self.lower_level(t, level);
+                // Another node, or the constraint that this is for would count as done.
+                holding(t, t.holds.clone())
+            }
             TyKind::Var(v) => {
                 let v = *v;
                 if let Some(c) = seen.get(&(v, positive)) {
@@ -1112,8 +1133,10 @@ impl Solver {
         let mut work = vec![t.clone()];
         while let Some(t) = work.pop() {
             if let TyKind::Var(v) = t.kind {
-                let state = &mut self.vars[v.0 as usize];
-                if state.level > level {
+                let before = self.vars[v.0 as usize].level;
+                if before > level {
+                    self.changed(Change::Level(v, before));
+                    let state = &mut self.vars[v.0 as usize];
                     state.level = level;
                     work.extend(state.lower.iter().chain(&state.upper).cloned());
                 }
@@ -1236,6 +1259,11 @@ impl Solver {
                         // Another filter of the same variable may keep something else.
                         seen.remove(w);
                     }
+                }
+            }
+            TyKind::Applied(..) => {
+                if let Some(now) = self.applied_now(t) {
+                    self.collect_ty_heads(&now, seen, out);
                 }
             }
             TyKind::Prim(p) => out.push((p.name().to_string(), t.prov)),
@@ -1413,6 +1441,9 @@ impl Solver {
                 }
             }
             // So is `q.Queue 'A`, which needs the name even on its own.
+            TyKind::Applied(h, _) if self.is_given(h) => self.occurrences(&self.applied_now(t).expect("it is known"), positive, occ, seen, seen_filters),
+            // The arguments of `'F 'A` are too, but a variable that is only in one of them would say
+            // nothing: `'F (Some 'A)` rather than `'F ('B | Some 'A)`. So they count as any others.
             TyKind::Abstract(_, _, args) => {
                 for a in args {
                     self.occurrences(a, true, occ, seen, seen_filters);
@@ -1471,6 +1502,23 @@ impl Solver {
                 }
             }
         }
+    }
+
+    /// Whether the first part of an `Applied` is known, rather than a type variable.
+    fn is_given(&self, head: &Ty) -> bool {
+        self.known_family(head).is_some_and(|f| matches!(f.kind, TyKind::Family(..)))
+    }
+
+    /// `'F` for the first part of an `Applied`. The variables that are the same have one name.
+    fn family_name(&self, v: VarId, names: &mut Names) -> String {
+        let same = self.same_family(v);
+        if let Some(name) = same.iter().find_map(|w| names.get(w)) {
+            return name.clone();
+        }
+        let free = |n: &String| !names.values().any(|m| m == n);
+        let name = (0..).map(|i| if i < 21 { format!("'{}", char::from(b'F' + i as u8)) } else { format!("'F{}", i - 20) }).find(free).expect("they don't end");
+        names.insert(v, name.clone());
+        name
     }
 
     fn var_name(&self, names: &mut Names, v: VarId) -> String {
@@ -1535,6 +1583,10 @@ impl Solver {
                 }
                 seen.path.pop();
             }
+            TyKind::Applied(..) => match self.applied_now(t) {
+                Some(now) => self.flatten(&now, positive, both, seen, out),
+                None => out.push(t.clone()),
+            },
             TyKind::Union(xs) if positive => {
                 for x in xs {
                     self.flatten(x, positive, both, seen, out);
@@ -2037,6 +2089,20 @@ impl Solver {
                 None => format!("'{}", n.trim_start_matches('\'')),
             },
             TyKind::Param(i) => format!("'P{i}"),
+            TyKind::Family(n, Some(id)) if !self.shown_inside.borrow().contains(id) => self.abstract_name(*id, n),
+            TyKind::Family(n, _) => n.to_string(),
+            TyKind::Applied(h, xs) if self.is_given(h) => {
+                let now = if xs.is_empty() { self.known_family(h) } else { self.applied_now(t) };
+                self.show(&now.expect("it is known"), positive, both, names, prec)
+            }
+            TyKind::Applied(h, xs) => {
+                let h = match h.kind {
+                    TyKind::Var(v) => self.family_name(v, names),
+                    _ => self.show(h, positive, both, names, 2),
+                };
+                let parts: Vec<String> = xs.iter().map(|x| format!(" {}", self.show(x, positive, both, names, 2))).collect();
+                wrap(format!("{h}{}", parts.concat()), prec >= 2 && !xs.is_empty())
+            }
             TyKind::Fn(ps, r) => {
                 let lhs = if ps.len() == 1 && !matches!(ps[0].kind, TyKind::Tuple(_) | TyKind::Fn(..)) {
                     self.show(&ps[0], !positive, both, names, 1)
@@ -2140,12 +2206,21 @@ fn shown_as_kind(t: &TypeMember) -> bool {
 
 /// The next free letter, for a variable without a name.
 fn new_name(names: &mut Names, v: VarId) -> String {
-    let n = names.values().filter(|n| n.starts_with('\'')).count();
-    let name = || {
+    if let Some(name) = names.get(&v) {
+        return name.clone();
+    }
+    let letter = |n: usize| {
         let letter = (b'A' + (n % 26) as u8) as char;
         if n < 26 { format!("'{letter}") } else { format!("'{letter}{}", n / 26) }
     };
-    names.entry(v).or_insert_with(name).clone()
+    // Names like `'F` for types that take types are taken out of order.
+    let mut n = names.values().filter(|n| n.starts_with('\'')).count();
+    if names.values().any(|m| *m == letter(n)) || n > 0 && !names.values().any(|m| *m == letter(n - 1)) {
+        n = (0..).find(|n| !names.values().any(|m| *m == letter(*n))).expect("they don't end");
+    }
+    let name = letter(n);
+    names.insert(v, name.clone());
+    name
 }
 
 /// Members of a written union (or intersection), with nested ones flattened.
@@ -2208,7 +2283,7 @@ fn param_uses(t: &Ty, positive: bool, sums: &HashMap<Rc<str>, Vec<(bool, bool)>>
             }
         }
         // Types are compared for equality there.
-        TyKind::Abstract(_, _, args) => args.iter().for_each(|a| [true, false].iter().for_each(|p| param_uses(a, *p, sums, own))),
+        TyKind::Abstract(..) | TyKind::Applied(..) => parts(t).into_iter().for_each(|(a, _)| [true, false].iter().for_each(|p| param_uses(a, *p, sums, own))),
         TyKind::Module(r) => {
             r.fields.iter().for_each(|f| param_uses(&f.ty, positive, sums, own));
             r.types.iter().for_each(|m| [true, false].iter().for_each(|p| param_uses(&m.ty, *p, sums, own)));

@@ -393,7 +393,12 @@ impl Checker {
             return None;
         }
         let errors = self.diags.len();
-        let args = args.iter().zip(inputs.iter()).map(|(a, input)| (self.ty_of(a, cx), !input)).collect();
+        let kinds = self.alias_kinds.get(&name.name).cloned().unwrap_or_default();
+        let args = args.iter().zip(inputs.iter()).enumerate().map(|(i, (a, input))| match kinds.get(i) {
+            Some(n) if *n > 0 => (self.family(a, *n, cx), !input),
+            _ => (self.ty_of(a, cx), !input),
+        });
+        let args = args.collect();
         self.diags.truncate(errors);
         Some(Written { name: Rc::from(name.name.as_str()), args })
     }
@@ -405,8 +410,9 @@ impl Checker {
             return Some(known.clone());
         }
         let (params, body) = self.aliases.get(name).cloned()?;
-        if self.alias_kinds.contains_key(name) {
-            return None;
+        if let Some(kinds) = self.alias_kinds.get(name) {
+            // Functions both take and give them.
+            return Some(kinds.iter().map(|_| false).collect());
         }
         let errors = self.diags.len();
         let t = applied_alias(self, name, &params, &body);
@@ -1195,6 +1201,14 @@ impl Checker {
         let mut results = Vec::new();
         if g.unmet == Unmet::Forward {
             vars_in(&g.ty, &mut results);
+            // `'F` in the `'F Int` that comes out of it.
+            let mut i = 0;
+            while i < results.len() {
+                for l in &self.s.vars[results[i].0 as usize].lower {
+                    vars_in(l, &mut results);
+                }
+                i += 1;
+            }
         }
         let mut all = own;
         let mut known = true;
@@ -1770,7 +1784,7 @@ impl Checker {
             None => match self.head(first) {
                 Some(h) => vec![h],
                 // Only what is for more than one type can be for a type that callers choose.
-                None if matches!(first.kind, TyKind::Skolem(..)) => Vec::new(),
+                None if matches!(first.kind, TyKind::Skolem(..) | TyKind::Applied(..)) => Vec::new(),
                 None => return all(),
             },
         };
@@ -1807,6 +1821,7 @@ impl Checker {
             TyKind::Ctor(c, _) => Head::Named(self.s.sum_of(c).unwrap_or_else(|| c.clone())),
             TyKind::Sum(n, _) if !self.s.is_alias(n) => Head::Named(n.clone()),
             TyKind::Sum(..) => return self.head(&self.s.unfold(t)?),
+            TyKind::Applied(..) => return self.head(&self.s.applied_now(t)?),
             TyKind::Module(r) => Head::Module(r.fields.iter().find(|f| !f.optional)?.name.clone()),
             _ => return None,
         })
@@ -1986,6 +2001,11 @@ impl Checker {
 
     /// Whether something is wrong with the expression that `r` is for, so its type says little.
     fn is_broken(&self, r: &Requirement) -> bool {
+        let mut vars = Vec::new();
+        vars_in(&r.need.ty, &mut vars);
+        if vars.iter().any(|v| self.nameless.contains(v)) {
+            return true;
+        }
         self.diags.iter().any(|d| d.span.file == r.at.file && d.span.start <= r.at.start && r.at.end <= d.span.end)
     }
 

@@ -1,6 +1,7 @@
 //! The Milo type checker (milestone M3). See `DESIGN.md`.
 
 mod compact;
+mod families;
 mod infer;
 mod narrow;
 mod packages;

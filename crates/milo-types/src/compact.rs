@@ -162,7 +162,7 @@ impl Compact<'_> {
         let mut found: Vec<(Ty, Side)> = match &t.kind {
             TyKind::Sum(n, xs) => xs.iter().enumerate().map(|(i, x)| (x.clone(), self.argument(n, i, side))).collect(),
             // Nothing says how its values use the arguments.
-            TyKind::Abstract(_, _, xs) => xs.iter().map(|x| (x.clone(), Side::Both)).collect(),
+            TyKind::Abstract(..) | TyKind::Applied(..) => parts(t).into_iter().map(|(x, _)| (x.clone(), Side::Both)).collect(),
             TyKind::Module(r) => {
                 let fields = r.fields.iter().map(|f| (f.ty.clone(), side));
                 fields.chain(r.types.iter().map(|m| (m.ty.clone(), Side::Both))).collect()
@@ -194,6 +194,7 @@ impl Compact<'_> {
                 return;
             }
             let TyKind::Var(v) = t.kind else {
+                let t = self.s.applied_now(&t).unwrap_or(t);
                 todo.extend(self.inside(&t, side));
                 continue;
             };
@@ -219,6 +220,7 @@ impl Compact<'_> {
         let mut todo = vec![(t.clone(), Side::Out, Passed::new())];
         while let Some((t, side, mut passed)) = todo.pop() {
             let TyKind::Var(v) = t.kind else {
+                let t = self.s.applied_now(&t).unwrap_or(t);
                 // `x <: When(R, ops)`: what is left of `x` goes into `R`. Anywhere else, a value
                 // comes out of another one, and nothing is known about it.
                 match &t.kind {
@@ -275,7 +277,7 @@ impl Compact<'_> {
                     rest.iter().for_each(|x| self.follow(x, side, out));
                 }
             }
-            _ => out.ends.push(t.clone()),
+            _ => out.ends.push(self.s.applied_now(t).unwrap_or_else(|| t.clone())),
         }
     }
 
@@ -305,7 +307,7 @@ impl Compact<'_> {
         for l in &self.s.vars[v.0 as usize].lower {
             match &l.kind {
                 TyKind::Var(w) if self.is_own(*w) => self.follow_plain(*w, out),
-                _ => out.ends.push(l.clone()),
+                _ => out.ends.push(self.s.applied_now(l).unwrap_or_else(|| l.clone())),
             }
         }
     }
@@ -465,6 +467,8 @@ impl Compact<'_> {
     // ---- The new type ----------------------------------------------------------------------
 
     fn rebuild(&mut self, t: &Ty, side: Side) -> Ty {
+        let now = self.s.applied_now(t);
+        let t = now.as_ref().unwrap_or(t);
         match &t.kind {
             TyKind::Var(v) if self.is_own(*v) => self.place(*v, side),
             _ if self.s.level_of(t) <= self.level => t.clone(),
@@ -644,6 +648,14 @@ fn write_key(t: &Ty, out: &mut String) {
         TyKind::Ctor(c, xs) => write!(out, "c {c}(").map(|()| list(xs, out)),
         TyKind::Sum(n, xs) => write!(out, "t {n}(").map(|()| list(xs, out)),
         TyKind::Abstract(_, id, xs) => write!(out, "a{id}(").map(|()| list(xs, out)),
+        TyKind::Family(n, id) => write!(out, "k{n}{}", id.unwrap_or(0)),
+        TyKind::Applied(h, xs) => {
+            out.push('@');
+            write_key(h, out);
+            out.push('(');
+            list(xs, out);
+            Ok(())
+        }
         TyKind::Filter(b, ops) | TyKind::When(b, ops) => {
             out.push(if matches!(t.kind, TyKind::When(..)) { 'w' } else { 'f' });
             for o in ops.iter() {

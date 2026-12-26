@@ -1,6 +1,6 @@
 /// What the prelude gets later: this isn't loaded. `../prelude.milo` is the one that programs have.
 ///
-/// Not drafted here: Hash, Functor, Applicative, the operator signatures, base/common effect
+/// Not drafted here: Hash, the operator signatures, base/common effect
 /// signatures (`Writes`, `Interacts`, …), `println`, `eprintln` and `panic`.
 @module.doc = "Drafts of what the prelude gets later"
 

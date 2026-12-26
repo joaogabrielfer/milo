@@ -180,6 +180,8 @@ pub struct Checker {
     /// What the parameters of `::` types take, for the ones with a parameter like
     /// `F: Type -> Type`.
     alias_kinds: HashMap<String, Vec<usize>>,
+    /// The variables like `'F` that were given something that has no name to go by. That is reported.
+    nameless: Vec<VarId>,
     /// Where the outermost alias being expanded is used.
     alias_use: Option<Span>,
     /// The aliases being expanded.
@@ -282,7 +284,7 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Applicative", "Files", "Functor", "Logs", "Type",
+    "Files", "Logs", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -295,6 +297,7 @@ impl Checker {
             globals: HashMap::default(),
             aliases: HashMap::default(),
             alias_kinds: HashMap::default(),
+            nameless: Vec::new(),
             alias_use: None,
             rereading: Vec::new(),
             diags: Vec::new(),
@@ -484,6 +487,26 @@ impl Checker {
 
     // ---- Type expressions -----------------------------------------------------------
 
+    /// The type variable that is written as `name`, which takes `takes` types where it is written.
+    fn written_family(&mut self, name: &str, takes: usize, cx: &mut TvCtx, sp: Span) -> Ty {
+        let key = |n: usize| if n == 0 { name.to_string() } else { format!("{name}/{n}") };
+        let template = matches!(cx.mode, TvMode::Template);
+        let known = |k: &String| if template { cx.vars.contains_key(&format!("var:{k}")) } else { cx.vars.contains_key(k) };
+        if let Some(n) = (0..4).find(|n| *n != takes && known(&key(*n))) {
+            let what = |n: usize| match n {
+                0 => "nothing".to_string(),
+                1 => "1 type".to_string(),
+                n => format!("{n} types"),
+            };
+            let d = Diagnostic::error("$arityMismatch", format!("`'{name}` takes {} here, and {} elsewhere", what(takes), what(n)), sp)
+                .with_label(format!("takes {}", what(takes)))
+                .with_help("a type variable always takes the same number of types");
+            self.push_once(d);
+            return unknown();
+        }
+        self.written_var(&key(takes), cx, sp)
+    }
+
     /// The type variable that is written as `name`.
     fn written_var(&mut self, name: &str, cx: &mut TvCtx, sp: Span) -> Ty {
         if let TvMode::Template = cx.mode {
@@ -494,7 +517,7 @@ impl Checker {
         }
         let t = match cx.mode {
             TvMode::Flex(level) => self.s.fresh(level, sp),
-            _ => self.s.skolem(name, sp),
+            _ => self.s.skolem(name.split('/').next().unwrap_or(name), sp),
         };
         cx.vars.insert(name.to_string(), t.clone());
         t
@@ -623,10 +646,12 @@ impl Checker {
                 }
             }
             TypeKind::Var { name, args } => {
-                if !args.is_empty() {
-                    return unknown();
+                let head = self.written_family(name, args.len(), cx, sp);
+                if args.is_empty() || matches!(head.kind, TyKind::Unknown) {
+                    return head;
                 }
-                self.written_var(name, cx, sp)
+                let args = args.iter().map(|a| self.ty_of(a, cx)).collect();
+                mk(TyKind::Applied(head, args), sp)
             }
             TypeKind::Atom(a) => mk(TyKind::AtomLit(Rc::from(a.as_str())), sp),
             TypeKind::IntLit(n) if cx.literals => mk(TyKind::Lit(Lit::Ints(*n, *n)), sp),
@@ -1111,7 +1136,7 @@ impl Checker {
             let at = if m.path.is_empty() { String::new() } else { format!("in the field `{}`, ", m.path.join(".")) };
             d = d.with_note(format!("{at}`{inner_f}` is not {} `{inner_e}`", article(&inner_e)));
         }
-        if let Some(note) = self.mismatch_note(&m.found, &m.expected) {
+        if let Some(note) = self.mismatch_note(&m.found, &m.expected).or_else(|| self.nameless_note(&m)) {
             d = d.with_note(note);
         }
         if let Some(name) = self.untested_names.get(&m.found.prov).filter(|_| matches!(m.found.kind, TyKind::Any)) {
@@ -1451,7 +1476,7 @@ impl Checker {
         for (name, t) in &tv.vars {
             if let TyKind::Var(v) = t.kind {
                 self.implicits.generic.push(v);
-                self.implicits.written_vars.insert(v, Rc::from(name.as_str()));
+                self.implicits.written_vars.insert(v, Rc::from(name.split('/').next().unwrap_or(name)));
             }
         }
         self.leave_scope(scope);

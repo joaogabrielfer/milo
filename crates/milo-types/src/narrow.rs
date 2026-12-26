@@ -82,6 +82,8 @@ pub fn as_pattern(t: &Ty, over: bool) -> Ty {
         | TyKind::Needs(..)
         | TyKind::Forall(..)
         | TyKind::Abstract(..)
+        | TyKind::Applied(..)
+        | TyKind::Family(..)
         | TyKind::Pure
         | TyKind::Inter(_) => {
             if over { TyKind::Any } else { TyKind::Void }
@@ -108,6 +110,10 @@ impl Solver {
 
     fn untestable_in(&self, t: &Ty, inside: &mut Vec<Rc<str>>) -> Option<Ty> {
         match &t.kind {
+            TyKind::Applied(..) => match self.applied_now(t) {
+                Some(now) => self.untestable_in(&now, inside),
+                _ => Some(t.clone()),
+            },
             TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Abstract(..) | TyKind::Pure => {
                 Some(t.clone())
             }
@@ -137,7 +143,11 @@ impl Solver {
         let all = |xs: &[Ty]| xs.iter().map(|x| self.testable(x)).collect::<Vec<_>>();
         let kind = match &t.kind {
             TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown | TyKind::Pure => TyKind::Any,
-            TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Inter(_) | TyKind::When(..) | TyKind::Abstract(..) => TyKind::Any,
+            TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Inter(_) | TyKind::When(..) | TyKind::Abstract(..) | TyKind::Family(..) => TyKind::Any,
+            TyKind::Applied(..) => match self.applied_now(t) {
+                Some(now) => return self.testable(&now),
+                _ => TyKind::Any,
+            },
             // `'T & Number` still tests for a `Number`.
             TyKind::Filter(b, ops) => return self.filter_all(&self.testable(b), ops),
             TyKind::Tuple(xs) => TyKind::Tuple(all(xs)),
@@ -286,6 +296,9 @@ impl Solver {
     }
 
     pub fn filter(&self, t: &Ty, op: FilterOp) -> Ty {
+        if let Some(now) = self.applied_now(t) {
+            return self.filter(&now, op);
+        }
         let key = (Rc::as_ptr(t) as usize, op);
         if let Some((_, r)) = self.narrow.borrow().memo.get(&key) {
             return r.clone();
@@ -371,7 +384,7 @@ impl Solver {
             let parts: Vec<Ty> = ms
                 .iter()
                 .map(|m| match &m.kind {
-                    TyKind::Var(_) | TyKind::Skolem(..) if claimed => {
+                    TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Applied(..) if claimed => {
                         if keep { void() } else { m.clone() }
                     }
                     _ => self.filter(m, op),
@@ -499,7 +512,7 @@ impl Solver {
     fn is_symbolic(t: &Ty) -> bool {
         matches!(
             t.kind,
-            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Any | TyKind::Pure | TyKind::Prim(Prim::Atom) | TyKind::Filter(..)
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Any | TyKind::Pure | TyKind::Prim(Prim::Atom) | TyKind::Filter(..) | TyKind::Applied(..)
         )
     }
 
@@ -907,6 +920,14 @@ impl Solver {
             (TyKind::Lit(l), TyKind::Prim(q)) => l.base() == *q || *q == Prim::Number && l.base() != Prim::String,
             (TyKind::AtomLit(_), TyKind::Prim(Prim::Atom)) => true,
             (TyKind::Skolem(_, x), TyKind::Skolem(_, y)) => x == y,
+            (TyKind::Family(m, x), TyKind::Family(n, y)) => m == n && x == y,
+            (TyKind::Applied(f, xs), TyKind::Applied(g, ys)) => {
+                let same = match (&f.kind, &g.kind) {
+                    (TyKind::Var(v), TyKind::Var(w)) => self.same_family(*v).contains(w),
+                    _ => matches!((self.known_family(f), self.known_family(g)), (Some(f), Some(g)) if go(&f, &g)),
+                };
+                same && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y) && go(y, x))
+            }
             (TyKind::Tuple(xs), TyKind::Tuple(ys)) => xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| go(x, y)),
             (TyKind::Fn(ps, r), TyKind::Fn(qs, s)) => ps.len() == qs.len() && qs.iter().zip(ps).all(|(q, p)| go(q, p)) && go(r, s),
             (TyKind::Needs(ns, t), TyKind::Needs(ms, u)) => {
@@ -983,6 +1004,12 @@ impl Solver {
         let (v, ops) = match &t.kind {
             TyKind::Union(xs) => return xs.iter().for_each(|x| self.collect_sources(x, seen, out)),
             TyKind::Var(v) => (*v, None),
+            TyKind::Applied(..) => {
+                return match self.applied_now(t) {
+                    Some(now) => self.collect_sources(&now, seen, out),
+                    None => out.push(t.clone()),
+                };
+            }
             TyKind::Filter(b, ops) if matches!(b.kind, TyKind::Var(_)) => {
                 let TyKind::Var(v) = b.kind else { unreachable!() };
                 (v, Some(ops.clone()))

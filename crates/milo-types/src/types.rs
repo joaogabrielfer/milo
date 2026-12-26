@@ -99,6 +99,13 @@ pub enum TyKind {
     Abstract(Rc<str>, u32, Vec<Ty>),
     /// A rigid type variable from a checked declaration (`id: 'A -> 'A`).
     Skolem(Rc<str>, u32),
+    /// `'F 'A`: a type that isn't known yet, given these. The first is a variable (or a skolem)
+    /// that can only be one `Family`. Read it through `Solver::unfold`, which knows if it is one by
+    /// now. See `families.rs`.
+    Applied(Ty, Vec<Ty>),
+    /// A type that takes types, by its name: `List` or `Option`. An abstract one has its id too.
+    /// It is only the first part of an `Applied`, and in the bounds of the variables that are.
+    Family(Rc<str>, Option<u32>),
     /// A placeholder in a constructor payload or sum template, replaced on use.
     Param(u32),
 }
@@ -309,7 +316,7 @@ impl Has {
         let has = Has::of_kind(kind);
         let bits = match (kind, holds) {
             (TyKind::Any | TyKind::Var(_) | TyKind::Inter(_), _) => Has::CARRIES.0,
-            (TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..), Holds::Unsaid) => Has::CARRIES.0,
+            (TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..) | TyKind::Applied(..), Holds::Unsaid) => Has::CARRIES.0,
             (_, Holds::Only(cs)) if !cs.is_empty() => {
                 let open = cs.iter().any(|c| c.ty.has(Has::HELD.or(Has::OPEN).or(Has::ABSTRACT)));
                 Has::CARRIES.0 | if open { Has::HELD.0 } else { 0 }
@@ -461,6 +468,10 @@ fn each_part(kind: &TyKind, f: &mut dyn FnMut(&Ty)) {
         TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Sum(_, xs) | TyKind::Union(xs) | TyKind::Inter(xs) | TyKind::Abstract(_, _, xs) => {
             xs.iter().for_each(f);
         }
+        TyKind::Applied(h, xs) => {
+            f(h);
+            xs.iter().for_each(f);
+        }
         TyKind::Module(r) => {
             r.fields.iter().for_each(|x| f(&x.ty));
             r.types.iter().for_each(|x| f(&x.ty));
@@ -480,6 +491,7 @@ pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
         }
         TyKind::Module(r) => r.fields.iter().map(|f| &f.ty).chain(r.types.iter().map(|t| &t.ty)).map(|t| (t, false)).collect(),
         TyKind::Abstract(_, _, xs) => xs.iter().map(|x| (x, false)).collect(),
+        TyKind::Applied(h, xs) => std::iter::once(h).chain(xs).map(|x| (x, false)).collect(),
         TyKind::Exists(_, b) | TyKind::Forall(_, b) | TyKind::Filter(b, _) | TyKind::When(b, _) => vec![(b, false)],
         TyKind::Var(_)
         | TyKind::Prim(_)
@@ -490,6 +502,7 @@ pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
         | TyKind::Void
         | TyKind::Unknown
         | TyKind::Skolem(..)
+        | TyKind::Family(..)
         | TyKind::Param(_) => Vec::new(),
     }
 }
@@ -518,6 +531,7 @@ pub fn map_parts(t: &Ty, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Ty {
             TyKind::Module(Record { types, ..fields })
         }
         TyKind::Abstract(n, id, xs) => TyKind::Abstract(n.clone(), *id, xs.iter().map(|x| f(x, false)).collect()),
+        TyKind::Applied(h, xs) => TyKind::Applied(f(h, false), xs.iter().map(|x| f(x, false)).collect()),
         TyKind::Exists(ids, b) => TyKind::Exists(ids.clone(), f(b, false)),
         TyKind::Forall(ids, b) => TyKind::Forall(ids.clone(), f(b, false)),
         TyKind::Any | TyKind::Skolem(..) | TyKind::Prim(_) if !captures(t).is_empty() => t.kind.clone(),

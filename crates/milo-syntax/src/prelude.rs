@@ -24,7 +24,7 @@ pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
 
 /// The signatures that it has implicits of, each with a member that only it has.
 const SIGNATURES: &[(&str, &str)] =
-    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Sequence", "uncons"), ("Try", "split")];
+    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Sequence", "uncons"), ("Try", "split"), ("Applicative", "apply"), ("Functor", "map")];
 
 /// The signatures of the operators that give a result of another type, each with its member. The
 /// operators only look for modules of the ones that a program names: without another module, only
@@ -269,6 +269,10 @@ impl Wanted {
             // A function that asks for one gets it from the root in the end.
             if BASE.iter().any(|(name, _)| of(name).any(|i| needed[i])) {
                 waiting.extend(of(ROOT).filter(|i| !needed[*i]));
+            }
+            // A module for `Applicative` is one for `Functor`.
+            if signatures.contains(&"Functor") {
+                waiting.extend(of("Applicative").filter(|i| !needed[*i]));
             }
             about.retain(|i| {
                 let is_used = of(&p.about[i]).any(|t| needed[t]);

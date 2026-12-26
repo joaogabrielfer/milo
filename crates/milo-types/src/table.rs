@@ -323,6 +323,8 @@ impl View<'_> {
     }
 
     fn parts(&mut self, t: &Ty, output: bool) -> Ty {
+        let now = self.s.applied_now(t);
+        let t = now.as_ref().unwrap_or(t);
         self.depth += 1;
         let mut all = |xs: &[Ty], output: bool| -> Vec<Ty> {
             xs.iter().map(|x| if output { self.output(x, &[]) } else { self.input(x) }).collect()
@@ -337,6 +339,13 @@ impl View<'_> {
                 let ps = all(ps, !output);
                 let r = all(std::slice::from_ref(r), output).remove(0);
                 TyKind::Fn(ps, r)
+            }
+            TyKind::Applied(h, xs) => {
+                let h = match h.kind {
+                    TyKind::Var(v) if self.naming.linked.contains(&v) => self.name(v),
+                    _ => h.clone(),
+                };
+                TyKind::Applied(h, xs.iter().map(|x| if output { self.output(x, &[]) } else { self.input(x) }).collect())
             }
             TyKind::Needs(ns, r) => {
                 let ns = ns.iter().map(|n| n.map(&mut |x, input| all(std::slice::from_ref(x), output != input).remove(0))).collect();

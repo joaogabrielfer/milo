@@ -57,6 +57,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/loops.milo", 20);
     assert_program_passes("tests/programs/sequences.milo", 14);
     assert_program_passes("tests/programs/try.milo", 24);
+    assert_program_passes("tests/programs/families.milo", 31);
     assert_program_passes("tests/programs/operators.milo", 26);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
@@ -242,6 +243,31 @@ fn golden_try_diagnostics() {
         of("x := A 1 ?\n"),
     ];
     assert_golden("diag_try.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_family_diagnostics() {
+    let of = |src: &str| diagnostics("main.milo", src);
+    let shown = [
+        // No module for it, and nothing says which.
+        of("Reader T ::= Reader (T -> Int)\nx := map (Reader (\\x => x + 1)) (\\x => x)\n"),
+        of("x := pure 5\n"),
+        of("f (x: 'F Int) -> 'F Int = map x (\\n => n)\n"),
+        // What isn't given anything, and unions, which have no name.
+        of("x := map 5 (\\x => x)\n"),
+        of("f (n: Nullable Int) := map n (\\x => x)\ng (r: Result Int String) := map r (\\x => x)\n"),
+        // Two types that take types, or two that they are given.
+        of("x := [1] |> lift2 (+) (Some 2)\n"),
+        of("x := map.{M = option_ops} [1] (\\x => x)\n"),
+        of("f .{M: Functor 'F} (x: 'F Int) -> 'F String = M.map x (\\n => n + 1)\ng (x: 'F Int) -> 'F Number = x\n"),
+        // A type variable takes one number of types.
+        of("f .{M: Functor 'F} (x: 'F Int) (y: 'F) := 1\ng .{M: Functor 'F} (x: 'F Int Int) := 1\n"),
+        // Modules with mistakes.
+        of("Reader T ::= Reader (T -> Int)\nbad: Functor Reader = { map (Reader g) f = Reader (\\x => g (f x)) }\n"),
+        of("bad: Functor Int = { map x f = x }\nworse: Functor (List Int) = { map x f = x }\n"),
+        of("bad: Applicative Option = { map x f = x with Some y => Some (f y); pure x = [x]; apply x f = None }\n"),
+    ];
+    assert_golden("diag_families.golden", &shown.join("\n"));
 }
 
 #[test]

@@ -855,6 +855,119 @@ found := for x in Doubled (1..=10) => (if x > 5 then Err x else ())
 over_a_number () := for x in 5 => println x
 ```
 
+## Types That Take Types
+
+`map` works for every type that holds values: a list, an option, or one of yours. A function can say so with a type variable that is given a type, `'F 'A`:
+
+```milo
+@expect = [2, 3]
+listed := [1, 2] |> map (\x => x + 1)
+
+@expect = Some "1"
+optional := Some 1 |> map show
+
+lengths .{M: Functor 'F} (xs: 'F (List 'A)) -> 'F Int = M.map xs (\x => length x)
+
+length xs := case xs of
+    | [] => 0
+    | [_, ..rest] => 1 + length rest
+
+@expect = (Some 2, [1, 0])
+both := (lengths (Some [1, 2]), lengths [[1], []])
+```
+
+Here `'F` is `List` or `Option`, and `Functor 'F` is a signature with a [parameter that takes a type](./06-types-in-modules.md#types-that-take-types). The prelude has two of them:
+
+| Signature | Its functions | What the prelude has for every one |
+|---|---|---|
+| `Functor F` | `map: (F 'A, 'A -> 'B) -> F 'B` | `map xs f` |
+| `Applicative F`, which is a `Functor` too | `pure: 'A -> F 'A`<br>`apply: (F 'A, F ('A -> 'B)) -> F 'B` | `pure x`<br>`lift2 xs f ys` |
+
+`List` and `Option` have both. `lift2` combines two of them with a function of two parameters:
+
+```milo
+@expect = Some 30
+sum: Option Int = Some 10 |> lift2 (+) (Some 20)
+
+@expect = [11, 21, 12, 22]
+every_pair := lift2 [1, 2] (+) [10, 20]
+
+@expect = ([5], Some 5)
+made: List Int * Option Int = (pure 5, pure 5)
+```
+
+- **An instance names the type without its argument:**
+
+```milo
+Tree T ::= Leaf | Node (Tree T) T (Tree T)
+
+implicit Functor Tree = {
+    map tree f = case tree of
+        | Leaf => Leaf
+        | Node l x r => Node (map l f) (f x) (map r f)
+}
+
+@expect = Node Leaf "1" (Node Leaf "2" Leaf)
+shown := Node Leaf 1 (Node Leaf 2 Leaf) |> map show
+```
+
+- **A function that doesn't write its type asks its caller,** as with any implicit:
+
+```milo
+@expect_type = .{M: Functor 'F} -> 'F 'A -> 'F (Some 'A)
+wrapped xs := map xs (\x => Some x)
+```
+
+- **Your own signatures work the same way,** also with a type that takes two:
+
+```milo
+Bifunctor (F: (Type, Type) -> Type) :: { bimap: (F 'A 'B, 'A -> 'C, 'B -> 'D) -> F 'C 'D }
+
+Either A B ::= Left A | Right B
+
+implicit Bifunctor Either = {
+    bimap e f g = case e of
+        | Left a => Left (f a)
+        | Right b => Right (g b)
+}
+
+swap_sign .{B: Bifunctor 'F} (e: 'F Int Int) -> 'F Int Int = B.bimap e (\x => -x) (\x => -x)
+
+@expect = [Left (-1), Right 2]
+swapped := (
+    es: List (Either Int Int) = [Left 1, Right (-2)];
+    es |> map (\e => swap_sign e)
+)
+```
+
+**Only a type with a name fits.** `'F` is found by the name of a `::=` type, a constructor, or an abstract type. `Some 1` belongs to `Option`, but `Nullable Int` is only the union `Int | None`, and `Result` and `Fallible` are unions too:
+
+```milo
+maybe: Nullable Int = 5
+
+@expect_error = $typeMismatch
+unnamed := map maybe (\x => x + 1)
+```
+
+**Something has to say which type is meant.** `pure 5` alone could be any of them. A type, or a pattern, does:
+
+```milo
+@expect_error = $ambiguousImplicit
+which := pure 5
+
+@expect = 5
+by_pattern := case pure 5 of
+    | Some n => n
+    | None => 0
+```
+
+**A type variable always takes the same number of types:**
+
+```milo
+@expect_error = $arityMismatch
+f (xs: 'F Int) (x: 'F) := xs
+```
+
 ## Failing With Your Types
 
 `?`, `?!`, `!!` and `??` work on a type of yours that has a `Try`. Its `split` says whether a value is a success, and what is in it:
@@ -1244,5 +1357,4 @@ joined := all [1, 2]
 ## Not Yet Implemented
 
 - **The other signatures of the standard library.** `Files`, `Logs` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
-- **Signatures of types that take types** (`Functor 'F`).
 - **The files of `Interacts`.**
