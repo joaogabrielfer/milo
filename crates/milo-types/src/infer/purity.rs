@@ -32,6 +32,25 @@ pub(super) struct Together {
 /// gets the module's type.
 pub(super) type Carried = Vec<(usize, Ty)>;
 
+/// Something that holds this and nothing else. That is all that matters for what is captured.
+fn holding_only(t: &Ty, holds: &Holds) -> Ty {
+    mk_holding(TyKind::Prim(Prim::Unit), t.prov, holds.clone())
+}
+
+/// What is kept of `t`, which a function captures. Its parameters and its result would make the
+/// type of that function larger, and those of the ones that capture it in turn.
+fn what_it_holds(t: &Ty) -> Ty {
+    match (&t.kind, &t.holds) {
+        // A message may show the whole type when what it captures has no name.
+        (TyKind::Fn(..) | TyKind::Needs(..), Holds::Only(cs)) if cs.iter().all(|c| !c.name.is_empty()) => holding_only(t, &t.holds),
+        _ => t.clone(),
+    }
+}
+
+fn hold_the_same(a: &Ty, b: &Ty) -> bool {
+    matches!((&a.kind, &b.kind), (TyKind::Prim(_), TyKind::Prim(_))) && matches!((&a.holds, &b.holds), (Holds::Only(x), Holds::Only(y)) if Rc::ptr_eq(x, y))
+}
+
 impl Checker {
     // ---- Functions -----------------------------------------------------------------------
 
@@ -64,10 +83,10 @@ impl Checker {
                 // A function is as pure as the rest of what it uses.
                 Some((g, k)) if self.frames[i].own == Some((g + 1, k)) => continue,
                 Some((g, k)) => self.purity_of(g, k, at),
-                None => t.clone(),
+                None => what_it_holds(t),
             };
             let caught = &mut self.frames[i].caught;
-            if !caught.iter().any(|c| Rc::ptr_eq(&c.ty, &ty)) {
+            if !caught.iter().any(|c| Rc::ptr_eq(&c.ty, &ty) || &*c.name == name && hold_the_same(&c.ty, &ty)) {
                 caught.push(Capture { name: Rc::from(name), at, ty, effect: None });
             }
         }
@@ -102,7 +121,7 @@ impl Checker {
                 f.caught.truncate(n);
                 if carries {
                     let name = Rc::from(format!("{path}.{}", field.name));
-                    f.caught.push(Capture { name, at: Span { end: field.span.end, ..target.span }, ty: t.clone(), effect: None });
+                    f.caught.push(Capture { name, at: Span { end: field.span.end, ..target.span }, ty: what_it_holds(&t), effect: None });
                 }
             }
         }
@@ -124,8 +143,7 @@ impl Checker {
             let Some(known) = known else { continue };
             let t = match &t.holds {
                 Holds::Unsaid => t.clone(),
-                // Only that is of interest.
-                holds => mk_holding(TyKind::Prim(Prim::Unit), t.prov, holds.clone()),
+                holds => holding_only(t, holds),
             };
             self.check(&t, &known, at, Ctx::Plain);
         }
