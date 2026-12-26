@@ -225,6 +225,15 @@ impl Checker {
             }
             let same: Vec<&Ty> = solid.iter().filter(|o| self.same_group(m, o)).collect();
             let column = |i: usize, of: &[&Ty]| -> Vec<Ty> { of.iter().map(|o| fields(o)[i].clone()).collect() };
+            if let Some(pieces) = of.filter(|_| key == "sum List").and_then(|t| self.pieces_of_another(t)) {
+                for (c, xs) in pieces {
+                    let of: Vec<&Ty> = same.iter().copied().filter(|o| matches!(&o.kind, TyKind::Ctor(d, _) if *d == c)).collect();
+                    let xs = xs.iter().enumerate().map(|(i, x)| if of.is_empty() { x.clone() } else { self.shape(Some(x), &column(i, &of), close, sp) });
+                    out.push(mk(TyKind::Ctor(c.clone(), xs.collect()), sp));
+                }
+                done.push(key);
+                continue;
+            }
             out.push(match &m.kind {
                 TyKind::Tuple(_) => {
                     let known = |i: usize| match of.map(|t| &t.kind) {
@@ -264,6 +273,24 @@ impl Checker {
         let t = if out.len() == 1 { out.remove(0) } else { mk(TyKind::Union(out), sp) };
         self.flow_into_binders(&t, &wild);
         t
+    }
+
+    /// The constructors of `t` and their payloads, if they are what another sequence than a list
+    /// gives: `Nil | Cons 'T 'S`.
+    fn pieces_of_another(&self, t: &Ty) -> Option<Vec<(Rc<str>, Vec<Ty>)>> {
+        let mut pieces: Vec<(Rc<str>, Vec<Ty>)> = Vec::new();
+        for t in self.s.sources(t) {
+            let TyKind::Ctor(c, xs) = &t.kind else { return None };
+            if !pieces.iter().any(|(d, _)| d == c) {
+                pieces.push((c.clone(), xs.clone()));
+            }
+        }
+        let is_list = |t: &Ty| match &t.kind {
+            TyKind::Sum(n, _) => &**n == "List",
+            TyKind::Ctor(c, _) => matches!(&**c, "Cons" | "Nil"),
+            _ => false,
+        };
+        pieces.iter().any(|(c, xs)| &**c == "Cons" && !is_list(&xs[1])).then_some(pieces)
     }
 
     /// `{ x } | { y }` doesn't test what `x` is, so a module for the second branch could take

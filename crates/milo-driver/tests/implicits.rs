@@ -117,6 +117,23 @@ fn golden_prelude_diagnostics() {
     assert_golden("diag_prelude.golden", &shown.join("\n"));
 }
 
+/// `Cons` with something else than a list after the first item.
+#[test]
+fn golden_sequence_diagnostics() {
+    let of = |src: &str| {
+        let bag = "Bag T ::= Bag (List T)\nnext: Bag 'T -> Nil | Cons 'T (Bag 'T)\nnext b = case b of\n    | Bag [] => Nil\n    | Bag [x, ..rest] => Cons x (Bag rest)\n";
+        diagnostics("main.milo", &format!("{bag}{src}"))
+    };
+    let shown = [
+        of("xs: List Int = Cons 1 5\n"),
+        of("xs: List Int = next (Bag [1])\n"),
+        of("x := case next (Bag [1]) of\n    | Cons x _ => x\n"),
+        of("x := case next (Bag [1]) of\n    | [x, _] => x\n    | _ => 0\n"),
+        of("f b := case next b of\n    | Nil => 0\n    | Cons _ rest => rest + 1\n"),
+    ];
+    assert_golden("diag_sequences.golden", &shown.join("\n"));
+}
+
 #[test]
 fn golden_purity_diagnostics() {
     let of = |src: &str| {

@@ -135,6 +135,30 @@ no_type: Store = { default = 1 }
 wrong_type: Store = { Key :: Int; default = "a" }
 ```
 
+**A module for a generic type** says what its items are with the type variable of its own type. Here `Item` is whatever the bag has:
+
+```milo
+Bag T ::= Bag (List T) (List T)
+
+Source S :: { Item: Type; next: S -> Nil | Cons Item S }
+
+bags: Source (Bag 'T) = {
+    Item :: 'T
+    next b = case b of
+        | Bag [] [] => Nil
+        | Bag [x, ..one] other => Cons x (Bag one other)
+        | Bag [] [x, ..other] => Cons x (Bag [] other)
+}
+
+@expect_type = Nil | Cons Int (Bag Int)
+one := bags.next (Bag [1] [])
+
+@expect_type = Nil | Cons String (Bag String)
+other := bags.next (Bag ["a"] [])
+```
+
+`Nil | Cons Item S` looks like a list, but what is after the first item is an `S`. Only `Nil | Cons 'T (List 'T)` is a `List 'T`.
+
 Add `& { Item :: Int }` to ask for a module whose type is a certain one:
 
 ```milo

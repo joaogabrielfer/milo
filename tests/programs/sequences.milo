@@ -1,0 +1,87 @@
+// Sequences that aren't lists: `Cons` with another rest than a list, and modules that say what
+// their items are with a type variable.
+
+Queue T ::= Queue (List T) (List T)
+
+reversed xs acc := case xs of
+    | [] => acc
+    | [x, ..rest] => reversed rest [x, ..acc]
+
+pop: Queue 'T -> Nil | Cons 'T (Queue 'T)
+pop q = case q of
+    | Queue [x, ..front] back => Cons x (Queue front back)
+    | Queue [] [] => Nil
+    | Queue [] back => pop (Queue (reversed back []) [])
+
+// Without its type.
+pop_front q := case q of
+    | Queue [x, ..front] back => Cons x (Queue front back)
+    | Queue [] _ => Nil
+
+@expect = Cons 1 (Queue [2] [])
+popped := pop (Queue [] [2, 1])
+
+@expect = Cons 1 (Queue [2] [3])
+popped_front := pop_front (Queue [1, 2] [3])
+
+@expect_type = Int
+first := case pop (Queue [7] []) of
+    | Nil => 0
+    | Cons x _ => x
+
+// A `Cons` of a list is still a list.
+@expect = [1, 2]
+longer: List Int = Cons 1 [2]
+
+Seq S :: {
+    Item: Type
+    next: S -> Nil | Cons Item S
+}
+
+@implicit
+seq_list: Seq (List 'T) = { Item :: 'T; next xs = xs }
+
+@implicit
+seq_queue: Seq (Queue 'T) = { Item :: 'T; next = pop }
+
+@implicit
+seq_range: Seq Range = {
+    Item :: Int
+    next r = if r.first > r.last then Nil else Cons r.first ((r.first + 1)..=r.last)
+}
+
+sum .{Q: Seq 'S & { Item :: Int }} (s: 'S) (acc: Int) -> Int = case Q.next s of
+    | Nil => acc
+    | Cons x rest => sum rest (acc + x)
+
+to_list .{Q: Seq 'S} (s: 'S) -> List Q.Item = case Q.next s of
+    | Nil => []
+    | Cons x rest => [x, ..to_list rest]
+
+@expect = 6
+sum_of_list := sum [1, 2, 3] 0
+
+@expect = 10
+sum_of_queue := sum (Queue [1, 2] [4, 3]) 0
+
+@expect = 5050
+sum_of_range := sum (1..=100) 0
+
+@expect = ["a", "b"]
+@expect_type = List String
+texts := to_list (Queue [] ["b", "a"])
+
+@expect = "b"
+@expect_type = String
+direct := case seq_list.next ["b"] of
+    | Nil => ""
+    | Cons x _ => x
+
+// Each definition has type variables of its own, and a literal inside sees the ones around it.
+boxed (x: 'T) -> Seq (List 'T) & { Item :: 'T } = (
+    m: Seq (List 'T) & { Item :: 'T } = { Item :: 'T; next xs = [x, ..xs] };
+    m
+)
+
+@expect = [9]
+from_function := (boxed 9).next []

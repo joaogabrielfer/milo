@@ -85,6 +85,16 @@ impl TvCtx {
     fn template(params: Vec<String>) -> Self {
         Self { mode: TvMode::Template, vars: HashMap::default(), params, bound: HashMap::default(), literals: false, named: false, printed: false, members: HashMap::default() }
     }
+
+    /// `t`, which has the rigid variables of this, with the ones of `open` for them.
+    fn made_generic(&self, t: &Ty, open: &TvCtx) -> Ty {
+        let of = |(name, v): (&String, &Ty)| match (&v.kind, open.vars.get(name)) {
+            (TyKind::Skolem(_, id), Some(o)) => Some((*id, o.clone())),
+            _ => None,
+        };
+        let (ids, with): (Vec<u32>, Vec<Ty>) = self.vars.iter().filter_map(of).unzip();
+        replace_skolems(t, &ids, &with)
+    }
 }
 
 /// Why a constraint is being checked, to word its diagnostic.
@@ -138,6 +148,8 @@ struct Declared<'a> {
     /// Its type in the signature of the module literal around it. It is only used for what is
     /// known about parameters: the literal is checked as a whole.
     member: Option<&'a Ty>,
+    /// The type variables of `rigid`.
+    vars: Option<&'a TvCtx>,
 }
 
 /// Where `?` and `?!` go inside the function being checked.
@@ -220,6 +232,10 @@ pub struct Checker {
     hints: Vec<Vec<Ty>>,
     /// The type that is written for the module literal about to be inferred.
     wanted: Option<Ty>,
+    /// The type variables that the definitions around what is being inferred write.
+    type_vars: HashMap<String, Ty>,
+    /// For a type of a module literal, the ones that it can mention: `{ Item :: 'T }`.
+    mentions: HashMap<String, Rc<HashMap<String, Ty>>>,
     implicits: Implicits,
     /// The functions being inferred, and the groups of definitions.
     frames: Vec<purity::Frame>,
@@ -299,6 +315,8 @@ impl Checker {
             type_reads: Rc::default(),
             hints: Vec::new(),
             wanted: None,
+            type_vars: HashMap::default(),
+            mentions: HashMap::default(),
             implicits: Implicits::default(),
             frames: Vec::new(),
             together: Vec::new(),
@@ -696,7 +714,15 @@ impl Checker {
         let named = std::mem::replace(&mut cx.named, true);
         let members = std::mem::replace(&mut cx.members, constructors);
         self.rereading.push(name.to_string());
-        let t = self.ty_of(body, cx);
+        let t = match self.mentions.get(name).cloned() {
+            Some(vars) => {
+                let own = std::mem::replace(&mut cx.vars, (*vars).clone());
+                let t = self.ty_of(body, cx);
+                cx.vars = own;
+                t
+            }
+            None => self.ty_of(body, cx),
+        };
         self.rereading.pop();
         cx.members = members;
         cx.named = named;
@@ -1243,6 +1269,7 @@ impl Checker {
         let outer = self.s.level;
         self.s.level += 1;
         let mut vars: Vec<Option<Ty>> = Vec::new();
+        let mut generic: Vec<TvCtx> = Vec::new();
         for &i in scc {
             let name = &groups[i].0;
             if let Some(te) = decls.get(name) {
@@ -1250,7 +1277,9 @@ impl Checker {
                 let t = self.ty_of(te, &mut cx);
                 self.globals.insert(name.clone(), Scheme::declared(outer, t));
                 vars.push(None);
+                generic.push(cx);
             } else {
+                generic.push(TvCtx::flex(self.s.level));
                 let v = self.recursive_type(&groups[i].1, groups[i].1[0].0.span);
                 self.globals.insert(name.clone(), Scheme::Mono(v.clone()));
                 vars.push(Some(v));
@@ -1270,8 +1299,9 @@ impl Checker {
                 (Some(_), Scheme::Poly { ty, .. }) => Some(ty.clone()),
                 _ => None,
             };
-            let rigid = declared.map(|te| self.ty_of(te, &mut TvCtx::rigid()));
-            let of = Declared { signature: signature.as_ref(), rigid: rigid.as_ref(), member: None };
+            let mut fixed = TvCtx::rigid();
+            let rigid = declared.map(|te| self.ty_of(te, &mut fixed));
+            let of = Declared { signature: signature.as_ref(), rigid: rigid.as_ref(), member: None, vars: Some(&fixed) };
             let t = self.owned(k, |c| c.infer_group_given(clauses, of));
             noted.push(start..self.notes.len());
             inferred.push(t.clone());
@@ -1288,7 +1318,10 @@ impl Checker {
                     // A module with that signature has the types of its value.
                     let known = self.ascribed_def(clauses, &t, &rigid);
                     let whole = match &known {
-                        Some(known) => Some(self.opened_as(name, known)),
+                        Some(known) => {
+                            let known = fixed.made_generic(known, &generic[k]);
+                            Some(self.opened_as(name, &known))
+                        }
                         None => signature.clone(),
                     };
                     if let Some(whole) = whole {
@@ -1368,8 +1401,13 @@ impl Checker {
     /// Infers one definition group (a value, or a function with one or more clauses).
     fn infer_group_given(&mut self, clauses: &[(&Item, &Def)], declared: Declared<'_>) -> Ty {
         let scope = self.implicit_scope();
+        let around = self.type_vars.clone();
+        if let Some(cx) = declared.vars {
+            self.type_vars.extend(cx.vars.iter().map(|(n, t)| (n.clone(), t.clone())));
+        }
         let mut tv = TvCtx::flex(self.s.level);
         let t = self.infer_clauses(clauses, declared, &mut tv);
+        self.type_vars = around;
         for (name, t) in &tv.vars {
             if let TyKind::Var(v) = t.kind {
                 self.implicits.generic.push(v);
@@ -1381,7 +1419,7 @@ impl Checker {
     }
 
     fn infer_clauses(&mut self, clauses: &[(&Item, &Def)], declared: Declared<'_>, tv: &mut TvCtx) -> Ty {
-        let Declared { signature, rigid, member } = declared;
+        let Declared { signature, rigid, member, .. } = declared;
         let def0 = clauses[0].1;
         let needs = self.own_needs(def0, tv);
         let sealed = matches!(&def0.ret, Some((AscribeKind::Opaque, _)));
@@ -1402,6 +1440,7 @@ impl Checker {
                 let ret = self.fresh(def0.body.span);
                 self.exits.push(FnExits { ret, declared: None, ret_used: false, blocks: Vec::new() });
             }
+            self.type_vars.extend(tv.vars.iter().map(|(n, t)| (n.clone(), t.clone())));
             let wanted = ret_ann.as_ref().map(|(t, _)| t).or(signature).or(member);
             let body = match wanted.map(|t| &t.kind) {
                 // What the declaration says that callers give is there for the value.
@@ -1539,6 +1578,7 @@ impl Checker {
                 Some(TyKind::Fn(_, r)) => Some(r),
                 _ => None,
             };
+            self.type_vars.extend(tv.vars.iter().map(|(n, t)| (n.clone(), t.clone())));
             let body = self.infer_literal_as(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             self.check_definition_ops(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             let ctx = match &ret_ann {
@@ -2107,6 +2147,18 @@ impl Checker {
         }
     }
 
+    /// Whether every value that `t` is known to have isn't a list.
+    fn is_no_list(&self, t: &Ty) -> bool {
+        let sources = self.s.sources(t);
+        !sources.is_empty()
+            && sources.iter().all(|t| match &t.kind {
+                TyKind::Unknown | TyKind::Any | TyKind::Void | TyKind::Var(_) | TyKind::Union(_) | TyKind::Inter(_) | TyKind::Filter(..) => false,
+                TyKind::Sum(n, _) => &**n != "List",
+                TyKind::Ctor(c, _) => !matches!(&**c, "Cons" | "Nil"),
+                _ => true,
+            })
+    }
+
     fn ctor_value(&mut self, name: &str, sp: Span) -> Ty {
         let Some(info) = self.s.ctors.get(name).cloned() else {
             return unknown();
@@ -2167,6 +2219,10 @@ impl Checker {
             if let Some(info) = self.s.ctors.get(name.as_str()).cloned() {
                 let targs: Vec<Ty> = (0..info.n_params).map(|_| self.fresh(sp)).collect();
                 let payload: Vec<Ty> = info.payload.iter().map(|p| subst(p, &targs)).collect();
+                if &*info.name == "Cons" && arg_tys.len() == 2 && self.is_no_list(&arg_tys[1]) {
+                    // The rest of another sequence: `Nil | Cons 'T (Queue 'T)`.
+                    return mk(TyKind::Ctor(info.name.clone(), arg_tys), sp);
+                }
                 if payload.len() == args.len() {
                     for (i, (t, p)) in arg_tys.iter().zip(&payload).enumerate() {
                         self.check_literal_ops(&args[i], p);
@@ -2675,8 +2731,11 @@ impl Checker {
         self.s.level += 1;
         let mut declared: Vec<Option<Ty>> = Vec::new();
         let mut vars: Vec<Option<Ty>> = Vec::new();
+        let mut open: Vec<TvCtx> = Vec::new();
         for g in groups {
-            let d = g.declared.map(|te| self.ty_of(te, &mut TvCtx::flex(self.s.level)));
+            let mut cx = TvCtx::flex(self.s.level);
+            let d = g.declared.map(|te| self.ty_of(te, &mut cx));
+            open.push(cx);
             // A function sees itself (self-recursion); a value on its own never does.
             let mut var = None;
             if g.clauses[0].1.is_function() || groups.len() > 1 {
@@ -2698,8 +2757,9 @@ impl Checker {
         self.enter_together(names, self.scopes.len());
         for (k, ((g, declared), var)) in groups.iter().zip(declared).zip(vars).enumerate() {
             let (notes, locals, at) = (self.notes.len(), self.locals.len(), types.len());
-            let rigid = g.declared.map(|te| self.ty_of(te, &mut TvCtx::rigid()));
-            let of = Declared { signature: declared.as_ref(), rigid: rigid.as_ref().or(g.taking.as_ref()), member: g.given.as_ref() };
+            let mut fixed = TvCtx::rigid();
+            let rigid = g.declared.map(|te| self.ty_of(te, &mut fixed));
+            let of = Declared { signature: declared.as_ref(), rigid: rigid.as_ref().or(g.taking.as_ref()), member: g.given.as_ref(), vars: Some(&fixed) };
             let t = self.owned(k, |c| c.infer_group_given(&g.clauses, of));
             if var.is_some() && declared.is_none() {
                 self.name_local(&t, notes, locals);
@@ -2710,9 +2770,8 @@ impl Checker {
                 self.check_declared(&g.clauses, &t, &rigid, te.span);
                 let known = self.ascribed_def(&g.clauses, &t, &rigid);
                 if let Some(known) = &known {
-                    let known = self.opened_as(&g.id.name, known);
-                    types.push(self.s.keeping(&known, &t));
-                    shown = known;
+                    shown = self.opened_as(&g.id.name, known);
+                    types.push(self.s.keeping(&fixed.made_generic(&shown, &open[k]), &t));
                 } else {
                     shown = rigid;
                 }

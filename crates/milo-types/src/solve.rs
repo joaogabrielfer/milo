@@ -1603,6 +1603,10 @@ impl Solver {
             if !foldable || targs.iter().any(Option::is_none) && sum.n_params > 0 {
                 continue;
             }
+            // `Nil | Cons 'T (Queue 'T)` is no list.
+            if &*n == "List" && ctor_members.iter().any(|&i| matches!(&members[i].kind, TyKind::Ctor(_, xs) if xs.get(1).is_some_and(|rest| self.is_other_rest(rest)))) {
+                continue;
+            }
             // A name that is defined twice can be missing from its own sum.
             let Some(first) = ctor_members.first() else { continue };
             let prov = members[*first].prov;
@@ -1614,6 +1618,21 @@ impl Solver {
                 members.remove(i);
             }
             members.push(mk(TyKind::Sum(n.clone(), args), prov));
+        }
+    }
+
+    /// Whether what comes after the first piece is visibly something else than a list.
+    fn is_other_rest(&self, rest: &Ty) -> bool {
+        match &rest.kind {
+            TyKind::Sum(n, _) => &**n != "List",
+            TyKind::Ctor(c, _) => !matches!(&**c, "Cons" | "Nil"),
+            TyKind::Var(v) => {
+                let v = &self.vars[v.0 as usize];
+                v.lower.iter().all(|t| !matches!(t.kind, TyKind::Var(_)) && self.is_other_rest(t))
+            }
+            TyKind::Union(xs) => xs.iter().any(|x| self.is_other_rest(x)),
+            TyKind::Any | TyKind::Void | TyKind::Unknown | TyKind::Inter(_) | TyKind::Filter(..) => false,
+            _ => true,
         }
     }
 
