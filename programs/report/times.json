@@ -1,135 +1,218 @@
 [
  {
   "program": "N-body",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 345.0,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 345.9,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "N-body",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 102.6,
+  "vm_times": null,
+  "native_times": null
  },
  {
   "program": "N-body",
   "kind": "native",
   "tool": "C (gcc -O2)",
-  "ms": 2.2,
-  "slower": 157.0
+  "ms": 2.4,
+  "vm_times": 141.4,
+  "native_times": 42.0
  },
  {
   "program": "JSON query",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 1747.1,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 490.5,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "JSON query",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 273.3,
+  "vm_times": null,
+  "native_times": null
  },
  {
   "program": "JSON query",
   "kind": "python",
   "tool": "Python (json)",
-  "ms": 64.6,
-  "slower": 27.1
+  "ms": 65.3,
+  "vm_times": 7.5,
+  "native_times": 4.2
  },
  {
   "program": "JSON query",
   "kind": "native",
   "tool": "jq",
-  "ms": 564.6,
-  "slower": 3.1
+  "ms": 578.0,
+  "vm_times": 0.8,
+  "native_times": 0.5
  },
  {
   "program": "Chess search",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 2974.6,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 3120.7,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "Chess search",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 1049.6,
+  "vm_times": null,
+  "native_times": null
  },
  {
   "program": "Chess search",
   "kind": "native",
   "tool": "C (gcc -O2)",
-  "ms": 9.6,
-  "slower": 309.0
+  "ms": 13.5,
+  "vm_times": 230.9,
+  "native_times": 77.6
  },
  {
   "program": "Inflate",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 5559.9,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 5584.4,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "Inflate",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 2242.0,
+  "vm_times": null,
+  "native_times": null
  },
  {
   "program": "Inflate",
   "kind": "python",
   "tool": "Python (zlib)",
-  "ms": 29.8,
-  "slower": 186.8
+  "ms": 30.7,
+  "vm_times": 182.0,
+  "native_times": 73.1
  },
  {
   "program": "Inflate",
   "kind": "native",
   "tool": "gzip -dc",
-  "ms": 2.4,
-  "slower": 2292.0
+  "ms": 2.5,
+  "vm_times": 2191.8,
+  "native_times": 879.9
  },
  {
   "program": "Inflate",
   "kind": "native",
   "tool": "gzip -6",
-  "ms": 9.9,
-  "slower": 559.0
+  "ms": 10.2,
+  "vm_times": 548.6,
+  "native_times": 220.3
  },
  {
   "program": "Milo in Milo",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 259.2,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 172.2,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "Milo in Milo",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 87.2,
+  "vm_times": null,
+  "native_times": null
  },
  {
   "program": "Milo in Milo",
   "kind": "native",
   "tool": "the Rust compiler and VM",
-  "ms": 2.0,
-  "slower": 129.3
+  "ms": 3.7,
+  "vm_times": 46.0,
+  "native_times": 23.3
  },
  {
   "program": "bzip2",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 6975.5,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 7243.1,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "bzip2",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 3838.7,
+  "vm_times": null,
+  "native_times": null
  },
  {
   "program": "bzip2",
   "kind": "python",
   "tool": "Python (bz2)",
-  "ms": 22.2,
-  "slower": 314.4
+  "ms": 23.2,
+  "vm_times": 312.8,
+  "native_times": 165.8
  },
  {
   "program": "bzip2",
   "kind": "native",
   "tool": "bzip2, 1 way each",
-  "ms": 10.7,
-  "slower": 654.2
+  "ms": 4.6,
+  "vm_times": 1563.9,
+  "native_times": 828.8
  },
  {
   "program": "SQLite",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 4827.6,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 3728.5,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "SQLite",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 2149.1,
+  "vm_times": null,
+  "native_times": null
  },
  {
   "program": "SQLite",
   "kind": "native",
   "tool": "sqlite3",
-  "ms": 4.7,
-  "slower": 1027.7
+  "ms": 3.1,
+  "vm_times": 1184.4,
+  "native_times": 682.7
  },
  {
   "program": "Website",
-  "kind": "milo",
-  "tool": "Milo",
-  "ms": 28.7,
-  "slower": null
+  "kind": "vm",
+  "tool": "Milo, VM",
+  "ms": 4.5,
+  "vm_times": null,
+  "native_times": null
+ },
+ {
+  "program": "Website",
+  "kind": "machine",
+  "tool": "Milo, built",
+  "ms": 3.9,
+  "vm_times": null,
+  "native_times": null
  }
 ]

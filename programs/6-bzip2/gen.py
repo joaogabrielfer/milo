@@ -1,11 +1,12 @@
 """Writes data.milo: a text to pack, and the same text packed by bzip2, as words of four bytes."""
 
 import bz2
+import gzip
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SIZE = 20_000
-text = b"".join(f.read_bytes() for f in sorted((HERE / "../../docs").glob("*.md")))[:SIZE]
+text = gzip.decompress((HERE / "../text.gz").read_bytes())[:SIZE]
 packed = bz2.compress(text, 1)
 (HERE / "out").mkdir(exist_ok=True)
 (HERE / "out/text").write_bytes(text)

@@ -1,8 +1,9 @@
 """Measures what the benchmark page shows: `python3 programs/report/collect.py`. Run it on a quiet machine.
 
-Writes times.json, fast.json and check.json here. With --superopt, superopt.json too (it takes minutes).
+Writes times.json, steps.json, fast.json and check.json here. The times of Milo programs are without compiling them, which
+steps.json has: on the VM as `milo run --time` says, and the whole process of what `milo build` makes. With --superopt, superopt.json too (it takes minutes).
 """
-import json, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -34,15 +35,33 @@ def superopt(where, main):
             "none_ms": float(none), "egg_ms": float(egg), "hybrid_ms": float(hybrid)}
 
 
-times, check, superopts, fasts = [], [], [], []
+def near(a, b):
+    return all(x == y or abs(float(x) - float(y)) < 1e-9 for x, y in zip(a.split(), b.split(), strict=True))
+
+
+def quiet():
+    """Waits until few other things run: they make every time longer."""
+    while os.getloadavg()[0] > 5:
+        time.sleep(15)
+
+
+def rounded(t):
+    return {k: round(v, 2) for k, v in t.items()}
+
+
+times, all_steps, check, superopts, fasts = [], [], [], [], []
 for spec in sorted(HERE.parent.glob("*/run.json")):
     where, s = spec.parent, json.loads(spec.read_text())
     program = NAME[where.name]
     for c in s.get("setup", []):
         subprocess.run(c, cwd=where, shell=True, check=True)
-    ms, out, error = bench.run([str(bench.MILO), "run", s["milo"]], where, 5)
+    _, out, error = bench.run([str(bench.MILO), "run", s["milo"]], where, 1)
     assert error is None, error
-    times.append({"program": program, "kind": "milo", "tool": "Milo", "ms": round(ms, 1), "slower": None})
+    quiet()
+    t = bench.steps(s["milo"], where, out)
+    all_steps.append({"program": program, **rounded(t)})
+    for kind, tool, ms in ("vm", "Milo, VM", t["run_vm"]), ("machine", "Milo, built", t["built"]):
+        times.append({"program": program, "kind": kind, "tool": tool, "ms": round(ms, 1), "vm_times": None, "native_times": None})
     for tool, c in s.get("others", {}).items():
         same = s.get("same", True)
         if isinstance(c, dict):
@@ -50,24 +69,22 @@ for spec in sorted(HERE.parent.glob("*/run.json")):
         other, printed, error = bench.run(c, where, 9)
         assert error is None, error
         assert not same or printed.split() == out.split(), (program, tool)
-        times.append({"program": program, "kind": KIND.get(tool, "python"), "tool": tool, "ms": round(other, 1), "slower": round(ms / other, 1)})
+        times.append({"program": program, "kind": KIND.get(tool, "python"), "tool": tool, "ms": round(other, 1),
+                      "vm_times": round(t["run_vm"] / other, 1), "native_times": round(t["built"] / other, 1)})
     if (where / "fast.milo").exists():
-        fast, printed, error = bench.run([str(bench.MILO), "run", "fast.milo"], where, 9)
-        assert error is None, error
-        near = [abs(float(a) - float(b)) < 1e-9 if "." in a else a == b for a, b in zip(printed.split(), out.split(), strict=True)]
-        assert all(near), (program, printed, out)
-        best = min((t for t in times if t["program"] == program and t["kind"] == "native"), key=lambda t: t["ms"])
-        fasts.append({"program": program, "clear_ms": round(ms, 1), "fast_ms": round(fast, 1), "gain": round(ms / fast, 1),
-                      "native": best["tool"], "native_ms": best["ms"], "slower": round(fast / best["ms"], 1)})
-    ms, _, error = bench.run([str(bench.MILO), "check", s["milo"]], where, 5)
-    assert error is None, error
-    check.append({"program": program, "lines": lines(where / s["milo"], set()), "check_ms": round(ms, 1)})
+        _, printed, error = bench.run([str(bench.MILO), "run", "fast.milo"], where, 1)
+        assert error is None and near(printed, out), (program, error, printed, out)
+        quiet()
+        f = bench.steps("fast.milo", where, printed)
+        best = min((t for t in times if t["program"] == program and t["kind"] in ("native", "python")), key=lambda t: t["ms"])
+        fasts.append({"program": program, "clear_vm": round(t["run_vm"], 1), "fast_vm": round(f["run_vm"], 1), "clear_native": round(t["built"], 1),
+                      "fast_native": round(f["built"], 1), "tool": best["tool"], "tool_ms": best["ms"], "slower": round(f["built"] / best["ms"], 1)})
+    check.append({"program": program, "lines": lines(where / s["milo"], set()), "check_ms": round(t["check"], 1)})
+    quiet()
     if "--superopt" in sys.argv and where.name[0] in "23456":
         superopts.append({"program": program, **superopt(where, s["milo"])})
         print(superopts[-1], flush=True)
-    print(times[-1], check[-1], flush=True)
-(HERE / "times.json").write_text(json.dumps(times, indent=1))
-(HERE / "fast.json").write_text(json.dumps(fasts, indent=1))
-(HERE / "check.json").write_text(json.dumps(check, indent=1))
-if superopts:
-    (HERE / "superopt.json").write_text(json.dumps(superopts, indent=1))
+    print(all_steps[-1], flush=True)
+for name, rows in ("times", times), ("steps", all_steps), ("fast", fasts), ("check", check), ("superopt", superopts):
+    if rows:
+        (HERE / f"{name}.json").write_text(json.dumps(rows, indent=1))

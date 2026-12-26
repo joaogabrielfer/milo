@@ -1,10 +1,11 @@
-"""Generate out/input.txt, out/input.gz, and data.milo from ../../docs and ../../reference."""
+"""Generate out/input.txt, out/input.gz, and data.milo from ../text.gz.
+
+That is docs/ and reference/ of one day, so the work stays the same when they change."""
 
 import gzip
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
 OUT = HERE / "out"
 
 
@@ -21,11 +22,7 @@ def format_list(name: str, data: bytes) -> str:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    parts: list[bytes] = []
-    for folder in ("docs", "reference"):
-        for path in sorted((ROOT / folder).glob("*.md")):
-            parts.append(path.read_bytes())
-    raw = b"\n".join(parts)
+    raw = gzip.decompress((HERE.parent / "text.gz").read_bytes())
     gz = gzip.compress(raw, compresslevel=9, mtime=0)
 
     (OUT / "input.txt").write_bytes(raw)

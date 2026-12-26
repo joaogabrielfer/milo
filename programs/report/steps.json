@@ -1,0 +1,98 @@
+[
+ {
+  "program": "N-body",
+  "check": 4.7,
+  "optimize": 0.09,
+  "bytecode": 0.15,
+  "machine": 9.85,
+  "run_vm": 345.9,
+  "run_native": 100.72,
+  "built": 102.61,
+  "compile_vm": 4.94,
+  "compile_native": 14.8
+ },
+ {
+  "program": "JSON query",
+  "check": 774.97,
+  "optimize": 68.15,
+  "bytecode": 76.81,
+  "machine": 164.53,
+  "run_vm": 490.47,
+  "run_native": 164.24,
+  "built": 273.31,
+  "compile_vm": 919.93,
+  "compile_native": 1011.36
+ },
+ {
+  "program": "Chess search",
+  "check": 16.83,
+  "optimize": 0.42,
+  "bytecode": 0.72,
+  "machine": 21.59,
+  "run_vm": 3120.68,
+  "run_native": 1056.19,
+  "built": 1049.57,
+  "compile_vm": 17.97,
+  "compile_native": 39.36
+ },
+ {
+  "program": "Inflate",
+  "check": 208.54,
+  "optimize": 12.51,
+  "bytecode": 21.24,
+  "machine": 65.69,
+  "run_vm": 5584.38,
+  "run_native": 2242.4,
+  "built": 2241.97,
+  "compile_vm": 242.29,
+  "compile_native": 313.6
+ },
+ {
+  "program": "Milo in Milo",
+  "check": 55.52,
+  "optimize": 2.28,
+  "bytecode": 3.8,
+  "machine": 50.15,
+  "run_vm": 172.16,
+  "run_native": 70.64,
+  "built": 87.24,
+  "compile_vm": 61.6,
+  "compile_native": 108.86
+ },
+ {
+  "program": "bzip2",
+  "check": 72.34,
+  "optimize": 2.41,
+  "bytecode": 2.88,
+  "machine": 143.65,
+  "run_vm": 7243.1,
+  "run_native": 3918.92,
+  "built": 3838.69,
+  "compile_vm": 77.63,
+  "compile_native": 216.28
+ },
+ {
+  "program": "SQLite",
+  "check": 875.75,
+  "optimize": 36.55,
+  "bytecode": 39.03,
+  "machine": 1692.72,
+  "run_vm": 3728.52,
+  "run_native": 2091.43,
+  "built": 2149.1,
+  "compile_vm": 951.33,
+  "compile_native": 2650.6
+ },
+ {
+  "program": "Website",
+  "check": 18.63,
+  "optimize": 0.41,
+  "bytecode": 0.74,
+  "machine": 22.01,
+  "run_vm": 4.47,
+  "run_native": 1.66,
+  "built": 3.91,
+  "compile_vm": 19.78,
+  "compile_native": 41.37
+ }
+]

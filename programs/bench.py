@@ -5,6 +5,7 @@ import re
 import resource
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -31,6 +32,31 @@ def run(command, where, rounds):
     return best * 1e3, out, None
 
 
+def stages(file, where, rounds, *flags):
+    """What `milo run --time` says about each stage, in ms: the least of several rounds."""
+    best, start = {}, time.perf_counter()
+    for _ in range(rounds):
+        r = subprocess.run([str(MILO), "run", "--time", *flags, file], cwd=where, capture_output=True, text=True, stdin=subprocess.DEVNULL, preexec_fn=limited)
+        assert r.returncode == 0, r.stderr[-400:]
+        for name, ms in re.findall(r"^(?:= )?([a-z ]+?) +([\d.]+) ms$", r.stderr, re.M):
+            best[name] = min(best.get(name, float("inf")), float(ms))
+        if time.perf_counter() - start > 40:
+            break
+    return best
+
+
+def steps(file, where, expected, rounds=5):
+    """Compiling and running apart, in ms. `built` is the whole process of what `milo build` made."""
+    vm, native = stages(file, where, rounds), stages(file, where, rounds, "--native")
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run([str(MILO), "build", file, "-o", f"{d}/program"], cwd=where, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-400:]
+        built, out, error = run([f"{d}/program"], where, rounds)
+    assert error is None and out == expected, (file, "prints something else when it is built", error)
+    return {"check": vm["compile"] - vm["optimize"] - vm["bytecode"], "optimize": vm["optimize"], "bytecode": vm["bytecode"], "machine": native["machine code"],
+            "run_vm": vm["run"], "run_native": native["run"], "built": built, "compile_vm": vm["compile"], "compile_native": native["compile"]}
+
+
 def main():
     names = [a for a in sys.argv[1:] if not a.startswith("--")]
     for spec in sorted(HERE.glob("*/run.json")):
@@ -41,8 +67,14 @@ def main():
         print(f"\n{where.name}")
         for c in s.get("setup", []):
             subprocess.run(c, cwd=where, shell=True, check=True)
-        expected = None
-        for name, c in {"milo": [str(MILO), "run", s["milo"]], **s.get("others", {})}.items():
+        _, expected, error = run([str(MILO), "run", s["milo"]], where, 1)
+        if error is not None:
+            print(f"  FAILED: {error}")
+            continue
+        t = steps(s["milo"], where, expected)
+        for name, key, backend in ("on the VM", "run_vm", "vm"), ("built", "built", "native"):
+            print(f"  {name:22} {t[key]:10.1f} ms  and {t['compile_' + backend]:.1f} ms to compile")
+        for name, c in s.get("others", {}).items():
             same = s.get("same", True)
             if isinstance(c, dict):
                 c, same = c["command"], c.get("same", True)
@@ -50,13 +82,9 @@ def main():
             if error is not None:
                 print(f"  {name:22} FAILED: {error}")
                 continue
-            note = ""
-            if name == "milo":
-                expected, first = out, ms
-            elif expected is not None:
-                note = f"milo takes {first / ms:.1f}x"
-                if same and out.split() != expected.split():
-                    note += "  PRINTS SOMETHING ELSE"
+            note = f"the VM takes {t['run_vm'] / ms:.1f}x, machine code {t['built'] / ms:.1f}x"
+            if same and out.split() != expected.split():
+                note += "  PRINTS SOMETHING ELSE"
             print(f"  {name:22} {ms:10.1f} ms  {note}")
         if "--no-superopt" not in sys.argv:
             r = subprocess.run([str(SUPEROPT), "bench", s["milo"], "--rounds", "5"], cwd=where, capture_output=True, text=True)

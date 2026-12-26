@@ -23,4 +23,6 @@ Real programs in Milo, to test the language, the compiler and the superoptimizer
 - **[`report/`](./report)** measures everything and has the benchmark page.
 - **[`IDIOMS.md`](./IDIOMS.md)** says how the programs should be written.
 
-`python3 programs/bench.py [name…]` checks and times everything.
+`python3 programs/bench.py [name…]` checks and times everything. Compiling and running are timed apart: on the VM with `milo run --time`, and as the whole process of what `milo build` makes, like the other tools.
+
+**`text.gz`** is the text that inflate and bzip2 work on: `docs/` and `reference/` of one day, so times can be compared later.
