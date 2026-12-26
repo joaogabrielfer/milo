@@ -8,7 +8,7 @@
 | Blocks without semicolons | Rejected: `( … )` blocks keep `;` |
 | Borrowing, effect bundles (`.{..Console}`), merging two candidates for an intersection | Rejected |
 | **`@effects.allowed` / `@effects.forbidden`** | **Planned for Phase 2** (`docs/05` §4). The matching rules are only here. |
-| **The libraries: `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`** | **Planned for Phase 2** (`docs/05` §5). These drafts are the only ones. |
+| **The libraries: `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`** | **Planned for Phase 2** (`docs/05` §5). `Logs` is in the prelude and `std.log` in the compiler since 2026-12-26, without `collected`, which needs `cell`, and without the instances of open question 15. The other drafts are the only ones. |
 | **`Bytes`, buffered writers, a slot of linear values** | **Open**, with the libraries |
 
 ## Summary

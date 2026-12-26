@@ -203,6 +203,52 @@ inner := { DEEP :: 9 }
     assert_tests_pass(src, 1);
 }
 
+/// `std.log` through the root, with the clock of a test: what each logger lets through, and how.
+#[test]
+fn logs_go_to_the_error_output() {
+    let src = "use std.log { debug, info, warn, error, log, at_least, within, silent }
+work n := (info \"start $(n)\"; warn.{within \"item $(n)\"} \"odd\"; n)
+quiet () := (implicit at_least $warn; (implicit within \"a\"; (implicit within \"b\"; work 2)))
+none () := (implicit silent; work 3)
+main () := (
+    for n in [work 1, quiet (), none ()] => println n;
+    debug \"d\"; error \"e\"; log $info \"i\"
+)
+";
+    let (db, main) = files(src);
+    let mut io = BufferedIo::default();
+    assert!(run_file(&db, main, &mut io).is_ok());
+    assert_eq!(io.out, "1\n2\n3\n");
+    let logged = "0 info start 1\n0 warn item 1 › odd\n0 warn a › b › item 2 › odd\n0 debug d\n0 error e\n0 info i\n";
+    assert_eq!(io.err, logged);
+}
+
+/// A module of the file for `Terminal` or `Clock` changes where the messages go and their time.
+#[test]
+fn a_logger_is_built_on_other_effects() {
+    let src = "use std.log { info }
+noon: Clock = { now () = 12 }
+loud: Writes $err = { Channel :: $err; write text = Err (Other text) }
+main () := (implicit noon; info \"a\"; (implicit loud; info \"lost\"); println \"done\")
+";
+    let (db, main) = files(src);
+    let mut io = BufferedIo::default();
+    assert!(run_file(&db, main, &mut io).is_ok());
+    assert_eq!((io.out.as_str(), io.err.as_str()), ("done\n", "12 info a\n"));
+}
+
+#[test]
+fn golden_diag_logs() {
+    let programs = [
+        ("a value can't log", "x := std.log.info \"a\"\n"),
+        ("not a level", "use std.log { log, at_least }\nmain () := (implicit at_least $warning; log $fatal \"a\")\n"),
+        ("not in the list of effects", "f (n: Int) -> Int = (std.log.info \"a\"; n)\n"),
+        ("not a text", "main () := std.log.info 5\n"),
+        ("two loggers in one block", "use std.log { info, within, at_least }\nmain () := (implicit at_least $warn; implicit within \"a\"; info \"b\")\n"),
+    ];
+    assert_golden("diag_logs.golden", &all_diagnostics(&programs));
+}
+
 #[test]
 fn golden_diag_constants() {
     let programs = [
@@ -228,7 +274,7 @@ fn golden_diag_imports() {
         ("not a name", "use \"./my-file.milo\"\nuse \"./2d.milo\" { self }\nuse \"./case.milo\"\n--- my-file.milo\nx := 1\n--- 2d.milo\n--- case.milo\n"),
         ("std as a value", "x := std\nuse std as s\ny := s\n"),
         ("a module that std doesn't have", "x := std.lisst.map\nuse std.lsit\n"),
-        ("a module that is planned", "use std.fs { read }\nx := std.log.info\n"),
+        ("a module that is planned", "use std.fs { read }\nx := std.math.sin\n"),
         ("a name that a module of std doesn't have", "use std.list { mapp, turned }\nx := std.list.Mapp\n"),
         ("types of std in messages", "use std.queue\nx: queue.Queue Int = 5\ny := std.list.map 5 show\nz := std.queue.push queue.empty 1 |> std.sequence.to_list |> std.list.sort |> std.list.first |> std.string.trim\n"),
         ("builtin outside of std", "@builtin\nf: Int -> Int\n"),

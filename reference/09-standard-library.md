@@ -36,6 +36,7 @@ Every function takes the value that it works on first, so pipelines read from le
 | `std.atom` | `name`, the text of an atom without its `$` |
 | `std.html` | `Html`, `Attrs`, `Content` · `element` and one function for each common tag, `stylesheet`, `document` · `render`, `escape`, `styles_of` |
 | `std.css` | `Style` and its constructors · `sheet`, `class_name`, `normalize`, `utilities` |
+| `std.log` | `debug`, `info`, `warn`, `error`, `log` · `at_least`, `within`, `silent` · `Level`, `severity` |
 | `std.queue` | `Queue`, `empty`, `push`, `uncons`, and `banker`, another implementation |
 
 The comments in each file say what its functions do. [`tests/programs/std.milo`](../tests/programs/std.milo) has examples of all of them.
@@ -154,7 +155,44 @@ rules := sheet [On $hover [Bg $blue 600]]
 - **The last style wins.** `Pad 2` replaces the `Pad 4` of `card`, since both set `padding`.
 - **`document`** makes a whole page. It collects the styles that its body uses in one `<style>` element.
 
+## Logging
+
+`std.log` has messages for the people who run a program. Logging is an effect: a function that logs takes a `Logs`, and the ones that call it forward that. At the root, each message is a line on `$err` with the time in milliseconds, so what the program prints stays apart:
+
+```milo
+use std.log { info, warn, at_least, within, silent }
+
+@expect_type = .{L: Logs} -> Int -> Int
+work (n: Int) := (
+    info "start";
+    warn.{within "item $(n)"} "too large";
+    n * 2
+)
+
+main () := (
+    small := work 1;
+    large := (implicit at_least $warn; work 2);
+    println (small + large)
+)
+
+@expect = 6
+in_a_value := (implicit silent; work 3)
+```
+
+This program prints `6`, and writes something like this on `$err`:
+
+```text
+1798326575766 info start
+1798326575766 warn item 1 › too large
+1798326575767 warn item 2 › too large
+```
+
+- **`at_least`** leaves out what matters less than a level, and **`within`** puts a context before each message. Each changes the logger that is active, so two of them go in nested blocks. In one block they are `$ambiguousImplicit`.
+- **`silent`** leaves out everything. With it, code that logs can be used where there are no effects, as in a value at the top of a file.
+- **Logging never makes a program fail.** A message that can't be written is lost.
+- **A logger of your own** is a module: `mine: Logs = { log level message = … }`. The usual one is made of a `Writes $err` and a `Clock`, so it uses yours if there are some.
+
 ## Not Yet Implemented
 
-- **The other modules:** `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`, `std.math`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
+- **The other modules:** `std.io`, `std.fs`, `std.clock`, `std.random`, `std.math`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
 - **`@builtin` outside of `std`.** A declaration without a value is `$missingDefinition`.

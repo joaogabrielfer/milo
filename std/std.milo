@@ -17,6 +17,7 @@ float := import "./float.milo"
 html := import "./html.milo"
 int := import "./int.milo"
 list := import "./list.milo"
+log := import "./log.milo"
 option := import "./option.milo"
 queue := import "./queue/queue.milo"
 range := import "./range.milo"
@@ -24,4 +25,4 @@ sequence := import "./sequence.milo"
 string := import "./string.milo"
 
 // Drafts that the compiler doesn't have yet: `inspect.milo`, `milo.milo`, `trace.milo`, `web.milo`.
-// Not drafted: math, io, fs, log, clock, random, …
+// Not drafted: math, io, fs, clock, random, …

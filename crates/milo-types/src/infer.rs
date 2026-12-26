@@ -284,7 +284,7 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Files", "Logs", "Type",
+    "Files", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();

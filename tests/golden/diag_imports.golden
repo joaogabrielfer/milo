@@ -156,13 +156,13 @@ error[$missingField]: `std` has no definition `fs`
   |
   = note: `std.fs` is planned, but it isn't part of the compiler yet
 
-error[$missingField]: `std` has no definition `log`
+error[$missingField]: `std` has no definition `math`
   --> main.milo:2:10
   |
-2 | x := std.log.info
-  |          ^^^ not defined there
+2 | x := std.math.sin
+  |          ^^^^ not defined there
   |
-  = note: `std.log` is planned, but it isn't part of the compiler yet
+  = note: `std.math` is planned, but it isn't part of the compiler yet
 
 ==== a name that a module of std doesn't have ====
 error[$missingField]: `std.list` has no definition `mapp`

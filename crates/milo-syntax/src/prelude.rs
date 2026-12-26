@@ -24,7 +24,7 @@ pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
 
 /// The signatures that it has implicits of, each with a member that only it has.
 const SIGNATURES: &[(&str, &str)] =
-    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Sequence", "uncons"), ("Try", "split"), ("Applicative", "apply"), ("Functor", "map")];
+    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Logs", "log"), ("Sequence", "uncons"), ("Try", "split"), ("Applicative", "apply"), ("Functor", "map")];
 
 /// The signatures of the operators that give a result of another type, each with its member. The
 /// operators only look for modules of the ones that a program names: without another module, only
