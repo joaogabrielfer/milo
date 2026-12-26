@@ -50,6 +50,13 @@ impl Raw {
         // SAFETY: every value starts with 4 bytes for its kind, and so does a mark.
         unsafe { *self.0.as_ptr().cast::<u32>() }
     }
+
+    /// The second word, if it is a pointer.
+    pub fn pointer(self) -> usize {
+        assert!((STRING..=INTERNAL).contains(&self.kind()), "a value with a pointer");
+        // SAFETY: it has one, as `Value` says.
+        unsafe { self.1.assume_init() as usize }
+    }
 }
 
 pub fn raw(v: Value) -> Raw {
@@ -73,12 +80,11 @@ pub unsafe fn see(w0: u64, w1: u64) -> ManuallyDrop<Value> {
     ManuallyDrop::new(unsafe { transmute::<[u64; 2], Value>([w0, w1]) })
 }
 
-/// The words of a constant, without bytes that mean nothing.
-pub fn words(v: &Value) -> (u64, u64) {
+/// The words of a constant, without bytes that mean nothing. The second is `None` if it is a
+/// pointer.
+pub fn words(v: &Value) -> (u64, Option<u64>) {
     let word = |kind: u32, rest: u32| u64::from(kind) | u64::from(rest) << 32;
-    // SAFETY: the kinds that get here have a pointer in their last 8 bytes.
-    let pointer = |v: &Value| unsafe { *std::ptr::from_ref(v).cast::<u64>().add(1) };
-    match v {
+    let (w0, w1) = match v {
         Value::Unit => (word(UNIT, 0), 0),
         Value::Int(n) => (word(INT, 0), *n as u64),
         Value::Float(x) => (word(FLOAT, 0), x.to_bits()),
@@ -90,9 +96,17 @@ pub fn words(v: &Value) -> (u64, u64) {
         Value::Builtin(b) => (word(BUILTIN, u32::from(unsafe { transmute::<milo_ir::BuiltinId, u8>(*b) })), 0),
         _ => {
             let tag = v.tag().map_or(0, |t| t.0);
-            (word(kind_of(v), tag), pointer(v))
+            return (word(kind_of(v), tag), None);
         }
-    }
+    };
+    (w0, Some(w1))
+}
+
+/// Where a value with a pointer keeps the rest.
+pub fn pointer(v: &Value) -> usize {
+    assert!(kind_of(v) >= STRING, "`{v}` has no pointer");
+    // SAFETY: these kinds have a pointer in their last 8 bytes.
+    unsafe { *std::ptr::from_ref(v).cast::<usize>().add(1) }
 }
 
 pub fn kind_of(v: &Value) -> u32 {

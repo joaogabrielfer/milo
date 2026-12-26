@@ -38,7 +38,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `milo-vm` | Bytecode compiler and VM |
 | `milo-native` | From bytecode to machine code, with Cranelift. The only crate with `unsafe` code; see its `DESIGN.md` |
 | `milo-driver` | Pipeline over a `SourceDb` (no direct filesystem access), test runner |
-| `milo-cli` | The `milo` binary: `parse`, `check`, `run [--native]`, `test [--native]`, `type-at`, `dump <tokens\|ast\|ir\|optimized-ir\|types\|all-types>` |
+| `milo-cli` | The `milo` binary: `parse`, `check`, `run [--native] [--time]`, `build`, `test [--native]`, `type-at`, `dump <tokens\|ast\|ir\|optimized-ir\|types\|all-types>` |
 | `milo-bench` | Benchmarks of compiling and running, compared with a saved baseline; see `bench/README.md` |
 
 - **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect`, `@expect_type`, `@test` and `@expect_error` bindings.

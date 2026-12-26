@@ -56,6 +56,29 @@ impl Runtime {
     }
 }
 
+macro_rules! helpers {
+    ($($name:ident)*) => {
+        /// The functions that machine code calls, by number.
+        #[allow(non_camel_case_types)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[repr(u32)]
+        pub enum Helper { $($name),* }
+
+        /// Where each is in this process.
+        pub fn helper(n: u32) -> usize {
+            [$($name as *const () as usize),*][n as usize]
+        }
+    };
+}
+
+helpers! {
+    drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 many
+    module closure sibling range list_start list_push list_end tuple_get
+    get_field has_field part unpack payload_length passes iterator next
+    arithmetic negate not_bool compare concat concat_all apply builtin
+    wrong_arity too_deep not_ready match_fail todo todo_text
+}
+
 type Rt<'a> = &'a mut Runtime;
 
 /// The values that machine code left in a row, which are now of whoever takes them.

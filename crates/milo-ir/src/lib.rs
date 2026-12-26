@@ -65,6 +65,9 @@ pub enum BuiltinId {
 }
 
 impl BuiltinId {
+    pub const ALL: [BuiltinId; 6] =
+        [BuiltinId::Println, BuiltinId::Eprintln, BuiltinId::Panic, BuiltinId::Show, BuiltinId::Quoted, BuiltinId::HashOf];
+
     pub fn name(self) -> &'static str {
         match self {
             BuiltinId::Println => "println",

@@ -6,11 +6,12 @@
 
 use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, PAIRS, PLAIN, SHARED, TRIPLES};
 use crate::layout::*;
-use crate::runtime::{self as rt, Runtime};
+use crate::image::Address;
+use crate::runtime::Helper;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, BlockArg, FuncRef, Function, InstBuilder, MemFlagsData, SigRef, Signature, StackSlot,
-    StackSlotData, StackSlotKind, Value as V,
+    types, AbiParam, Block, BlockArg, ExtFuncData, ExternalName, FuncRef, Function, GlobalValue, GlobalValueData,
+    InstBuilder, MemFlagsData, SigRef, Signature, StackSlot, StackSlotData, StackSlotKind, UserExternalName, Value as V,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
@@ -29,9 +30,6 @@ pub struct Env<'a> {
     pub facts: &'a Facts,
     pub chunks: &'a [Chunk],
     pub functions: &'a [Option<milo_ir::FnId>],
-    pub runtime: *const Runtime,
-    /// The lowest address that the stack may grow to.
-    pub stack_end: usize,
     pub config: TargetFrontendConfig,
 }
 
@@ -57,7 +55,6 @@ struct Emit<'a, 'b> {
     chunk: &'a Chunk,
     id: usize,
     b: FunctionBuilder<'b>,
-    refs: &'a mut dyn FnMut(&mut Function, u32) -> FuncRef,
     vars: Vec<Option<(Variable, Variable)>>,
     regs: Vec<Kinds>,
     /// The registers that the current instruction has moved the value out of.
@@ -66,14 +63,24 @@ struct Emit<'a, 'b> {
     depth: V,
     captures: V,
     stop: Option<Block>,
-    helpers: HashMap<(usize, usize), SigRef>,
+    /// What the code has the addresses of, in the order of the numbers that it uses for them.
+    addresses: &'a mut Vec<Address>,
+    symbols: HashMap<Address, GlobalValue>,
+    helpers: HashMap<u32, FuncRef>,
+    signatures: HashMap<(usize, usize), SigRef>,
     direct: HashMap<u32, FuncRef>,
     /// For values that go to `runtime.rs` in a row.
     slot: Option<(StackSlot, u32)>,
 }
 
-/// Emits the code of a function. `refs` gives a function's reference by its number.
-pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilderContext, refs: &mut dyn FnMut(&mut Function, u32) -> FuncRef) {
+/// The names that the code of a function has for other ones are in this namespace, by number.
+pub const FUNCTIONS: u32 = 0;
+/// And its names for `Address`es are in this one, by their place in the list.
+pub const ADDRESSES: u32 = 1;
+
+/// Emits the code of a function, and returns the addresses in it.
+pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilderContext) -> Vec<Address> {
+    let mut addresses = Vec::new();
     let chunk = &env.chunks[id];
     let starts = env.facts.starts(chunk, id);
     let mut b = FunctionBuilder::new(func, ctx);
@@ -87,7 +94,6 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         chunk,
         id,
         b,
-        refs,
         vars: vec![None; chunk.regs as usize],
         regs: Vec::new(),
         taken: Vec::new(),
@@ -95,7 +101,10 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         depth: params[0],
         captures: params[1],
         stop: None,
+        addresses: &mut addresses,
+        symbols: HashMap::new(),
         helpers: HashMap::new(),
+        signatures: HashMap::new(),
         direct: HashMap::new(),
         slot: None,
     };
@@ -134,6 +143,7 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
     }
     e.b.seal_all_blocks();
     e.b.finalize(env.config);
+    addresses
 }
 
 /// The instructions that go to one of two places. They end with both jumps.
@@ -161,6 +171,8 @@ fn first_word(k: Kinds) -> Option<u64> {
 
 /// Makes the function that Rust calls: `(code, captures, arguments, result)`.
 pub fn emit_entry(arity: usize, func: &mut Function, ctx: &mut FunctionBuilderContext, config: TargetFrontendConfig) {
+    func.signature = Signature::new(config.default_call_conv);
+    func.signature.params = vec![AbiParam::new(I64); 4];
     let mut b = FunctionBuilder::new(func, ctx);
     let sig = b.import_signature(signature(arity));
     let entry = b.create_block();
@@ -183,7 +195,7 @@ pub fn emit_entry(arity: usize, func: &mut Function, ctx: &mut FunctionBuilderCo
 macro_rules! helper {
     ($e:expr, $f:ident, [$($arg:expr),*], $results:expr) => {{
         let args = [$($arg),*];
-        $e.helper(rt::$f as *const () as usize, &args, $results)
+        $e.helper(Helper::$f, &args, $results)
     }};
 }
 
@@ -194,12 +206,29 @@ impl Emit<'_, '_> {
         self.b.ins().iconst(I64, n as i64)
     }
 
-    fn address<T>(&mut self, of: *const T) -> V {
-        self.int(of as u64)
+    /// The code has a number for an address, because it isn't known until the program runs.
+    fn name(&mut self, of: Address) -> ExternalName {
+        let index = self.addresses.len() as u32;
+        self.addresses.push(of);
+        ExternalName::user(self.b.func.declare_imported_user_function(UserExternalName { namespace: ADDRESSES, index }))
+    }
+
+    fn address(&mut self, of: Address) -> V {
+        let symbol = match self.symbols.get(&of) {
+            Some(s) => *s,
+            None => {
+                let name = self.name(of);
+                let data = GlobalValueData::Symbol { name, offset: 0.into(), colocated: false, tls: false };
+                let symbol = self.b.create_global_value(data);
+                self.symbols.insert(of, symbol);
+                symbol
+            }
+        };
+        self.b.ins().symbol_value(I64, symbol)
     }
 
     fn runtime(&mut self) -> V {
-        self.address(self.env.runtime)
+        self.address(Address::Runtime)
     }
 
     fn load(&mut self, at: V, offset: i32) -> V {
@@ -241,15 +270,23 @@ impl Emit<'_, '_> {
     }
 
     /// Calls a function of `runtime.rs`.
-    fn helper(&mut self, f: usize, args: &[V], results: usize) -> Vec<V> {
-        let sig = *self.helpers.entry((args.len(), results)).or_insert_with(|| {
+    fn helper(&mut self, f: Helper, args: &[V], results: usize) -> Vec<V> {
+        let signature = *self.signatures.entry((args.len(), results)).or_insert_with(|| {
             let mut sig = Signature::new(self.env.config.default_call_conv);
             sig.params = vec![AbiParam::new(I64); args.len()];
             sig.returns = vec![AbiParam::new(I64); results];
             self.b.import_signature(sig)
         });
-        let f = self.int(f as u64);
-        let call = self.b.ins().call_indirect(sig, f, args);
+        let f = match self.helpers.get(&(f as u32)) {
+            Some(f) => *f,
+            None => {
+                let name = self.name(Address::Helper(f as u32));
+                let r = self.b.import_function(ExtFuncData { name, signature, colocated: false, patchable: false });
+                self.helpers.insert(f as u32, r);
+                r
+            }
+        };
+        let call = self.b.ins().call(f, args);
         self.b.inst_results(call).to_vec()
     }
 
@@ -354,7 +391,11 @@ impl Emit<'_, '_> {
             Src::CONST => {
                 let v = &self.chunk.consts[s.index()];
                 let (w0, w1) = words(v);
-                Val { w0: self.int(w0), w1: self.int(w1), k: kinds::of_value(v) }
+                let w1 = match w1 {
+                    Some(n) => self.int(n),
+                    None => self.address(Address::Const(s.index() as u32)),
+                };
+                Val { w0: self.int(w0), w1, k: kinds::of_value(v) }
             }
             _ => {
                 let k = self.env.facts.read(self.chunk, self.id, &self.regs, s);
@@ -671,7 +712,7 @@ impl Emit<'_, '_> {
         self.b.ins().brif(most, deep, &[], shallow, &[]);
         self.b.switch_to_block(shallow);
         let sp = self.b.ins().get_stack_pointer(I64);
-        let end = self.int(self.env.stack_end as u64);
+        let end = self.address(Address::StackEnd);
         let low = self.b.ins().icmp(IntCC::UnsignedLessThan, sp, end);
         self.b.ins().brif(low, deep, &[], next, &[]);
         self.b.switch_to_block(deep);
@@ -686,7 +727,10 @@ impl Emit<'_, '_> {
         match self.direct.get(&id) {
             Some(f) => *f,
             None => {
-                let f = (self.refs)(self.b.func, id);
+                let signature = self.b.import_signature(signature(self.env.chunks[id as usize].arity.into()));
+                let name = UserExternalName { namespace: FUNCTIONS, index: id };
+                let name = ExternalName::user(self.b.func.declare_imported_user_function(name));
+                let f = self.b.import_function(ExtFuncData { name, signature, colocated: true, patchable: false });
                 self.direct.insert(id, f);
                 f
             }
@@ -748,8 +792,7 @@ impl Emit<'_, '_> {
         self.expect(callee, only(CLOSURE), other);
         let id = self.b.ins().uload32(TRUSTED, callee.w1, CLOSURE_FN);
         let captures = self.load(callee.w1, CLOSURE_CAPTURES);
-        // SAFETY: the runtime lives as long as this code is made.
-        let entries = self.address(unsafe { (*self.env.runtime).entries.as_ptr() });
+        let entries = self.address(Address::Entries);
         let offset = self.b.ins().ishl_imm_s(id, 4);
         let entry = self.b.ins().iadd(entries, offset);
         let arity = self.load(entry, 8);
@@ -973,9 +1016,9 @@ impl Emit<'_, '_> {
 
     /// The place of a field, if the module has the shape that was seen last. Goes to `other` if
     /// not.
-    fn field(&mut self, module: Val, field: &milo_vm::code::FieldUse, other: &mut Option<Block>) -> V {
+    fn field(&mut self, module: Val, field: u32, other: &mut Option<Block>) -> V {
         self.expect(module, only(MODULE), other);
-        let seen = self.address(field.seen.as_ptr());
+        let seen = self.address(Address::Seen(field));
         let seen = self.load(seen, 0);
         let shape = self.load(module.w1, MODULE_SHAPE);
         let shape = self.b.ins().load(I32, TRUSTED, shape, SHAPE_ID);
@@ -1012,14 +1055,10 @@ impl Emit<'_, '_> {
             }
             Op::Global { to, slot } => {
                 let k = self.env.facts.globals[slot as usize];
-                // SAFETY: the runtime lives as long as this code is made.
-                let globals = unsafe { &(*self.env.runtime).globals };
                 let v = if self.env.functions[slot as usize].is_some() {
-                    // SAFETY: a closure, which has both words.
-                    let w1 = unsafe { globals[slot as usize].1.assume_init() };
-                    Val { w0: self.int(CLOSURE.into()), w1: self.int(w1), k }
+                    Val { w0: self.int(CLOSURE.into()), w1: self.address(Address::Closure(slot)), k }
                 } else {
-                    let at = self.address(&globals[slot as usize]);
+                    let at = self.address(Address::Global(slot));
                     let (w0, w1) = (self.load(at, 0), self.load(at, 8));
                     if self.env.facts.early[self.id] {
                         let (ready, not) = (self.b.create_block(), self.cold());
@@ -1076,11 +1115,11 @@ impl Emit<'_, '_> {
                 self.make(to, None, &vals);
             }
             Op::Module { to, spec, first } => {
-                let spec = &self.chunk.modules[spec as usize];
-                let vals = self.take_row(first, spec.shape.names.len() as u32);
+                let fields = self.chunk.modules[spec as usize].shape.names.len() as u32;
+                let vals = self.take_row(first, fields);
                 let old = self.reg(to);
                 let at = self.put_row(&vals);
-                let spec = self.address(spec);
+                let spec = self.address(Address::Module(spec));
                 let v = helper!(self, module, [spec, at, old.w0, old.w1], 2);
                 self.write(to, v[0], v[1]);
             }
@@ -1137,7 +1176,6 @@ impl Emit<'_, '_> {
                 self.set(to, v);
             }
             Op::GetField { to, module, field } => {
-                let field = &self.chunk.fields[field as usize];
                 let v = self.see(module);
                 let done = self.join();
                 let mut other = None;
@@ -1155,7 +1193,7 @@ impl Emit<'_, '_> {
                     other = Some(block);
                 }
                 self.b.switch_to_block(other.expect("the shape may be another one"));
-                let (runtime, field) = (self.runtime(), self.address(field));
+                let (runtime, field) = (self.runtime(), self.address(Address::Field(field)));
                 let part = helper!(self, get_field, [runtime, v.w0, v.w1, field], 2);
                 self.go_on(part[0]);
                 self.give(done, part[0], part[1]);
@@ -1204,12 +1242,11 @@ impl Emit<'_, '_> {
             }
             Op::JumpNotType { value, test, at } => {
                 let v = self.reg(value);
-                let test = &self.chunk.tests[test as usize];
-                let (k, all) = kinds::of_test(test);
+                let (k, all) = kinds::of_test(&self.chunk.tests[test as usize]);
                 let is = if all {
                     self.is(v, k)
                 } else {
-                    let test = self.address(test);
+                    let test = self.address(Address::Test(test));
                     Some(helper!(self, passes, [test, v.w0, v.w1], 1)[0])
                 };
                 self.jump_if(is, false, at, next);
@@ -1221,14 +1258,13 @@ impl Emit<'_, '_> {
             }
             Op::JumpField { value, field, has, at } => {
                 let v = self.reg(value);
-                let field = &self.chunk.fields[field as usize];
                 let mut other = None;
                 if v.k & only(MODULE) != 0 {
                     self.field(v, field, &mut other);
                     self.jump_if(None, has, at, next);
                     self.b.switch_to_block(other.expect("the shape may be another one"));
                 }
-                let field = self.address(field);
+                let field = self.address(Address::Field(field));
                 let is = helper!(self, has_field, [v.w0, v.w1, field], 1)[0];
                 self.jump_if(Some(is), has, at, next);
             }

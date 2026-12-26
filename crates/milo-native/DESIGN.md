@@ -1,6 +1,6 @@
 # The native backend
 
-`milo run --native` and `milo test --native` turn a program into machine code when they start, with [Cranelift](https://cranelift.dev), and run that. A program does the same as on the VM: what it prints, its errors, the order of evaluation, and tail calls that take no stack.
+`milo run --native` and `milo test --native` turn a program into machine code when they start, with [Cranelift](https://cranelift.dev), and run that. `milo build` does it once, and saves the result as an executable. A program does the same as on the VM: what it prints, its errors, the order of evaluation, and tail calls that take no stack.
 
 ## From the bytecode, not from the IR
 
@@ -11,6 +11,7 @@ The input is the VM's bytecode (`milo_vm::code::Chunk`). `compile.rs` there has 
 | `kinds.rs` | What each register can hold, for the whole program |
 | `emit.rs` | Bytecode to Cranelift's IR |
 | `parallel.rs` | Functions in several threads |
+| `image.rs` | A compiled program without addresses, and how it is saved |
 | `runtime.rs` | Rust functions that machine code calls |
 | `layout.rs` | How values are in memory |
 
@@ -40,6 +41,13 @@ Cranelift takes longer than everything before it. Functions are made in up to 8 
 
 `MILO_CLIF=1` prints the IR and the machine code of each function.
 
+## `milo build`
+
+- **Machine code has holes for addresses.** `emit.rs` writes an `Address` (a constant, a field, a function of `runtime.rs`, …) and Cranelift says where it goes. `Native::start` fills them in when the program starts. `run --native` does the same, so there is one way to do it.
+- **The executable is a copy of `milo`** with the saved program at the end (`milo-cli/src/executable.rs`). It has `runtime.rs` already, so nothing has to be linked and no C compiler is needed. It is as large as `milo` plus the program. The format only has to fit the `milo` that is in the same file.
+- **Constructors and names are numbers in the code.** The saved program has their list, and loading gives them the same numbers. That is why it has to come first in its thread.
+- **It compiles every function well,** also the long ones, and uses only instructions that every processor of the same kind has.
+
 ## `unsafe`
 
 This crate is the only one that has it. Three things have to hold:
@@ -53,4 +61,5 @@ This crate is the only one that has it. Three things have to hold:
 - **`for` over a range** calls `runtime.rs` for each step.
 - **Allocation** calls Rust, which calls the system's allocator.
 - **Types from the checker** would remove tests that `kinds.rs` can't, for example for what comes out of a list.
-- **Object files,** so a program is compiled once. The code has addresses of the running process in it, which is what would have to change.
+- **Compile a function when it is first called,** for `run --native` of large programs that use little of their code.
+- **A smaller executable:** it has all of the compiler in it, and only needs the runtime.
