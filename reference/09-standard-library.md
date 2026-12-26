@@ -157,7 +157,7 @@ rules := sheet [On $hover [Bg $blue 600]]
 
 ## Logging
 
-`std.log` has messages for the people who run a program. Logging is an effect: a function that logs takes a `Logs`, and the ones that call it forward that. At the root, each message is a line on `$err` with the time in milliseconds, so what the program prints stays apart:
+`std.log` has messages for the people who run a program. Logging is an effect: a function that logs takes a `Logs`, and the ones that call it forward that. At the root, each message is a line on `$err` with the time in UTC, so what the program prints stays apart:
 
 ```milo
 use std.log { info, warn, at_least, within, silent }
@@ -182,9 +182,9 @@ in_a_value := (implicit silent; work 3)
 This program prints `6`, and writes something like this on `$err`:
 
 ```text
-1798326575766 info start
-1798326575766 warn item 1 › too large
-1798326575767 warn item 2 › too large
+2026-12-26T19:42:55Z info start
+2026-12-26T19:42:55Z warn item 1 › too large
+2026-12-26T19:42:55Z warn item 2 › too large
 ```
 
 - **`at_least`** leaves out what matters less than a level, and **`within`** puts a context before each message. Each changes the logger that is active, so two of them go in nested blocks. In one block they are `$ambiguousImplicit`.

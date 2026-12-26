@@ -219,22 +219,45 @@ main () := (
     let mut io = BufferedIo::default();
     assert!(run_file(&db, main, &mut io).is_ok());
     assert_eq!(io.out, "1\n2\n3\n");
-    let logged = "0 info start 1\n0 warn item 1 › odd\n0 warn a › b › item 2 › odd\n0 debug d\n0 error e\n0 info i\n";
-    assert_eq!(io.err, logged);
+    let logged = "T info start 1\nT warn item 1 › odd\nT warn a › b › item 2 › odd\nT debug d\nT error e\nT info i\n";
+    assert_eq!(io.err, logged.replace("T ", "1970-01-01T00:00:00Z "));
 }
 
 /// A module of the file for `Terminal` or `Clock` changes where the messages go and their time.
 #[test]
 fn a_logger_is_built_on_other_effects() {
     let src = "use std.log { info }
-noon: Clock = { now () = 12 }
+noon: Clock = { now () = 1_798_314_175_766 }
 loud: Writes $err = { Channel :: $err; write text = Err (Other text) }
 main () := (implicit noon; info \"a\"; (implicit loud; info \"lost\"); println \"done\")
 ";
     let (db, main) = files(src);
     let mut io = BufferedIo::default();
     assert!(run_file(&db, main, &mut io).is_ok());
-    assert_eq!((io.out.as_str(), io.err.as_str()), ("done\n", "12 info a\n"));
+    assert_eq!((io.out.as_str(), io.err.as_str()), ("done\n", "2026-12-26T19:42:55Z info a\n"));
+}
+
+#[test]
+fn times_are_written_as_dates() {
+    // Each with its time in seconds: leap days, ends of years and of centuries, and before 1970.
+    let times = [
+        (0i64, "1970-01-01T00:00:00Z"),
+        (951_782_399, "2000-02-28T23:59:59Z"),
+        (951_782_400, "2000-02-29T00:00:00Z"),
+        (951_868_800, "2000-03-01T00:00:00Z"),
+        (1_709_210_096, "2024-02-29T12:34:56Z"),
+        (1_735_689_599, "2024-12-31T23:59:59Z"),
+        (4_107_542_400, "2100-03-01T00:00:00Z"),
+        (-1, "1969-12-31T23:59:59Z"),
+        (-2_203_891_200, "1900-03-01T00:00:00Z"),
+    ];
+    for (seconds, date) in times {
+        let src = format!("at: Clock = {{ now () = {seconds} * 1000 }}\nmain () := (implicit at; std.log.info \"a\")\n");
+        let (db, main) = files(&src);
+        let mut io = BufferedIo::default();
+        assert!(run_file(&db, main, &mut io).is_ok());
+        assert_eq!(io.err, format!("{date} info a\n"));
+    }
 }
 
 #[test]
