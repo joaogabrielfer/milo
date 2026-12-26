@@ -9,6 +9,10 @@ milo-superopt bench <file> [--rounds n]            no-opt, egg + Z3 and hybrid, 
 milo-superopt report <file>                        the parts, and what changed
 milo-superopt --dump-pure-ir <out.json> <file>…    run them, and write what to train on: see data/
 milo-superopt --pair <out.json> <before> <after>…  the functions that are different in other versions
+milo-superopt --dump-v4 <out.json> <file>…         wider parts, with the ranges that are proven for them
+milo-superopt --clif <in.json> <out.json>          what each costs as machine code of Cranelift
+milo-superopt --tokens <in.json> <out.json>        functions as tokens of the model
+milo-superopt --versions <in.json> <out.json>      what `proven.jsonl` has for a harvest, to measure it
 ```
 
 `ISONET_JEPA` says where that repository is, when building and when running `optimize`. `proven.jsonl` has every result, so `run` and `bench` need neither the GPU nor Python.
@@ -37,6 +41,14 @@ Best of several runs on the VM, in ms. Differences under 1% are noise.
 - **The model found versions of 8 parts where egg found none,** and one of them made a program do less work (in `3-chess`).
 - **People and LLVM don't leave silly arithmetic behind.** The arithmetic of a C program is already what it needs.
 - **The cost isn't in the arithmetic.** It is in calls, allocations and walks through trees, where this can't look.
+
+## Wider parts, proven ranges and Cranelift
+For the next model; see [data](data/README.md). `run` and `optimize` still use the parts above.
+
+- **`ranges.rs` follows every value through the whole program,** and finds bounds that hold for all runs. The harvest checks each against what it saw: none was wrong. They are what Z3 may assume.
+- **`v4.rs` takes all code without effects,** puts small functions in first, and writes a tail call as a constructor with the arguments of the call.
+- **`clif.rs` compiles one part alone,** with `smin`, `smax`, `iabs`, `select`, `band`, `bor`, `bxor`, `ishl` and `sshr` for what Milo has no operation for. **Programs don't get them yet:** `milo-native` starts from bytecode, and there are no such instructions in it.
+- **LLVM finds much more in them:** two of three parts where it proposes something get a version with fewer instructions of Cranelift, the median one with a quarter less.
 
 ## What would make it useful
 1. **Facts about ranges.** Most of bzip2's parts are `(x + 8) % 4294967296`, and the `%` is only needed if `x` can be close to 2^32. With `x < 2^20` as an assumption, those would go away. The checker or the flow analysis could give such facts, and Z3 takes them as they are.

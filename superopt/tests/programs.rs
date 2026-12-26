@@ -50,3 +50,30 @@ fn what_to_train_on() {
     }
     assert!(all.iter().any(|f| f["runs"].as_u64() > Some(0)), "something ran");
 }
+
+#[test]
+fn wider_parts_with_proven_ranges() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/wide.milo");
+    assert_eq!(superopt(&["run", file]), "285 6 -5\n");
+    let at = |name: &str| std::env::temp_dir().join(format!("{name}-{}.json", std::process::id()));
+    let (out, costs) = (at("wide"), at("costs"));
+    let (o, c) = (out.to_str().expect("a plain path"), costs.to_str().expect("a plain path"));
+    superopt(&["--dump-v4", o, file]);
+    superopt(&["--clif", o, c]);
+    let read = |p| -> Vec<serde_json::Value> { serde_json::from_str(&std::fs::read_to_string(p).expect("it was written")).expect("it is JSON") };
+    let (all, costs_of) = (read(&out), read(&costs));
+    let _ = (std::fs::remove_file(&out), std::fs::remove_file(&costs));
+    assert_eq!(all.len(), costs_of.len());
+    assert!(costs_of.iter().all(|c| c["clif_ops"].as_u64() > Some(0) && c["native_bytes"].as_u64() > Some(0)), "{costs_of:?}");
+    // What was seen is inside of what is proven.
+    for f in &all {
+        for (seen, proven) in f["ranges"].as_array().into_iter().flatten().zip(f["proven_ranges"].as_array().into_iter().flatten()) {
+            if let (Some(s), Some(p)) = (seen.as_array(), proven.as_array()) {
+                assert!(p[0].as_i64() <= s[0].as_i64() && s[1].as_i64() <= p[1].as_i64(), "{f}");
+            }
+        }
+    }
+    let has = |range: serde_json::Value| all.iter().any(|f| f["proven_ranges"].as_array().is_some_and(|r| r.contains(&range)));
+    assert!(has(serde_json::json!([-5, 3])), "`grow` counts down from 3 and stops under -4: {all:#?}");
+    assert!(all.iter().any(|f| f["milo_fn"].to_string().contains("\"Case\"")), "`area` is a part");
+}

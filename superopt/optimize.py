@@ -68,7 +68,7 @@ class Recorder(VerifierClient):
 
 def load_model():
     import torch
-    from model.architecture import ASTDecoder, ASTJepaBackbone, CostHead, ModelConfig
+    from model.architecture import ASTDecoder, ASTJepaBackbone, CostHead, EquivEnergyHead, LatentFlowHead, ModelConfig
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     enc = torch.load(HOME / "checkpoints/v3/jepa_v3.pt", map_location=device, weights_only=False)
@@ -80,7 +80,13 @@ def load_model():
     decoder.load_state_dict(dec["decoder_state_dict"])
     cost = CostHead(cfg.d_model, hidden=cfg.d_model, cost_dims=cfg.cost_dims).to(device)
     cost.load_state_dict(dec["cost_head_state_dict"])
-    return [m.eval() for m in (backbone, decoder, cost)], device
+    aux = torch.load(HOME / "checkpoints/v3/aux_heads_v3.pt", map_location=device, weights_only=False)
+    width = backbone.cfg.d_model
+    energy = EquivEnergyHead(width, hidden=width).to(device)
+    energy.load_state_dict(aux["energy_head_state_dict"])
+    flow = LatentFlowHead(width, hidden=width * 2, cost_dims=cfg.cost_dims).to(device)
+    flow.load_state_dict(aux["flow_head_state_dict"])
+    return [m.eval() for m in (backbone, decoder, cost, energy, flow)], device
 
 
 def prove(pairs, path):
@@ -121,6 +127,8 @@ def main():
     a.add_argument("cache")
     a.add_argument("--no-model", action="store_true")
     a.add_argument("--pairs", action="store_true", help="the first file has versions made elsewhere: prove them")
+    a.add_argument("--again", action="store_true", help="also those that were tried without `max_perf`")
+    a.add_argument("--most", type=int, help="only the first of them")
     a = a.parse_args()
 
     if a.pairs:
@@ -128,14 +136,18 @@ def main():
         Path(a.regions).write_text("[\n" + ",\n".join(map(json.dumps, pairs)) + "\n]\n")
         return
 
-    # What was tried: with the model, or only with egg.
+    # What was tried: with the model at its best, with less of it, or only with egg.
     done = {}
     if os.path.exists(a.cache):
         for line in open(a.cache):
             e = json.loads(line)
-            done[tuple(e["orig_tokens"])] = e["model"]
+            done[tuple(e["orig_tokens"])] = e.get("max_perf", False) if a.again else e["model"]
     # One that only egg has seen is tried again with the model.
-    regions = [r for r in json.load(open(a.regions)) if done.get(tuple(r["core_tokens"])) not in (True, a.no_model)]
+    def left(r):
+        before = done.get(tuple(r["core_tokens"]))
+        return before is None or not (before or a.no_model)
+
+    regions = [r for r in json.load(open(a.regions)) if left(r)][: a.most]
     if not regions:
         return print("all of them are in the cache")
 
@@ -166,13 +178,14 @@ def main():
             if model:
                 from model.superopt import superoptimize_program
 
-                (backbone, decoder, cost), device = model
+                (backbone, decoder, cost, energy, flow), device = model
                 for tokens in [orig] + ([core] if core != orig else []):
                     verifier.proven = []
                     try:
                         superoptimize_program(
                             backbone, decoder, cost, verifier, tokens, r["type_tokens"], device,
                             max_decode_steps=max(84, len(tokens) + 8), smt_prove=True, trap_overflow=True,
+                            energy_head=energy, flow_head=flow, max_perf=True,
                         )
                     except Exception as e:  # the model can't take every program
                         print(f"{r['name']}: {type(e).__name__}: {e}", file=sys.stderr)
@@ -180,7 +193,7 @@ def main():
                         offer(t, "model")
             better += bool(found)
             entry = {
-                "orig_tokens": orig, "trap_overflow": True, "model": bool(model), "show": r["show"],
+                "orig_tokens": orig, "trap_overflow": True, "model": bool(model), "max_perf": bool(model), "show": r["show"],
                 "proven": [{"by": by, "tokens": list(t)} for t, by in found.items()],
             }
             cache.write(json.dumps(entry) + "\n")

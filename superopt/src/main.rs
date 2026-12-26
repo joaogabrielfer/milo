@@ -1,8 +1,12 @@
 //! `milo-superopt`: the opt-in superoptimizer of Milo programs. See `../README.md`.
 
 mod flow;
+mod clif;
 mod harvest;
+mod ranges;
 mod regions;
+mod tokens;
+mod v4;
 
 use core_lang::Type;
 use milo_driver::{all_types, compile_file, exit_status, has_errors, imported_files, render_diagnostics, InMemoryDb, SourceDb};
@@ -21,6 +25,10 @@ milo-superopt optimize <file> [--no-model]                            look for b
 milo-superopt bench <file> [--rounds <n>]                             time no-opt, egg and hybrid on the VM
 milo-superopt report <file>                                           list the regions and the changes
 milo-superopt --dump-pure-ir <out.json> <file>... [--limit <s>]       run each and write what to train on
+milo-superopt --dump-v4 <out.json> <file>... [--limit <s>]            the same with wider regions, for the next model
+milo-superopt --clif <in.json> <out.json> [--object <o>]              what each function costs as machine code
+milo-superopt --tokens <in.json> <out.json>                           lists of functions, as tokens of the model
+milo-superopt --versions <in.json> <out.json> [--cache <c>]             what was proven for a harvest, as pairs for Cranelift
 milo-superopt --pair <out.json> <before> <after>...                      the functions that are different in other versions";
 
 fn main() {
@@ -45,7 +53,7 @@ fn args() -> Args {
     let mut rest = std::env::args().skip(1).peekable();
     while let Some(a) = rest.next() {
         match a.strip_prefix("--") {
-            Some(o) if ["dump-pure-ir", "pair", "cache", "rounds", "limit"].contains(&o) => {
+            Some(o) if ["dump-pure-ir", "dump-v4", "clif", "object", "tokens", "versions", "pair", "cache", "rounds", "limit"].contains(&o) => {
                 options.insert(o.to_string(), rest.next().unwrap_or_else(|| fail(format!("--{o} needs a value"))));
             }
             Some(o) => {
@@ -63,6 +71,32 @@ fn command() {
     if let Some(out) = a.options.get("dump-pure-ir") {
         let limit = a.options.get("limit").map_or(60, |n| n.parse().unwrap_or(60));
         return dump(&a.files, out, Duration::from_secs(limit));
+    }
+    if let Some(out) = a.options.get("dump-v4") {
+        let limit = a.options.get("limit").map_or(60, |n| n.parse().unwrap_or(60));
+        let mut h = v4::Harvest::default();
+        for path in &a.files {
+            let Some((_, program, types)) = load(path) else { continue };
+            h.read(path.trim_end_matches(".milo"), &program, &types, Duration::from_secs(limit));
+        }
+        return write_list(out, h.functions());
+    }
+    let list = |file: &String| -> (String, Vec<serde_json::Value>) {
+        let [out] = &a.files[..] else { fail(format!("usage:\n{USAGE}")) };
+        (out.clone(), serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_else(|e| fail(e))).unwrap_or_else(|e| fail(e)))
+    };
+    if let Some(file) = a.options.get("tokens") {
+        let (out, all) = list(file);
+        return write_list(&out, tokens::tokens(&all));
+    }
+    if let Some(file) = a.options.get("versions") {
+        let (out, all) = list(file);
+        let cache = a.options.get("cache").map_or_else(|| home().join("proven.jsonl"), PathBuf::from);
+        return write_list(&out, tokens::versions(&all, &Proven::read(&cache).0));
+    }
+    if let Some(file) = a.options.get("clif") {
+        let (out, all) = list(file);
+        return write_list(&out, clif::costs(&all, a.options.get("object").map(PathBuf::from)));
     }
     if let Some(out) = a.options.get("pair") {
         return pairs(&a.files, out);
@@ -187,7 +221,7 @@ struct Proven(HashMap<Vec<u8>, Vec<(String, Vec<u8>)>>);
 
 impl Proven {
     fn read(path: &PathBuf) -> Proven {
-        let mut all = HashMap::new();
+        let mut all: HashMap<Vec<u8>, Vec<(String, Vec<u8>)>> = HashMap::new();
         for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
             let v: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
             // Only proofs where an overflow stops both.
@@ -195,7 +229,8 @@ impl Proven {
                 continue;
             }
             let better = v["proven"].as_array().into_iter().flatten().map(|c| (c["by"].as_str().unwrap_or("").to_string(), tokens(&c["tokens"])));
-            all.insert(tokens(&v["orig_tokens"]), better.collect());
+            // It may have been tried more than once.
+            all.entry(tokens(&v["orig_tokens"])).or_default().extend(better);
         }
         Proven(all)
     }
@@ -234,13 +269,14 @@ fn dump(files: &[String], out: &str, limit: Duration) {
         let Some((raw, program, types)) = load(path) else { continue };
         h.read(path.trim_end_matches(".milo"), &raw, &program, &types, limit);
     }
-    let write = |to: String, all: Vec<serde_json::Value>| {
-        let text = all.iter().map(ToString::to_string).collect::<Vec<_>>().join(",\n");
-        std::fs::write(&to, format!("[\n{text}\n]\n")).unwrap_or_else(|e| fail(e));
-        println!("{} in {to}", all.len());
-    };
-    write(out.to_string(), h.functions());
-    write(format!("{}.pairs.json", out.trim_end_matches(".json")), h.pairs);
+    write_list(out, h.functions());
+    write_list(&format!("{}.pairs.json", out.trim_end_matches(".json")), h.pairs);
+}
+
+fn write_list(to: &str, all: Vec<serde_json::Value>) {
+    let text = all.iter().map(ToString::to_string).collect::<Vec<_>>().join(",\n");
+    std::fs::write(to, format!("[\n{text}\n]\n")).unwrap_or_else(|e| fail(e));
+    println!("{} in {to}", all.len());
 }
 
 fn pairs(files: &[String], out: &str) {

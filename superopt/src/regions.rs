@@ -232,7 +232,7 @@ fn infer(e: &MiloExpr, known: &mut HashMap<u16, Type>) -> Option<Type> {
         MiloExpr::Int(_) => Some(Type::Int),
         MiloExpr::Bool(_) => Some(Type::Bool),
         MiloExpr::Local(s) => known.get(s).cloned(),
-        MiloExpr::Unary { op: MiloUnaryOp::Neg, expr } => infer(expr, known),
+        MiloExpr::Unary { op: MiloUnaryOp::Neg | MiloUnaryOp::Abs, expr } => infer(expr, known),
         MiloExpr::Unary { op: MiloUnaryOp::Not, expr } => {
             infer(expr, known);
             need(expr, &Type::Bool, known);
@@ -307,7 +307,7 @@ fn fits(e: &MiloExpr, known: &HashMap<u16, Type>) -> Option<Type> {
         MiloExpr::Int(_) => Some(Type::Int),
         MiloExpr::Bool(_) => Some(Type::Bool),
         MiloExpr::Local(s) => known.get(s).cloned(),
-        MiloExpr::Unary { op: MiloUnaryOp::Neg, expr } => is(expr, Type::Int).map(|_| Type::Int),
+        MiloExpr::Unary { op: MiloUnaryOp::Neg | MiloUnaryOp::Abs, expr } => is(expr, Type::Int).map(|_| Type::Int),
         MiloExpr::Unary { op: MiloUnaryOp::Not, expr } => is(expr, Type::Bool).map(|_| Type::Bool),
         MiloExpr::Binary { op, lhs, rhs } => {
             let t = fits(lhs, known)?;
@@ -380,8 +380,28 @@ fn region(e: &IrExpr, types: &Types, flow: &FnFlow, name: String) -> Option<Regi
         .map(|(i, l)| Some(MiloParam { slot: i as u16, name: l.name.clone(), ty: r.known.get(&(i as u16))?.clone() }))
         .collect::<Option<Vec<_>>>()?;
     let milo = MiloFn { name, is_pure: true, params, ret_ty, body };
-    let lowered = lower_milo_fn(&milo).ok()?;
+    let lowered = lower(&milo)?;
     (lowered.core_tokens.len() <= MOST_TOKENS).then_some(Region { milo, lowered, leaves: r.leaves, span: e.span })
+}
+
+/// For the model and the cache, which have no `!=`: the bridge has a token for it since then.
+pub fn lower(f: &MiloFn) -> Option<LoweredMilo> {
+    fn go(e: &mut serde_json::Value) {
+        match e {
+            serde_json::Value::Array(all) => all.iter_mut().for_each(go),
+            serde_json::Value::Object(all) => {
+                all.values_mut().for_each(go);
+                if all.get("Binary").is_some_and(|b| b["op"] == "Ne") {
+                    all["Binary"]["op"] = "Eq".into();
+                    *e = serde_json::json!({ "Unary": { "op": "Not", "expr": e.take() } });
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut body = serde_json::to_value(&f.body).ok()?;
+    go(&mut body);
+    lower_milo_fn(&MiloFn { body: serde_json::from_value(body).ok()?, ..f.clone() }).ok()
 }
 
 /// Goes through every expression from the outside in. Where `f` gives something, it goes there and
@@ -590,7 +610,7 @@ fn best(r: &Region, candidates: Vec<Vec<u8>>) -> Option<MiloFn> {
 }
 
 /// The value for each input (`None` if it stops with an overflow), and how much was done.
-fn run(f: &MiloFn, inputs: &[Vec<MiloValue>]) -> Option<Vec<(Option<MiloValue>, usize)>> {
+pub fn run(f: &MiloFn, inputs: &[Vec<MiloValue>]) -> Option<Vec<(Option<MiloValue>, usize)>> {
     let mut f = f.clone();
     let mut replaced = Vec::new();
     without_division(&mut f.body, &mut replaced);
@@ -639,7 +659,7 @@ fn without_division(e: &mut MiloExpr, names: &mut Vec<String>) {
     }
 }
 
-fn inputs(params: &[MiloParam]) -> Vec<Vec<MiloValue>> {
+pub fn inputs(params: &[MiloParam]) -> Vec<Vec<MiloValue>> {
     const EDGES: [i64; 12] = [0, 1, -1, 2, 7, -17, 64, 255, 1000, i64::MAX, i64::MIN, 1 << 40];
     // Small numbers are what programs have most of the time, so most rounds only use those.
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
@@ -678,6 +698,7 @@ fn write(e: &MiloExpr, r: &Region, slots: &mut HashMap<u16, u16>, locals: &mut u
             let op = match op {
                 MiloUnaryOp::Neg => IrUnaryOp::Neg,
                 MiloUnaryOp::Not => IrUnaryOp::Not,
+                MiloUnaryOp::Abs => unreachable!("it isn't made for the VM"),
             };
             // `Core` has no `!=`.
             match (op, &**expr) {

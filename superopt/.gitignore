@@ -1,0 +1,4 @@
+__pycache__/
+target/
+data/programs_v4.json
+data/pairs_v4.json

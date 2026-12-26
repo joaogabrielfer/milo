@@ -1,0 +1,8 @@
+// Prints `285 6 -5`.
+Shape ::= Square Int | Rect Int Int
+area (shape: Shape) -> Int = case shape of
+  | Square side => side * side
+  | Rect width height => width * height
+count (n: Int) (sum: Int) -> Int = if n == 10 then sum else count (n + 1) (sum + area (Square n))
+grow (n: Int) -> Int = if n < 0 - 4 then n else grow (n - 1)
+main () := println "$(count 0 0) $(area (Rect 2 3)) $(grow 3)"

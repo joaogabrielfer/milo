@@ -25,3 +25,54 @@ Equal code is there once. `samples` and `ranges` are of one place with that code
 - **It is for weights, ranges and tests, not for volume.** The model learned from 2 million generated programs. This has the *distribution* of real code, which those lack.
 - **`ranges` say what was seen, not what is possible.** They can suggest an assumption. Only a proof about the program allows using one.
 - **More volume is cheap:** `programs/translated/corpus` fetches C programs and turns them into Milo, twice each: close to the C code, and as `-O2` leaves it. `../merge.py` puts harvests together. Now it is 4,770 different parts, 2,215 of them seen running, 214 million times.
+
+# The wider data, for Milo-Core v4
+
+`programs_v4.json.gz` and `pairs_v4.json.gz`. Unpack them with `gunzip -k`; git ignores the results. The files above are as they were.
+
+**A part is now all code without effects:** also tuples, records, any constructor, `case` with guards, and `/` and `%`. Small functions are put in first. A tail call at the end is there too, as a constructor with the arguments of the call.
+
+| Constructor | What it is |
+|---|---|
+| 0–10 | Those of the prelude: 2 is `Some`, 3 is `None` |
+| from 100 | Those of the program: `ctors` has their names |
+| 1000 | The part gives this value and ends |
+| from 1001 | The part ends with this call |
+| -1, only in `samples` | One that the code doesn't name |
+
+The type `Opaque` is for what the code only moves (`"?"` in `samples`).
+
+**`programs_v4.json`**, on top of `milo_fn`, `runs`, `programs`, `nodes` (its size) and `exits` (the names of the calls that it ends with):
+
+| Field | What it is |
+|---|---|
+| `proven_ranges` | For each argument, `[low, high]` that hold for every run of its programs, or `null`. **This may be assumed** |
+| `proven_parts` | The same for fields (`.name`) and parts of constructors (`ctor.index`) |
+| `ranges` | What was seen. **This may not be assumed** |
+| `samples` | `[arguments, answer]` |
+| `stage` | A whole function, a part, or what is inside of a larger one |
+| `clif_ops`, `native_bytes`, `cells` | Instructions of Cranelift after its own passes, bytes of x86-64, and places that allocate |
+| `cranelift_ns` | One call, where all arguments are numbers or booleans and it ran. Under 1 ns it is mostly noise |
+| `core_tokens`, `type_tokens`, `constants` | Only where the tokens of the model can say it. Each number of `constants` is one more argument |
+
+**`pairs_v4.json`** has `milo_before` and `milo_after`, with the costs of each (`clif_ops_before`, `clif_ops_after`, …), and:
+
+| Field | What it is |
+|---|---|
+| `proven` | Z3 proved that both stop for the same arguments and give the same for the others, **inside of `proven_ranges` and `proven_parts`**. `false` is what Z3 couldn't decide. What it found different isn't here |
+| `by` | which passes of LLVM: `scalars` (none, only tuples as values), `combine`, `reassociate`, `values`, `ranges` (those that use the bounds), `o2`. All of them know `proven_ranges`. Or `c -O2` (the C program before and after `-O2`) |
+| `before`, `after`, `type_tokens` | Tokens, only if the two are equal for **all** arguments. This is what `data-gen --pairs-json` takes |
+| `bounded` | Tokens of those that are only equal inside of `param_bounds`. `data-gen` doesn't read it, and must not train on them as always equal |
+
+- **“After” isn't always better.** `scalars` is often worse, and a pass can add instructions for Cranelift. Compare the costs.
+- **The costs are of the part on its own.** In the VM and in `milo-native` a value also has a kind, and a cell has a count of its owners.
+- **The C programs before and after `-O2` give only 5 pairs.** Nearly all others are the same code, take other arguments, or are different because of what is around them.
+
+To make them again:
+
+```text
+milo-superopt --dump-v4 one.json <file>…     then merge.py for more than one
+v4_pairs.py <in> <out>                       LLVM, tests and Z3
+v4_costs.py <in> <out>                       Cranelift
+v4_tokens.py <file>…                         tokens, in place
+```
