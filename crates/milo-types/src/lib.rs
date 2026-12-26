@@ -4,6 +4,7 @@ mod compact;
 mod infer;
 mod narrow;
 mod packages;
+mod pure;
 mod simplify;
 mod solve;
 mod table;

@@ -456,7 +456,7 @@ impl Checker {
 
     // ---- Fields --------------------------------------------------------------------------
 
-    pub(super) fn infer_field(&mut self, target: &Expr, field: &Ident) -> Ty {
+    pub(super) fn read_field(&mut self, target: &Expr, field: &Ident) -> Ty {
         let t = self.infer(target);
         let t = self.opened(&t);
         if let TyKind::Module(r) = &self.s.unfold(&t).as_ref().unwrap_or(&t).kind {
@@ -587,6 +587,7 @@ impl Checker {
         let at = |name: &str| m.path.iter().map(|p| &**p).chain([name]).collect::<Vec<_>>().join(".");
         let several = Some(self.modules_in(whole)).filter(|ms| m.path.is_empty() && ms.len() > 1);
         let mut d = match &m.kind {
+            MismatchKind::Impure(_) => unreachable!("`report` says what isn't pure"),
             MismatchKind::OptionalField(name) => {
                 let mut d = Diagnostic::error("$optionalField", format!("the field `{}` may be absent", at(name)), span);
                 d = if needed(name) == span {

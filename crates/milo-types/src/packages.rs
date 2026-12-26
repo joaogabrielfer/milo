@@ -22,6 +22,8 @@ pub struct Packages {
     pub levels: HashMap<u32, u32>,
     /// How they are shown: `counter.Counter`.
     pub names: HashMap<u32, String>,
+    /// What the types of sealed modules are, which only says whether they carry effects.
+    pub behind: HashMap<u32, TypeMember>,
     /// Abstract types that something outside their function would have to be, since the last look.
     pub escaped: Vec<Ty>,
     /// `Exists` types with their hidden types filled in, so a recursive type gives the same
@@ -52,7 +54,8 @@ fn mentions(t: &Ty, which: &dyn Fn(u32) -> bool) -> bool {
 /// What is left of a type that can't be said: a value of any type, or no value at all where one
 /// has to be given.
 fn top(positive: bool, t: &Ty) -> Ty {
-    mk(if positive { TyKind::Any } else { TyKind::Void }, t.prov)
+    let any = if let Holds::Promised = t.holds { TyKind::Pure } else { TyKind::Any };
+    mk(if positive { any } else { TyKind::Void }, t.prov)
 }
 
 impl Solver {
@@ -81,7 +84,7 @@ impl Solver {
             TyKind::Abstract(_, id, args) => {
                 let args: Vec<Ty> = args.iter().map(|a| self.fill(a, known)).collect();
                 match known.iter().find(|(k, _)| k == id) {
-                    Some((_, m)) => m.apply(&args),
+                    Some((_, m)) => promised_like(t, &m.apply(&args)),
                     None => map_parts(t, &mut |x, _| self.fill(x, known)),
                 }
             }
@@ -148,7 +151,7 @@ impl Solver {
                         Variance::Invariant => a.clone(),
                     });
                 }
-                mk(TyKind::Sum(n.clone(), out), t.prov)
+                mk_holding(TyKind::Sum(n.clone(), out), t.prov, t.holds.clone())
             }
             TyKind::Module(r) => {
                 let fields = r.with_types(|x| self.widen(x, positive, gone));
@@ -180,7 +183,7 @@ impl Solver {
             }
             _ => return self.widen(has, positive, gone),
         };
-        mk(kind, has.prov)
+        mk_holding(kind, has.prov, has.holds.clone())
     }
 
     /// `lhs <: rhs` for two modules.

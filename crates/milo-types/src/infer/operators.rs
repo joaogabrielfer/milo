@@ -22,7 +22,7 @@ impl Checker {
             "Ord" => ("O", "compare", two(), mk(TyKind::Sum(Rc::from("Ordering"), vec![]), at)),
             _ => ("S", "show", vec![of.clone()], prim(Prim::String, at)),
         };
-        let field = Field { name: Rc::from(member), optional: false, ty: mk(TyKind::Fn(takes, gives), at) };
+        let field = Field { name: Rc::from(member), optional: false, ty: mk_holding(TyKind::Fn(takes, gives), at, Holds::Promised) };
         let ty = mk(TyKind::Module(Record { fields: vec![field], ..Record::default() }), at);
         Need { name: Rc::from(name), ty, written: Some(Written { name: Rc::from(signature), args: vec![(of.clone(), false)] }), from: None }
     }
@@ -31,7 +31,8 @@ impl Checker {
     pub(super) fn showing(&mut self, result: Ty, at: Span) -> Ty {
         let t = self.fresh(at);
         let need = self.operator_need("Showable", &t, at);
-        needing(mk(TyKind::Fn(vec![t], result), at), vec![need])
+        let holds = Holds::Only(self.nothing.clone());
+        needing(mk_holding(TyKind::Fn(vec![t], result), at, holds), vec![need])
     }
 
     /// The type of `println`, for one of the channels.

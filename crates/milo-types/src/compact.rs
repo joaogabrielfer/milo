@@ -159,7 +159,7 @@ impl Compact<'_> {
 
     /// The types directly inside `t`, and how each is used.
     fn inside(&self, t: &Ty, side: Side) -> Vec<(Ty, Side)> {
-        match &t.kind {
+        let mut found: Vec<(Ty, Side)> = match &t.kind {
             TyKind::Sum(n, xs) => xs.iter().enumerate().map(|(i, x)| (x.clone(), self.argument(n, i, side))).collect(),
             // Nothing says how its values use the arguments.
             TyKind::Abstract(_, _, xs) => xs.iter().map(|x| (x.clone(), Side::Both)).collect(),
@@ -168,7 +168,9 @@ impl Compact<'_> {
                 fields.chain(r.types.iter().map(|m| (m.ty.clone(), Side::Both))).collect()
             }
             _ => parts(t).into_iter().map(|(x, input)| (x.clone(), side.through(input))).collect(),
-        }
+        };
+        found.extend(captures(t).iter().map(|c| (c.ty.clone(), Side::Out)));
+        found
     }
 
     fn argument(&self, sum: &str, i: usize, side: Side) -> Side {
@@ -603,11 +605,21 @@ fn write_key(t: &Ty, out: &mut String) {
         }
         out.push(')');
     };
+    match &t.holds {
+        Holds::Unsaid => {}
+        Holds::Promised => out.push('!'),
+        Holds::Only(cs) => {
+            out.push('<');
+            cs.iter().for_each(|c| write_key(&c.ty, out));
+            out.push('>');
+        }
+    }
     let _ = match &t.kind {
         TyKind::Var(v) => write!(out, "v{}", v.0),
         TyKind::Prim(p) => write!(out, "{}", p.name()),
         TyKind::AtomLit(a) => write!(out, "${a}"),
         TyKind::Any => write!(out, "Any"),
+        TyKind::Pure => write!(out, "Pure"),
         TyKind::Void => write!(out, "Void"),
         TyKind::Unknown => write!(out, "?"),
         TyKind::Skolem(_, id) => write!(out, "s{id}"),

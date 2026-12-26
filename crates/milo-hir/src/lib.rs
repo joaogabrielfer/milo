@@ -1146,6 +1146,10 @@ impl Lowerer {
             }
             TypeKind::Fn { .. } => IrTypeTag::Fn,
             TypeKind::Named { path, args } => {
+                let inner = ty.behind_pure();
+                if !std::ptr::eq(inner, ty) {
+                    return self.type_tag(inner, env, visiting);
+                }
                 let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
                 if path.len() > 1 {
                     // `counter.Counter`: the type checker knows what it is.

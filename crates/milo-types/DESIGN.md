@@ -404,7 +404,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.3** (done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
 | **5.4** (done) | Derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`; result types that come from evidence (`S.R`); arithmetic and `<>`; definitions of operators | 5.2, 5.3 |
 | **5.5** (done) | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
-| **5.6** | `Pure` | 5.5 |
+| **5.6** (done) | `Pure` | 5.5 |
 | **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |
 
 ### Operators
@@ -437,6 +437,27 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **`Reads`, `Args`, `Clock` and `Entropy` have no writers in between,** so a requirement for one is simply what the root is a module of. `milo-syntax` links the root into every program that names one of these signatures, or has a signature with a member of the same name.
 - **The runtime gives `IoError` values itself** (`failed` in the VM), so `BrokenPipe` and `Other` have fixed numbers (`CTOR_BROKEN_PIPE`), like `Some`.
 - **A function that was given the root's modules** gets the same instructions back when it is copied for them (`Native::Out`, `Native::Root` in `milo-opt`).
+
+### Purity
+
+`Pure T` is `T & Pure Any`, and `Pure Any` (`TyKind::Pure`) is a bound like any other. What is special is what a function captured, which no part of its type says. So each type has a second field next to where it comes from, `holds`:
+
+| `Holds` | Meaning | For |
+|---|---|---|
+| `Unsaid` | Only its type is known, so it may carry effects | A parameter `f: A -> B` |
+| `Promised` | It was written as `Pure` | `f: Pure (A -> B)` |
+| `Only(captures)` | It is as pure as these: a name, where it is used, and its type | A definition or a lambda |
+
+- **Captures are types,** so generalizing and instantiating copies them (`map_parts`, `extrude`, `freshen`, `compact`). That is all that `compose f g := \x => g (f x)` needs. They aren't in `parts`, which the walks over what a type means use. A capture that can't carry anything isn't recorded, so most functions have none.
+- **`constrain_purity` runs before the rest of `constrain`.** `T <: Pure Any` follows the captures, and a variable keeps the bound. The names that it went through become the trail of `MismatchKind::Impure`.
+- **Two bits of each node** (`Has`) answer for most types that they are plain, without a walk. A type with a declaration asks `Solver::contents`: whether its values have a function in them, and which of its parameters.
+- **`Frame` collects what a function uses** (`infer/purity.rs`), one for each function around the name. `geo.area` replaces `geo`. A function doesn't capture itself, and another one of its group is a variable until the group is done (`Together`).
+- **An effect is a capture too.** A requirement gets a variable for each function around it (`Requirement::carried`). When the search decides where the module comes from, the functions inside that place get its type. The others take it as a parameter, or have it themselves.
+- **An annotation doesn't erase what is known** (`Solver::keeping`): the declared type gets the `holds` of the inferred one. For sealed types it is `Packages::behind`.
+- **`Pure 'T` that flows into a variable** isn't an upper bound of `'T`, since only the pure ones flow. `Solver::pure_into` has it, for the walks that ask what callers choose.
+- **An error is where the value is used.** What it captures can be in another function, and that place gets the second label.
+
+It costs 2–4% of the time to check a program.
 
 ## Recursive types
 

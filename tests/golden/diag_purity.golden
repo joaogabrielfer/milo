@@ -1,0 +1,154 @@
+error[$impureCapture]: this function must be pure, but it captures `log`
+  --> main.milo:5:35
+  |
+5 | f (log: () -> ()) := need (\x => (log (); x + 1))
+  |         -------- an ordinary function may carry effects
+  |                                   ^^^ captured here
+  |
+  = help: if it is a parameter, ask for a pure value: `log: Pure (() -> ())`
+  = note: `need` needs a pure function
+
+error[$impureCapture]: this function must be pure, but it captures `job.run`
+  --> main.milo:5:44
+  |
+5 | f (job: { run: () -> () }) := need (\x => (job.run (); x + 1))
+  |                -------- an ordinary function may carry effects
+  |                                            ^^^^^^^ captured here
+  |
+  = help: say that it is pure where it comes from: `Pure (() -> ())`
+  = note: `need` needs a pure function
+
+error[$impureCapture]: this function must be pure, but it captures `jobs`
+  --> main.milo:5:43
+  |
+5 | f (jobs: List (() -> ())) := need (\() => jobs)
+  |               ---------- an ordinary function may carry effects
+  |                                           ^^^^ captured here
+  |
+  = help: if it is a parameter, ask for a pure value: `jobs: List (Pure (() -> ()))`
+  = note: `need` needs a pure function
+
+error[$impureValue]: this value must be pure
+  --> main.milo:6:35
+  |
+6 | g (jobs: List (() -> ())) := sure jobs
+  |                                   ^^^^ an ordinary function may carry effects
+  |
+  = help: say that it is pure where it comes from: `Pure (() -> ())`
+  = note: `sure` needs a pure value
+
+error[$impureCapture]: this function must be pure, but it captures `one`
+  --> main.milo:8:10
+  |
+5 | f (log: () -> ()) := (
+  |         -------- an ordinary function may carry effects
+6 |     one () := log ();
+  |               --- `one` captures `log` here
+7 |     two () := one ();
+  |               --- captured here
+8 |     need two
+  |          ^^^ used here
+  |
+  = help: say that it is pure where it comes from: `Pure (() -> ())`
+  = note: `need` needs a pure function
+
+error[$impureCapture]: this function must be pure, but it captures `c.go`
+  --> main.milo:8:18
+  |
+6 | f (log: () -> ()) := (
+  |         -------- an ordinary function may carry effects
+7 |     c :> C = { go () = log () };
+  |                        --- `c.go` captures `log` here
+8 |     need (\() => c.go ())
+  |                  ^^^^ captured here
+  |
+  = help: if it is a parameter, ask for a pure value: `log: Pure (() -> ())`
+  = note: `need` needs a pure function
+
+error[$impureCapture]: this function must be pure, but it captures `f`
+  --> main.milo:6:27
+  |
+5 | compose f g := \x => g (f x)
+  |                         - captured here
+6 | f (g: Int -> Int) := sure (compose g g)
+  |       ---------- an ordinary function may carry effects
+  |                           ^^^^^^^^^^^^^ used here
+  |
+  = help: say that it is pure where it comes from: `Pure (Int -> Int)`
+  = note: `sure` needs a pure value
+
+error[$impureCapture]: this function must be pure, but it captures the `Writes $out` that `println` needs
+  --> main.milo:5:21
+  |
+5 | f () := need (\x => println "$(x + 1)")
+  |                     ^^^^^^^ captured here
+  |
+  = help: end the effect inside the function, or let it take the module as a parameter: `.{W: Writes $out}`
+
+error[$impureCapture]: this function must be pure, but it captures the `Logs` that `info` needs
+  --> main.milo:7:14
+  |
+7 | f () := need info
+  |              ^^^^ captured here
+  |
+  = help: end the effect inside the function, or let it take the module as a parameter: `.{L: Logs}`
+
+error[$impureCapture]: this function must be pure, but it captures the `Logs` that `info` needs
+  --> main.milo:8:22
+  |
+8 | g () := need (\() => info "a")
+  |                      ^^^^ captured here
+  |
+  = help: end the effect inside the function, or let it take the module as a parameter: `.{L: Logs}`
+
+error[$impureCapture]: this function must be pure, but it captures `g`
+  --> main.milo:7:11
+  |
+5 | f (g: Int -> Int) := (
+  |       ---------- an ordinary function may carry effects
+6 |     h: Pure (Int -> Int);
+7 |     h x = g x;
+  |           ^ captured here
+  |
+  = help: if it is a parameter, ask for a pure value: `g: Pure (Int -> Int)`
+  = note: it is declared as a `Pure (Int -> Int)`
+
+error[$impureValue]: this value must be pure
+  --> main.milo:5:53
+  |
+5 | f (g: Int -> Int) -> Pure { a: Int -> Int } = { a = g }
+  |                                                     ^ an ordinary function may carry effects
+  |
+  = help: say that it is pure where it comes from: `Pure (Int -> Int)`
+
+error[$impureValue]: this value must be pure
+  --> main.milo:5:20
+  |
+5 | f (x: Any) := sure x
+  |                    ^ an `Any` can be something that carries effects
+  |
+  = help: say that it is pure where it comes from: `Pure Any`
+  = note: `sure` needs a pure value
+
+error[$impureValue]: this value must be pure
+  --> main.milo:7:18
+  |
+7 | g (m: M) := sure m.t
+  |                  ^^^ a `m.T` may carry effects
+  |
+  = help: say that it is pure where it comes from: `Pure m.T`
+  = note: `sure` needs a pure value
+
+error[$untestableType]: a function type can't be tested at run time
+  --> main.milo:5:20
+  |
+5 | f (x: Any) := x is Pure (Int -> Int)
+  |                    ^^^^^^^^^^^^^^^^^ not known at run time
+  |
+  = note: only types that values can be told apart by can be tested: primitives, atoms, constructors, tuples and lists
+
+error[$arityMismatch]: the type `Pure` takes 1 argument, found 2
+  --> main.milo:6:4
+  |
+6 | g: Pure Int Int
+  |    ^^^^^^^^^^^^ expected 1 type argument

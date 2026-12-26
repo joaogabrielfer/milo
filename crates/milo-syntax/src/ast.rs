@@ -524,6 +524,17 @@ pub enum TypeKind {
 }
 
 impl TypeExpr {
+    /// `T` for `Pure T`, which has the same values.
+    pub fn behind_pure(&self) -> &TypeExpr {
+        match &self.kind {
+            TypeKind::Named { path, args } => match (&path[..], &args[..]) {
+                ([id], [t]) if id.name == "Pure" => t.behind_pure(),
+                _ => self,
+            },
+            _ => self,
+        }
+    }
+
     /// The types that it is written with.
     pub fn children(&self) -> Vec<&TypeExpr> {
         match &self.kind {

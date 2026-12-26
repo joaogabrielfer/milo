@@ -82,6 +82,7 @@ pub fn as_pattern(t: &Ty, over: bool) -> Ty {
         | TyKind::Needs(..)
         | TyKind::Forall(..)
         | TyKind::Abstract(..)
+        | TyKind::Pure
         | TyKind::Inter(_) => {
             if over { TyKind::Any } else { TyKind::Void }
         }
@@ -107,7 +108,7 @@ impl Solver {
 
     fn untestable_in(&self, t: &Ty, inside: &mut Vec<Rc<str>>) -> Option<Ty> {
         match &t.kind {
-            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Abstract(..) => {
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Abstract(..) | TyKind::Pure => {
                 Some(t.clone())
             }
             TyKind::Inter(xs) | TyKind::Tuple(xs) | TyKind::Ctor(_, xs) | TyKind::Union(xs) => {
@@ -135,7 +136,7 @@ impl Solver {
     pub fn testable(&self, t: &Ty) -> Ty {
         let all = |xs: &[Ty]| xs.iter().map(|x| self.testable(x)).collect::<Vec<_>>();
         let kind = match &t.kind {
-            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown => TyKind::Any,
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Unknown | TyKind::Pure => TyKind::Any,
             TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Forall(..) | TyKind::Inter(_) | TyKind::When(..) | TyKind::Abstract(..) => TyKind::Any,
             // `'T & Number` still tests for a `Number`.
             TyKind::Filter(b, ops) => return self.filter_all(&self.testable(b), ops),
@@ -317,7 +318,7 @@ impl Solver {
         }
         match &t.kind {
             TyKind::Void | TyKind::When(..) => return t.clone(),
-            TyKind::Any if keep => return p.clone(),
+            TyKind::Any | TyKind::Pure if keep => return p.clone(),
             TyKind::Skolem(_, id)
                 if self.non_errors.contains(id) && matches!(&p.kind, TyKind::Ctor(c, _) if &**c == "Err") =>
             {
@@ -335,6 +336,12 @@ impl Solver {
                 return mk(TyKind::Inter(ms), t.prov);
             }
             _ => {}
+        }
+        if let (TyKind::Sum(..), Holds::Promised) = (&t.kind, &t.holds) {
+            if let Some(open) = self.expand(t) {
+                let r = self.filter(&open, op);
+                return if Rc::ptr_eq(&r, &open) { t.clone() } else { r };
+            }
         }
         if let Some(r) = self.filter_unfolded(t, p, op) {
             return r;
@@ -492,17 +499,17 @@ impl Solver {
     fn is_symbolic(t: &Ty) -> bool {
         matches!(
             t.kind,
-            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Any | TyKind::Prim(Prim::Atom) | TyKind::Filter(..)
+            TyKind::Var(_) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Any | TyKind::Pure | TyKind::Prim(Prim::Atom) | TyKind::Filter(..)
         )
     }
 
     fn symbolic(&self, base: &Ty, ops: Vec<FilterOp>, t: &Ty) -> Ty {
         // `Any & P` is `P`, and a primitive's `& P` is computable, so only drops stay symbolic.
-        if matches!(base.kind, TyKind::Any | TyKind::Prim(_)) {
+        if matches!(base.kind, TyKind::Any | TyKind::Pure | TyKind::Prim(_)) {
             if let Some(i) = ops.iter().position(|o| o.keep) {
                 let p = self.pat_type(ops[i].pat);
                 let start = match (&base.kind, &p.kind) {
-                    (TyKind::Any, _) => p,
+                    (TyKind::Any | TyKind::Pure, _) => p,
                     (_, TyKind::Union(ps)) => {
                         let parts = ps.iter().map(|q| self.within(base, q)).collect();
                         self.rebuild_union(t, &[], parts)
@@ -863,6 +870,11 @@ impl Solver {
         }
         if depth > 24 {
             return false;
+        }
+        match b.holds {
+            _ if matches!(b.kind, TyKind::Pure) => return self.is_pure(a, depth),
+            Holds::Promised if !self.is_pure(a, depth) => return false,
+            _ => {}
         }
         let go = |x: &Ty, y: &Ty| self.sub(x, y, depth + 1);
         if let Some(r) = self.sub_unfolded(a, b, depth) {

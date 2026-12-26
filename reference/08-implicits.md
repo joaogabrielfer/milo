@@ -891,6 +891,87 @@ equal := same (clock.at 1 30) (clock.at 0 90)
 - **`Option` has no `Ord`,** so a module with optional fields can't derive one.
 - **A recursive `::` union** (`Json :: None | Int | List Json`) gets no instance. With `::=` it can derive one.
 
+## Functions That Carry No Effects
+
+**An ordinary `A -> B` may carry an effect,** because it can use a module from where it was made. A function that runs its calls in any order, or keeps their results, can ask for one that doesn't, with `Pure`:
+
+```milo
+parallel_map: (List (Pure 'A), Pure ('A -> 'B)) -> List 'B
+parallel_map xs f = case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..parallel_map rest f]
+
+double (x: Int) -> Int = x * 2
+
+@expect = [2, 4]
+doubled := parallel_map [1, 2] double
+
+@expect_error = $impureCapture
+printed (xs: List Int) := parallel_map xs (\x => println x)
+```
+
+**A function is pure if everything it uses from outside is.** Nobody has to say it for a definition: the compiler knows what `double` uses, also when its type is written. For a parameter it only knows the type:
+
+```milo
+twice (f: Pure (Int -> Int)) -> Pure (Int -> Int) = \x => f (f x)
+
+@expect = 12
+quadrupled := (twice (\x => x * 2)) 3
+
+@expect_error = $impureCapture
+twice_any (f: Int -> Int) -> Pure (Int -> Int) = \x => f (f x)
+
+@expect_error = $impureValue
+passed_on (f: Int -> Int) := twice f
+```
+
+- **`$impureCapture`** is a function that uses something impure. It says what, and through which other functions.
+- **`$impureValue`** is any other value that isn't pure.
+
+**`Pure T` works for every type,** and changes nothing for plain data: `Pure Int` is `Int`. `Pure (List T)` is `List (Pure T)`, and in `Pure { run: () -> () }` it is `run` that is pure. `'T`, `Any` and the types that only a module knows can be anything, so they need the word:
+
+```milo
+Widget :: {
+    State: Type
+    state: State
+    render: State -> String
+}
+
+Lazy T :: Pure (() -> T)
+
+later (w: Pure Widget) -> Lazy String = \() => w.render w.state
+
+@expect_error = $impureCapture
+later_any (w: Widget) -> Lazy String = \() => w.render w.state
+
+@expect = "3"
+rendered := (later { State :: Int; state = 3; render n = "$(n)" }) ()
+```
+
+**What a function is given doesn't count,** only what it brings along. So a function that takes a module can be pure, and one that ends an effect inside is pure too:
+
+```milo
+Logs :: { log: String -> () }
+
+info .{L: Logs} (text: String) := L.log text
+
+/// `f` can log, with the `Logs` from here, and do nothing else.
+run_quietly: Pure (.{L: Logs} -> () -> Pure 'T) -> 'T
+run_quietly f = (
+    implicit Logs = { log _ = () };
+    f ()
+)
+
+@expect = 42
+answer := run_quietly (\() => (info "working"; 42))
+
+/// The function that it gives back would keep the `Logs`.
+@expect_error = $impureCapture
+kept () := run_quietly (\() => (\() => info "later"))
+```
+
+**Signatures about types are `Pure`:** `Showable`, `Eq`, `Ord`, `Hash`, `Error` and the ones of the operators. So a pure function can use them, and an instance can't print. `Panics` is one too: a pure function can stop the program, and it doesn't have to end.
+
 ## Functions as Values
 
 A function that needs implicits can be passed along. If the place that it goes to gives none, they are decided there and then:
@@ -1013,4 +1094,4 @@ joined := all [1, 2]
 - **The other signatures of the standard library.** `Files`, `Logs`, `Sequence` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
 - **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Signatures of types that take types** (`Functor 'F`).
-- **`Pure`,** and the files of `Interacts`.
+- **The files of `Interacts`.**

@@ -53,6 +53,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/associated_types.milo", 20);
     assert_program_passes("tests/programs/arithmetic.milo", 31);
     assert_program_passes("tests/programs/effects.milo", 28);
+    assert_program_passes("tests/programs/pure.milo", 36);
     assert_program_passes("tests/programs/operators.milo", 26);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
@@ -114,6 +115,35 @@ fn golden_prelude_diagnostics() {
         of("f .{S: Showable 'T} (x: 'T) := S.show x\nx := f [\\x => x]\n"),
     ];
     assert_golden("diag_prelude.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_purity_diagnostics() {
+    let of = |src: &str| {
+        let sure = "sure: Pure 'T -> 'T\nsure x = x\nneed: Pure ('A -> 'B) -> ()\nneed f = ()\n";
+        diagnostics("main.milo", &format!("{sure}{src}"))
+    };
+    let shown = [
+        // A parameter, one of its fields, and what is in a list.
+        of("f (log: () -> ()) := need (\\x => (log (); x + 1))\n"),
+        of("f (job: { run: () -> () }) := need (\\x => (job.run (); x + 1))\n"),
+        of("f (jobs: List (() -> ())) := need (\\() => jobs)\ng (jobs: List (() -> ())) := sure jobs\n"),
+        // Through other functions, and through a sealed module.
+        of("f (log: () -> ()) := (\n    one () := log ();\n    two () := one ();\n    need two\n)\n"),
+        of("C :: { go: () -> () }\nf (log: () -> ()) := (\n    c :> C = { go () = log () };\n    need (\\() => c.go ())\n)\n"),
+        // A function that another one made.
+        of("compose f g := \\x => g (f x)\nf (g: Int -> Int) := sure (compose g g)\n"),
+        // Effects, directly and through a function that forwards them.
+        of("f () := need (\\x => println \"$(x + 1)\")\n"),
+        of("Logs :: { log: String -> () }\ninfo .{L: Logs} (s: String) := L.log s\nf () := need info\ng () := need (\\() => info \"a\")\n"),
+        // What was promised.
+        of("f (g: Int -> Int) := (\n    h: Pure (Int -> Int);\n    h x = g x;\n    h 1\n)\n"),
+        of("f (g: Int -> Int) -> Pure { a: Int -> Int } = { a = g }\n"),
+        // Types that say nothing.
+        of("f (x: Any) := sure x\nM :: { T: Type; t: T }\ng (m: M) := sure m.t\n"),
+        of("f (x: Any) := x is Pure (Int -> Int)\ng: Pure Int Int\ng = 1\n"),
+    ];
+    assert_golden("diag_purity.golden", &shown.join("\n"));
 }
 
 #[test]

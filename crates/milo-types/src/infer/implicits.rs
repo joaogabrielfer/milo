@@ -7,6 +7,7 @@
 use super::packages::{expr_path, applied_alias};
 use super::*;
 use super::modules::unwrap_parens;
+use super::purity::Carried;
 use crate::{Cases, Evidence};
 use milo_syntax::{evidence_name, ARITHMETIC, is_derived, shown_name, Derived, DerivedPart, FileId, DERIVABLE, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, PRELUDE_FILE, ROOT, TUPLES_FILE};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -27,6 +28,8 @@ pub(super) struct Candidate {
     body: Span,
     /// Whether it only counts after its definition (`implicit e`).
     after: bool,
+    /// How many scopes are open where it is.
+    depth: usize,
     /// Its type. `None` until it is known.
     scheme: RefCell<Option<Scheme>>,
     /// A value doesn't see itself.
@@ -65,10 +68,12 @@ struct Index {
 }
 
 pub(super) struct Requirement {
-    need: Need,
-    at: Span,
+    pub(super) need: Need,
+    pub(super) at: Span,
     /// What takes it, for messages.
-    what: Rc<str>,
+    pub(super) what: Rc<str>,
+    /// What the functions around it get to know about the module.
+    pub(super) carried: Carried,
     scope: Rc<Scope>,
     slot: usize,
     /// Which of the definitions inferred together it is in.
@@ -136,6 +141,7 @@ struct OwnUse {
     owner: usize,
     /// The definition that is used.
     of: usize,
+    carried: Carried,
 }
 
 /// Functions being inferred together: their types while they are, and their uses.
@@ -424,20 +430,20 @@ impl Checker {
             let t = self.opened_as(&name.name, &need.ty);
             self.note(name.span, &t);
             self.bind(&name.name, Scheme::Mono(t.clone()));
-            own.push(candidate(evidence_name(&name.name, name.span), name.span, Some(Scheme::Mono(t))));
+            own.push(candidate(evidence_name(&name.name, name.span), name.span, Some(Scheme::Mono(t)), self.scopes.len()));
         }
         self.enter_scope(own);
     }
 
     /// Makes `needs` candidates without a name in the source. Returns the names that the evidence
-    /// has.
-    pub(super) fn receive(&mut self, needs: &[Need], at: Span) -> Vec<String> {
+    /// has. `depth` is how many scopes are open where they are.
+    pub(super) fn receive(&mut self, needs: &[Need], at: Span, depth: usize) -> Vec<String> {
         let mut own = Vec::new();
         let mut keys = Vec::new();
         for need in needs {
             let key = self.new_key("got");
             let t = self.opened(&need.ty);
-            own.push(candidate(key.clone(), at, Some(Scheme::Mono(t))));
+            own.push(candidate(key.clone(), at, Some(Scheme::Mono(t)), depth));
             keys.push(key);
         }
         self.enter_scope(own);
@@ -474,7 +480,7 @@ impl Checker {
         let same = self.implicits.globals.get(&named).map_or_else(|| Rc::from(named), |c| c.id.clone());
         let key = Rc::from(evidence_name(&id.name, id.span));
         let scheme = scheme.filter(|s| !matches!(s, Scheme::Mono(t) | Scheme::Poly { ty: t, .. } if matches!(t.kind, TyKind::Unknown)));
-        Rc::new(Candidate { key, id: same, span: id.span, after: from, scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: is_derived(body.span.file), body: body.span })
+        Rc::new(Candidate { key, id: same, span: id.span, after: from, depth: self.scopes.len(), scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: is_derived(body.span.file), body: body.span })
     }
 
     /// Adds a definition of a block to the scope of the block, which started when `outer` was the
@@ -610,17 +616,41 @@ impl Checker {
         let what = what_takes(e);
         if matches!(&unwrap_parens(e).kind, ExprKind::Ident(n) if self.is_builtin(n)) {
             let slots = needs.iter().map(|n| self.native_slot(n.clone(), e.span, &what, None)).collect();
+            let rest = self.given_with(rest, needs.len());
             self.implicits.uses.insert(e.span, slots);
-            return rest.clone();
+            return rest;
         }
         let slots = needs.iter().map(|n| self.require(n.clone(), e.span, &what)).collect();
+        let rest = self.given_with(rest, needs.len());
         self.implicits.uses.insert(e.span, slots);
-        rest.clone()
+        rest
+    }
+
+    /// `t`, a function that carries the modules of the last `n` requirements.
+    fn given_with(&mut self, t: &Ty, n: usize) -> Ty {
+        if !matches!(t.kind, TyKind::Fn(..)) {
+            return t.clone();
+        }
+        let mut more = Vec::new();
+        for i in self.implicits.requirements.len() - n..self.implicits.requirements.len() {
+            let r = &self.implicits.requirements[i];
+            if self.s.may_carry(&r.need.ty) {
+                let (name, at, effect) = (r.what.clone(), r.at, Some(Rc::from(self.s.display_need(&r.need))));
+                let ty = self.fresh(at);
+                self.implicits.requirements[i].carried.push((usize::MAX, ty.clone()));
+                more.push(Capture { name, at, ty, effect });
+            }
+        }
+        match &t.holds {
+            Holds::Only(cs) if !more.is_empty() => holding(t, Holds::Only(cs.iter().cloned().chain(more).collect())),
+            _ => t.clone(),
+        }
     }
 
     fn require(&mut self, need: Need, at: Span, what: &Rc<str>) -> usize {
         let scope = self.implicits.scope.clone();
-        self.require_in(need, at, what, scope, self.implicits.owner, Vec::new())
+        let carried = self.carry(&need, what, at);
+        self.require_in(need, at, what, scope, self.implicits.owner, Vec::new(), carried)
     }
 
     /// Whether the program has the implicit `name`, at the top of a file or of the prelude.
@@ -652,9 +682,10 @@ impl Checker {
         slot
     }
 
-    fn require_in(&mut self, need: Need, at: Span, what: &Rc<str>, scope: Rc<Scope>, owner: usize, without: Vec<Rc<Candidate>>) -> usize {
+    #[allow(clippy::too_many_arguments)]
+    fn require_in(&mut self, need: Need, at: Span, what: &Rc<str>, scope: Rc<Scope>, owner: usize, without: Vec<Rc<Candidate>>, carried: Carried) -> usize {
         let slot = self.new_slot(Slot::Open);
-        self.implicits.requirements.push(Requirement { need, at, what: what.clone(), scope, slot, owner, without, native: false, compared: None });
+        self.implicits.requirements.push(Requirement { need, at, what: what.clone(), carried, scope, slot, owner, without, native: false, compared: None });
         slot
     }
 
@@ -776,11 +807,15 @@ impl Checker {
             return t;
         }
         let outer = self.implicit_scope();
-        let keys = self.receive(needs, e.span);
+        self.enter_function(false);
+        self.push();
+        let keys = self.receive(needs, e.span, self.scopes.len());
         let t = self.infer_literal(e);
+        self.pop();
+        let holds = self.leave_function();
         self.leave_scope(outer);
         self.facts.receives.insert(e.span, keys);
-        needing(t, needs.to_vec())
+        holding(&needing(t, needs.to_vec()), holds)
     }
 
     // ---- Functions inside their own definition -------------------------------------------
@@ -792,14 +827,18 @@ impl Checker {
     }
 
     /// Notes that a name with the type `t` is used at `at`, if it is being defined.
-    pub(super) fn note_own_use(&mut self, t: &Ty, at: Span) {
+    pub(super) fn note_own_use(&mut self, t: &Ty, name: &str, at: Span, depth: usize) {
         let at = self.implicits.explicit.unwrap_or(at);
         let innermost = self.implicits.recursive.len();
+        if !self.implicits.recursive.iter().any(|r| r.types.iter().any(|x| Rc::ptr_eq(x, t))) {
+            return;
+        }
+        let carried = self.carry_own(name, at, depth);
         for (i, r) in self.implicits.recursive.iter_mut().enumerate().rev() {
             if let Some(of) = r.types.iter().position(|x| Rc::ptr_eq(x, t)) {
                 // From inside a local function, the use belongs to the definition around it.
                 let owner = if i + 1 == innermost { self.implicits.owner } else { usize::MAX };
-                r.uses.push(OwnUse { at, scope: self.implicits.scope.clone(), owner, of });
+                r.uses.push(OwnUse { at, scope: self.implicits.scope.clone(), owner, of, carried });
                 return;
             }
         }
@@ -808,9 +847,11 @@ impl Checker {
     /// Runs `f` for the definition `owner` of the ones being inferred together.
     pub(super) fn owned<T>(&mut self, owner: usize, f: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::replace(&mut self.implicits.owner, owner);
+        let defining = std::mem::replace(&mut self.defining, owner);
         let explicit = self.implicits.explicit.take();
         let r = f(self);
         self.implicits.owner = outer;
+        self.defining = defining;
         self.implicits.explicit = explicit;
         r
     }
@@ -863,7 +904,7 @@ impl Checker {
             for u in recursive.uses.iter().filter(|u| groups[u.of].unmet == Unmet::Forward) {
                 let owner = if u.owner == usize::MAX { 0 } else { u.owner };
                 let what = Rc::from(shown_name(groups[u.of].name));
-                let slot = self.require_in(need.clone(), u.at, &what, u.scope.clone(), owner, Vec::new());
+                let slot = self.require_in(need.clone(), u.at, &what, u.scope.clone(), owner, Vec::new(), u.carried.clone());
                 self.implicits.uses.entry(u.at).or_default().push(slot);
             }
             self.settle_all(from, groups, &mut deferred);
@@ -890,6 +931,7 @@ impl Checker {
             if !self.decide(&r, groups, true) {
                 // It can't be generic: the function around it has one module for all uses.
                 self.s.lower_level(&r.need.ty, self.s.level - 1);
+                r.carried.iter().for_each(|(_, t)| self.s.lower_level(t, self.s.level - 1));
                 deferred.push(r);
             }
             self.settle_more(from, groups);
@@ -963,6 +1005,15 @@ impl Checker {
             self.combined(&r.need, &r.scope);
         }
         let slot = self.use_module(choice, &r.need, r);
+        if !r.carried.is_empty() {
+            match choice {
+                Choice::Use(c, _) => {
+                    let t = self.instance(c, r.at).expect("it was tried");
+                    self.carries(r, split_needs(&t).1, c.depth);
+                }
+                _ => self.carries(r, &r.need.ty, 0),
+            }
+        }
         self.implicits.slots[r.slot] = self.implicits.slots[slot].clone();
     }
 
@@ -987,7 +1038,9 @@ impl Checker {
         }
         let from = Forwarded { by: Rc::from(shown_name(g.name)), at: r.at, what: r.what.clone(), from: r.need.from.clone() };
         let need = Need { name, from: Some(Rc::new(from)), ..need };
-        let c = candidate(key.clone(), r.at, Some(Scheme::Mono(need.ty.clone())));
+        let depth = self.scopes.len() + 1;
+        let c = candidate(key.clone(), r.at, Some(Scheme::Mono(need.ty.clone())), depth);
+        self.carries(r, &need.ty, depth);
         self.implicits.slots[r.slot] = Slot::Name(Rc::from(key), Vec::new());
         self.implicits.added.push((need, c));
     }
@@ -1121,6 +1174,7 @@ impl Checker {
             if by_callers {
                 chosen.insert(v);
             }
+            work.extend(self.s.as_pure(v).map(|w| (w, by_callers)));
             for u in &self.s.vars[v.0 as usize].upper {
                 let mut u = u;
                 while let TyKind::When(b, _) | TyKind::Filter(b, _) = &u.kind {
@@ -1228,6 +1282,11 @@ impl Checker {
         let (mut reached, mut bounds) = (vec![v], Vec::new());
         let mut i = 0;
         while i < reached.len() {
+            for w in self.s.as_pure(reached[i]) {
+                if !reached.contains(&w) {
+                    reached.push(w);
+                }
+            }
             let mut work: Vec<&Ty> = self.s.vars[reached[i].0 as usize].upper.iter().collect();
             while let Some(u) = work.pop() {
                 match &u.kind {
@@ -1241,7 +1300,7 @@ impl Checker {
                         work.extend(ms.iter().filter(|m| matches!(m.kind, TyKind::Var(_))));
                         bounds.push(u.clone());
                     }
-                    TyKind::Unknown | TyKind::Any => {}
+                    TyKind::Unknown | TyKind::Any | TyKind::Pure => {}
                     _ => bounds.push(u.clone()),
                 }
             }
@@ -1743,7 +1802,7 @@ impl Checker {
                 return self.new_slot(Slot::Cases(cases.clone(), slots));
             }
             Choice::Native(e) => return self.new_slot(Slot::Native(e.clone())),
-            Choice::Missing(without) => return self.require_in(need.clone(), r.at, &r.what, r.scope.clone(), r.owner, without.clone()),
+            Choice::Missing(without) => return self.require_in(need.clone(), r.at, &r.what, r.scope.clone(), r.owner, without.clone(), r.carried.clone()),
         };
         let t = self.instance(c, r.at).expect("it was tried");
         let (needs, module) = split_needs(&t);
@@ -2032,7 +2091,7 @@ impl Checker {
             TyKind::Ctor(n, _) => self.s.sum_of(n).unwrap_or_else(|| n.clone()).to_string(),
             _ => {
                 let fields: HashSet<&str> = record(t)?.fields.iter().map(|f| &*f.name).collect();
-                let has_them = |te: &TypeExpr| match &te.kind {
+                let has_them = |te: &TypeExpr| match &te.behind_pure().kind {
                     TypeKind::Sig(ms) => {
                         ms.len() == fields.len() && implicit_params(ms).all(|(n, _)| fields.contains(n.name.as_str()))
                     }
@@ -2104,9 +2163,9 @@ impl Checker {
     }
 }
 
-fn candidate(key: String, span: Span, scheme: Option<Scheme>) -> Rc<Candidate> {
+fn candidate(key: String, span: Span, scheme: Option<Scheme>, depth: usize) -> Rc<Candidate> {
     let key: Rc<str> = Rc::from(key);
-    Rc::new(Candidate { id: key.clone(), key, span, after: false, scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: false, body: Span::dummy() })
+    Rc::new(Candidate { id: key.clone(), key, span, after: false, depth, scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: false, body: Span::dummy() })
 }
 
 /// What to call the thing that takes implicit arguments.

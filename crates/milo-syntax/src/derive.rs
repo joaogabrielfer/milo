@@ -181,6 +181,7 @@ impl<'a> Table<'a> {
         if depth > 32 {
             return None;
         }
+        let ty = ty.behind_pure();
         match &ty.kind {
             TypeKind::Sig(members) => Some(
                 members
@@ -224,6 +225,7 @@ impl<'a> Table<'a> {
     fn shape(&self, ty: &TypeExpr, depth: usize) -> Result<Shape, Reason> {
         let none = |why: &str| Err((why.to_string(), None));
         let anonymous = |ty: &TypeExpr| Field { name: String::new(), optional: false, at: ty.span, ty: Some(ty.clone()) };
+        let ty = ty.behind_pure();
         match &ty.kind {
             TypeKind::Unit => Ok(Shape::Tuple(Vec::new())),
             TypeKind::Tuple(xs) => Ok(Shape::Tuple(xs.iter().map(anonymous).collect())),

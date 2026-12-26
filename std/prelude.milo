@@ -8,51 +8,53 @@
 
 // ---- Signatures ----------------------------------------------------------------
 
+// The ones that say something about a type are `Pure`, so a function that uses one can still be.
+
 /// Where a value is inside another: between commas, or after a constructor.
 Place :: $item | $argument
 
 /// How a value looks as text. `inside` is for when it looks different inside another value:
 /// strings get quotes there. Most don't need it.
-Showable T :: {
+Showable T :: Pure {
     show: T -> String
     inside?: (T, Place) -> String
 }
 
 /// The message of an error.
-Error E :: { error: E -> String }
+Error E :: Pure { error: E -> String }
 
-Eq T :: { eq: (T, T) -> Bool }
+Eq T :: Pure { eq: (T, T) -> Bool }
 
 /// Which of two values comes first. `Equal` means that neither does, which can be true of values
 /// that aren't equal.
-Ord T :: { compare: (T, T) -> Ordering }
+Ord T :: Pure { compare: (T, T) -> Ordering }
 
 // The operators: `a * b` is `mul a b` of the module for the types of `a` and `b`, which says what
 // type the result has.
 
 /// `a + b`
-Add A B :: { R: Type; add: (A, B) -> R }
+Add A B :: Pure { R: Type; add: (A, B) -> R }
 
 /// `a - b`
-Sub A B :: { R: Type; sub: (A, B) -> R }
+Sub A B :: Pure { R: Type; sub: (A, B) -> R }
 
 /// `a * b`
-Mul A B :: { R: Type; mul: (A, B) -> R }
+Mul A B :: Pure { R: Type; mul: (A, B) -> R }
 
 /// `a / b`
-Div A B :: { R: Type; div: (A, B) -> R }
+Div A B :: Pure { R: Type; div: (A, B) -> R }
 
 /// `a % b`
-Rem A B :: { R: Type; rem: (A, B) -> R }
+Rem A B :: Pure { R: Type; rem: (A, B) -> R }
 
 /// `a <> b`
-Concat A B :: { R: Type; concat: (A, B) -> R }
+Concat A B :: Pure { R: Type; concat: (A, B) -> R }
 
 /// `-a`
-Neg T :: { neg: T -> T }
+Neg T :: Pure { neg: T -> T }
 
 /// Values that are equal by `equality` have the same `hash`.
-Hash T :: { equality: Eq T; hash: T -> Int }
+Hash T :: Pure { equality: Eq T; hash: T -> Int }
 
 // ---- Effects -------------------------------------------------------------------
 
@@ -73,8 +75,8 @@ Writes C :: {
     write: String -> Status IoError
 }
 
-/// Stopping the program with a message.
-Panics :: { panic: String -> Void }
+/// Stopping the program with a message. A pure function can do it too.
+Panics :: Pure { panic: String -> Void }
 
 /// The raw terminal.
 Terminal :: { print: ($out | $err, String) -> Status IoError }

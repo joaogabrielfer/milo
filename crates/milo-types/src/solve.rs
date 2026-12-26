@@ -3,6 +3,7 @@
 
 use crate::narrow::*;
 use crate::packages::{defines, Packages};
+use crate::pure::Contents;
 use crate::types::*;
 use milo_syntax::{Span, IMPLICIT};
 use std::cell::{Cell, RefCell};
@@ -60,6 +61,9 @@ pub enum MismatchKind {
     HiddenField(Rc<str>),
     /// A module without a type that is needed.
     MissingType(Rc<str>),
+    /// Something that carries effects, or may, where a pure value is needed: what captures it,
+    /// the outermost first.
+    Impure(Vec<Capture>),
     /// A type in a module that isn't the one that is needed.
     TypeMember(Rc<str>),
 }
@@ -171,6 +175,12 @@ pub struct Solver {
     /// Skolems that are never an `Err` (`'A` in `Fallible 'A 'E`).
     pub non_errors: HashSet<u32>,
     pub packages: Packages,
+    /// What the types with a declaration have in them.
+    pub contents: HashMap<Rc<str>, Contents>,
+    /// The `Pure Any` that everything is compared with, so that questions about it repeat.
+    pub all_pure: Ty,
+    /// The variables that `Pure 'T` flows into, for `'T`. Some may not be true anymore.
+    pub pure_into: HashMap<VarId, Vec<VarId>>,
     /// Variables that a trial must not learn anything new about (see `infer/implicits.rs`).
     pub frozen: HashSet<VarId>,
     /// The abstract types of the modules being displayed, which need no path.
@@ -214,6 +224,9 @@ impl Solver {
             level: 0,
             non_errors: HashSet::default(),
             packages: Packages::default(),
+            contents: HashMap::default(),
+            all_pure: mk(TyKind::Pure, Span::dummy()),
+            pure_into: HashMap::default(),
             frozen: HashSet::default(),
             shown_inside: RefCell::default(),
         }
@@ -256,7 +269,7 @@ impl Solver {
 
     /// The highest variable level inside `t` (0 if it has none).
     pub fn level_of(&self, t: &Ty) -> u32 {
-        if !t.has(Has::VAR.or(Has::ABSTRACT)) {
+        if !t.has(Has::VAR.or(Has::ABSTRACT).or(Has::HELD)) {
             return 0;
         }
         match &t.kind {
@@ -265,16 +278,31 @@ impl Solver {
                 let own = self.packages.levels.get(id).copied().unwrap_or(0);
                 args.iter().map(|x| self.level_of(x)).fold(own, u32::max)
             }
-            _ => parts(t).into_iter().map(|(x, _)| self.level_of(x)).max().unwrap_or(0),
+            _ => parts(t).into_iter().map(|(x, _)| x).chain(captures(t).iter().map(|c| &c.ty)).map(|x| self.level_of(x)).max().unwrap_or(0),
         }
     }
 
     /// A recursive `::` type (or `Range`) as what it stands for, or `None` for any other type.
     pub fn unfold(&self, t: &Ty) -> Option<Ty> {
         match &t.kind {
-            TyKind::Sum(n, args) if self.is_alias(n) => self.expand_sum(n, args, t.prov),
+            TyKind::Sum(n, _) if self.is_alias(n) => self.expand(t),
             _ => None,
         }
+    }
+
+    /// `expand_sum`, with what is written about the effects in `t`.
+    pub fn expand(&self, t: &Ty) -> Option<Ty> {
+        let TyKind::Sum(n, args) = &t.kind else { return None };
+        if !matches!(t.holds, Holds::Promised) {
+            return self.expand_sum(n, args, t.prov);
+        }
+        let key = (Rc::from(format!("{n}!")), args.iter().map(|a| Rc::as_ptr(a) as usize).collect::<Vec<_>>());
+        if let Some((_, found)) = self.expansions.borrow().get(&key) {
+            return Some(found.clone());
+        }
+        let open = self.pure(&self.expand_sum(n, args, t.prov)?);
+        self.expansions.borrow_mut().insert(key, (args.clone(), open.clone()));
+        Some(open)
     }
 
     pub fn is_module(&self, t: &Ty) -> bool {
@@ -325,6 +353,7 @@ impl Solver {
             };
             s.variance = uses[&s.name].iter().map(of).collect();
         }
+        self.set_contents();
     }
 
     pub fn sum_variance(&self, name: &str, i: usize) -> Variance {
@@ -565,7 +594,10 @@ impl Solver {
 
     /// Records that `lhs` is one of `members`, which are the ones of `whole` that it may be.
     fn constrain_any(&mut self, lhs: &Ty, members: Vec<Ty>, whole: &Ty) -> Result<(), Mismatch> {
-        self.constrain_first(members.into_iter().map(|m| (lhs.clone(), m))).map_err(|_| Self::mismatch(lhs, whole))
+        self.constrain_first(members.into_iter().map(|m| (lhs.clone(), m))).map_err(|e| match e.kind {
+            MismatchKind::Impure(_) => e,
+            _ => Self::mismatch(lhs, whole),
+        })
     }
 
     /// A type to use a value at: a generic member's type gets fresh variables.
@@ -696,6 +728,9 @@ impl Solver {
             (_, TyKind::Any) | (TyKind::Void, _) => return Ok(()),
             _ => {}
         }
+        if let Some(r) = self.constrain_purity(lhs, rhs) {
+            return r;
+        }
         // A variable already known to be a `Number`, say, has no `None` to filter out.
         if let (TyKind::Var(v), TyKind::When(r, ops)) = (&lhs.kind, &rhs.kind) {
             if let Some(passes) = self.known_filter(*v, ops) {
@@ -789,6 +824,9 @@ impl Solver {
             }
             (TyKind::Sum(n, a), TyKind::Sum(m, b)) if n == m && a.len() == b.len() => {
                 for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                    // What is in a pure value is pure.
+                    let held = matches!(lhs.holds, Holds::Promised) && self.contents.get(n).is_some_and(|c| !c.carries && c.params[i]);
+                    let x = &if held { self.pure(x) } else { x.clone() };
                     match self.sum_variance(n, i) {
                         Variance::Covariant => self.constrain(x, y)?,
                         Variance::Contravariant => self.constrain(y, x)?,
@@ -824,7 +862,7 @@ impl Solver {
                 }
                 Ok(())
             }
-            (TyKind::Sum(n, a), _) => match self.expand_sum(n, a, lhs.prov) {
+            (TyKind::Sum(..), _) => match self.expand(lhs) {
                 Some(expanded) => self.constrain(&expanded, rhs).map_err(|e| {
                     // Report the sum as written, not its expansion.
                     if Rc::ptr_eq(&e.found, &expanded) { Self::mismatch(lhs, rhs) } else { e }
@@ -1047,6 +1085,7 @@ impl Solver {
                     self.add_upper(v, nv.clone());
                     let lowers = self.vars[v.0 as usize].lower.clone();
                     let lowers: Vec<Ty> = lowers.iter().map(|b| self.extrude(b, positive, level, seen)).collect();
+                    self.note_pure_into(nid, &lowers);
                     self.vars[nid.0 as usize].lower = lowers;
                 } else {
                     self.add_lower(v, nv.clone());
@@ -1080,6 +1119,7 @@ impl Solver {
                 }
             } else {
                 work.extend(parts(&t).into_iter().map(|(x, _)| x.clone()));
+                work.extend(captures(&t).iter().map(|c| c.ty.clone()));
             }
         }
     }
@@ -1143,8 +1183,9 @@ impl Solver {
                 if self.op_of(nid).is_some() {
                     lowers.iter().for_each(|b| self.tell_operand(b, nid, gen_level));
                 }
-                let lowers = lowers.iter().map(|b| self.freshen(b, gen_level, at_level, inst_span, map)).collect();
+                let lowers: Vec<Ty> = lowers.iter().map(|b| self.freshen(b, gen_level, at_level, inst_span, map)).collect();
                 let uppers = uppers.iter().map(|b| self.freshen(b, gen_level, at_level, inst_span, map)).collect();
+                self.note_pure_into(nid, &lowers);
                 self.vars[nid.0 as usize].lower = lowers;
                 self.vars[nid.0 as usize].upper = uppers;
                 nv
@@ -1814,6 +1855,9 @@ impl Solver {
         prec: u8,
     ) -> String {
         let wrap = |s: String, needs: bool| if needs { format!("({s})") } else { s };
+        if let (Holds::Promised, true) = (&t.holds, self.may_carry(&holding(t, Holds::Unsaid))) {
+            return wrap(format!("Pure {}", self.show_node(&holding(t, Holds::Unsaid), positive, both, names, 2)), prec >= 2);
+        }
         match &t.kind {
             TyKind::Var(_) | TyKind::Union(_) | TyKind::Inter(_) | TyKind::Filter(..) | TyKind::When(..) => {
                 let mut members = Vec::new();
@@ -1894,6 +1938,21 @@ impl Solver {
                         members.remove(i);
                     }
                 }
+                // `Pure` goes around the others, if it says something about them.
+                let pure = !is_union && members.iter().any(|m| matches!(m.kind, TyKind::Pure));
+                if pure {
+                    members.retain(|m| !matches!(m.kind, TyKind::Pure));
+                    let rest = match &members[..] {
+                        [] => "Any".into(),
+                        [m] if matches!(m.kind, TyKind::Var(_)) && !written => match m.kind {
+                            TyKind::Var(v) => self.var_name(names, v),
+                            _ => unreachable!("just checked"),
+                        },
+                        [m] => self.show(m, positive, both, names, 2),
+                        _ => self.show(&mk(TyKind::Inter(members), t.prov), true, both, names, 2),
+                    };
+                    return wrap(if rest.starts_with("Pure ") { rest } else { format!("Pure {rest}") }, prec >= 2);
+                }
                 let mut parts: Vec<String> = Vec::new();
                 for m in &members {
                     let s = match &m.kind {
@@ -1949,6 +2008,7 @@ impl Solver {
                 Lit::Float(x) => format!("{:?}", f64::from_bits(*x)),
             },
             TyKind::Any => "Any".into(),
+            TyKind::Pure => wrap("Pure Any".into(), prec >= 2),
             TyKind::Void => "Void".into(),
             TyKind::Unknown => "?".into(),
             // `S.R` is the type of a module.

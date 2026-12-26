@@ -220,7 +220,7 @@ impl Checker {
                     return out.push((name.clone(), id.span));
                 }
                 let Some((theirs, body)) = self.aliases.get(name) else {
-                    if matches!(name.as_str(), "Nullable" | "Fallible") {
+                    if matches!(name.as_str(), "Nullable" | "Fallible" | "Pure") {
                         args.iter().take(1).for_each(|a| self.bare(a, params, seen, out));
                     }
                     return;
