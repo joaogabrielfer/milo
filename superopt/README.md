@@ -47,9 +47,40 @@ For the next model; see [data](data/README.md). `run` and `optimize` still use t
 
 - **`ranges.rs` follows every value through the whole program,** and finds bounds that hold for all runs. The harvest checks each against what it saw: none was wrong. They are what Z3 may assume.
 - **`v4.rs` takes all code without effects,** puts small functions in first, and writes a tail call as a constructor with the arguments of the call.
-- **`clif.rs` compiles one part alone,** with `smin`, `smax`, `iabs`, `select`, `band`, `bor`, `bxor`, `ishl` and `sshr` for what Milo has no operation for. **Programs don't get them yet:** `milo-native` starts from bytecode, and there are no such instructions in it.
+- **`clif.rs` compiles one part alone,** with `smin`, `smax`, `iabs`, `select`, `band`, `bor`, `bxor`, `ishl` and `sshr` for what Milo has no operation for. Programs get them only through `milo-superopt native`; `iabs` and `select` are written with the others there.
 - **The first model at its best** (`max_perf`, with the two new heads), on the 400 parts that ran most: 21 get a version with fewer instructions of Cranelift, 16 of them from egg and 12 from the model. With LLVM's versions they are 35. It also likes to put one number in a vector of two and take it out again, which has no use here.
 - **LLVM finds much more in the wider parts:** two of three where it proposes something get a version with fewer instructions of Cranelift, the median one with a quarter less.
+
+## The v4 model, in programs as machine code
+`optimize_v4.py` asks egg and the v4 model with the proven ranges, proves what they give again with our own meaning of the code, and keeps what costs less in Cranelift. `apply.rs` puts it into a program, and `milo-superopt native` times it. For `&`, `|`, `^`, shifts, `min` and `max` the IR has `Bits`, which no program can write.
+
+Least of 7 runs, in ms, without compiling (26 December 2026). Every version prints the same. Differences under 1.5% are noise.
+
+| Program | As it is | egg | egg + model | + LLVM | Places (model) |
+|---|---|---|---|---|---|
+| N-body | 99.0 | 99.9 | 100.0 | 99.9 | 0 |
+| N-body, fast | 18.8 | 18.8 | 18.8 | 18.8 | 0 |
+| JSON | 159.9 | 160.1 | 160.0 | 157.2 | 1 |
+| JSON, fast | 133.0 | 132.7 | 132.0 | 131.8 | 2 |
+| Chess | 1011.9 | 1011.0 | 1008.9 | 1017.2 | 6 |
+| **Chess, fast** | 58.3 | 58.3 | **57.0** | 56.7 | 98 |
+| Inflate | 2125.8 | 2128.2 | 2123.5 | 2118.7 | 3 |
+| Inflate, fast | 525.9 | 532.7 | 524.1 | 526.2 | 2 |
+| Milo in Milo | 69.2 | 69.4 | 69.0 | 70.4 | 0 |
+| bzip2 | 3756.9 | 3755.9 | 3745.5 | 3752.2 | 134 |
+| SQLite | 2030.2 | 2037.0 | 2049.2 | 2035.1 | 815 |
+
+- **Steps of the model's runtime aren't time.** Four fifths of the steps that it saves are `x % 4 == 0` as `x & 3 == 0`, in `memory.load32`. Cranelift makes the same 24 bytes of both, without a division. The next model should learn from `clif_cycles` or a measured time.
+- **Some versions are really cheaper:** `word.ctz64` goes from 9 cycles to 1, `memory.store64` from 4 to 1. They are too small a part of their programs to see.
+- **All of LLVM's versions together don't do more,** so a better search of these parts can't either.
+- **Small functions put into their callers first** (`in`) help nothing, and make fast chess 12% slower.
+- The search did the 155 parts that ran most in the harvest, and the results that the model's own benchmark saved are there too. A run of the harvest stops after a time limit, so long programs count for less than they should.
+
+```text
+optimize_v4.py search data/programs_v4.json found.jsonl --most 400     needs the GPU; goes on where it stopped
+optimize_v4.py choose data/programs_v4.json found.jsonl rewrites.json  add --llvm data/pairs_v4.json
+milo-superopt native <file> --rewrites rewrites.json                   data/rewrites_v4.json.gz has those above
+```
 
 ## What would make it useful
 1. **Facts about ranges.** Most of bzip2's parts are `(x + 8) % 4294967296`, and the `%` is only needed if `x` can be close to 2^32. With `x < 2^20` as an assumption, those would go away. The checker or the flow analysis could give such facts, and Z3 takes them as they are.

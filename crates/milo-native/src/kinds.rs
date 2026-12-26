@@ -523,6 +523,11 @@ impl Facts {
                 refine!(b, k);
                 set!(to, k);
             }
+            Op::Bits { to, a, b, .. } => {
+                refine!(a, only(INT));
+                refine!(b, only(INT));
+                set!(to, only(INT));
+            }
             Op::Concat { to, a, b } => {
                 let (a, b) = (get!(a), see!(b));
                 // `[]` and `[x]` are of different kinds.
@@ -639,6 +644,7 @@ fn each_source(op: Op, f: &mut dyn FnMut(Src)) {
         | Op::Mul { a, b, .. }
         | Op::Div { a, b, .. }
         | Op::Rem { a, b, .. }
+        | Op::Bits { a, b, .. }
         | Op::Concat { a, b, .. }
         | Op::Compare { a, b, .. }
         | Op::JumpCompare { a, b, .. } => {

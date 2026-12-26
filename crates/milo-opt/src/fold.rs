@@ -85,6 +85,7 @@ fn binary(op: IrBinOp, a: &IrExprKind, b: &IrExprKind) -> Option<IrExprKind> {
             IrBinOp::Mul => x.checked_mul(*y).map(Int),
             IrBinOp::Div => x.checked_div(*y).map(Int),
             IrBinOp::Rem => x.checked_rem(*y).map(Int),
+            IrBinOp::Bits(op) => Some(Int(op.of(*x, *y))),
             _ => order(x.cmp(y)),
         },
         (Float(x), Float(y)) => match op {

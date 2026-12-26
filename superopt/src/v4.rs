@@ -286,7 +286,7 @@ impl Inference {
 
 pub struct Leaf {
     name: String,
-    expr: IrExpr,
+    pub expr: IrExpr,
     ty: usize,
     range: Option<Range>,
 }
@@ -301,14 +301,14 @@ pub struct Region {
     /// The numbers of the constructors here, with their names, and how many parts they have.
     pub ctors: Vec<(u32, String, usize)>,
     /// The number here of each constructor of the program.
-    numbers: HashMap<u32, u32>,
+    pub numbers: HashMap<u32, u32>,
     /// It ends with a call somewhere, so its value isn't known when it is done.
     pub exits: bool,
     /// Bounds that always hold: of each argument, and of the parts of them that are read.
     pub proven: Vec<Option<Range>>,
     pub parts: Vec<(String, Range)>,
     /// The place: the expression, and from which statement on if it is a block.
-    at: (usize, usize),
+    pub at: (usize, usize),
     within: bool,
     /// It is all that its function does.
     whole: bool,
@@ -346,7 +346,7 @@ fn op_name(op: IrBinOp) -> Option<&'static str> {
         IrBinOp::Le => "Le",
         IrBinOp::Gt => "Gt",
         IrBinOp::Ge => "Ge",
-        IrBinOp::Concat => return None,
+        IrBinOp::Concat | IrBinOp::Bits(_) => return None,
     })
 }
 

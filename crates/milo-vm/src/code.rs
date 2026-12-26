@@ -1,7 +1,7 @@
 //! The bytecode: instructions that read and write the registers of a function.
 
 use crate::value::{Name, Shape, Tag, Test, Value};
-use milo_ir::BuiltinId;
+use milo_ir::{BitOp, BuiltinId};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -119,6 +119,7 @@ pub enum Op {
     Mul { to: Reg, a: Src, b: Src },
     Div { to: Reg, a: Src, b: Src },
     Rem { to: Reg, a: Src, b: Src },
+    Bits { op: BitOp, to: Reg, a: Src, b: Src },
     Concat { to: Reg, a: Src, b: Src },
     Compare { cmp: Cmp, to: Reg, a: Src, b: Src },
 

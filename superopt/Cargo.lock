@@ -538,6 +538,7 @@ dependencies = [
  "milo-bridge",
  "milo-driver",
  "milo-ir",
+ "milo-native",
  "milo-opt",
  "milo-syntax",
  "milo-vm",

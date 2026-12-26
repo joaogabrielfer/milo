@@ -7,7 +7,7 @@
 
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, Block, BlockArg, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Signature, TrapCode, Type, UserFuncName, Value};
+use cranelift_codegen::ir::{types, AbiParam, Block, BlockArg, FuncRef, GlobalValue, InstBuilder, MemFlagsData, Opcode, Signature, TrapCode, Type, UserFuncName, Value};
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
@@ -419,7 +419,16 @@ pub fn costs(all: &[Json], object: Option<PathBuf>) -> Vec<Json> {
         }
         let ops: usize = ctx.func.layout.blocks().map(|b| ctx.func.layout.block_insts(b).count()).sum();
         let bytes = ctx.compiled_code().map_or(0, |c| c.code_buffer().len());
-        out.push(json!({ "clif_ops": ops, "native_bytes": bytes, "cells": cells }));
+        // About how long each takes until its result is there, in cycles.
+        let cycles: u32 = ctx.func.layout.blocks().flat_map(|b| ctx.func.layout.block_insts(b)).map(|i| match ctx.func.dfg.insts[i].opcode() {
+            Opcode::Iconst | Opcode::Jump | Opcode::Return => 0,
+            Opcode::Sdiv | Opcode::Srem | Opcode::Udiv | Opcode::Urem => 14,
+            Opcode::Imul | Opcode::Umulhi | Opcode::Smulhi | Opcode::SmulOverflow => 3,
+            Opcode::Load => 4,
+            Opcode::Call => 20,
+            _ => 1,
+        }).sum();
+        out.push(json!({ "clif_ops": ops, "clif_cycles": cycles, "native_bytes": bytes, "cells": cells }));
     }
     if let Some(to) = object {
         std::fs::write(&to, module.finish().emit().expect("an object file")).unwrap_or_else(|e| crate::fail(e));

@@ -2,7 +2,7 @@
 //! program can show is compared: what it prints, its result, and the error that stops it.
 
 use milo_driver::{build_program, compile_file, run_built, run_program_with, test_file_with, Backend, InMemoryDb, RunFailure};
-use milo_ir::IrProgram;
+use milo_ir::{BitOp, IrBinOp, IrExpr, IrExprKind, IrProgram};
 use milo_syntax::FileId;
 use milo_vm::BufferedIo;
 use std::fs;
@@ -252,4 +252,36 @@ main () := (
     let vm = run(Backend::Vm, &program);
     assert!(vm.0.contains("[int 1, atom, two and a half, text, yes, float or bool, x, string, some int, pair, other, other]"), "{}", vm.0);
     assert_eq!(run_saved(&program), vm);
+}
+
+/// No program can write these, so they take the place of `*`.
+#[test]
+fn bits() {
+    fn put(e: &mut IrExpr, bits: BitOp) {
+        if let IrExprKind::Binary { op: op @ IrBinOp::Mul, .. } = &mut e.kind {
+            *op = IrBinOp::Bits(bits);
+        }
+        e.for_each_child_mut(&mut |c| put(c, bits));
+    }
+    const EDGES: [i64; 9] = [0, 1, -1, 5, -77, 63, 64, i64::MAX, i64::MIN + 1];
+    let list = EDGES.map(|n| n.to_string()).join(", ");
+    // Once where it knows that they are numbers, and once where it doesn't.
+    let known = format!("main () := (for a in [{list}] => for b in [{list}] => println (show ((a + 0) * (b + 0))))");
+    let unknown = format!("f a b := a * b\nmain () := (for a in [{list}] => for b in [{list}] => println (show (f a b)))");
+    for op in [BitOp::And, BitOp::Or, BitOp::Xor, BitOp::Shl, BitOp::Shr, BitOp::Min, BitOp::Max] {
+        let expected: String = EDGES.iter().flat_map(|a| EDGES.map(|b| format!("{}\n", op.of(*a, b)))).collect();
+        for src in [&known, &unknown] {
+            let mut program = source(src);
+            program.functions.iter_mut().for_each(|f| put(&mut f.body, op));
+            for (out, result) in [run(Backend::Vm, &program), run(Backend::Native, &program), run_saved(&program)] {
+                assert_eq!((out, result.is_ok()), (expected.clone(), true), "{op:?}\n{src}");
+            }
+        }
+        // A pass that is wrong about the type gets an error, not a wrong number.
+        let mut program = source("f a b := a * b\nmain () := println (show (f 1.5 2.0))\n");
+        program.functions.iter_mut().for_each(|f| put(&mut f.body, op));
+        let vm = run(Backend::Vm, &program);
+        assert!(vm.1.is_err(), "{op:?}");
+        assert_eq!(run(Backend::Native, &program), vm);
+    }
 }

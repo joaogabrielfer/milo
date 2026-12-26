@@ -429,6 +429,13 @@ impl Vm {
                         }
                         arithmetic!(to, a, b, checked_rem, %)
                     }
+                    Op::Bits { op, to, a, b } => {
+                        let v = match (see!(a), see!(b)) {
+                            (Value::Int(x), Value::Int(y)) => Value::Int(op.of(*x, *y)),
+                            (a, b) => return wrong_operands("a bit operation", a, b),
+                        };
+                        set(&mut regs[to as usize], v);
+                    }
                     Op::Concat { to, a, b } => {
                         let a = get!(a);
                         let v = concat(a, see!(b))?;

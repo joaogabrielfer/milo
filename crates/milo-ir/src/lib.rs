@@ -100,6 +100,36 @@ pub enum IrBinOp {
     Le,
     Gt,
     Ge,
+    /// On two `Int`s. The language has no operator for these: only passes make them.
+    Bits(BitOp),
+}
+
+/// What a machine has an instruction for, and that can't fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitOp {
+    And,
+    Or,
+    Xor,
+    /// By the last six bits of the second. What doesn't fit is lost.
+    Shl,
+    /// The same to the right, where the sign stays.
+    Shr,
+    Min,
+    Max,
+}
+
+impl BitOp {
+    pub fn of(self, a: i64, b: i64) -> i64 {
+        match self {
+            BitOp::And => a & b,
+            BitOp::Or => a | b,
+            BitOp::Xor => a ^ b,
+            BitOp::Shl => a.wrapping_shl(b as u32),
+            BitOp::Shr => a.wrapping_shr(b as u32),
+            BitOp::Min => a.min(b),
+            BitOp::Max => a.max(b),
+        }
+    }
 }
 
 /// How an outer variable is captured by a closure.

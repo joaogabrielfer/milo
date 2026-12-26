@@ -153,7 +153,7 @@ impl Reader<'_> {
                     IrBinOp::Le => MiloBinOp::Le,
                     IrBinOp::Gt => MiloBinOp::Gt,
                     IrBinOp::Ge => MiloBinOp::Ge,
-                    IrBinOp::Div | IrBinOp::Rem | IrBinOp::Concat => return None,
+                    IrBinOp::Div | IrBinOp::Rem | IrBinOp::Concat | IrBinOp::Bits(_) => return None,
                 };
                 let (lhs, rhs) = two(self, lhs, rhs)?;
                 MiloExpr::Binary { op, lhs, rhs }

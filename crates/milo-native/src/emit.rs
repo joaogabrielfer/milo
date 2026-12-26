@@ -15,6 +15,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
+use milo_ir::BitOp;
 use milo_vm::code::{Chunk, Cmp, Op, Reg, Src};
 use milo_vm::machine::MOST_CALLS;
 use milo_vm::value::Tag;
@@ -896,6 +897,35 @@ impl Emit<'_, '_> {
         self.set(to, v);
     }
 
+    fn bits(&mut self, op: BitOp, to: Reg, a: Src, b: Src) {
+        let (a, b) = (self.see(a), self.see(b));
+        let done = self.join();
+        let mut other = None;
+        self.expect(a, only(INT), &mut other);
+        self.expect(b, only(INT), &mut other);
+        let (x, y) = (a.w1, b.w1);
+        let i = self.b.ins();
+        let result = match op {
+            BitOp::And => i.band(x, y),
+            BitOp::Or => i.bor(x, y),
+            BitOp::Xor => i.bxor(x, y),
+            BitOp::Shl => i.ishl(x, y),
+            BitOp::Shr => i.sshr(x, y),
+            BitOp::Min => i.smin(x, y),
+            BitOp::Max => i.smax(x, y),
+        };
+        let kind = self.int(INT.into());
+        self.give(done, kind, result);
+        if let Some(other) = other {
+            self.b.switch_to_block(other);
+            let (runtime, op) = (self.runtime(), self.int(b'&'.into()));
+            helper!(self, arithmetic, [runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
+            self.stop_here();
+        }
+        let v = self.joined(done, only(INT));
+        self.set(to, v);
+    }
+
     fn floats(&mut self, op: u8, a: Val, b: Val, done: Block, other: &mut Option<Block>) {
         // There is no instruction for the remainder.
         if op == b'%' {
@@ -1364,6 +1394,7 @@ impl Emit<'_, '_> {
             Op::Mul { to, a, b } => self.arithmetic(b'*', to, a, b),
             Op::Div { to, a, b } => self.arithmetic(b'/', to, a, b),
             Op::Rem { to, a, b } => self.arithmetic(b'%', to, a, b),
+            Op::Bits { op, to, a, b } => self.bits(op, to, a, b),
             Op::Concat { to, a, b } => {
                 let a = self.get(a);
                 let b = self.see(b);

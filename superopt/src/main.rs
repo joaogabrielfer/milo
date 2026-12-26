@@ -1,5 +1,6 @@
 //! `milo-superopt`: the opt-in superoptimizer of Milo programs. See `../README.md`.
 
+mod apply;
 mod flow;
 mod clif;
 mod harvest;
@@ -26,6 +27,8 @@ milo-superopt bench <file> [--rounds <n>]                             time no-op
 milo-superopt report <file>                                           list the regions and the changes
 milo-superopt --dump-pure-ir <out.json> <file>... [--limit <s>]       run each and write what to train on
 milo-superopt --dump-v4 <out.json> <file>... [--limit <s>]            the same with wider regions, for the next model
+milo-superopt native <file> --rewrites <r.json> [--rounds <n>]         time wider parts with proven versions, as machine code
+milo-superopt --lift <in.json> <out.json>                             tokens back to code
 milo-superopt --clif <in.json> <out.json> [--object <o>]              what each function costs as machine code
 milo-superopt --tokens <in.json> <out.json>                           lists of functions, as tokens of the model
 milo-superopt --versions <in.json> <out.json> [--cache <c>]             what was proven for a harvest, as pairs for Cranelift
@@ -53,7 +56,7 @@ fn args() -> Args {
     let mut rest = std::env::args().skip(1).peekable();
     while let Some(a) = rest.next() {
         match a.strip_prefix("--") {
-            Some(o) if ["dump-pure-ir", "dump-v4", "clif", "object", "tokens", "versions", "pair", "cache", "rounds", "limit"].contains(&o) => {
+            Some(o) if ["dump-pure-ir", "dump-v4", "clif", "object", "tokens", "versions", "lift", "rewrites", "pair", "cache", "rounds", "limit"].contains(&o) => {
                 options.insert(o.to_string(), rest.next().unwrap_or_else(|| fail(format!("--{o} needs a value"))));
             }
             Some(o) => {
@@ -88,6 +91,10 @@ fn command() {
     if let Some(file) = a.options.get("tokens") {
         let (out, all) = list(file);
         return write_list(&out, tokens::tokens(&all));
+    }
+    if let Some(file) = a.options.get("lift") {
+        let (out, all) = list(file);
+        return write_list(&out, tokens::lift_all(&all));
     }
     if let Some(file) = a.options.get("versions") {
         let (out, all) = list(file);
@@ -149,6 +156,11 @@ fn command() {
                 println!("\n{name}: {} of {} regions are better", r.improved, r.regions);
                 r.changes.iter().for_each(|c| println!("  {c}"));
             }
+        }
+        "native" => {
+            let file = a.options.get("rewrites").unwrap_or_else(|| fail("it needs --rewrites <file>"));
+            let all: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_else(|e| fail(e))).unwrap_or_else(|e| fail(e));
+            native(&program, &types, &apply::Rewrites::read(&all), a.options.get("rounds").map_or(9, |n| n.parse().unwrap_or(9)), a.options.contains_key("vm"));
         }
         "bench" => bench(&program, &types, &cache, a.options.get("rounds").map_or(7, |n| n.parse().unwrap_or(7))),
         _ => fail(format!("usage:\n{USAGE}")),
@@ -317,6 +329,52 @@ fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {
     for (i, (name, _, improved)) in versions.iter().enumerate() {
         let gain = 100.0 * (1.0 - best[i].as_secs_f64() / best[0].as_secs_f64());
         println!("{name:10} {:9.2} ms  {gain:+5.1}%  {improved} better", best[i].as_secs_f64() * 1e3);
+        if printed[i] != printed[0] {
+            fail(format!("{name} prints something else"));
+        }
+    }
+}
+
+/// Times the program as machine code: as it is, with small functions put into their callers (`in`),
+/// and each of the two with the versions that egg, the model and LLVM found. The order changes in every round.
+fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds: usize, vm: bool) {
+    let mut inlined = program.clone();
+    v4::inline(&mut inlined);
+    let mut versions = vec![("as it is", program.clone(), Vec::new()), ("in", inlined.clone(), Vec::new())];
+    let (egg, model, all) = (&["egg"][..], &["egg", "model"][..], &["egg", "model", "llvm"][..]);
+    let tries = [("egg", program, egg), ("+ model", program, model), ("+ LLVM", program, all), ("in: egg", &inlined, egg), ("in: + model", &inlined, model), ("in: + LLVM", &inlined, all)];
+    for (name, from, by) in tries {
+        let mut p = from.clone();
+        let changed = apply::apply(&mut p, types, rewrites, by);
+        versions.push((name, p, changed));
+    }
+    versions.iter_mut().for_each(|(_, p, _)| milo_opt::optimize(p));
+    let mut times = vec![Vec::new(); versions.len()];
+    let mut printed: Vec<String> = vec![String::new(); versions.len()];
+    for round in 0..rounds {
+        for k in 0..versions.len() {
+            let i = (k + round) % versions.len();
+            let mut io = BufferedIo::default();
+            let (took, end) = if vm {
+                let mut code = Vm::compile(&versions[i].1);
+                let start = Instant::now();
+                let end = code.run_main(&mut io).err();
+                (start.elapsed(), end)
+            } else {
+                let mut code = milo_native::Native::compile(&versions[i].1);
+                let start = Instant::now();
+                let end = code.run_main(&mut io).err();
+                (start.elapsed(), end)
+            };
+            times[i].push(took);
+            printed[i] = format!("{}{}", io.out, end.map(|e| e.to_string()).unwrap_or_default());
+        }
+    }
+    times.iter_mut().for_each(|t| t.sort());
+    for (i, (name, _, changed)) in versions.iter().enumerate() {
+        let (least, middle) = (times[i][0].as_secs_f64() * 1e3, times[i][rounds / 2].as_secs_f64() * 1e3);
+        let gain = 100.0 * (1.0 - least / (times[0][0].as_secs_f64() * 1e3));
+        println!("{name:12} {least:9.2} ms, median {middle:9.2}  {gain:+5.1}%  {} places", changed.len());
         if printed[i] != printed[0] {
             fail(format!("{name} prints something else"));
         }

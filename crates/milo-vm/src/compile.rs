@@ -589,6 +589,7 @@ impl Compiler<'_> {
                     IrBinOp::Mul => Op::Mul { to, a, b },
                     IrBinOp::Div => Op::Div { to, a, b },
                     IrBinOp::Rem => Op::Rem { to, a, b },
+                    IrBinOp::Bits(op) => Op::Bits { op: *op, to, a, b },
                     IrBinOp::Concat => Op::Concat { to, a, b },
                     _ => Op::Compare { cmp: comparison(*op).expect("the others are above"), to, a, b },
                 });

@@ -12,6 +12,7 @@ milo-ir = { path = "../crates/milo-ir" }
 milo-syntax = { path = "../crates/milo-syntax" }
 milo-opt = { path = "../crates/milo-opt" }
 milo-vm = { path = "../crates/milo-vm" }
+milo-native = { path = "../crates/milo-native" }
 milo-driver = { path = "../crates/milo-driver" }
 # The other half: https://github.com/joaogabrielfer/isonet-jepa, next to this repository.
 milo-bridge = { git = "file:///home/joaogabriel/personal/programming/projects/ast-jepa", rev = "e2a8511" }

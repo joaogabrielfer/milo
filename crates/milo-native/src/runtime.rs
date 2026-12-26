@@ -254,6 +254,8 @@ pub unsafe extern "C" fn next(rt: Rt, i: &mut Internal) -> Raw {
 pub unsafe extern "C" fn arithmetic(rt: Rt, op: u64, a0: u64, a1: u64, b0: u64, b1: u64) -> Raw {
     let (a, b) = unsafe { (see(a0, a1), see(b0, b1)) };
     let v = match (&*a, &*b, op as u8) {
+        // Of these, only what can't be done comes here.
+        (a, b, b'&') => machine::wrong_operands("a bit operation", a, b),
         (Value::Int(_), Value::Int(0), b'/') => machine::fail("integer division by zero"),
         (Value::Int(_), Value::Int(0), b'%') => machine::fail("integer remainder by zero"),
         (Value::Int(x), Value::Int(y), op) => {

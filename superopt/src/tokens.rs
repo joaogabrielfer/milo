@@ -82,3 +82,38 @@ pub fn versions(all: &[Json], proven: &HashMap<Vec<u8>, Vec<(String, Vec<u8>)>>)
     }
     out
 }
+
+/// The code of versions from the model: each entry has the function as `milo_fn`, as it went to
+/// `tokens`, its `constants`, and `versions` as tokens. Those that can't be code become `null`.
+pub fn lift_all(all: &[Json]) -> Vec<Json> {
+    let one = |e: &Json| -> Option<Json> {
+        let mut f = e["milo_fn"].clone();
+        let mut constants = Vec::new();
+        lift(&mut f["body"], &mut constants);
+        let mut f: MiloFn = serde_json::from_value(f).ok()?;
+        f.params.extend((0..constants.len()).map(|i| MiloParam { slot: FIRST_CONSTANT + i as u16, name: format!("n{i}"), ty: Type::Int }));
+        let l = lower_milo_fn(&f).ok()?;
+        let version = |t: &Json| -> Option<Json> {
+            let tokens: Vec<u8> = serde_json::from_value(t.clone()).ok()?;
+            let core = core_lang::detokenize_ids(&tokens).ok()?;
+            let mut body = serde_json::to_value(lift_core_to_milo(&core, &l, MiloTarget::CraneliftNative).ok()?.body).ok()?;
+            numbers(&mut body, &constants);
+            Some(body)
+        };
+        Some(e["versions"].as_array()?.iter().map(|t| version(t).unwrap_or(Json::Null)).collect())
+    };
+    all.iter().map(|e| one(e).unwrap_or(Json::Null)).collect()
+}
+
+/// The numbers back in the place of their arguments.
+fn numbers(e: &mut Json, constants: &[i64]) {
+    if let Some(n) = e.get("Local").and_then(Json::as_u64).and_then(|s| s.checked_sub(FIRST_CONSTANT.into())).and_then(|i| constants.get(i as usize)) {
+        *e = json!({ "Int": n });
+        return;
+    }
+    match e {
+        Json::Array(all) => all.iter_mut().for_each(|x| numbers(x, constants)),
+        Json::Object(all) => all.values_mut().for_each(|x| numbers(x, constants)),
+        _ => {}
+    }
+}
