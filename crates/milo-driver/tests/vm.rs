@@ -179,6 +179,25 @@ bump [x, ..xs] := [x + 1, ..bump xs]
     );
 }
 
+/// Writing types changes nothing: the ones of a parameter need no test, and a test only looks. The
+/// first value of each is a constant, which stays.
+#[test]
+fn values_with_written_types_are_updated_in_place_too() {
+    let go = "go k b := if k == 0 then b else go (k - 1) (step b)\n";
+    let boxed = "Box ::= Box Int (List Int) deriving Showable\n";
+    for step in ["step (Box n xs) := Box (n + 1) xs", "step (Box n xs: Box) -> Box = Box (n + 1) xs", "step ((Box n xs: Box): Box) := Box (n + 1) xs"] {
+        reuses(&format!("{boxed}{go}{step}\nmain () := println (go 5 (Box 1 [2]))\n"), "Box 6 [2]\n", 4);
+    }
+    // Here the types are tested, because the value can be something else.
+    let either = "step (p: (Int * String) | (String * Int)) := case p of
+    | ((n: Int), (s: String)) => (s <> \"!\", n + 1)
+    | ((s: String), (n: Int)) => (n + 1, s <> \"?\")
+";
+    reuses(&format!("{either}{go}main () := println (go 3 (1, \"a\"))\n"), "(\"a!?!\", 4)\n", 2);
+    // Something else still has the first one.
+    reuses(&format!("{either}{go}main () := (p := (1, \"a\"); println (go 3 p); println p)\n"), "(\"a!?!\", 4)\n(1, \"a\")\n", 2);
+}
+
 #[test]
 fn a_branch_frees_what_only_the_others_need() {
     reuses(

@@ -973,10 +973,7 @@ impl Compiler<'_> {
                 return self.inside(args, value, defaults, fails);
             }
             IrPat::TypeTest { pat, tag } => {
-                if *tag != IrTypeTag::Any {
-                    let test = self.test(tag);
-                    fails.push(self.emit(Op::JumpNotType { value, test, at: 0 }));
-                }
+                self.type_test(tag, value, fails);
                 return self.tests(pat, value, defaults, fails);
             }
             IrPat::Range { inclusive, start, end } => {
@@ -1014,11 +1011,22 @@ impl Compiler<'_> {
         }
     }
 
+    fn type_test(&mut self, tag: &IrTypeTag, value: Reg, fails: &mut Jumps) {
+        if *tag != IrTypeTag::Any {
+            let test = self.test(tag);
+            fails.push(self.emit(Op::JumpNotType { value, test, at: 0 }));
+        }
+    }
+
     /// Tests a value that nobody reads later. Its parts move out once everything has matched,
     /// because the next branch needs them if something doesn't.
     fn take_apart(&mut self, p: &IrPat, value: Reg, unpack: &mut Vec<Unpack>, fails: &mut Jumps) {
         let (test, parts) = match p {
             IrPat::Wild | IrPat::Bind(_) => return,
+            IrPat::TypeTest { pat, tag } => {
+                self.type_test(tag, value, fails);
+                return self.take_apart(pat, value, unpack, fails);
+            }
             IrPat::Tuple(ps) => (Op::JumpNotTuple { value, len: ps.len() as u32, at: 0 }, ps),
             IrPat::Ctor { ctor_id, args } => (Op::JumpNotCtor { value, tag: self.program.tag(*ctor_id), at: 0 }, args),
             _ => return self.tests(p, value, &mut Vec::new(), fails),
@@ -1031,12 +1039,13 @@ impl Compiler<'_> {
         let mut mask = 0;
         for (i, p) in parts.iter().enumerate() {
             let at = self.temp();
-            if let IrPat::Bind(s) = p {
-                let local = self.uses.home(*s);
+            let binder = binder(p);
+            if let Some(s) = binder {
+                let local = self.uses.home(s);
                 self.regs[local as usize] = Some(at);
                 self.defined.push(local);
             }
-            if matches!(p, IrPat::Bind(_)) || parts_of(p) > 0 {
+            if binder.is_some() || parts_of(p) > 0 {
                 mask |= 1 << i;
             }
         }
@@ -1097,7 +1106,7 @@ fn columns(p: &IrPat, split: bool) -> Vec<&IrPat> {
 fn parts_of(p: &IrPat) -> usize {
     match p {
         IrPat::Tuple(ps) | IrPat::Ctor { args: ps, .. } => ps.len(),
-        IrPat::As { pat, .. } => parts_of(pat),
+        IrPat::As { pat, .. } | IrPat::TypeTest { pat, .. } => parts_of(pat),
         _ => 0,
     }
 }
@@ -1109,7 +1118,8 @@ fn can_take_apart(p: &IrPat) -> bool {
         // `Op::Unpack` has a bit for each part.
         Tuple(ps) | Ctor { args: ps, .. } => ps.len() <= 32 && ps.iter().all(can_take_apart),
         Wild | Bind(_) | Int(_) | Float(_) | Bool(_) | String(_) | Atom(_) | Unit => true,
-        As { .. } | TypeTest { .. } | Range { .. } | Module(_) | Or(_) => false,
+        TypeTest { pat, .. } => can_take_apart(pat),
+        As { .. } | Range { .. } | Module(_) | Or(_) => false,
     }
 }
 

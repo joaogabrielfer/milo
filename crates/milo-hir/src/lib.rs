@@ -246,6 +246,24 @@ struct Lowerer {
     names: Names,
 }
 
+/// `x` for `(x: Int)`.
+fn without_type(mut p: &Pat) -> &Pat {
+    while let PatKind::Typed { pat, .. } = &p.kind {
+        p = pat;
+    }
+    p
+}
+
+/// Whether everything made with the constructor `id` passes the test `tag`.
+fn allows(tag: &IrTypeTag, id: CtorId) -> bool {
+    match tag {
+        IrTypeTag::Any => true,
+        IrTypeTag::Ctor(c) => *c == id,
+        IrTypeTag::Union(tags) => tags.iter().any(|t| allows(t, id)),
+        _ => false,
+    }
+}
+
 impl Lowerer {
     /// What `show` prints for a constructor: its name without the module.
     fn shown_ctors(ctors: Vec<IrCtor>) -> Vec<IrCtor> {
@@ -1451,9 +1469,10 @@ impl Lowerer {
             PatKind::Typed { pat: inner, ty } => {
                 let ir_inner = self.lower_pat(inner, or_reuse);
                 let tag = self.lower_type_tag(ty);
-                IrPat::TypeTest {
-                    pat: Box::new(ir_inner),
-                    tag,
+                match &ir_inner {
+                    // The constructor says it already.
+                    IrPat::Ctor { ctor_id, .. } if allows(&tag, *ctor_id) => ir_inner,
+                    _ => IrPat::TypeTest { pat: Box::new(ir_inner), tag },
                 }
             }
             PatKind::Range {
@@ -3111,10 +3130,7 @@ impl Lowerer {
             // The arguments arrive in the first slots, so what is taken out of them comes after.
             let mut tuples = Vec::new();
             for pat in clauses[0].params {
-                let mut inner = pat;
-                while let PatKind::Typed { pat, .. } = &inner.kind {
-                    inner = pat;
-                }
+                let inner = without_type(pat);
                 let name = if let PatKind::Bind(n) = &inner.kind { Some(n.clone()) } else { None };
                 let slot = self.fn_stack.last_mut().unwrap().alloc_local(name);
                 if let PatKind::Tuple(elems) = &inner.kind {
@@ -3179,10 +3195,13 @@ impl Lowerer {
             for (names, slot) in implicits.iter().zip(&implicit) {
                 names.iter().for_each(|n| ctx.bind_existing(n.clone(), *slot));
             }
+            // With one clause, the type of a parameter is the type of the argument. The checker has
+            // seen to that, as it does for a parameter that is only a name.
+            let parameter = |p| if clauses.len() == 1 { without_type(p) } else { p };
             let pat = if arity == 1 {
-                self.lower_pat(&params[0], None)
+                self.lower_pat(parameter(&params[0]), None)
             } else {
-                IrPat::Tuple(params.iter().map(|p| self.lower_pat(p, None)).collect())
+                IrPat::Tuple(params.iter().map(|p| self.lower_pat(parameter(p), None)).collect())
             };
             let ir_body = self.lower_expr(body, true);
             self.fn_stack.last_mut().unwrap().scopes.pop();
