@@ -467,20 +467,47 @@ pub fn run_program(program: IrProgram, io: &mut dyn RuntimeIo, warnings: Vec<Dia
 
 pub fn run_program_with(
     backend: Backend,
-    mut program: IrProgram,
+    program: IrProgram,
     io: &mut dyn RuntimeIo,
     warnings: Vec<Diagnostic>,
 ) -> Result<RunOutput, RunFailure> {
-    milo_opt::optimize(&mut program);
-    let mut vm = Machine::new(backend, &program);
-    match vm.run_main(io) {
+    run_stages(backend, program, io, warnings).0
+}
+
+/// `run_program_with`, with how long each stage took, in order. The last one is running it.
+pub fn run_stages(
+    backend: Backend,
+    mut program: IrProgram,
+    io: &mut dyn RuntimeIo,
+    warnings: Vec<Diagnostic>,
+) -> (Result<RunOutput, RunFailure>, Vec<(&'static str, Duration)>) {
+    let mut stages = Stages::default();
+    stages.time("optimize", || milo_opt::optimize(&mut program));
+    let code = match backend {
+        Backend::Vm => "bytecode",
+        Backend::Native => "machine code",
+    };
+    let mut vm = stages.time(code, || Machine::new(backend, &program));
+    let result = match stages.time("run", || vm.run_main(io)) {
         Ok(value) => Ok(RunOutput {
             value,
             max_frame_depth: vm.max_frame_depth(),
             warnings,
         }),
         Err(err) => Err(RunFailure::Runtime(err)),
-    }
+    };
+    (result, stages.0)
+}
+
+/// Compiles a program to machine code, for `run_built` in another process of the same `milo`.
+pub fn build_program(mut program: IrProgram) -> Vec<u8> {
+    milo_opt::optimize(&mut program);
+    milo_native::build(&program)
+}
+
+/// Runs `main ()` of what `build_program` gave. It has to be the first program in its thread.
+pub fn run_built(built: &[u8], io: &mut dyn RuntimeIo) -> Result<Value, RuntimeError> {
+    milo_native::Native::load(built).run_main(io)
 }
 
 /// What the process reports for the result of `main ()` (docs/04, Program Entry Point): the

@@ -8,17 +8,19 @@
 //! This is the only crate with `unsafe` code. `layout.rs` says what it takes for granted.
 
 mod emit;
+mod image;
 mod kinds;
 mod layout;
 mod parallel;
 mod runtime;
 
-use cranelift_codegen::ir::{types, AbiParam};
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
+use cranelift_codegen::Context;
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
+use cranelift_module::{default_libcall_names, Module, ModuleReloc, ModuleRelocTarget};
+use image::{Address, Image, Target};
 use layout::{Raw, NOT_READY, STOPPED};
 use milo_ir::{FnId, IrProgram};
 use milo_vm::code::Chunk;
@@ -32,7 +34,7 @@ type Result<T> = std::result::Result<T, RuntimeError>;
 pub struct Native {
     /// `None` only while it is dropped.
     module: Option<JITModule>,
-    /// `machine code` has pointers into these.
+    /// Machine code has pointers into these.
     chunks: Vec<Chunk>,
     runtime: Box<Runtime>,
     /// The top-level values in the order they are computed, with the chunk for each.
@@ -41,7 +43,47 @@ pub struct Native {
     /// The chunk that computes the first `@expect`.
     expects: usize,
     code: Vec<*const u8>,
+    /// To call code with 0 arguments, and with 1.
     enter: [*const u8; 2],
+}
+
+/// Compiles what can run from `main ()`, for `Native::load` in another process. It takes the time
+/// to compile everything well, and the code runs on every machine like this one.
+pub fn build(program: &IrProgram) -> Vec<u8> {
+    let good = machine("speed", "backtracking", false);
+    image(program, false, &good, &good).save()
+}
+
+fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedTargetIsa) -> Image {
+    layout::check();
+    let info = Program::new(program);
+    let mut chunks: Vec<Chunk> = program.functions.iter().map(|f| compile(&info, &f.name, f.arity, &f.body)).collect();
+    let mut values = Vec::new();
+    for &slot in &program.init_order {
+        let g = &program.globals[slot as usize];
+        values.push((slot, chunks.len()));
+        chunks.push(compile(&info, &g.name, 0, g.init.as_ref().expect("only values are listed in `init_order`")));
+    }
+    let expects = chunks.len();
+    let mut roots: Vec<u32> = program.main_fn.iter().map(|id| id.0).collect();
+    if tests {
+        chunks.extend(program.expects.iter().map(|e| compile(&info, "<eval>", 0, &e.expected)));
+        roots.extend(expects as u32..chunks.len() as u32);
+        roots.extend(program.tests.iter().map(|t| t.fn_id.0));
+    }
+    let facts = kinds::Facts::find(
+        &kinds::Code { chunks: &chunks, roots, functions: &info.functions, values: &values },
+        &info.ctors,
+    );
+    let env = emit::Env { facts: &facts, chunks: &chunks, functions: &info.functions, config: good.frontend_config() };
+    let mut code = parallel::compile(&env, &**good, &**quick);
+    for arity in [0, 1] {
+        let mut ctx = Context::new();
+        emit::emit_entry(arity, &mut ctx.func, &mut FunctionBuilderContext::new(), good.frontend_config());
+        code.push(Some(parallel::one(&**good, &mut ctx, &[])));
+    }
+    let globals = program.globals.iter().map(|g| (g.name.clone(), g.fn_id)).collect();
+    Image { chunks, code, globals, values, main: program.main_fn, expects }
 }
 
 impl Native {
@@ -56,96 +98,78 @@ impl Native {
     }
 
     fn new(program: &IrProgram, tests: bool) -> Self {
-        layout::check();
-        let info = Program::new(program);
-        let mut chunks: Vec<Chunk> = program.functions.iter().map(|f| compile(&info, &f.name, f.arity, &f.body)).collect();
-        let mut values = Vec::new();
-        for &slot in &program.init_order {
-            let g = &program.globals[slot as usize];
-            values.push((slot, chunks.len()));
-            chunks.push(compile(&info, &g.name, 0, g.init.as_ref().expect("only values are listed in `init_order`")));
-        }
-        let expects = chunks.len();
-        let mut roots: Vec<u32> = program.main_fn.iter().map(|id| id.0).collect();
-        if tests {
-            chunks.extend(program.expects.iter().map(|e| compile(&info, "<eval>", 0, &e.expected)));
-            roots.extend(expects as u32..chunks.len() as u32);
-            roots.extend(program.tests.iter().map(|t| t.fn_id.0));
-        }
-        let facts = kinds::Facts::find(
-            &kinds::Code { chunks: &chunks, roots, functions: &info.functions, values: &values },
-            &info.ctors,
-        );
+        let good = machine("speed", "backtracking", true);
+        Self::start(image(program, tests, &good, &machine("none", "single_pass", true)), good)
+    }
 
+    /// Gets a program from `build` ready. It has to be the first one in its thread.
+    pub fn load(built: &[u8]) -> Self {
+        layout::check();
+        Self::start(Image::load(built), machine("speed", "backtracking", false))
+    }
+
+    /// Fills in the addresses.
+    fn start(image: Image, isa: OwnedTargetIsa) -> Self {
+        let Image { chunks, code, globals, values, main, expects } = image;
         // What the code has pointers to is made first, and doesn't move after that.
-        let globals = program.globals.iter().map(|g| g.fn_id.map_or(Raw::mark(NOT_READY), |id| layout::raw(function(id))));
-        let entry = |c: &Chunk| Entry { code: std::ptr::null(), arity: c.arity.into() };
-        let runtime = Box::new(Runtime {
-            globals: globals.collect(),
-            global_names: program.globals.iter().map(|g| g.name.clone()).collect(),
-            entries: chunks.iter().map(entry).collect(),
+        let values_of = globals.iter().map(|(_, id)| id.map_or(Raw::mark(NOT_READY), |id| layout::raw(function(id))));
+        let mut runtime = Box::new(Runtime {
+            globals: values_of.collect(),
+            entries: chunks.iter().map(|c| Entry { code: std::ptr::null(), arity: c.arity.into() }).collect(),
             names: chunks.iter().map(|c| c.name.clone()).collect(),
+            global_names: globals.into_iter().map(|(name, _)| name).collect(),
             error: None,
             io: None,
         });
-        let mut native = Native {
-            module: None,
-            runtime,
-            values,
-            main: program.main_fn,
-            expects,
-            code: vec![std::ptr::null(); chunks.len()],
-            enter: [std::ptr::null(); 2],
-            chunks,
+        let stack_end = stack_end();
+        let (at_runtime, at_entries) = (std::ptr::from_mut(&mut *runtime) as usize, runtime.entries.as_ptr() as usize);
+        let address = |of: Address, chunk: usize| match of {
+            Address::Runtime => at_runtime,
+            Address::Entries => at_entries,
+            Address::StackEnd => stack_end,
+            Address::Global(slot) => std::ptr::from_ref(&runtime.globals[slot as usize]) as usize,
+            Address::Closure(slot) => runtime.globals[slot as usize].pointer(),
+            Address::Const(i) => layout::pointer(&chunks[chunk].consts[i as usize]),
+            Address::Field(i) => std::ptr::from_ref(&chunks[chunk].fields[i as usize]) as usize,
+            Address::Seen(i) => chunks[chunk].fields[i as usize].seen.as_ptr() as usize,
+            Address::Module(i) => std::ptr::from_ref(&chunks[chunk].modules[i as usize]) as usize,
+            Address::Test(i) => std::ptr::from_ref(&chunks[chunk].tests[i as usize]) as usize,
+            Address::Helper(n) => runtime::helper(n),
         };
-        native.generate(&facts, &info);
-        native
-    }
 
-    fn generate(&mut self, facts: &kinds::Facts, info: &Program) {
-        let isa = machine("speed", "backtracking");
-        let mut module = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
-
-        let ids: Vec<Option<FuncId>> = self.chunks.iter().zip(&facts.used).map(|(c, used)| {
-            let sig = emit::signature(c.arity.into());
-            used.then(|| module.declare_anonymous_function(&sig).expect("a new function"))
-        }).collect();
-        let env = emit::Env {
-            facts,
-            chunks: &self.chunks,
-            functions: &info.functions,
-            runtime: &*self.runtime,
-            stack_end: stack_end(),
-            config: module.target_config(),
-        };
-        let quick = machine("none", "single_pass");
-        for f in parallel::compile(&env, &ids, &*isa, &*quick) {
-            if let Some(text) = f.text {
-                eprintln!("{text}");
+        let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
+        // How the code is called was decided when it was made.
+        let any = module.make_signature();
+        let mut declare = || module.declare_anonymous_function(&any).expect("a new function");
+        let ids: Vec<_> = code.iter().map(|c| c.as_ref().map(|_| declare())).collect();
+        for (i, code) in code.into_iter().enumerate() {
+            let (Some(mut code), Some(id)) = (code, ids[i]) else { continue };
+            let mut calls = Vec::new();
+            for hole in &code.holes {
+                match hole.of {
+                    Target::Function(f) => calls.push(ModuleReloc {
+                        offset: hole.offset,
+                        kind: hole.kind,
+                        name: ModuleRelocTarget::from(ids[f as usize].expect("what is called is used")),
+                        addend: hole.addend,
+                    }),
+                    Target::Address(a) => {
+                        assert_eq!(hole.kind, cranelift_codegen::binemit::Reloc::Abs8, "{hole:?}");
+                        let at = hole.offset as usize;
+                        let to = address(a, i) as i64 + hole.addend;
+                        code.bytes[at..at + 8].copy_from_slice(&to.to_ne_bytes());
+                    }
+                }
             }
-            module.define_function_bytes(f.id, f.alignment, &f.bytes, &f.relocs).expect("a new function");
+            module.define_function_bytes(id, code.alignment, &code.bytes, &calls).expect("a new function");
         }
-        let mut ctx = module.make_context();
-        let mut builder = FunctionBuilderContext::new();
-        let enter = [0, 1].map(|arity| {
-            let mut sig = module.make_signature();
-            sig.params = vec![AbiParam::new(types::I64); 4];
-            let id = module.declare_function(&format!("enter{arity}"), Linkage::Local, &sig).expect("a new function");
-            ctx.func.signature = sig;
-            emit::emit_entry(arity, &mut ctx.func, &mut builder, module.target_config());
-            module.define_function(id, &mut ctx).expect("the code to enter is right");
-            module.clear_context(&mut ctx);
-            id
-        });
         module.finalize_definitions().expect("memory for the code");
-        self.enter = enter.map(|id| module.get_finalized_function(id));
-        for (i, id) in ids.iter().enumerate() {
-            if let Some(id) = id {
-                self.code[i] = module.get_finalized_function(*id);
-                self.runtime.entries[i].code = self.code[i];
-            }
-        }
-        self.module = Some(module);
+        let mut code: Vec<_> =
+            ids.into_iter().map(|id| id.map_or(std::ptr::null(), |id| module.get_finalized_function(id))).collect();
+        let enter = [code[chunks.len()], code[chunks.len() + 1]];
+        code.truncate(chunks.len());
+        runtime.entries.iter_mut().zip(&code).for_each(|(e, c)| e.code = *c);
+        Native { module: Some(module), chunks, runtime, values, main, expects, code, enter }
     }
 
     pub fn initialize(&mut self, io: &mut dyn RuntimeIo) -> Result<()> {
@@ -217,8 +241,9 @@ impl Drop for Native {
     }
 }
 
-/// What Cranelift knows about this machine, and how hard it tries.
-fn machine(optimize: &str, registers: &str) -> OwnedTargetIsa {
+/// What Cranelift knows about this machine, and how hard it tries. Without `all`, it uses only the
+/// instructions that every machine like this one has.
+fn machine(optimize: &str, registers: &str, all: bool) -> OwnedTargetIsa {
     let mut flags = settings::builder();
     let mut set = |name: &str, value: &str| flags.set(name, value).expect("a setting of Cranelift");
     set("opt_level", optimize);
@@ -230,7 +255,7 @@ fn machine(optimize: &str, registers: &str) -> OwnedTargetIsa {
     // The code checks how much of the stack is left.
     set("enable_probestack", "false");
     set("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" });
-    let isa = cranelift_native::builder().expect("Cranelift knows this machine");
+    let isa = cranelift_native::builder_with_options(all).expect("Cranelift knows this machine");
     isa.finish(settings::Flags::new(flags)).expect("the settings fit the machine")
 }
 

@@ -1,7 +1,7 @@
 //! Machine code has to do what the VM does. Both run the same programs here, and everything that a
 //! program can show is compared: what it prints, its result, and the error that stops it.
 
-use milo_driver::{compile_file, run_program_with, test_file_with, Backend, InMemoryDb, RunFailure};
+use milo_driver::{build_program, compile_file, run_built, run_program_with, test_file_with, Backend, InMemoryDb, RunFailure};
 use milo_ir::IrProgram;
 use milo_syntax::FileId;
 use milo_vm::BufferedIo;
@@ -33,10 +33,24 @@ fn run(backend: Backend, program: &IrProgram) -> (String, Result<String, String>
     (io.out, result)
 }
 
+/// The same for what `milo build` saves, which another process loads.
+fn run_saved(program: &IrProgram) -> (String, Result<String, String>) {
+    let saved = build_program(program.clone());
+    let run = move || {
+        let mut io = BufferedIo::default();
+        let result = run_built(&saved, &mut io);
+        (io.out, result.map(|v| v.to_string()).map_err(|e| e.message))
+    };
+    // Constructors and names have new numbers in a new thread, as in a new process.
+    std::thread::Builder::new().stack_size(1 << 28).spawn(run).unwrap().join().unwrap()
+}
+
 /// Runs `main ()` and the tests of a file in both ways. Returns how many tests there were.
 fn same(name: &str, db: &InMemoryDb, file: FileId) -> usize {
     let program = compiled(db, file);
-    assert_eq!(run(Backend::Native, &program), run(Backend::Vm, &program), "{name}");
+    let vm = run(Backend::Vm, &program);
+    assert_eq!(run(Backend::Native, &program), vm, "{name}");
+    assert_eq!(run_saved(&program), vm, "{name}, saved");
     let [native, vm] = [Backend::Native, Backend::Vm].map(|b| {
         let report = test_file_with(b, db, file);
         report.results.into_iter().map(|r| (r.name, r.passed, r.detail)).collect::<Vec<_>>()
@@ -142,15 +156,18 @@ fn errors() {
         let program = source(src);
         let [native, vm] = [Backend::Native, Backend::Vm].map(|b| run(b, &program));
         assert_eq!(native.0, vm.0, "{src}");
-        let (native, vm) = (native.1.expect_err(src), vm.1.expect_err(src));
+        let saved = run_saved(&program);
+        assert_eq!(saved.0, vm.0, "{src}");
+        let [native, vm, saved] = [native, vm, saved].map(|r| r.1.expect_err(src));
         if expected.is_empty() {
             // How many calls there is room for is not the same.
-            for e in [native, vm] {
+            for e in [native, vm, saved] {
                 assert!(e.contains("calls"), "{src}{e}");
             }
         } else {
             assert_eq!(native, expected, "{src}");
             assert_eq!(vm, expected, "{src}");
+            assert_eq!(saved, expected, "{src}");
         }
     }
 }
@@ -196,5 +213,43 @@ fn cells() {
     let program = source(&src);
     let native = run(Backend::Native, &program);
     assert_eq!(native, run(Backend::Vm, &program), "{src}");
+    assert_eq!(native, run_saved(&program), "{src}");
     assert!(native.0.contains("K3 [1, 1, 1, 7] [7] [7]\nK3 [7] [7] [7]\n"), "{}", native.0);
+}
+
+/// Every kind of constant and of test for a type, which `build` has to save.
+#[test]
+fn saved_constants() {
+    let src = r#"Shape ::= Dot | Circle Float | Rect Int Int | Six Int Int Int Int Int Int
+values := [(1, "a\n", 2.5), (-9223372036854775808, "", -0.0)]
+deep := [[Some [Dot]], [None], []]
+many := (Dot, Circle 1.5, Rect 1 2, Six 1 2 3 4 5 6, True, $here, (), [1, 2, 3])
+functions := (Circle, \x => x + 1)
+made f x := f x
+kind v := case v of
+    | (n: Int) => "int $(n)"
+    | $here => "atom"
+    | 2.5 => "two and a half"
+    | "text" => "text"
+    | True => "yes"
+    | (_: Float | Bool) => "float or bool"
+    | (_: { x: Int }) => "x"
+    | (_: String) => "string"
+    | Some (_: Int) => "some int"
+    | (_, _) => "pair"
+    | _ => "other"
+main () := (
+    println (show values);
+    println (show deep);
+    println (show many);
+    (c, f) := functions;
+    println (show (made c 2.5, made f 2));
+    println (show [kind 1, kind $here, kind 2.5, kind "text", kind True, kind False, kind { x := 1 }, kind "", kind (Some 1), kind (1, 2), kind Dot, kind ()]);
+    println (show { x := 1; y := { z := $here } })
+)
+"#;
+    let program = source(src);
+    let vm = run(Backend::Vm, &program);
+    assert!(vm.0.contains("[int 1, atom, two and a half, text, yes, float or bool, x, string, some int, pair, other, other]"), "{}", vm.0);
+    assert_eq!(run_saved(&program), vm);
 }

@@ -23,10 +23,14 @@ milo parse <file>                  # Parse using the full Core v0 grammar
 milo check <file>                  # Parse, type-check, and lower to Core IR
 milo run <file>                    # Execute `main ()` on the Milo VM
 milo run --native <file>           # The same, in machine code: slower to start, faster to run
+milo run --time <file>             # Also print how long each stage took, to standard error
+milo build <file> [-o <out>]       # Make an executable that runs `main ()`, in machine code
 milo test <file...>                # Run `@expect`, `@expect_type`, `@test`, and `@expect_error` bindings
 milo type-at <file>:<line>:<col>   # Show the type of what is at a position
 milo dump <tokens|ast|ir|types|all-types> <file>   # Inspect compiler representations
 ```
+
+**`milo build app.milo` makes `app`,** which doesn't check or compile anything when it runs. It prints, stops and exits as `milo run app.milo` does. It needs no other file and no `milo`, and runs on machines with the same operating system and kind of processor. The arguments that it gets are ignored for now.
 
 ## Implementation Status
 

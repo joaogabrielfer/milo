@@ -83,8 +83,15 @@ impl Name {
     }
 }
 
+/// Every constructor and every name so far, by number. A program that was compiled before has the
+/// numbers in it.
+pub fn numbered() -> (Vec<(CtorId, Rc<str>)>, Vec<Rc<str>>) {
+    NAMES.with_borrow(|n| (n.tags.clone(), n.names.clone()))
+}
+
 // ---- Values ------------------------------------------------------------------------------------
 
+/// A value.
 ///
 /// `milo-native` reads and writes them in machine code: the kind is in the first 4 bytes, a `Tag`,
 /// a `Name` or a `Bool` in the next 4, and everything else in the last 8.

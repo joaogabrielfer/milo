@@ -1,12 +1,17 @@
+mod executable;
+
 use milo_driver::{
-    all_types, compile_file, exit_status, has_errors, imported_files, infer_types, optimized_file, lex_file, parse_file, render_diagnostics_with, run_program_with,
-    test_file_with, Backend, type_at, InMemoryDb, RunFailure, SourceDb, TypeAt,
+    all_types, build_program, compile_file, compile_stages, exit_status, has_errors, imported_files, infer_types, lex_file, optimized_file, parse_file,
+    render_diagnostics_with, run_built, run_stages, test_file_with, type_at, Backend, InMemoryDb, RunFailure, SourceDb, TypeAt,
 };
 use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
+use milo_vm::{RuntimeError, Value};
 use std::env;
 use std::fs;
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process;
+use std::time::Duration;
 
 fn render_cfg() -> RenderConfig {
     let color = env::var_os("NO_COLOR").is_none()
@@ -20,23 +25,50 @@ fn main() {
     // or a deep type needs more than the 8 MB of the main thread. Pages that aren't touched
     // cost nothing.
     const STACK: usize = 1 << 30;
-    let compiler = std::thread::Builder::new().stack_size(STACK).spawn(run_command);
+    // What `milo build` makes is this program, with another one in it.
+    let main = move || match executable::program_inside() {
+        Some(built) => exit_with(run_built(&built, &mut milo_vm::StdIo)),
+        None => run_command(),
+    };
+    let compiler = std::thread::Builder::new().stack_size(STACK).spawn(main);
     if compiler.expect("a thread can start").join().is_err() {
         // The panic has been printed already.
         process::exit(101);
     }
 }
 
+/// Ends the process with the result of `main ()`.
+fn exit_with(result: Result<Value, RuntimeError>) -> ! {
+    let (code, message) = match result {
+        Ok(value) => exit_status(&value),
+        Err(e) => (1, Some(e.to_string())),
+    };
+    if let Some(message) = message {
+        eprintln!("{message}");
+    }
+    process::exit(code);
+}
+
+fn print_times(stages: &[(&'static str, Duration)]) {
+    let line = |name: &str, time: Duration| eprintln!("{name:<14} {:>10.2} ms", time.as_secs_f64() * 1000.0);
+    let (run, compile) = stages.split_last().expect("running is a stage");
+    compile.iter().for_each(|(name, time)| line(name, *time));
+    line("= compile", compile.iter().map(|(_, time)| *time).sum());
+    line("= run", run.1);
+}
+
 fn run_command() {
     let mut args: Vec<String> = env::args().skip(1).collect();
-    // `--native` is for `run` and `test`. What comes later is a file.
-    let backend = match args.get(1) {
-        Some(flag) if flag == "--native" && matches!(args[0].as_str(), "run" | "test") => {
-            args.remove(1);
-            Backend::Native
+    // These are for `run` and `test`. What comes later is a file.
+    let (mut backend, mut times) = (Backend::default(), false);
+    loop {
+        match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+            (Some("run" | "test"), Some("--native")) => backend = Backend::Native,
+            (Some("run"), Some("--time")) => times = true,
+            _ => break,
         }
-        _ => Backend::default(),
-    };
+        args.remove(1);
+    }
     if args.is_empty() {
         print_usage();
         process::exit(2);
@@ -66,28 +98,44 @@ fn run_command() {
         "run" => {
             let path = require_path(&args, 1);
             let (db, file) = load_file(&path);
+            let (compiled, mut stages) = compile_stages(&db, file);
+            print_diagnostics(&db, &compiled.diagnostics);
+            let Some(program) = compiled.program else {
+                process::exit(1);
+            };
+            let (result, more) = run_stages(backend, program, &mut milo_vm::StdIo, Vec::new());
+            if times {
+                stages.extend(more);
+                print_times(&stages);
+            }
+            match result {
+                Ok(out) => exit_with(Ok(out.value)),
+                Err(RunFailure::Compile(_)) => process::exit(1),
+                Err(RunFailure::Runtime(e)) => exit_with(Err(e)),
+            }
+        }
+        "build" => {
+            let out = args.iter().position(|a| a == "-o").map(|i| {
+                args.remove(i);
+                if i == args.len() {
+                    eprintln!("error: `-o` needs the name of the file to make");
+                    process::exit(2);
+                }
+                PathBuf::from(args.remove(i))
+            });
+            let path = require_path(&args, 1);
+            let out = out.unwrap_or_else(|| executable::name_for(&path));
+            let (db, file) = load_file(&path);
             let compiled = compile_file(&db, file);
             print_diagnostics(&db, &compiled.diagnostics);
             let Some(program) = compiled.program else {
                 process::exit(1);
             };
-            let mut io = milo_vm::StdIo;
-            match run_program_with(backend, program, &mut io, Vec::new()) {
-                Ok(out) => {
-                    let (code, message) = exit_status(&out.value);
-                    if let Some(message) = message {
-                        eprintln!("{message}");
-                    }
-                    if code != 0 {
-                        process::exit(code);
-                    }
-                }
-                Err(RunFailure::Compile(_)) => process::exit(1),
-                Err(RunFailure::Runtime(err)) => {
-                    eprintln!("{err}");
-                    process::exit(1);
-                }
+            if let Err(e) = executable::write(&out, &build_program(program)) {
+                eprintln!("error: could not write `{}`: {e}", out.display());
+                process::exit(1);
             }
+            println!("built: {}", out.display());
         }
         "test" => {
             if args.len() < 2 {
@@ -294,7 +342,9 @@ fn print_usage() {
     eprintln!("  milo check <file>                  Report errors and warnings");
     eprintln!("  milo run <file>                    Execute `main ()` on the Milo VM");
     eprintln!("  milo test <file...>                Run `@expect`, `@expect_type`, `@test` and `@expect_error` bindings");
+    eprintln!("  milo build <file> [-o <out>]       Compile to an executable file that runs `main ()`");
     eprintln!("  milo run --native, milo test --native   The same, in machine code");
+    eprintln!("  milo run --time                    Also print how long each stage took");
     eprintln!("  milo type-at <file>:<line>:<col>   Show the type of what is at a position");
     eprintln!("  milo dump <tokens|ast|ir|optimized-ir|types|all-types> <file>   Inspect compiler representations");
 }
