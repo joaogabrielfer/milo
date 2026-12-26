@@ -1,0 +1,171 @@
+/// (Persistence experiment: see experiments/persistence/README.md.)
+/// Notes that were saved by three versions of a program. Runs today: `milo test`.
+///
+/// The three instances under "What `deriving` would write" are the only part that nobody would
+/// type.
+use "../std/storable.milo" {
+    self, Data, Text, Items, Fields, Case, Whole,
+    Storable, LoadError, Expected, UnknownField, MissingField, Invalid, UnknownVersion,
+    History, Document, field, fields_of, fail, through,
+    first_version, then_version, to_document, from_document
+}
+use "../std/store.milo" { Stores, change, ChangedMeanwhile }
+
+// ---- A type with a rule ------------------------------------------------------------------------
+
+EmailSig :: {
+    Email: Type
+    parse: String -> Result Email String
+    text: Email -> String
+    @implicit
+    storable: Storable Email
+}
+
+email :> EmailSig = {
+    Email :: String
+    parse s = if s == "" then Err "an address can't be empty" else Ok s
+    text e = e
+    storable = through text parse           // so loading checks what `parse` checks
+}
+use email
+
+// ---- The program's types, and the ones it used to have -------------------------------------------
+
+NoteV1 :: { title: String }
+NoteV2 :: { title: String; tags: List String }
+Note   :: { title: String; tags: List String; author: Option email.Email }
+
+// Each version says its type. It can't be left out: a `NoteV2` is a `NoteV1` with one more field,
+// so the functions below would fit both.
+notes_1: History (List NoteV1) = first_version ()
+notes_2: History (List NoteV2) = notes_1 |> then_version (\old => each old add_tags)
+notes: History (List Note) = notes_2 |> then_version (\old => each old add_author)
+
+add_tags (old: NoteV1) -> NoteV2 = { =old.title; tags = [] }
+add_author (old: NoteV2) -> Note = { ..old; author = None }
+
+each (xs: List 'A) (f: 'A -> 'B) -> List 'B = case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..each rest f]
+
+// ---- What `deriving Storable` would write --------------------------------------------------------
+
+implicit Storable NoteV1 = {
+    save n = Fields [("title", storable.save n.title)]
+    load data = (
+        fields := fields_of data ["title"] ?;
+        title := field fields "title" ?;
+        Ok { =title }
+    )
+}
+
+implicit Storable NoteV2 = {
+    save n = Fields [("title", storable.save n.title), ("tags", storable.save n.tags)]
+    load data = (
+        fields := fields_of data ["title", "tags"] ?;
+        title := field fields "title" ?;
+        tags := field fields "tags" ?;
+        Ok { =title; =tags }
+    )
+}
+
+implicit Storable Note = {
+    save n = Fields [("title", storable.save n.title), ("tags", storable.save n.tags), ("author", storable.save n.author)]
+    load data = (
+        fields := fields_of data ["title", "tags", "author"] ?;
+        title := field fields "title" ?;
+        tags := field fields "tags" ?;
+        author := field fields "author" ?;
+        Ok { =title; =tags; =author }
+    )
+}
+
+// ---- Files from every version ---------------------------------------------------------------------
+
+file_1: Document = { version = 1; data = Items [Fields [("title", Text "milk")]] }
+file_2: Document = {
+    version = 2
+    data = Items [Fields [("title", Text "milk"), ("tags", Items [Text "shop"])]]
+}
+file_3: Document = {
+    version = 3
+    data = Items [Fields [
+        ("title", Text "milk"), ("tags", Items []), ("author", Case "Some" [Text "ana@example.com"])]]
+}
+
+open_notes (file: Document) := from_document notes file
+
+@expect = Ok [{ title := "milk"; tags := []; author := None }]
+from_version_1 := open_notes file_1
+
+@expect = Ok [{ title := "milk"; tags := ["shop"]; author := None }]
+from_version_2 := open_notes file_2
+
+/// What is saved is the newest form, and it loads as it was.
+@expect = Ok file_3
+there_and_back := case open_notes file_3 of
+    | Ok list => Ok (to_document notes list)
+    | Err e => Err e
+
+@expect = Ok (Some "ana@example.com")
+author_as_text := case open_notes file_3 of
+    | Ok [note] => Ok (case note.author of
+        | Some a => Some (email.text a)
+        | None => None)
+    | other => Err "not one note"
+
+// ---- What can be wrong ------------------------------------------------------------------------------
+
+message (file: Document) -> String = case open_notes file of
+    | Ok _ => "fine"
+    | Err e => explain e
+
+explain .{E: Error 'E} (e: 'E) -> String = E.error e
+
+only (fields: List (String * Data)) -> Document = { version = 3; data = Items [Fields fields] }
+
+/// The type's own check runs, so no file can make an empty `Email`.
+@expect = "0.author.Some: an address can't be empty"
+bad_address := message (only [
+    ("title", Text "milk"), ("tags", Items []), ("author", Case "Some" [Text ""])])
+
+@expect = "0.tags.1: expected text"
+bad_tag := message (only [
+    ("title", Text "milk"), ("tags", Items [Text "a", Whole 2]), ("author", Case "None" [])])
+
+@expect = "0: nothing is called `color`"
+unknown_field := message (only [
+    ("title", Text "milk"), ("tags", Items []), ("author", Case "None" []), ("color", Text "red")])
+
+@expect = "0: there is no `tags`"
+forgotten := message (only [("title", Text "milk")])
+
+@expect = "version 4 isn't known here"
+from_the_future := message { version = 4; data = Items [] }
+
+// ---- Changing what is saved -------------------------------------------------------------------------
+
+/// A store with one document in it. It has no state, so it only checks what it is asked.
+holding (current: Document) -> Stores = {
+    find name = Ok (if name == "notes" then Some current else None)
+    replace _ old _ = if old == Some current then Ok () else Err ChangedMeanwhile
+}
+
+/// Somebody else is always faster.
+contested (current: Document) -> Stores = {
+    ..holding current
+    replace _ _ _ = Err ChangedMeanwhile
+}
+
+add_note .{S: Stores} (title: String) :=
+    change "notes" notes [] (\list => [{ title := title; tags := []; author := None }, ..list])
+
+titles (list: List Note) := each list (\n => n.title)
+
+@expect = Ok ["eggs", "milk"]
+added := case add_note.{holding file_1} "eggs" of
+    | Ok list => Ok (titles list)
+    | Err e => Err e
+
+@expect = Err ChangedMeanwhile
+too_late := add_note.{contested file_1} "eggs"

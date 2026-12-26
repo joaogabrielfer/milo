@@ -497,3 +497,27 @@ fn memory_experiment_types_run_today() {
 fn derivation_experiment_runs_by_hand() {
     assert_program_passes("experiments/derivation/examples/by_hand.milo", 7);
 }
+
+/// The library part of the proposal for saved data. Only `deriving Storable` is written by hand.
+#[test]
+fn persistence_experiment_runs_today() {
+    let library = ["std/storable.milo", "std/store.milo"];
+    for (example, expected) in [("examples/notes.milo", 11), ("examples/surprises.milo", 3)] {
+        let mut db = InMemoryDb::new();
+        let mut add = |file: &str| {
+            let path = format!("experiments/persistence/{file}");
+            let src = fs::read_to_string(repo_root().join(&path)).unwrap();
+            db.add_file(&path, src)
+        };
+        for file in library {
+            add(file);
+        }
+        let id = add(example);
+        let report = test_file(&db, id);
+        assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+        assert_eq!(report.results.len(), expected);
+        for r in &report.results {
+            assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
+        }
+    }
+}

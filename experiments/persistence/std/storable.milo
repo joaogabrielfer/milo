@@ -1,0 +1,206 @@
+/// (Persistence experiment: see experiments/persistence/README.md.)
+/// Values that can be saved, and the versions that a type has had. Runs on today's compiler.
+///
+/// Functions that may fail return a `Result`, not a `Fallible`: the value inside can be an `Err`
+/// itself, since programs may save those too.
+@module.doc = "Saving values, loading them, and upgrading old ones"
+
+// ---- What is saved ---------------------------------------------------------------------------
+
+/// A saved value. It has no functions and no types, only names. How it is written to a file
+/// (Milo's literals, or bytes) is decided elsewhere.
+Data ::=
+    | Whole Int
+    | Real Float
+    | Text String
+    | Label String                          // an atom, by its spelling
+    | Items (List Data)                     // lists and tuples
+    | Fields (List (String * Data))         // modules
+    | Case String (List Data)               // constructors, by name
+    deriving Eq
+
+/// What is wrong with some data, and where: `tags.1: expected text`.
+LoadError :: { path: List String; problem: Problem }
+
+Problem ::=
+    | Expected String
+    | MissingField String
+    | UnknownField String
+    | Invalid String                        // the type's own check said no
+    | UnknownVersion Int
+
+implicit Error LoadError = {
+    error e = case e.path of
+        | [] => explain e.problem
+        | path => "$(dotted path): $(explain e.problem)"
+}
+
+@private
+explain (problem: Problem) -> String = case problem of
+    | Expected what => "expected $(what)"
+    | MissingField name => "there is no `$(name)`"
+    | UnknownField name => "nothing is called `$(name)`"
+    | Invalid why => why
+    | UnknownVersion n => "version $(n) isn't known here"
+
+@private
+dotted (path: List String) -> String = case path of
+    | [] => ""
+    | [step] => step
+    | [step, ..rest] => "$(step).$(dotted rest)"
+
+// ---- The signature ---------------------------------------------------------------------------
+
+/// `load (save x)` is `Ok x`.
+Storable T :: {
+    save: T -> Data
+    load: Data -> Result T LoadError
+}
+
+save .{S: Storable 'T} (x: 'T) -> Data = S.save x
+load .{S: Storable 'T} (data: Data) -> Result 'T LoadError = S.load data
+
+/// Fails here. Whoever loads the value around this one adds to the path.
+fail (problem: Problem) -> Err LoadError = Err { path := []; problem := problem }
+
+/// Says that a result is about one part of a bigger value.
+within (result: Result 'T LoadError) (step: String) -> Result 'T LoadError = case result of
+    | Ok x => Ok x
+    | Err (e: LoadError) => Err { ..e; path := [step, ..e.path] }
+
+// ---- Instances of the prelude's types --------------------------------------------------------
+
+implicit Storable Int = {
+    save n = Whole n
+    load data = case data of
+        | Whole n => Ok n
+        | _ => fail (Expected "a whole number")
+}
+
+implicit Storable String = {
+    save s = Text s
+    load data = case data of
+        | Text s => Ok s
+        | _ => fail (Expected "text")
+}
+
+implicit Storable Bool = {
+    save b = Case (if b then "True" else "False") []
+    load data = case data of
+        | Case "True" [] => Ok True
+        | Case "False" [] => Ok False
+        | _ => fail (Expected "`True` or `False`")
+}
+
+implicit .{S: Storable 'Item} -> Storable (List 'Item) = {
+    save xs = Items (saved_items xs)
+    load data = case data of
+        | Items items => loaded_items items 0 []
+        | _ => fail (Expected "a list")
+}
+
+@private
+saved_items .{S: Storable 'T} (xs: List 'T) -> List Data = case xs of
+    | [] => []
+    | [x, ..rest] => [S.save x, ..saved_items rest]
+
+@private
+loaded_items .{S: Storable 'T} (items: List Data) (i: Int) (done: List 'T) -> Result (List 'T) LoadError =
+    case items of
+        | [] => Ok (reversed done [])
+        | [item, ..rest] => case within (S.load item) "$(i)" of
+            | Ok x => loaded_items rest (i + 1) [x, ..done]
+            | Err e => Err e
+
+@private
+reversed (xs: List 'T) (done: List 'T) -> List 'T = case xs of
+    | [] => done
+    | [x, ..rest] => reversed rest [x, ..done]
+
+implicit .{S: Storable 'T} -> Storable (Option 'T) = {
+    save option = case option of
+        | Some x => Case "Some" [S.save x]
+        | None => Case "None" []
+    load data = case data of
+        | Case "Some" [x] => (case within (S.load x) "Some" of
+            | Ok value => Ok (Some value)
+            | Err e => Err e)
+        | Case "None" [] => Ok None
+        | _ => fail (Expected "`Some` or `None`")
+}
+
+// ---- What `deriving Storable` would use --------------------------------------------------------
+
+/// The fields of a module. One that isn't in `names` is an error: leaving it out would lose it
+/// the next time that the value is saved.
+fields_of (data: Data) (names: List String) -> Result (List (String * Data)) LoadError = case data of
+    | Fields fields => (case unknown fields names of
+        | Some name => fail (UnknownField name)
+        | None => Ok fields)
+    | _ => fail (Expected "fields")
+
+field .{S: Storable 'T} (fields: List (String * Data)) (name: String) -> Result 'T LoadError =
+    case fields of
+        | [] => fail (MissingField name)
+        | [(other, data), ..rest] =>
+            if other == name then within (S.load data) name else field rest name
+
+@private
+unknown (fields: List (String * Data)) (names: List String) -> Option String = case fields of
+    | [] => None
+    | [(name, _), ..rest] => if contains names name then unknown rest names else Some name
+
+@private
+contains (names: List String) (name: String) -> Bool = case names of
+    | [] => False
+    | [first, ..rest] => first == name or contains rest name
+
+// ---- Types with a rule -------------------------------------------------------------------------
+
+/// Saves a `T` as an `A`, and builds it again with a function that may say no.
+/// For abstract types: `storable = through text parse`.
+through .{S: Storable 'A} (to: 'T -> 'A) (from: 'A -> Result 'T String) -> Storable 'T = {
+    save x = S.save (to x)
+    load data = case S.load data of
+        | Err e => Err e
+        | Ok a => case from a of
+            | Ok x => Ok x
+            | Err why => fail (Invalid why)
+}
+
+// ---- Versions ----------------------------------------------------------------------------------
+
+/// What a file holds.
+Document :: { version: Int; data: Data }
+
+/// Every form that a type has had, the last one being `T`.
+History T :: {
+    version: Int
+    save: T -> Data
+    load: Document -> Result T LoadError
+}
+
+first_version .{S: Storable 'T} () -> History 'T = {
+    version = 1
+    save x = S.save x
+    load document =
+        if document.version == 1 then S.load document.data
+        else fail (UnknownVersion document.version)
+}
+
+/// The next form, and how to get there from the one before. Versions are numbered by their place.
+then_version .{S: Storable 'New} (older: History 'Old) (upgrade: 'Old -> 'New) -> History 'New = {
+    version = older.version + 1
+    save x = S.save x
+    load document =
+        if document.version == older.version + 1 then S.load document.data
+        else case older.load document of
+            | Ok old => Ok (upgrade old)
+            | Err e => Err e
+}
+
+to_document (history: History 'T) (x: 'T) -> Document =
+    { version = history.version; data = history.save x }
+
+from_document (history: History 'T) (document: Document) -> Result 'T LoadError =
+    history.load document

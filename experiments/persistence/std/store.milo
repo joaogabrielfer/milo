@@ -1,0 +1,47 @@
+/// (Persistence experiment: see experiments/persistence/README.md.)
+/// Documents that are read and replaced whole, as an effect. Runs on today's compiler, with a
+/// store that the caller provides.
+@module.doc = "Documents that change one at a time"
+
+use "./storable.milo" as storable
+
+StoreError ::=
+    | ChangedMeanwhile                      // somebody else replaced the document
+    | Unavailable String
+
+Stores :: {
+    find: String -> Result (Option storable.Document) StoreError
+    /// Puts `new` in the place of `old`, all of it or nothing. Fails with `ChangedMeanwhile` if
+    /// `old` isn't there any more.
+    replace: (String, Option storable.Document, storable.Document) -> Result () StoreError
+}
+
+/// The value called `name`, or `start` if nothing was saved yet.
+get .{S: Stores} (name: String) (history: storable.History 'T) (start: 'T)
+    -> Result 'T (StoreError | storable.LoadError) =
+    case S.find name of
+        | Err e => Err e
+        | Ok None => Ok start
+        | Ok (Some document) => history.load document
+
+/// Changes the value called `name` with `f`, and returns the new one. `f` can run more than once,
+/// when somebody else got there first: with `Pure` built, its type would be `Pure ('T -> 'T)`.
+change .{S: Stores} (name: String) (history: storable.History 'T) (start: 'T) (f: 'T -> 'T)
+    -> Result 'T (StoreError | storable.LoadError) =
+    change_again name history start f 10
+
+@private
+change_again .{S: Stores} (name: String) (history: storable.History 'T) (start: 'T) (f: 'T -> 'T) (tries: Int)
+    -> Result 'T (StoreError | storable.LoadError) = (
+    old := S.find name ?;
+    before := case old of
+        | None => start
+        | Some document => history.load document ?!;
+    after := f before;
+    case S.replace name old (storable.to_document history after) of
+        | Ok () => Ok after
+        | Err ChangedMeanwhile => (
+            if tries > 1 then change_again name history start f (tries - 1)
+            else Err ChangedMeanwhile)
+        | Err e => Err e
+)
