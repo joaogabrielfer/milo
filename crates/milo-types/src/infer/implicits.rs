@@ -82,6 +82,7 @@ pub(super) struct Requirement {
 
 /// A question that the search is answering, and the candidate that it is trying.
 struct Step {
+    /// Empty until something is searched for that may be the same.
     goal: String,
     trying: Option<Rc<Candidate>>,
 }
@@ -178,6 +179,8 @@ pub(super) struct Implicits {
     /// How many stand-ins got a name.
     stand_ins: u32,
     input_params: HashMap<String, Rc<[bool]>>,
+    /// The signatures with one parameter that were asked for.
+    templates: HashMap<String, Ty>,
     /// A derived module that would fit, but for a type with other fields.
     inexact: Option<Span>,
     /// A union with cases that no test tells apart.
@@ -807,7 +810,7 @@ impl Checker {
                 self.implicits.inexact = None;
                 self.implicits.mixed = false;
                 self.implicits.lacking = None;
-                let goal = self.s.display_need(&r.need);
+                let goal = if r.without.is_empty() { String::new() } else { self.s.display_need(&r.need) };
                 let mut path = r.without.iter().map(|c| Step { goal: goal.clone(), trying: Some(c.clone()) }).collect();
                 Some(self.search(&r.need, r, &mut path))
             }
@@ -1142,7 +1145,8 @@ impl Checker {
             let signature = self.subject(&need.ty).expect("it is for a type").0;
             return Found::One(Choice::Cases(Rc::new(Cases { signature, tests: Vec::new() }), Rc::from([]), Vec::new()));
         }
-        path.push(Step { goal: self.s.display_need(need), trying: None });
+        let goal = if path.is_empty() { String::new() } else { self.s.display_need(need) };
+        path.push(Step { goal, trying: None });
         // The ones of the innermost scope that has any, because they shadow the others.
         let mut partly = Vec::new();
         let mut scope = Some(r.scope.clone());
@@ -1253,8 +1257,13 @@ impl Checker {
 
     /// The signature `name` for a parameter.
     fn template(&mut self, name: &str) -> Option<Ty> {
+        if let Some(t) = self.implicits.templates.get(name) {
+            return Some(t.clone());
+        }
         let (params, body) = self.aliases.get(name).filter(|(params, _)| params.len() == 1).cloned()?;
-        Some(applied_alias(self, name, &params, &body))
+        let t = applied_alias(self, name, &params, &body);
+        self.implicits.templates.insert(name.to_string(), t.clone());
+        Some(t)
     }
 
     /// Makes a module for a union out of those of its cases.
@@ -1365,6 +1374,8 @@ impl Checker {
             Some(r) => r.fields.iter().map(|f| Head::Module(f.name.clone())).collect(),
             None => match self.head(first) {
                 Some(h) => vec![h],
+                // Only what is for more than one type can be for a type that callers choose.
+                None if matches!(first.kind, TyKind::Skolem(..)) => Vec::new(),
                 None => return all(),
             },
         };
@@ -1452,6 +1463,9 @@ impl Checker {
             vars_in(&t, &mut vars);
             self.s.frozen.extend(vars.into_iter().filter(|v| v.0 < existing));
             let (needs, module) = split_needs(&t);
+            if !needs.is_empty() && path[step].goal.is_empty() {
+                path[step].goal = self.s.display_need(need);
+            }
             if !self.fits(module, &need.ty) {
                 return None;
             }
