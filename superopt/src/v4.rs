@@ -304,6 +304,8 @@ pub struct Region {
     pub numbers: HashMap<u32, u32>,
     /// It ends with a call somewhere, so its value isn't known when it is done.
     pub exits: bool,
+    /// What each call at its end calls, if that isn't its first argument, and whether it is a tail call.
+    pub calls: HashMap<u32, (Option<IrExpr>, bool)>,
     /// Bounds that always hold: of each argument, and of the parts of them that are read.
     pub proven: Vec<Option<Range>>,
     pub parts: Vec<(String, Range)>,
@@ -328,6 +330,7 @@ struct Reader<'a, 'b> {
     ctors: Vec<(u32, String, usize)>,
     numbers: HashMap<u32, u32>,
     exits: bool,
+    calls: HashMap<u32, (Option<IrExpr>, bool)>,
     parts: Vec<(String, Range)>,
 }
 
@@ -555,7 +558,7 @@ impl Reader<'_, '_> {
                 return Some((json!({ "Case": { "scrutinee": x, "branches": all } }), out));
             }
             IrExprKind::Block { stmts, result, .. } => return self.block(stmts, result, tail),
-            IrExprKind::Call { callee, args, .. } if tail => return self.exit(callee, args),
+            IrExprKind::Call { callee, args, is_tail } if tail => return self.exit(callee, args, *is_tail),
             _ => return None,
         };
         self.written(e, t)?;
@@ -580,7 +583,7 @@ impl Reader<'_, '_> {
     }
 
     /// A call as the last thing: the region says what to call, and with what.
-    fn exit(&mut self, callee: &IrExpr, args: &[IrExpr]) -> Read {
+    fn exit(&mut self, callee: &IrExpr, args: &[IrExpr], is_tail: bool) -> Read {
         self.exits = true;
         let (mut all, mut ts) = (Vec::new(), Vec::new());
         let name = match &callee.kind {
@@ -608,6 +611,8 @@ impl Reader<'_, '_> {
                 n
             }
         };
+        let named = matches!(callee.kind, IrExprKind::Global(_) | IrExprKind::Sibling(_) | IrExprKind::Builtin(_));
+        self.calls.insert(n, (named.then(|| callee.clone()), is_tail));
         Some((json!({ "MakeCtor": { "ctor_id": n, "args": all, "none_inner_ty": null } }), self.t.new(Known::Adt([(n, ts)].into()))))
     }
 
@@ -707,6 +712,7 @@ pub fn find(program: &IrProgram, types: &Types, inside: bool) -> Vec<Region> {
                 ctors: Vec::new(),
                 numbers: HashMap::new(),
                 exits: false,
+                calls: HashMap::new(),
                 parts: Vec::new(),
             };
             let (body, t) = match (&e.kind, from) {
@@ -731,6 +737,7 @@ pub fn find(program: &IrProgram, types: &Types, inside: bool) -> Vec<Region> {
                 ctors: r.ctors,
                 numbers: r.numbers,
                 exits: r.exits,
+                calls: r.calls,
                 at: (std::ptr::from_ref(e) as usize, from),
                 within,
                 whole: from == 0 && std::ptr::eq(e, &program.functions[f.0 as usize].body),

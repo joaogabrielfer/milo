@@ -336,16 +336,24 @@ fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {
 }
 
 /// Times the program as machine code: as it is, with small functions put into their callers (`in`),
-/// and each of the two with the versions that egg, the model and LLVM found. The order changes in every round.
+/// and each of the two with the versions that egg, the model and LLVM found, at last also of parts that end
+/// with a call. The order changes in every round.
 fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds: usize, vm: bool) {
     let mut inlined = program.clone();
     v4::inline(&mut inlined);
     let mut versions = vec![("as it is", program.clone(), Vec::new()), ("in", inlined.clone(), Vec::new())];
     let (egg, model, all) = (&["egg"][..], &["egg", "model"][..], &["egg", "model", "llvm"][..]);
-    let tries = [("egg", program, egg), ("+ model", program, model), ("+ LLVM", program, all), ("in: egg", &inlined, egg), ("in: + model", &inlined, model), ("in: + LLVM", &inlined, all)];
-    for (name, from, by) in tries {
+    let tries = [
+        ("egg", program, egg, false),
+        ("+ model", program, model, false),
+        ("+ LLVM", program, all, false),
+        ("+ calls", program, all, true),
+        ("in: + LLVM", &inlined, all, false),
+        ("in: + calls", &inlined, all, true),
+    ];
+    for (name, from, by, exits) in tries {
         let mut p = from.clone();
-        let changed = apply::apply(&mut p, types, rewrites, by);
+        let changed = apply::apply(&mut p, types, rewrites, by, exits);
         versions.push((name, p, changed));
     }
     versions.iter_mut().for_each(|(_, p, _)| milo_opt::optimize(p));

@@ -42,16 +42,17 @@ impl Rewrites {
         out
     }
 
-    fn best(&self, r: &Region, by: &[&str]) -> Option<&Json> {
+    fn all<'a>(&'a self, r: &Region, by: &[&str]) -> Vec<&'a Json> {
         let params: Vec<Json> = r.params.iter().map(v4::Ty::json).collect();
         let inside = |here: Option<Range>, needed: Range| here.is_some_and(|h| h.0 >= needed.0 && h.1 <= needed.1);
         self.0
-            .get(&key(&params.iter().collect::<Vec<_>>(), &r.body))?
-            .iter()
+            .get(&key(&params.iter().collect::<Vec<_>>(), &r.body))
+            .into_iter()
+            .flatten()
             .filter(|v| v.ranges.iter().enumerate().all(|(i, n)| n.is_none_or(|n| inside(r.proven.get(i).copied().flatten(), n))))
             .filter(|v| v.parts.iter().all(|(name, n)| inside(r.parts.iter().find(|p| p.0 == *name).map(|p| p.1), *n)))
-            .find_map(|v| v.all.iter().find(|(b, _)| by.contains(&b.as_str())))
-            .map(|(_, body)| body)
+            .flat_map(|v| v.all.iter().filter(|(b, _)| by.contains(&b.as_str())).map(|(_, body)| body))
+            .collect()
     }
 }
 
@@ -59,12 +60,17 @@ fn list(x: &Json) -> &[Json] {
     x.as_array().map_or(&[], |v| v)
 }
 
-/// Puts in the versions that were found by one of `by`. Gives how many places changed, and the
+/// Puts in the versions that were found by one of `by`, with `exits` also of parts that end with a call. Gives how many places changed, and the
 /// functions that they are in.
-pub fn apply(program: &mut IrProgram, types: &Types, rewrites: &Rewrites, by: &[&str]) -> Vec<String> {
+pub fn apply(program: &mut IrProgram, types: &Types, rewrites: &Rewrites, by: &[&str], exits: bool) -> Vec<String> {
     let regions = v4::find(program, types, true);
-    let at: HashMap<(usize, usize), (&Region, &Json)> =
-        regions.iter().filter(|r| !r.exits).filter_map(|r| Some((r.at, (r, rewrites.best(r, by)?)))).collect();
+    let at: HashMap<(usize, usize), (&Region, Vec<&Json>)> =
+        regions
+        .iter()
+        .filter(|r| exits || !r.exits)
+        .map(|r| (r.at, (r, rewrites.all(r, by))))
+        .filter(|(_, (_, all))| !all.is_empty())
+        .collect();
     let mut changed = Vec::new();
     for f in &mut program.functions {
         let before = changed.len();
@@ -74,12 +80,12 @@ pub fn apply(program: &mut IrProgram, types: &Types, rewrites: &Rewrites, by: &[
     changed
 }
 
-fn go(e: &mut IrExpr, at: &HashMap<(usize, usize), (&Region, &Json)>, locals: &mut u16, changed: &mut Vec<String>) {
+fn go(e: &mut IrExpr, at: &HashMap<(usize, usize), (&Region, Vec<&Json>)>, locals: &mut u16, changed: &mut Vec<String>) {
     let (here, span) = (std::ptr::from_ref(e) as usize, e.span);
     let new = |from: usize, locals: &mut u16, changed: &mut Vec<String>| {
-        let (region, body) = at.get(&(here, from))?;
-        // A form that `Writer` doesn't have leaves the place as it was.
-        let new = Writer { region, slots: HashMap::new(), locals, span }.expr(body)?;
+        let (region, all) = at.get(&(here, from))?;
+        // The first that has a form in the IR; with none the place stays as it was.
+        let new = all.iter().find_map(|body| Writer { region, slots: HashMap::new(), locals: &mut *locals, span }.last(body))?;
         changed.push(String::new());
         Some(new)
     };
@@ -131,6 +137,59 @@ impl Writer<'_> {
         self.region.numbers.iter().find(|(_, m)| u64::from(**m) == n).map(|(id, _)| CtorId(*id)).or((n <= 10).then_some(CtorId(n as u32)))
     }
 
+    /// What the part ends with. Where it can end with a call, `EXIT` is a plain value and what comes
+    /// after it are the calls. They have to be here, and not somewhere that needs their value.
+    fn last(&mut self, x: &Json) -> Option<IrExpr> {
+        if !self.region.exits {
+            return self.expr(x);
+        }
+        let (kind, x) = x.as_object()?.iter().next()?;
+        let kind = match kind.as_str() {
+            "MakeCtor" => {
+                let n = x["ctor_id"].as_u64()? as u32;
+                if n == v4::EXIT {
+                    return self.expr(&x["args"][0]);
+                }
+                let (callee, is_tail) = self.region.calls.get(&n)?.clone();
+                let mut args = self.all(&x["args"])?;
+                let callee = callee.unwrap_or_else(|| args.remove(0));
+                IrExprKind::Call { callee: Box::new(callee), args, is_tail }
+            }
+            "If" => {
+                let cond = self.boxed(&x["cond"])?;
+                IrExprKind::If { cond, then_branch: Box::new(self.last(&x["then_branch"])?), else_branch: Box::new(self.last(&x["else_branch"])?) }
+            }
+            "Block" => {
+                let stmts = self.stmts(&x["stmts"])?;
+                IrExprKind::Block { id: BlockId(u32::MAX), stmts, result: Box::new(self.last(&x["result"])?) }
+            }
+            "Case" => self.case(x, Self::last)?,
+            _ => return None,
+        };
+        Some(kind.at(self.span))
+    }
+
+    fn stmts(&mut self, x: &Json) -> Option<Vec<IrStmt>> {
+        let mut stmts = Vec::new();
+        for s in list(x) {
+            let s = &s["StoreLocal"];
+            let value = self.expr(&s["value"])?;
+            stmts.push(IrStmt::StoreLocal { slot: self.define(&s["slot"])?, value });
+        }
+        Some(stmts)
+    }
+
+    fn case(&mut self, x: &Json, body: fn(&mut Self, &Json) -> Option<IrExpr>) -> Option<IrExprKind> {
+        let scrutinee = self.boxed(&x["scrutinee"])?;
+        let mut branches = Vec::new();
+        for b in list(&x["branches"]) {
+            let pat = self.pattern(&b["pat"])?;
+            let guard = if b["guard"].is_null() { None } else { Some(self.expr(&b["guard"])?) };
+            branches.push(IrBranch { pat, guard, body: body(self, &b["body"])?, span: self.span });
+        }
+        Some(IrExprKind::Case { scrutinee, branches, pass_through: false })
+    }
+
     fn expr(&mut self, x: &Json) -> Option<IrExpr> {
         let (kind, x) = x.as_object()?.iter().next()?;
         let kind = match kind.as_str() {
@@ -180,24 +239,10 @@ impl Writer<'_> {
             "GetField" => IrExprKind::GetField { module: self.boxed(&x["record"])?, name: x["name"].as_str()?.to_string() },
             "MakeCtor" => IrExprKind::MakeCtor { ctor_id: self.ctor(x)?, args: self.all(&x["args"])? },
             "Block" => {
-                let mut stmts = Vec::new();
-                for s in list(&x["stmts"]) {
-                    let s = &s["StoreLocal"];
-                    let value = self.expr(&s["value"])?;
-                    stmts.push(IrStmt::StoreLocal { slot: self.define(&s["slot"])?, value });
-                }
+                let stmts = self.stmts(&x["stmts"])?;
                 IrExprKind::Block { id: BlockId(u32::MAX), stmts, result: self.boxed(&x["result"])? }
             }
-            "Case" => {
-                let scrutinee = self.boxed(&x["scrutinee"])?;
-                let mut branches = Vec::new();
-                for b in list(&x["branches"]) {
-                    let pat = self.pattern(&b["pat"])?;
-                    let guard = if b["guard"].is_null() { None } else { Some(self.expr(&b["guard"])?) };
-                    branches.push(IrBranch { pat, guard, body: self.expr(&b["body"])?, span: self.span });
-                }
-                IrExprKind::Case { scrutinee, branches, pass_through: false }
-            }
+            "Case" => self.case(x, Self::expr)?,
             _ => return None,
         };
         Some(kind.at(self.span))

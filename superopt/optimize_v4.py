@@ -145,6 +145,8 @@ class Plain:
         if not isinstance(x, dict):
             return x
         x = {k: self.go(v) for k, v in x.items()}
+        if "pat" in x and "body" in x:
+            return {"guard": None, **x}  # the bridge leaves it out
         if "Select" in x:
             return {"If": x["Select"]}
         if x.get("Unary", {}).get("op") == "Abs":

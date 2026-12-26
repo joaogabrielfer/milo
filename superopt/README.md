@@ -72,7 +72,10 @@ Least of 7 runs, in ms, without compiling (26 December 2026). Every version prin
 
 - **Steps of the model's runtime aren't time.** Four fifths of the steps that it saves are `x % 4 == 0` as `x & 3 == 0`, in `memory.load32`. Cranelift makes the same 24 bytes of both, without a division. The next model should learn from `clif_cycles` or a measured time.
 - **Some versions are really cheaper:** `word.ctz64` goes from 9 cycles to 1, `memory.store64` from 4 to 1. They are too small a part of their programs to see.
-- **All of LLVM's versions together don't do more,** so a better search of these parts can't either.
+- **Fast chess gains 2–4%,** which needed many runs to see: 1.8, 2.7 and 3.9% by the median in three times 101 rounds. egg alone gives about 0.6%.
+- **LLVM's versions add nothing to that** (2.3, 2.5 and 3.9%).
+- **Nor do parts that end with a call** (`+ calls`): 1,860 places change in SQLite and 199 in bzip2, and no program gets faster by more than noise. Only clear chess, with small functions put in first, gains about 2%, in all of three measurements.
+- **Most cells that these save are never made.** They are the tuple of `case (xs, acc) of`, which `milo-vm`'s compiler takes apart already, and the calls themselves, which `clif.rs` counts as cells.
 - **Small functions put into their callers first** (`in`) help nothing, and make fast chess 12% slower.
 - The search did the 155 parts that ran most in the harvest, and the results that the model's own benchmark saved are there too. A run of the harvest stops after a time limit, so long programs count for less than they should.
 
