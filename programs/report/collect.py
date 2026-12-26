@@ -3,7 +3,7 @@
 Writes times.json, steps.json, fast.json and check.json here. The times of Milo programs are without compiling them, which
 steps.json has: on the VM as `milo run --time` says, and the whole process of what `milo build` makes. With --superopt, superopt.json too (it takes minutes).
 """
-import json, os, re, subprocess, sys, time
+import json, re, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,12 +39,6 @@ def near(a, b):
     return all(x == y or abs(float(x) - float(y)) < 1e-9 for x, y in zip(a.split(), b.split(), strict=True))
 
 
-def quiet():
-    """Waits until few other things run: they make every time longer."""
-    while os.getloadavg()[0] > 5:
-        time.sleep(15)
-
-
 def rounded(t):
     return {k: round(v, 2) for k, v in t.items()}
 
@@ -57,7 +51,6 @@ for spec in sorted(HERE.parent.glob("*/run.json")):
         subprocess.run(c, cwd=where, shell=True, check=True)
     _, out, error = bench.run([str(bench.MILO), "run", s["milo"]], where, 1)
     assert error is None, error
-    quiet()
     t = bench.steps(s["milo"], where, out)
     all_steps.append({"program": program, **rounded(t)})
     for kind, tool, ms in ("vm", "Milo, VM", t["run_vm"]), ("machine", "Milo, built", t["built"]):
@@ -74,14 +67,13 @@ for spec in sorted(HERE.parent.glob("*/run.json")):
     if (where / "fast.milo").exists():
         _, printed, error = bench.run([str(bench.MILO), "run", "fast.milo"], where, 1)
         assert error is None and near(printed, out), (program, error, printed, out)
-        quiet()
         f = bench.steps("fast.milo", where, printed)
         best = min((t for t in times if t["program"] == program and t["kind"] in ("native", "python")), key=lambda t: t["ms"])
         fasts.append({"program": program, "clear_vm": round(t["run_vm"], 1), "fast_vm": round(f["run_vm"], 1), "clear_native": round(t["built"], 1),
                       "fast_native": round(f["built"], 1), "tool": best["tool"], "tool_ms": best["ms"], "slower": round(f["built"] / best["ms"], 1)})
     check.append({"program": program, "lines": lines(where / s["milo"], set()), "check_ms": round(t["check"], 1)})
-    quiet()
     if "--superopt" in sys.argv and where.name[0] in "23456":
+        bench.quiet()
         superopts.append({"program": program, **superopt(where, s["milo"])})
         print(superopts[-1], flush=True)
     print(all_steps[-1], flush=True)

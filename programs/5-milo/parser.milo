@@ -359,6 +359,9 @@ grouped (last_first: List Stmt) (acc: List Stmt) -> List Stmt = case last_first 
 
 /// `f a b := e`, `f a -> T = e`, `x := e` or `(a, b) := e`.
 definition .{P: Panics} (ts: Tokens) -> Stmt * Tokens = case ts of
+    // Effects are for the checker: `f .{P: Panics} x = …` is read as `f x = …`.
+    | [Token (Lower name) line column, Token (Sym ".") _ _, Token (Sym "{") _ _, ..rest] =>
+        definition [Token (Lower name) line column, ..list.drop (skip_type rest closes 0) 1]
     | [Token (Lower name) _ _, ..rest] if name != "_" => (
         (ps, ts) := arguments rest [];
         ts := if at ts "->" or at ts ":" then skip_type ts (\name => name == "=" or name == ":=") 0 else ts;

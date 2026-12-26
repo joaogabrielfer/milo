@@ -1,6 +1,6 @@
 # Programs
 
-Real programs in Milo, to test the language, the compiler and the superoptimizer on more than small benchmarks. They only use what the compiler has before M5: no implicits, no effects, and no way to read a file.
+Real programs in Milo, to test the language, the compiler and the superoptimizer on more than small benchmarks. They use little of M5: `Panics` where a result type is written, and `deriving Eq`. Nothing reads a file yet.
 
 | Program | What it exercises | Compared with |
 |---|---|---|

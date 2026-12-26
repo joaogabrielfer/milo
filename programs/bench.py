@@ -1,6 +1,7 @@
 """Checks and times the programs: `python3 programs/bench.py [--no-superopt] [name…]`."""
 
 import json
+import os
 import re
 import resource
 import subprocess
@@ -18,9 +19,26 @@ def limited():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
+def busy():
+    """How many cores work, over a moment."""
+    def ticks():
+        n = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:]]
+        return sum(n[:3]) + sum(n[5:8]), sum(n[:8])
+    (a, all_a), _, (b, all_b) = ticks(), time.sleep(0.15), ticks()
+    return (b - a) / max(1, all_b - all_a) * os.cpu_count()
+
+
+def quiet():
+    """Waits until few other things run: they make every time longer."""
+    while busy() > 2.5:
+        time.sleep(1)
+
+
 def run(command, where, rounds):
     best, out = float("inf"), None
     for _ in range(rounds):
+        if rounds > 1:
+            quiet()
         start = time.perf_counter()
         r = subprocess.run(command, cwd=where, shell=isinstance(command, str), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600, preexec_fn=limited)
         best = min(best, time.perf_counter() - start)
@@ -36,6 +54,7 @@ def stages(file, where, rounds, *flags):
     """What `milo run --time` says about each stage, in ms: the least of several rounds."""
     best, start = {}, time.perf_counter()
     for _ in range(rounds):
+        quiet()
         r = subprocess.run([str(MILO), "run", "--time", *flags, file], cwd=where, capture_output=True, text=True, stdin=subprocess.DEVNULL, preexec_fn=limited)
         assert r.returncode == 0, r.stderr[-400:]
         for name, ms in re.findall(r"^(?:= )?([a-z ]+?) +([\d.]+) ms$", r.stderr, re.M):

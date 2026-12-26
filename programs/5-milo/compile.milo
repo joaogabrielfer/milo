@@ -126,6 +126,7 @@ builtin .{W: Writes $out; P: Panics} (name: String) -> Code = case name of
     | "show" => constant (Fn (\_ args => S (shown args)))
     | "println" => constant (Fn (\_ args => (_ := println (shown args); U)))
     | "panic" => constant (Fn (\_ args => panic (shown args)))
+    | "unreachable" => constant (Fn (\_ args => unreachable (shown args)))
     | _ => panic "unbound name `$(name)`"
 shown: List Value -> String
 shown [v, .._] = show_value v False
