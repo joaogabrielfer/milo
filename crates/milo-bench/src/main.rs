@@ -8,6 +8,7 @@
 
 use milo_driver::{compile_stages, render_diagnostics, InMemoryDb};
 use milo_native::Native;
+use milo_opt::Passes;
 use milo_vm::{BufferedIo, RuntimeError, Value, Vm};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ fn compile(name: &str, src: &str) -> (Vec<(&'static str, Duration)>, Vm, Native)
     let (out, mut stages) = compile_stages(&db, id);
     let mut program = out.program.unwrap_or_else(|| panic!("{}", render_diagnostics(&db, &out.diagnostics)));
     let start = Instant::now();
-    milo_opt::optimize(&mut program);
+    milo_opt::optimize(&mut program, &Passes::default());
     stages.push(("optimize", start.elapsed()));
     let start = Instant::now();
     let vm = Vm::compile(&program);

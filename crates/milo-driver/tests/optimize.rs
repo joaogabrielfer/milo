@@ -1,7 +1,7 @@
 //! The passes of `milo-opt`: what they do, and what they have to leave alone. `milo_opt::check`
 //! runs after each of them in every other test too.
 
-use milo_driver::{compile_file, optimized_file, run_file, InMemoryDb, RunFailure};
+use milo_driver::{compile_file, optimized_file, passes_as_json, run_file, test_file_with, Effects, EffectsOf, InMemoryDb, Passes, RunFailure, Setup};
 use milo_ir::{IrExprKind, IrProgram};
 use milo_vm::BufferedIo;
 
@@ -141,4 +141,117 @@ fn check_finds_broken_programs() {
         p.functions[0].body.kind = IrExprKind::Tuple(vec![body.clone(), body]);
     };
     assert_eq!(error(program("f x := f x\nmain () := ()"), &not_last), "in `f`, a tail call isn't the last thing");
+}
+
+/// What `f` can do, as `milo dump optimized-ir` says it.
+fn effects(src: &str) -> String {
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    let program = optimized_file(&db, file).program.unwrap_or_else(|| panic!("{src}"));
+    let f = program.globals.iter().rfind(|g| g.name == "f").and_then(|g| g.fn_id).expect("an `f`");
+    EffectsOf::new(&program).function(f).to_string()
+}
+
+#[test]
+fn functions_have_effects() {
+    let cases = [
+        ("f (x: Float) := 2.0 * x * x", "pure"),
+        ("f (x: Float) (y: Float) := x * y + 1.0", "pure"),
+        ("f (a, b) := (b, [a])", "pure"),
+        ("f (x: Int) := x == 1 and not (x < 0)", "pure"),
+        ("f x := x + 1", "pure, may stop"),
+        // Nothing says that they are floats.
+        ("f (x: Float) (y: Float) := x * y", "pure, may stop"),
+        // Its `Panics` decides what happens.
+        ("f (o: Option Int) := o !!", "calls, may stop"),
+        ("f (x: Int) := if x == 0 then todo \"later\" else 1", "pure, may stop"),
+        ("f x := case x of\n    | Some y => y\n    | _ => 0", "pure"),
+        // A loop with its call at the end doesn't pile up calls.
+        ("f x := f x", "pure, may not end"),
+        ("f (x: Int) := if x == 0 then True else g x\ng x := f x", "pure, may not end"),
+        ("f (n: Int) -> List Int = [n, ..f n]", "pure, may stop, may not end"),
+        ("spin x := spin x\nf x := (spin x, 1)", "pure, may not end"),
+        ("f g x := g x", "calls"),
+        ("f x := println x", "calls"),
+        ("f (x: Int) := println x", "calls"),
+        ("f () := (\\x => x) 1", "pure"),
+        ("use_it g := g 1\nf x := use_it (\\n => n)", "pure"),
+        ("m := { half := \\(x: Int) => x == 2 }\nf x := m.half x", "pure"),
+        ("main () := f 1\nf .{W: Writes $out} (x: Int) := println x", "writes"),
+        // Making a function that does something isn't doing it.
+        ("f x := \\y => (x + y)", "pure"),
+        ("f .{C: Clock} () := C.now ()", "calls"),
+    ];
+    let wrong: Vec<_> = cases.iter().map(|(src, expected)| (src, expected, effects(src))).filter(|(_, e, found)| *e != found).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // The copies for the root are known to write and read.
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", "say x := println x\nmain () := (say 1; say (args ()))\n");
+    let program = optimized_file(&db, file).program.expect("a program");
+    let main = EffectsOf::new(&program).function(program.main_fn.expect("a main"));
+    assert_eq!(main.to_string(), "writes, reads");
+    assert!(!main.is_pure() && main.has(Effects::WRITES) && !main.has(Effects::STOPS));
+}
+
+/// A pass can't change what a program does, so neither can leaving it out.
+#[test]
+fn every_pass_can_be_left_out() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/programs");
+    let programs: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "milo"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let run_all = &|without: &str| {
+        let setup = Setup { passes: Passes::without(without).unwrap(), ..Setup::default() };
+        let mut count = 0;
+        for src in &programs {
+            let mut db = InMemoryDb::new();
+            let file = db.add_file("test.milo", src.as_str());
+            for r in test_file_with(&setup, &db, file).results {
+                assert!(r.passed, "without {without}: {} {:?}", r.name, r.detail);
+                count += 1;
+            }
+        }
+        count
+    };
+    std::thread::scope(|s| {
+        let runs = ["constants", "specialize", "inline", "fold", "all"].map(|without| s.spawn(move || run_all(without)));
+        for r in runs {
+            assert!(r.join().unwrap() > 200);
+        }
+    });
+    let wrong = Passes::without("fold,folds").unwrap_err();
+    assert_eq!(wrong, "there is no pass `folds`; they are `constants`, `specialize`, `inline`, `fold` and `all`");
+}
+
+/// `milo dump passes`: the whole program, and then what each pass changed.
+#[test]
+fn passes_as_lines_of_json() {
+    let src = "Shape ::= Dot | Circle Float
+limit := 60 * 2
+double x := x * 2
+f x := double x + limit
+g s := case s of
+    | Circle r if r > -0.0 => (r, \"\\\"$(r)\\\"\\n\")
+    | _ => (0.5, \"\")
+main () := [f 1, 2]
+";
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    let program = compile_file(&db, file).program.expect("a program");
+    let json = passes_as_json(program, &Passes::default());
+    let lines: Vec<&str> = json.lines().collect();
+    let starts = ["lowering", "constants", "specialize", "inline", "fold"].map(|p| format!("{{\"after\":\"{p}\","));
+    assert!(lines.len() == 5 && lines.iter().zip(&starts).all(|(l, s)| l.starts_with(s)), "{json}");
+    for (line, part) in [
+        (0, r#""body":["Binary","Add",["Call",["Global",1],[["Local",0]],false],["Global",0]]"#),
+        (0, r#"["List",[["Call",["Global",2],[["Int",1]],false],["Int",2]],["MakeCtor",0,[]]]"#),
+        (0, r#"["String","\"\n"]"#),
+        (1, r#""functions":[{"id":1,"name":"f","arity":1,"locals":1,"effects":["may stop"],"#),
+        (3, r#"["Binary","Add",["Binary","Mul",["Local",0],["Int",2]],["Int",120]]"#),
+    ] {
+        assert!(lines[line].contains(part), "{part}\n{}", lines[line]);
+    }
 }

@@ -2,6 +2,7 @@
 
 use milo_ir::{FnId, IrProgram};
 use milo_native::Native;
+use milo_opt::Passes;
 use milo_vm::{RuntimeError, RuntimeIo, Value, Vm};
 
 /// Both give the same results. `milo run --native` and `milo test --native` choose the second.
@@ -20,6 +21,19 @@ impl Default for Backend {
             Some(v) if v == "native" => Backend::Native,
             _ => Backend::Vm,
         }
+    }
+}
+
+/// How to run a program: where, and what is done to it before. A `Backend` alone has all passes.
+#[derive(Debug, Clone, Default)]
+pub struct Setup {
+    pub backend: Backend,
+    pub passes: Passes,
+}
+
+impl From<Backend> for Setup {
+    fn from(backend: Backend) -> Self {
+        Self { backend, passes: Passes::default() }
     }
 }
 

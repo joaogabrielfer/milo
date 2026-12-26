@@ -36,7 +36,7 @@ fn left(src: &str) -> i64 {
     let file = db.add_file("test.milo", src);
     let compiled = compile_file(&db, file);
     let mut program = compiled.program.unwrap_or_else(|| panic!("{src}\ndoesn't compile: {:?}", compiled.diagnostics));
-    milo_opt::optimize(&mut program);
+    milo_opt::optimize(&mut program, &milo_opt::Passes::default());
     let mut native = Native::compile(&program);
     let mut io = BufferedIo::default();
     let before = LIVE.with(Cell::get);

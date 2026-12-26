@@ -1,7 +1,7 @@
 //! Machine code has to do what the VM does. Both run the same programs here, and everything that a
 //! program can show is compared: what it prints, its result, and the error that stops it.
 
-use milo_driver::{build_program, compile_file, run_built, run_program_with, test_file_with, Backend, InMemoryDb, RunFailure};
+use milo_driver::{build_program, compile_file, run_built, run_program_with, test_file_with, Backend, InMemoryDb, Passes, RunFailure};
 use milo_ir::IrProgram;
 use milo_syntax::FileId;
 use milo_vm::BufferedIo;
@@ -35,7 +35,7 @@ fn run(backend: Backend, program: &IrProgram) -> (String, Result<String, String>
 
 /// The same for what `milo build` saves, which another process loads.
 fn run_saved(program: &IrProgram) -> (String, Result<String, String>) {
-    let saved = build_program(program.clone());
+    let saved = build_program(program.clone(), &Passes::default());
     let run = move || {
         let mut io = BufferedIo::default();
         let result = run_built(&saved, &mut io);
@@ -52,7 +52,7 @@ fn same(name: &str, db: &InMemoryDb, file: FileId) -> usize {
     assert_eq!(run(Backend::Native, &program), vm, "{name}");
     assert_eq!(run_saved(&program), vm, "{name}, saved");
     let [native, vm] = [Backend::Native, Backend::Vm].map(|b| {
-        let report = test_file_with(b, db, file);
+        let report = test_file_with(&b.into(), db, file);
         report.results.into_iter().map(|r| (r.name, r.passed, r.detail)).collect::<Vec<_>>()
     });
     assert_eq!(native, vm, "the tests of {name}");

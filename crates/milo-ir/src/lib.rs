@@ -1,3 +1,5 @@
+pub mod json;
+
 use milo_syntax::Span;
 use std::fmt;
 
@@ -437,7 +439,7 @@ impl IrExprKind {
 impl IrExpr {
     /// Visit the direct subexpressions, including the bounds of range patterns and guards.
     /// The body of a closure is not one: it belongs to its `IrFn`.
-    pub fn for_each_child(&self, f: &mut dyn FnMut(&IrExpr)) {
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a IrExpr)) {
         match &self.kind {
             IrExprKind::Int(_)
             | IrExprKind::Float(_)
@@ -590,7 +592,7 @@ impl IrPat {
     }
 
     /// Visit the expressions a pattern evaluates: range bounds and defaults.
-    pub fn for_each_expr(&self, f: &mut dyn FnMut(&IrExpr)) {
+    pub fn for_each_expr<'a>(&'a self, f: &mut dyn FnMut(&'a IrExpr)) {
         match self {
             IrPat::Range { start, end, .. } => {
                 f(start);
@@ -654,6 +656,11 @@ impl IrPat {
 
 impl IrProgram {
     pub fn dump(&self) -> String {
+        self.dump_with(&|_| String::new())
+    }
+
+    /// `dump`, with what `note` says about each function after its name.
+    pub fn dump_with(&self, note: &dyn Fn(FnId) -> String) -> String {
         let mut out = String::new();
         for c in &self.constructors {
             if !c.is_prelude {
@@ -669,11 +676,12 @@ impl IrProgram {
         }
         for f in &self.functions {
             out.push_str(&format!(
-                "\nfn#{} {} (arity={}, locals={}):\n  {}\n",
+                "\nfn#{} {} (arity={}, locals={}){}:\n  {}\n",
                 f.id.0,
                 f.name,
                 f.arity,
                 f.num_locals,
+                note(f.id),
                 fmt_expr(&f.body, &self.constructors)
             ));
         }

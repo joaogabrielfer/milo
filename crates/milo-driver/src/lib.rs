@@ -1,17 +1,19 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
-use milo_ir::IrProgram;
+use milo_ir::{json, IrProgram};
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
 use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE};
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod backend;
 mod load;
 use backend::Machine;
-pub use backend::Backend;
+pub use backend::{Backend, Setup};
+pub use milo_opt::{Effects, EffectsOf, Passes};
 pub use load::imported_files;
 pub use milo_types::TypeAt;
 use milo_types::TypeMatch;
@@ -402,8 +404,36 @@ pub fn compile_stages(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<(&
 
 /// `compile_file`, with the program as it runs: after the passes of `milo-opt`.
 pub fn optimized_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
+    optimized_file_with(db, file, &Passes::default())
+}
+
+pub fn optimized_file_with(db: &dyn SourceDb, file: FileId, passes: &Passes) -> CompileOutput {
     let mut out = compile_file(db, file);
-    out.program.iter_mut().for_each(milo_opt::optimize);
+    out.program.iter_mut().for_each(|p| milo_opt::optimize(p, passes));
+    out
+}
+
+/// What each pass does to a program, as lines of JSON: one for the program as it is lowered, with
+/// all of its functions and top-level values, and one after each pass with those that it changed or
+/// made. `milo_ir::json` says how they are written.
+pub fn passes_as_json(mut program: IrProgram, passes: &Passes) -> String {
+    let mut out = String::new();
+    let mut before: (Vec<String>, Vec<String>) = Default::default();
+    milo_opt::optimize_and_see(&mut program, passes, &mut |after, p| {
+        let effects = milo_opt::EffectsOf::new(p);
+        let functions: Vec<String> = p.functions.iter().map(|f| json::function(f, Some(&mut effects.function(f.id).names()))).collect();
+        let globals: Vec<String> = p.globals.iter().map(json::global).collect();
+        let changed = |now: &[String], old: &[String]| json::array(now.iter().enumerate().filter(|(i, x)| old.get(*i) != Some(x)).map(|(_, x)| x.clone()));
+        let _ = write!(out, "{{\"after\":{},", json::text(after));
+        if after == "lowering" {
+            let constructors = p.constructors.iter().map(|c| json::array([json::text(&c.name), c.arity.to_string()]));
+            let main = p.main_fn.map_or("null".to_string(), |id| id.0.to_string());
+            let _ = write!(out, "\"constructors\":{},\"main\":{main},", json::array(constructors));
+        }
+        let order = json::array(p.init_order.iter().map(u16::to_string));
+        let _ = writeln!(out, "\"order\":{order},\"functions\":{},\"globals\":{}}}", changed(&functions, &before.0), changed(&globals, &before.1));
+        before = (functions, globals);
+    });
     out
 }
 
@@ -471,23 +501,23 @@ pub fn run_program_with(
     io: &mut dyn RuntimeIo,
     warnings: Vec<Diagnostic>,
 ) -> Result<RunOutput, RunFailure> {
-    run_stages(backend, program, io, warnings).0
+    run_stages(&backend.into(), program, io, warnings).0
 }
 
 /// `run_program_with`, with how long each stage took, in order. The last one is running it.
 pub fn run_stages(
-    backend: Backend,
+    setup: &Setup,
     mut program: IrProgram,
     io: &mut dyn RuntimeIo,
     warnings: Vec<Diagnostic>,
 ) -> (Result<RunOutput, RunFailure>, Vec<(&'static str, Duration)>) {
     let mut stages = Stages::default();
-    stages.time("optimize", || milo_opt::optimize(&mut program));
-    let code = match backend {
+    stages.time("optimize", || milo_opt::optimize(&mut program, &setup.passes));
+    let code = match setup.backend {
         Backend::Vm => "bytecode",
         Backend::Native => "machine code",
     };
-    let mut vm = stages.time(code, || Machine::new(backend, &program));
+    let mut vm = stages.time(code, || Machine::new(setup.backend, &program));
     let result = match stages.time("run", || vm.run_main(io)) {
         Ok(value) => Ok(RunOutput {
             value,
@@ -500,8 +530,8 @@ pub fn run_stages(
 }
 
 /// Compiles a program to machine code, for `run_built` in another process of the same `milo`.
-pub fn build_program(mut program: IrProgram) -> Vec<u8> {
-    milo_opt::optimize(&mut program);
+pub fn build_program(mut program: IrProgram, passes: &Passes) -> Vec<u8> {
+    milo_opt::optimize(&mut program, passes);
     milo_native::build(&program)
 }
 
@@ -526,10 +556,10 @@ pub fn exit_status(result: &Value) -> (i32, Option<String>) {
 /// Run all `@expect`, `@expect_type`, `@test` and `@expect_error` bindings in `file` against a fake
 /// captured IO root. Warnings are returned in `diagnostics` but don't fail the report.
 pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
-    test_file_with(Backend::default(), db, file)
+    test_file_with(&Setup::default(), db, file)
 }
 
-pub fn test_file_with(backend: Backend, db: &dyn SourceDb, file: FileId) -> TestReport {
+pub fn test_file_with(setup: &Setup, db: &dyn SourceDb, file: FileId) -> TestReport {
     let (compiled, expected_types) = compile(db, file, &mut Stages::default());
     let Some(mut program) = compiled.program else {
         return TestReport {
@@ -555,8 +585,8 @@ pub fn test_file_with(backend: Backend, db: &dyn SourceDb, file: FileId) -> Test
     }));
     results.extend(expected_types.iter().map(|e| check_expect_type(db.source(file), e)));
 
-    milo_opt::optimize(&mut program);
-    let mut vm = Machine::for_tests(backend, &program);
+    milo_opt::optimize(&mut program, &setup.passes);
+    let mut vm = Machine::for_tests(setup.backend, &program);
     let mut io = BufferedIo::default();
     if let Err(err) = vm.initialize(&mut io) {
         results.push(TestCaseResult {
