@@ -48,7 +48,8 @@ For the next model; see [data](data/README.md). `run` and `optimize` still use t
 - **`ranges.rs` follows every value through the whole program,** and finds bounds that hold for all runs. The harvest checks each against what it saw: none was wrong. They are what Z3 may assume.
 - **`v4.rs` takes all code without effects,** puts small functions in first, and writes a tail call as a constructor with the arguments of the call.
 - **`clif.rs` compiles one part alone,** with `smin`, `smax`, `iabs`, `select`, `band`, `bor`, `bxor`, `ishl` and `sshr` for what Milo has no operation for. **Programs don't get them yet:** `milo-native` starts from bytecode, and there are no such instructions in it.
-- **LLVM finds much more in them:** two of three parts where it proposes something get a version with fewer instructions of Cranelift, the median one with a quarter less.
+- **The first model at its best** (`max_perf`, with the two new heads), on the 400 parts that ran most: 21 get a version with fewer instructions of Cranelift, 16 of them from egg and 12 from the model. With LLVM's versions they are 35. It also likes to put one number in a vector of two and take it out again, which has no use here.
+- **LLVM finds much more in the wider parts:** two of three where it proposes something get a version with fewer instructions of Cranelift, the median one with a quarter less.
 
 ## What would make it useful
 1. **Facts about ranges.** Most of bzip2's parts are `(x + 8) % 4294967296`, and the `%` is only needed if `x` can be close to 2^32. With `x < 2^20` as an assumption, those would go away. The checker or the flow analysis could give such facts, and Z3 takes them as they are.

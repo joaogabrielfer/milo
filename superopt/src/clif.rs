@@ -101,11 +101,24 @@ impl Lower<'_> {
                         v
                     }
                     Some("Not") => self.b.ins().bxor_imm_s(v, 1),
-                    Some("Abs") => self.b.ins().iabs(v),
+                    Some("Abs") => {
+                        // Of the smallest `Int` it stays negative.
+                        let v = self.b.ins().iabs(v);
+                        let zero = self.b.ins().iconst(I64, 0);
+                        let o = self.b.ins().icmp(IntCC::SignedLessThan, v, zero);
+                        self.trap(o);
+                        v
+                    }
                     op => return Err(format!("{op:?}")),
                 }
             }
             "Binary" => self.binary(x)?,
+            // How the parts for the first model have `/` and `%` by a number.
+            "OpaqueCall" => {
+                let (op, by) = x["callee"].as_str().and_then(|c| c.split_once('#')).ok_or("OpaqueCall")?;
+                let op = if op == "div" { "Div" } else { "Rem" };
+                self.binary(&json!({ "op": op, "lhs": x["arg"], "rhs": { "Int": by.parse::<i64>().map_err(|_| "OpaqueCall")? } }))?
+            }
             // Both sides are computed.
             "Select" => {
                 let c = self.expr(&x["cond"])?;
