@@ -244,6 +244,32 @@ enum Found {
     Nothing,
 }
 
+/// The variables that are types of the module `t`: a use decides them with the module.
+fn member_vars(t: &Ty) -> Vec<(VarId, Rc<str>)> {
+    let of = |m: &TypeMember| if let TyKind::Var(v) = m.ty.kind { Some((v, m.name.clone())) } else { None };
+    record(t).map_or_else(Vec::new, |r| r.types.iter().filter_map(of).collect())
+}
+
+/// What `S.R` is where a type is read that `S` is an implicit parameter of.
+pub(super) fn needed_type(path: &[Ident], args: &[TypeExpr], cx: &TvCtx) -> Option<Ty> {
+    let ([module, member], []) = (path, args) else { return None };
+    let name = format!("{}.{}", module.name, member.name);
+    let key = if let TvMode::Template = cx.mode { format!("var:{name}") } else { name };
+    cx.vars.get(&key).cloned()
+}
+
+/// Takes the types of `needs` out of scope. `cx` keeps the variables under names that nothing has.
+pub(super) fn leave_needs(needs: &[Need], cx: &mut TvCtx) {
+    for n in needs {
+        let start = format!("{}{}.", if let TvMode::Template = cx.mode { "var:" } else { "" }, n.name);
+        let own: Vec<String> = cx.vars.keys().filter(|k| k.starts_with(&start)).cloned().collect();
+        for k in own {
+            let t = cx.vars.remove(&k).expect("it is there");
+            cx.vars.insert(format!("{k}~{}", cx.vars.len()), t);
+        }
+    }
+}
+
 /// Whether a definition is marked `@implicit`.
 pub(super) fn is_implicit(item: &Item) -> bool {
     item.attrs.iter().any(|a| a.is("implicit"))
@@ -284,10 +310,29 @@ impl Checker {
                 self.facts.planned.insert(te.span);
                 continue;
             }
+            let ty = self.with_types_named(&name.name, &ty, cx);
             let written = self.written_need(te, cx);
             needs.push(Need { name: Rc::from(name.name.as_str()), ty, written, from: None });
         }
         needs
+    }
+
+    /// The types that only the module `name` says are type variables, called `S.R`: what the
+    /// callers give decides them, like the other types.
+    fn with_types_named(&mut self, name: &str, t: &Ty, cx: &mut TvCtx) -> Ty {
+        let hidden = Solver::hidden_members(t);
+        if hidden.is_empty() {
+            return t.clone();
+        }
+        let TyKind::Exists(ids, body) = &t.kind else { unreachable!("it hides types") };
+        let known: Vec<(u32, TypeMember)> = hidden
+            .into_iter()
+            .filter(|(_, m)| m.params.is_empty())
+            .map(|(id, m)| (id, TypeMember { ty: self.written_var(&format!("{name}.{}", m.name), cx, t.prov), ..m }))
+            .collect();
+        let left: Vec<u32> = ids.iter().filter(|id| !known.iter().any(|(k, _)| k == *id)).copied().collect();
+        let body = self.s.fill(body, &known);
+        if left.is_empty() { body } else { mk(TyKind::Exists(left.into(), body), t.prov) }
     }
 
     /// Reports a use of an implicit parameter whose signature the prelude doesn't have yet.
@@ -910,6 +955,11 @@ impl Checker {
         if r.native {
             need.ty = self.whole_signature(&need);
         }
+        // Callers choose its types too.
+        for (v, member) in member_vars(&need.ty) {
+            self.implicits.generic.push(v);
+            self.implicits.written_vars.insert(v, Rc::from(format!("{name}.{member}")));
+        }
         let from = Forwarded { by: Rc::from(shown_name(g.name)), at: r.at, what: r.what.clone(), from: r.need.from.clone() };
         let need = Need { name, from: Some(Rc::new(from)), ..need };
         let c = candidate(key.clone(), r.at, Some(Scheme::Mono(need.ty.clone())));
@@ -924,6 +974,9 @@ impl Checker {
     fn assume_generic(&mut self, need: &Ty, g: &Settling<'_>) -> bool {
         let mut own = Vec::new();
         vars_in(need, &mut own);
+        // The module says what its types are.
+        let says = member_vars(need);
+        own.retain(|v| !says.iter().any(|(s, _)| s == v));
         if self.waits_for_failures(&own) {
             return false;
         }

@@ -2071,7 +2071,7 @@ impl<'a> Parser<'a> {
             }
             match &tok.kind {
                 TokenKind::Eof => return false,
-                TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket => {
+                TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket | TokenKind::DotLBrace => {
                     depth += 1;
                 }
                 TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket => {
@@ -2763,7 +2763,7 @@ impl<'a> Parser<'a> {
         while depth > 0 {
             match self.peek_at(i) {
                 TokenKind::Eof => return false,
-                TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket => depth += 1,
+                TokenKind::LParen | TokenKind::LBrace | TokenKind::DotLBrace | TokenKind::LBracket => depth += 1,
                 TokenKind::RParen | TokenKind::RBrace | TokenKind::RBracket => depth -= 1,
                 TokenKind::Comma if depth == 1 => saw_comma = true,
                 _ => {}

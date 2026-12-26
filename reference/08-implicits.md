@@ -228,6 +228,42 @@ error[$unresolvedImplicit]: no implicit gives `S: Showable Foo`
    |                        ^^^^^^ `middle` needs it
 ```
 
+## Types From an Implicit
+
+A signature can leave a type to the module, with `R: Type`. A function that takes such a module `S` writes that type `S.R`, and each call knows what it is:
+
+```milo
+Times A B :: {
+    R: Type
+    times: (A, B) -> R
+}
+times .{S: Times 'A 'B} (a: 'A) (b: 'B) -> S.R = S.times a b
+
+implicit Times Int Int = { R :: Int; times a b = a * b }
+implicit Times String Int = {
+    R :: String
+    times s n = if n <= 0 then "" else s <> times s (n - 1)
+}
+
+@expect = (6, "ababab")
+@expect_type = Int * String
+results := (times 2 3, times "ab" 3)
+```
+
+Functions pass it on like the rest. What one use gives can be what the next one takes, and then each is a parameter of its own:
+
+```milo
+Times A B :: { R: Type; times: (A, B) -> R }
+times .{S: Times 'A 'B} (a: 'A) (b: 'B) -> S.R = S.times a b
+implicit Times Int Int = { R :: Int; times a b = a * b }
+
+@expect_type = .{S: Times 'A 'A; S2: Times S.R 'A} -> 'A -> S2.R
+cube x := times (times x x) x
+
+@expect = 27
+used := cube 3
+```
+
 ## Effects
 
 An effect is a signature with a verb for a name, and a handler is a module of it. Forwarding does the rest: the type of a function says which effects it still has.
@@ -886,5 +922,5 @@ joined := all [1, 2]
 - **The other signatures of the standard library.** `Files`, `Logs`, `Sequence` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
 - **The signatures of the other operators** (`Add`, `Mul`, `Concat`, …). Those operators are still built in.
 - **`!!` and errors of `main`** still show any value, with or without a `Showable`.
-- **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).
+- **Signatures of types that take types** (`Functor 'F`).
 - **`Pure`,** and the files of `Interacts`.

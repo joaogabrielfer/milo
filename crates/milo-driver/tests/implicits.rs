@@ -50,6 +50,7 @@ fn output(src: &str) -> String {
 #[test]
 fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/implicits.milo", 16);
+    assert_program_passes("tests/programs/associated_types.milo", 20);
     assert_program_passes("tests/programs/effects.milo", 28);
     assert_program_passes("tests/programs/operators.milo", 26);
     assert_program_passes("tests/programs/instances.milo", 14);

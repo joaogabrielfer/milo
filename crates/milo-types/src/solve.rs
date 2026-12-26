@@ -1347,7 +1347,15 @@ impl Solver {
                     self.occurrences(b, positive, occ, seen, seen_filters);
                 }
             }
-            // `q.Queue 'A` is that type and no other, so it needs the name even on its own.
+            // A type member is that type and no other.
+            TyKind::Module(r) if !r.types.is_empty() => {
+                r.fields.iter().for_each(|f| self.occurrences(&f.ty, positive, occ, seen, seen_filters));
+                for m in r.types.iter() {
+                    self.occurrences(&m.ty, true, occ, seen, seen_filters);
+                    self.occurrences(&m.ty, false, occ, seen, seen_filters);
+                }
+            }
+            // So is `q.Queue 'A`, which needs the name even on its own.
             TyKind::Abstract(_, _, args) => {
                 for a in args {
                     self.occurrences(a, true, occ, seen, seen_filters);
@@ -1376,6 +1384,33 @@ impl Solver {
             _ => {
                 for (x, input) in parts(t) {
                     self.occurrences(x, positive != input, occ, seen, seen_filters);
+                }
+            }
+        }
+    }
+
+    /// Calls the types that only the module for an implicit parameter `S` says `S.R`, wherever they
+    /// go.
+    fn name_needed(&self, ns: &[Need], both: &HashSet<VarId>, names: &mut Names) {
+        for n in ns {
+            for m in record(&n.ty).iter().flat_map(|r| &r.types) {
+                let TyKind::Var(v) = m.ty.kind else { continue };
+                let mut reached = vec![v];
+                let mut i = 0;
+                while i < reached.len() {
+                    let v = reached[i];
+                    if v == reached[0] || both.contains(&v) {
+                        let v = self.same_name.borrow().get(&v).copied().unwrap_or(v);
+                        names.entry(v).or_insert_with(|| format!("{}.{}", n.name, m.name));
+                    }
+                    for u in &self.vars[v.0 as usize].upper {
+                        if let TyKind::Var(w) = u.kind {
+                            if !reached.contains(&w) {
+                                reached.push(w);
+                            }
+                        }
+                    }
+                    i += 1;
                 }
             }
         }
@@ -1900,6 +1935,8 @@ impl Solver {
             TyKind::Any => "Any".into(),
             TyKind::Void => "Void".into(),
             TyKind::Unknown => "?".into(),
+            // `S.R` is the type of a module.
+            TyKind::Skolem(n, _) if n.contains('.') => n.to_string(),
             TyKind::Skolem(n, _) => match n.strip_prefix('^') {
                 Some(param) => param.to_string(),
                 None => format!("'{}", n.trim_start_matches('\'')),
@@ -1916,6 +1953,7 @@ impl Solver {
                 wrap(s, prec >= 1)
             }
             TyKind::Needs(ns, r) => {
+                self.name_needed(ns, both, names);
                 let needs: Vec<String> = ns
                     .iter()
                     .map(|n| format!("{}: {}", n.name, self.show_need(n, !positive, both, names)))
@@ -1938,7 +1976,7 @@ impl Solver {
                 self.shown_inside.borrow_mut().extend(own);
                 // The types say what the constructors are.
                 let fields: Vec<String> = r.fields.iter().filter(|f| !is_type_name(&f.name) && !f.name.starts_with(IMPLICIT)).map(field).collect();
-                let mut all: Vec<String> = r.types.iter().filter(|t| !self.is_listed_variant(t, r)).map(|t| self.show_type_member(t)).collect();
+                let mut all: Vec<String> = r.types.iter().filter(|t| !self.is_listed_variant(t, r)).map(|t| self.show_type_member(t, both, names)).collect();
                 all.extend(fields);
                 self.shown_inside.borrow_mut().truncate(n);
                 if all.is_empty() { "{}".into() } else { format!("{{ {} }}", all.join("; ")) }
@@ -1982,7 +2020,7 @@ impl Solver {
     }
 
     /// `Shape :: geo.Shape`, or `Shape: Type` if only the module knows what it is.
-    fn show_type_member(&self, t: &TypeMember) -> String {
+    fn show_type_member(&self, t: &TypeMember, both: &HashSet<VarId>, names: &mut Names) -> String {
         if shown_as_kind(t) {
             return format!("{}: {}", t.name, milo_syntax::ast::kind_of(t.params.len()));
         }
@@ -1995,7 +2033,8 @@ impl Solver {
             }
         }
         let params: Vec<String> = t.param_names().iter().map(|p| format!(" {p}")).collect();
-        format!("{}{} :: {}", t.name, params.concat(), self.display(&t.ty, true))
+        let of = if t.ty.has(Has::VAR) { self.show(&t.ty, true, both, names, 0) } else { self.display(&t.ty, true) };
+        format!("{}{} :: {of}", t.name, params.concat())
     }
 }
 
@@ -2006,7 +2045,7 @@ fn shown_as_kind(t: &TypeMember) -> bool {
 
 /// The next free letter, for a variable without a name.
 fn new_name(names: &mut Names, v: VarId) -> String {
-    let n = names.len();
+    let n = names.values().filter(|n| n.starts_with('\'')).count();
     let name = || {
         let letter = (b'A' + (n % 26) as u8) as char;
         if n < 26 { format!("'{letter}") } else { format!("'{letter}{}", n / 26) }

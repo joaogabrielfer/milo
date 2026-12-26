@@ -100,7 +100,10 @@ impl Walk {
                 self.ty(b);
             }
             TypeKind::Fn { implicits, params, ret } => {
-                implicit_params(implicits).map(|(_, t)| t).chain(params).chain([&**ret]).for_each(|x| self.ty(x));
+                self.scoped([], |w| {
+                    w.implicits(implicits);
+                    params.iter().chain([&**ret]).for_each(|x| w.ty(x));
+                });
             }
             TypeKind::Sig(members) => {
                 let before = self.types.as_ref().map_or(0, Vec::len);

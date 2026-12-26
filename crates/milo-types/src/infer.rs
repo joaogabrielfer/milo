@@ -17,7 +17,7 @@ use crate::types::*;
 use crate::{interpolated, ExpectedType, Facts};
 use coverage::{has_unknown, Match, Site};
 use failure::{Failing, Loose};
-use implicits::{is_implicit, Implicits, Settling, Unmet};
+use implicits::{leave_needs, needed_type, is_implicit, Implicits, Settling, Unmet};
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
@@ -438,11 +438,33 @@ impl Checker {
 
     // ---- Type expressions -----------------------------------------------------------
 
+    /// The type variable that is written as `name`.
+    fn written_var(&mut self, name: &str, cx: &mut TvCtx, sp: Span) -> Ty {
+        if let TvMode::Template = cx.mode {
+            return self.template_var(&format!("var:{name}"), cx, sp);
+        }
+        if let Some(t) = cx.vars.get(name) {
+            return t.clone();
+        }
+        let t = match cx.mode {
+            TvMode::Flex(level) => self.s.fresh(level, sp),
+            _ => self.s.skolem(name, sp),
+        };
+        cx.vars.insert(name.to_string(), t.clone());
+        t
+    }
+
     fn ty_of(&mut self, te: &TypeExpr, cx: &mut TvCtx) -> Ty {
         let sp = te.span;
         match &te.kind {
             TypeKind::Named { path, args } => {
                 if path.len() != 1 {
+                    if let Some(t) = needed_type(path, args, cx) {
+                        // A pattern is looked at again when its names are out of scope.
+                        let m = TypeMember { name: Rc::from(path[1].name.as_str()), params: Rc::from([]), ty: t.clone(), prov: sp };
+                        self.paths.insert(milo_syntax::path_span(path), m);
+                        return t;
+                    }
                     let targs: Vec<Ty> = args.iter().map(|a| self.ty_of(a, cx)).collect();
                     if self.declaring {
                         return self.pending_type(path, targs, sp);
@@ -557,28 +579,7 @@ impl Checker {
                 if !args.is_empty() {
                     return unknown();
                 }
-                match cx.mode {
-                    TvMode::Template => {
-                        let key = format!("var:{name}");
-                        self.template_var(&key, cx, sp)
-                    }
-                    TvMode::Flex(level) => {
-                        if let Some(t) = cx.vars.get(name) {
-                            return t.clone();
-                        }
-                        let t = self.s.fresh(level, sp);
-                        cx.vars.insert(name.clone(), t.clone());
-                        t
-                    }
-                    TvMode::Rigid => {
-                        if let Some(t) = cx.vars.get(name) {
-                            return t.clone();
-                        }
-                        let t = self.s.skolem(name, sp);
-                        cx.vars.insert(name.clone(), t.clone());
-                        t
-                    }
-                }
+                self.written_var(name, cx, sp)
             }
             TypeKind::Atom(a) => mk(TyKind::AtomLit(Rc::from(a.as_str())), sp),
             TypeKind::IntLit(n) if cx.literals => mk(TyKind::Lit(Lit::Ints(*n, *n)), sp),
@@ -624,6 +625,7 @@ impl Checker {
                 self.implicits.taken_as_argument |= !needs.is_empty();
                 let ps: Vec<Ty> = params.iter().map(|x| self.ty_of(x, cx)).collect();
                 let r = self.ty_of(ret, cx);
+                leave_needs(&needs, cx);
                 // `.{S: Showable 'T} -> Showable (List 'T)` takes nothing else.
                 needing(if ps.is_empty() { r } else { mk(TyKind::Fn(ps, r), sp) }, needs)
             }
