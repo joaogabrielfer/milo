@@ -1360,6 +1360,18 @@ impl Checker {
             }
         }
         self.leave_together(&inferred, groups[scc[0]].1[0].0.span);
+        for (k, &i) in scc.iter().enumerate() {
+            let (name, clauses) = &groups[i];
+            let (item, def) = clauses[0];
+            if !(def.is_function() && (name == "main" || item.attrs.iter().any(|a| a.is("test")))) {
+                continue;
+            }
+            // How it ends is up to the root.
+            if let (TyKind::Fn(_, result), Some(at)) = (&split_needs(&inferred[k]).1.kind, def_name_span(def)) {
+                let result = result.clone();
+                self.ask_for_message(&result, name, at, (self.implicit_scope(), k));
+            }
+        }
         let settling: Vec<Settling<'_>> = scc
             .iter()
             .enumerate()

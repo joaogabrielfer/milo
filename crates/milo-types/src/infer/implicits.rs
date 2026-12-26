@@ -82,6 +82,8 @@ pub(super) struct Requirement {
     without: Vec<Rc<Candidate>>,
     /// Whether an operator needs it, which the runtime may do itself.
     native: bool,
+    /// Whether it can do without: a message for an error.
+    optional: bool,
     /// What is compared, if it is for a comparison.
     compared: Option<(Ty, Ty)>,
 }
@@ -732,6 +734,25 @@ impl Checker {
         self.decide_last();
     }
 
+    /// Asks for the `Error` of what is in the `Err`s of `of`, for the expression or the definition at
+    /// `at`. Without one, the runtime shows the error as it shows any value.
+    pub(super) fn ask_for_message(&mut self, of: &Ty, what: &str, at: Span, (scope, owner): (Rc<Scope>, usize)) {
+        let Some(signature) = self.template("Error") else { return };
+        let error = self.fresh(at);
+        let failure = |of: Ty| mk(TyKind::Ctor(Rc::from("Err"), vec![of]), at);
+        let bound = self.s.when(&failure(error.clone()), &[self.s.op(&failure(mk(TyKind::Any, at)), true)]);
+        if self.s.constrain(of, &bound).is_err() {
+            return;
+        }
+        let ty = subst(&signature, std::slice::from_ref(&error));
+        let need = Need { name: Rc::from("E"), ty, written: Some(Written { name: Rc::from("Error"), args: vec![(error, false)] }), from: None };
+        // It is `Pure`, like a `Try`.
+        let slot = self.require_in(need, at, &Rc::from(what), scope, owner, Vec::new(), Vec::new());
+        let r = self.implicits.requirements.last_mut().expect("just added");
+        (r.native, r.optional) = (true, true);
+        self.implicits.uses.insert(at, vec![slot]);
+    }
+
     /// Decides what was asked for last, if its types say enough. Otherwise it waits.
     pub(super) fn decide_last(&mut self) {
         let r = self.implicits.requirements.pop().expect("just asked for");
@@ -759,7 +780,7 @@ impl Checker {
     #[allow(clippy::too_many_arguments)]
     fn require_in(&mut self, need: Need, at: Span, what: &Rc<str>, scope: Rc<Scope>, owner: usize, without: Vec<Rc<Candidate>>, carried: Carried) -> usize {
         let slot = self.new_slot(Slot::Open);
-        self.implicits.requirements.push(Requirement { need, at, what: what.clone(), carried, scope, slot, owner, without, native: false, compared: None });
+        self.implicits.requirements.push(Requirement { need, at, what: what.clone(), carried, scope, slot, owner, without, native: false, optional: false, compared: None });
         slot
     }
 
@@ -1060,6 +1081,16 @@ impl Checker {
         };
         let endless = self.implicits.endless || self.implicits.trials > MAX_TRIALS;
         self.s.restore(saved);
+        if r.optional && (found.is_some() || force) {
+            let found = found.unwrap_or(Found::Nothing);
+            match found {
+                Found::One(choice) => self.use_choice(&choice, r),
+                Found::Several(cs) => self.report_ambiguous(r, &cs, determined),
+                _ if g.unmet == Unmet::Defer && !force => return false,
+                _ => self.implicits.slots[r.slot] = Slot::Native(Evidence::Native),
+            }
+            return true;
+        }
         let Some(found) = found else { return false };
         match found {
             Found::One(choice) => self.use_choice(&choice, r),
@@ -1633,6 +1664,7 @@ impl Checker {
         let cases = self.cases(&of)?;
         let name = need.written.as_ref().map_or_else(|| Rc::from(signature), |w| w.name.clone());
         let template = self.template(&name).filter(|_| need.written.as_ref().is_none_or(|w| w.args.len() == 1))?;
+        let may_lack = r.optional && path.len() == 1;
         let mut tests = Vec::new();
         let mut needs = Vec::new();
         for (test, t) in cases {
@@ -1647,11 +1679,16 @@ impl Checker {
                     self.use_module(&choice, n, r);
                     args.push(choice);
                 }
+                // The others still have their messages.
+                _ if may_lack => args.push(Choice::Native(Evidence::Shown)),
                 _ => {
                     self.implicits.lacking = Some(self.s.display_need(n));
                     return None;
                 }
             }
+        }
+        if may_lack && args.iter().all(|a| matches!(a, Choice::Native(_))) {
+            return None;
         }
         Some(Found::One(Choice::Cases(Rc::new(Cases { signature, tests }), Rc::from(needs), args)))
     }

@@ -110,7 +110,7 @@ fn the_root_is_the_process() {
         child.stdin.take().unwrap().write_all(b"\xff\n").unwrap();
         let (code, _, err) = all(&child.wait_with_output().unwrap());
         assert_eq!(code, Some(1));
-        assert!(err.starts_with("error: Other \"") && err.contains("UTF-8"), "{err}");
+        assert_eq!(err, "error: stream did not contain valid UTF-8\n");
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -129,7 +129,7 @@ fn writing_to_nobody() {
             let (code, _, err) = all(&child.wait_with_output().unwrap());
             (code, err)
         };
-        assert_eq!(run("loop.milo"), (Some(1), "error: BrokenPipe\n".into()));
+        assert_eq!(run("loop.milo"), (Some(1), "error: broken pipe\n".into()));
         let (code, err) = run("part.milo");
         assert_eq!(code, Some(1));
         assert!(err.starts_with("error: the output could not be written: "), "{err}");

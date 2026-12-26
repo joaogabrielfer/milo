@@ -7,6 +7,7 @@
 use super::coverage::{flatten_union, Closing, Inputs};
 use super::implicits::Scope;
 use super::*;
+use milo_syntax::ast::error_span;
 use crate::{LooseFact, TryFact, TryRow};
 
 /// A `?`, `?!`, `!!`, `??` or loose statement.
@@ -300,6 +301,9 @@ impl Checker {
 
     /// Records what a decided place does to the types around it.
     fn apply(&mut self, f: &Failing) {
+        if let Op::Try { sym: "!!", row: TryRow::Fallible | TryRow::Result, .. } = &f.op {
+            self.ask_for_message(&f.t, "!!", error_span(f.key), (f.scope.clone(), f.owner));
+        }
         let sp = f.span;
         let set = match &f.op {
             Op::Try { row, .. } => row.failure(sp),

@@ -208,7 +208,9 @@ fn functions_have_effects() {
     let mut db = InMemoryDb::new();
     let file = db.add_file("test.milo", "say x := println x\nmain () := (say 1; say (args ()))\n");
     let program = optimized_file(&db, file).program.expect("a program");
-    let main = EffectsOf::new(&program).function(program.main_fn.expect("a main"));
+    // `main_fn` also makes the message of an error.
+    let main = program.globals.iter().find(|g| g.name == "main").and_then(|g| g.fn_id);
+    let main = EffectsOf::new(&program).function(main.expect("a main"));
     assert_eq!(main.to_string(), "writes, reads");
     assert!(!main.is_pure() && main.has(Effects::WRITES) && !main.has(Effects::STOPS));
 }

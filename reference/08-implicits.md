@@ -908,6 +908,38 @@ parse s := if s == "one" then 1 else Err "not a number"
 of_errors := [or_else (parse "one") 0, or_else (parse "?") 0]
 ```
 
+## Messages of Errors
+
+When `main` ends with an `Err e`, the program prints a message and its exit code is 1. The message comes from the `Error` of `e`:
+
+```milo
+LoadError ::= Missing String | Broken Int
+
+implicit Error LoadError = {
+    error e = case e of
+        | Missing name => "there is no $(name)"
+        | Broken line => "line $(line) makes no sense"
+}
+
+load name := if name == "ok" then 1 else Err (Missing name)
+
+main () := (
+    x := load "config" ?;
+    println x
+)
+```
+
+```text
+$ milo run load.milo
+error: there is no config
+```
+
+- **Tests and `!!` use it too:** `test failed: there is no config`, and ``unwrap `!!` failed: there is no config``.
+- **No `Error` is needed.** Without one, the value is shown as it is: `error: Missing "config"`. That is also what generic code does, so `x !!` in a function that takes any `x` doesn't ask its callers for an `Error`.
+- **In a union of errors, each has its own message.** Above, `println` can fail with an `IoError`, which has one in the prelude. A case without one is shown as it is.
+- **`Err ()`** says nothing, so the message is only `error`.
+- **`main ()` itself still gives the value**, when something else calls it.
+
 ## Deriving Instances
 
 `deriving` after a type gives it instances made from its parts, for `Eq`, `Ord`, `Hash` and `Showable`:
@@ -1212,6 +1244,5 @@ joined := all [1, 2]
 ## Not Yet Implemented
 
 - **The other signatures of the standard library.** `Files`, `Logs` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
-- **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Signatures of types that take types** (`Functor 'F`).
 - **The files of `Interacts`.**

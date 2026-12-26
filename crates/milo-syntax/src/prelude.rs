@@ -176,6 +176,12 @@ impl Wanted {
         self.names.extend([signature.to_string(), ROOT.to_string()]);
     }
 
+    /// `!!`, `main` and tests show the errors that end them.
+    pub fn shows_errors(&mut self) {
+        self.implicits = true;
+        self.names.insert("Error".to_string());
+    }
+
     /// `==`, `<` and `show` can be for anything. The type checker leaves out what isn't used.
     pub fn operators(&mut self) {
         self.implicits = true;

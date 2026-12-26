@@ -74,6 +74,10 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     let mut file = File { module_attrs, items: Vec::new(), hides_types: false, names_sequence: false, names_try: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
     for (i, source) in sources.into_iter().enumerate() {
         file.module_attrs.extend(source.file.module_attrs.iter().cloned());
+        let ends = |i: &Item| i.attrs.iter().any(|a| a.is("test")) || matches!(&i.kind, ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) if id.name == "main");
+        if i == last && source.file.items.iter().any(ends) {
+            l.wanted.shows_errors();
+        }
         let items = l.file(source, i == last, several);
         file.items.extend(items);
     }

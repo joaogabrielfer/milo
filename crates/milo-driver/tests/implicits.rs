@@ -1,6 +1,6 @@
 //! Implicits: declaring, finding, giving and forwarding them (M5, slices 5.1 to 5.3).
 
-use milo_driver::{compile_file, render_diagnostics, run_file, test_file, InMemoryDb};
+use milo_driver::{compile_file, exit_status, render_diagnostics, run_file, test_file, InMemoryDb};
 use milo_vm::BufferedIo;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -85,7 +85,7 @@ fn all_of_the_prelude_is_correct() {
 
 #[test]
 fn a_program_gets_what_it_uses_of_the_prelude() {
-    assert_eq!(globals(&[("a.milo", "x := show 1\nmain () := println x\n")]), ["x", "main"]);
+    assert_eq!(globals(&[("a.milo", "x := show 1\nmain () := println x\n")]), ["io_error", "x", "main"]);
     assert_eq!(globals(&[("a.milo", "x := map_err (Err 1) (_ + 1)\n")]), ["map_err", "x"]);
     assert_eq!(globals(&[("a.milo", "map_err x := x\ny := map_err 1\n")]), ["map_err", "y"]);
     // Of the instances, only the ones that a use needs, and what those use.
@@ -157,6 +157,62 @@ fn golden_loop_diagnostics() {
         of("implicit Sequence P = { Item :: Int; uncons p = Nil }\nimplicit Sequence P = { Item :: Int; uncons p = Cons 1 p }\ny := for x in P 1 => ()\n"),
     ];
     assert_golden("diag_loops.golden", &shown.join("\n"));
+}
+
+/// How `main` ends: its exit code, and its message.
+fn ends(src: &str) -> (i32, Option<String>) {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("main.milo", src);
+    match run_file(&db, id, &mut BufferedIo::default()) {
+        Ok(ran) => exit_status(&ran.value),
+        Err(e) => (1, Some(format!("{e:?}"))),
+    }
+}
+
+#[test]
+fn errors_have_messages() {
+    let of = |src: &str| {
+        ends(&format!(
+            "Bad ::= Bad Int | Worse\nimplicit Error Bad = {{ error e = case e of | Bad n => \"bad: $(n)\" | Worse => \"worse\" }}\n\
+             f (n: Int) := if n > 0 then n else if n == 0 then Err (Bad n) else Err $odd\nyes: Bool = True\n{src}"
+        ))
+    };
+    let failed = |why: &str| (1, Some(format!("error: {why}")));
+    assert_eq!(of("main () := Err (Bad 1)\n"), failed("bad: 1"));
+    // What isn't an error stays, and so does the one that says nothing.
+    assert_eq!(of("main () := if yes then () else Err Worse\n"), (0, None));
+    assert_eq!(of("main () := if yes then False else Err Worse\n"), (1, None));
+    assert_eq!(of("main () := if yes then Err () else Err Worse\n"), (1, Some("error".into())));
+    // Each case of a union has its own, and the ones without are shown as they are.
+    assert_eq!(of("main () := (_ := f 0 ?; ())\n"), failed("bad: 0"));
+    assert_eq!(of("main () := (_ := f (-1) ?; ())\n"), failed("$odd"));
+    assert_eq!(of("main () := (println 1; Err (NotFound \"a\"))\n"), failed("not found: a"));
+    // Without any, or where the type is anyone's.
+    assert_eq!(of("main () := Err (1, \"a\")\n"), failed("(1, \"a\")"));
+    assert_eq!(of("Named T ::= Named T\nmain () := Err (Named 1)\n"), failed("Named 1"));
+    // The closest one, and one that is made from another.
+    assert_eq!(of("implicit Error Int = { error n = \"code $(n)\" }\nmain () := Err 3\n"), failed("code 3"));
+    let listed = "@implicit\nall .{E: Error 'E} -> Error (List 'E) = { error es = case es of | [] => \"\" | [e, ..r] => E.error e <> \";\" <> error r }\n";
+    assert_eq!(of(&format!("{listed}main () := Err [Bad 1, Worse]\n")), failed("bad: 1;worse;"));
+    assert_eq!(of(&format!("{listed}main () := Err [1]\n")), failed("[1]"));
+    // `main` itself gives what it always did.
+    let mut db = InMemoryDb::new();
+    let src = "Bad ::= Worse\nimplicit Error Bad = { error _ = \"worse\" }\nmain () := Err Worse\n@expect = Worse\nkept := case main () of | Err e => e\n";
+    let id = db.add_file("main.milo", src);
+    assert!(test_file(&db, id).all_passed());
+
+    let stopped = |src: &str| of(src).1.expect("it stops");
+    assert!(stopped("main () := (_ := (f 0) !!; ())\n").contains("unwrap `!!` failed: bad: 0"));
+    assert!(stopped("main () := (_ := (f (-1)) !!; ())\n").contains("unwrap `!!` failed: $odd"));
+    assert!(stopped("main () := (_ := None !!; ())\n").contains("unwrap `!!` failed on None"));
+    assert!(stopped("main () := (_ := (Err 5) !!; ())\n").contains("unwrap `!!` failed on Err 5"));
+    // Generic code doesn't ask its callers.
+    assert!(stopped("get x := x !!\nmain () := (_ := get (f 0); ())\n").contains("unwrap `!!` failed on Err (Bad 0)"));
+
+    // Two for one type are still a mistake.
+    let two = "Bad ::= Bad\nimplicit Error Bad = { error _ = \"a\" }\nimplicit Error Bad = { error _ = \"b\" }\n";
+    let shown = [diagnostics("main.milo", &format!("{two}main () := Err Bad\n")), diagnostics("main.milo", &format!("{two}f () := (Err Bad) !!\n"))];
+    assert_golden("diag_errors.golden", &shown.join("\n"));
 }
 
 #[test]

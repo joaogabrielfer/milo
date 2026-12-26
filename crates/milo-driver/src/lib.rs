@@ -709,10 +709,15 @@ pub fn test_file_with(setup: &Setup, db: &dyn SourceDb, file: FileId) -> TestRep
                 detail: Some("test returned `False`".into()),
             }),
             Ok(other) if other.as_ctor().is_some_and(|(id, _)| id == milo_ir::CTOR_ERR) => {
+                let detail = match other.as_ctor() {
+                    // A text, or the message of an `Error`.
+                    Some((_, [Value::String(why)])) => format!("test failed: {why}"),
+                    _ => format!("test returned `{other}`"),
+                };
                 results.push(TestCaseResult {
                     name: format!("@test {}", test.name),
                     passed: false,
-                    detail: Some(format!("test returned `{other}`")),
+                    detail: Some(detail),
                 })
             }
             Ok(other) => results.push(TestCaseResult {

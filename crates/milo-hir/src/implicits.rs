@@ -8,7 +8,7 @@
 //!   one out of a definition where it isn't called.
 
 use crate::{sources, FnCtx, Lowerer};
-use milo_ir::{BlockId, BuiltinId, FnId, IrBinOp, IrBranch, IrExpr, IrExprKind, IrFn, IrPat, IrStmt, IrUnaryOp, Native, CTOR_CONS, CTOR_GREATER, CTOR_LESS, CTOR_NIL};
+use milo_ir::{BlockId, BuiltinId, FnId, IrBinOp, IrBranch, IrExpr, IrExprKind, IrField, IrFn, IrPat, IrStmt, IrUnaryOp, Native, CTOR_CONS, CTOR_ERR, CTOR_GREATER, CTOR_LESS, CTOR_NIL};
 use milo_syntax::ast::*;
 use milo_syntax::{evidence_name, is_prelude, pun_expr, union_module, Span, ROOT};
 use milo_types::Evidence;
@@ -200,6 +200,10 @@ impl Lowerer {
         match e {
             Evidence::Given(i) => given[*i].clone(),
             Evidence::Native | Evidence::Text => unreachable!("only operators have it, and they look for it first"),
+            Evidence::Shown => {
+                let show = IrExprKind::Builtin(BuiltinId::Show).at(span);
+                IrExprKind::MakeModule(vec![IrField { name: "error".into(), value: show, if_present: false }]).at(span)
+            }
             Evidence::Name(key, args) => {
                 let args: Vec<IrExpr> = args.iter().map(|a| self.lower_evidence(a, given, span)).collect();
                 let evidence = Some(args).filter(|a| !a.is_empty());
@@ -413,6 +417,47 @@ impl Lowerer {
     pub(crate) fn show_with(&self, module: IrExpr, value: IrExpr) -> IrExpr {
         let span = value.span;
         call(member_of(module, "show", span), vec![value], false, span)
+    }
+
+    /// The message for the error in `failure`, an `Err`, by the module that gives it.
+    pub(crate) fn message_of(&mut self, module: IrExpr, failure: IrExpr, span: Span) -> IrExpr {
+        let error = self.fn_stack.last_mut().expect("inside a context").alloc_local(None);
+        let pat = IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Bind(error)] };
+        let body = call(member_of(module, "error", span), vec![IrExprKind::Local(error).at(span)], false, span);
+        let branches = vec![IrBranch { pat, guard: None, body, span }];
+        IrExprKind::Case { scrutinee: Box::new(failure), branches, pass_through: false }.at(span)
+    }
+
+    /// The function that the root calls for `main` or a test: the same, but an error that has an
+    /// `Error` becomes its message.
+    pub(crate) fn with_message(&mut self, ends: FnId, slot: u16, name: &str, def: &Def) -> FnId {
+        let DefLhs::Name(id) = &def.lhs else { return ends };
+        self.fn_stack.push(FnCtx::new(Vec::new(), Vec::new()));
+        let unit = self.fn_stack.last_mut().expect("just pushed").alloc_local(None);
+        let module = self.operator_module(id.span);
+        let ctx = self.fn_stack.last_mut().expect("just pushed");
+        let Some(module) = module else {
+            self.fn_stack.pop();
+            return ends;
+        };
+        let (span, fn_id) = (def.body.span, FnId(self.functions.len() as u32));
+        let (error, result) = (ctx.alloc_local(None), ctx.alloc_local(None));
+        let local = |slot| IrExprKind::Local(slot).at(span);
+        let given = call(IrExprKind::Global(slot).at(span), vec![local(unit)], false, span);
+        let failed = |of: IrExpr| IrExprKind::MakeCtor { ctor_id: CTOR_ERR, args: vec![of] }.at(span);
+        let branch = |pat: IrPat, body: IrExpr| IrBranch { pat, guard: None, body, span };
+        let is = |of: IrPat| IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![of] };
+        let message = call(member_of(module, "error", span), vec![local(error)], false, span);
+        let branches = vec![
+            // It says nothing.
+            branch(is(IrPat::Unit), failed(IrExprKind::Unit.at(span))),
+            branch(is(IrPat::Bind(error)), failed(message)),
+            branch(IrPat::Bind(result), local(result)),
+        ];
+        let body = IrExprKind::Case { scrutinee: Box::new(given), branches, pass_through: false }.at(span);
+        let ctx = self.fn_stack.pop().expect("just pushed");
+        self.functions.push(IrFn { id: fn_id, name: format!("{name}~ends"), arity: 1, num_locals: ctx.next_local, body, span });
+        fn_id
     }
 
     /// What the function of the runtime at `span` is given, unless it is a value that gets it later.

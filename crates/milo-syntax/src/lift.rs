@@ -1031,6 +1031,7 @@ impl Lift {
             ExprKind::Postfix { op, expr: x } => {
                 if *op == PostfixOp::Unwrap {
                     self.wanted.effect("Panics");
+                    self.wanted.shows_errors();
                 }
                 self.expr(x, "");
             }

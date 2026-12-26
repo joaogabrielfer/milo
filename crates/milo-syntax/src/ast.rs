@@ -301,6 +301,11 @@ pub fn unwrap_span(span: Span) -> Span {
     Span { start: span.end - 2, ..span }
 }
 
+/// The end of the same `!!`, for the module that says what its error means.
+pub fn error_span(span: Span) -> Span {
+    Span { start: span.end - 1, ..span }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Branch {
     pub patterns: Vec<Pat>,

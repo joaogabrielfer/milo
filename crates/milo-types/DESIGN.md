@@ -412,7 +412,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.4** (done) | Derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`; result types that come from evidence (`S.R`); arithmetic and `<>`; definitions of operators | 5.2, 5.3 |
 | **5.5** (done) | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
 | **5.6** (done) | `Pure` | 5.5 |
-| **5.7** (`Sequence` and `Try` done) | `Sequence` in `for`, `Try` in `?`, and `Error` in `!!` and `main` | 5.4 |
+| **5.7** (done) | `Sequence` in `for`, `Try` in `?`, and `Error` in `!!` and `main` | 5.4 |
 
 ### Operators
 
@@ -443,6 +443,14 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **What a module says is waited for.** An `Eq 'A` whose `'A` comes from the `Item` of a module that isn't chosen yet is decided after it (`awaited`, `said_vars`).
 - **A program that never names `Sequence`** can only loop over what the prelude has. It isn't checked as one whose signatures hide types (`File::names_sequence`), which costs more, and its mistakes are reported at the loop.
 - **In the IR**, a loop with a module is a `Loop` with a state. `milo-opt` turns it into a `For` where the module is the prelude's, so a generic loop costs the same as one over a list.
+
+### Messages of errors
+
+`main`, tests and `!!` ask for the `Error` of what is in their `Err`s (`ask_for_message`). This is the one requirement that is **optional**: when nothing fits, or the type is generic, the evidence is native, which means that the runtime shows the value. It is never forwarded, and two that fit are still an error.
+
+- In a union, a case without an `Error` gets `Evidence::Shown`, a module that shows the value, so the other cases keep their messages.
+- `milo-hir` puts a function around `main` and each test (`with_message`), which turns an `Err e` into an `Err` of the text. The driver prints that. `main` itself stays, for whoever calls it.
+- `milo-syntax` links the prelude's `Error` into programs with a `main`, a test or a `!!`.
 
 ### Effects
 

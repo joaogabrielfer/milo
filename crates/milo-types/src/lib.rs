@@ -106,6 +106,8 @@ pub enum Evidence {
     Native,
     /// The same for showing a `String`, which is its own text.
     Text,
+    /// For a case of a union without an `Error`: a module whose text is how the runtime shows it.
+    Shown,
 }
 
 /// How to tell the cases of a union apart.
@@ -121,7 +123,7 @@ impl Evidence {
     /// The names in it.
     pub fn names(&self) -> Vec<&str> {
         match self {
-            Evidence::Given(_) | Evidence::Native | Evidence::Text => Vec::new(),
+            Evidence::Given(_) | Evidence::Native | Evidence::Text | Evidence::Shown => Vec::new(),
             Evidence::Cases(_, args) => args.iter().flat_map(Evidence::names).collect(),
             Evidence::Name(n, args) => std::iter::once(n.as_str()).chain(args.iter().flat_map(Evidence::names)).collect(),
         }

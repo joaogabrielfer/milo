@@ -914,6 +914,8 @@ impl Lowerer {
                 let (num_locals, body, _) = self.lower_fn_clauses(Vec::new(), Vec::new(), &clauses);
                 self.functions[fn_id.0 as usize].num_locals = num_locals;
                 self.functions[fn_id.0 as usize].body = body;
+                let ends = group.name == "main" || is_test;
+                let fn_id = if ends { self.with_message(fn_id, group.slot, &group.name, first_def) } else { fn_id };
 
                 if group.name == "main" {
                     self.main_fn = Some(fn_id);
@@ -2754,8 +2756,11 @@ impl Lowerer {
             if op != PostfixOp::Unwrap {
                 return IrExprKind::EarlyReturn { target, value: Box::new(failure) }.at(span);
             }
-            let shown = this.wrap_show(failure);
-            let msg = IrExprKind::ConcatAll(vec![IrExprKind::String("unwrap `!!` failed on ".into()).at(span), shown]).at(span);
+            let (why, shown) = match this.operator_module(error_span(span)) {
+                Some(module) => ("unwrap `!!` failed: ", this.message_of(module, failure, span)),
+                None => ("unwrap `!!` failed on ", this.wrap_show(failure)),
+            };
+            let msg = IrExprKind::ConcatAll(vec![IrExprKind::String(why.into()).at(span), shown]).at(span);
             this.lower_panic(msg, unwrap_span(span), span)
         };
         self.split_try(scrutinee, row, on_failure, span)
