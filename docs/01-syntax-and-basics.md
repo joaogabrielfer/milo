@@ -3,7 +3,7 @@
 ## Lexical Basics
 
 - **Comments:** `//` runs to the end of the line; `/* … */` is a block comment and may nest. `///` is a doc comment for the declaration below it (shorthand for `@doc`, see [Metadata](#compile-time-metadata-)).
-- **Literals:** integers (`42`, `1_000`, `0xff`), floats (`1.0`, `2.5e3`; digits are required on both sides of the dot), strings (`"hi"`, see [Strings](#strings)), atoms (`$timeout`, `$card`), and unit `()`.
+- **Literals:** integers (`42`, `1_000`, `0xff`), floats (`1.0`, `2.5e3`; digits are required on both sides of the dot), strings (`"hi"`, see [Strings](#strings)), atoms (`$timeout`, `$card`), and unit `()`. An integer literal has to fit in an `Int`. `9223372036854775808` may only be written directly after a unary `-`, in expressions, patterns and range bounds, for the smallest `Int`.
 - **Names:** values, functions and modules are `snake_case`, types and constructors `PascalCase`, constants `SCREAMING_SNAKE_CASE`, type variables `'PascalCase` (see the [naming table](./README.md#naming-conventions)). In patterns, a `PascalCase` name is always a constructor, never a variable binder.
 - **Keywords:** `case of with if then else is for in use import implicit deriving except as and or not todo` (plus contextual `self` inside `use … { … }` and `module` as a file-level definition target). The full token list is in [§6](./06-reference.md).
 
