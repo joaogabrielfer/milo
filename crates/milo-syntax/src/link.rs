@@ -722,6 +722,10 @@ impl Lift {
                     let path = if base.is_empty() { Vec::new() } else { [base, std::slice::from_ref(&name.name)].concat() };
                     if is_upper(&name.name) {
                         out.types.insert(name.name.clone(), (Target::Path(path), false));
+                        if let SigMemberKind::TypeMember { params, ty, .. } = &m.kind {
+                            let value = only_value(ty).filter(|_| params.is_empty());
+                            out.constants.extend(value.map(|v| (name.name.clone(), v)));
+                        }
                     } else {
                         if m.attrs.iter().any(|a| a.is("implicit")) {
                             out.implicits.push((name.name.clone(), None));
@@ -737,6 +741,7 @@ impl Lift {
                     let part = self.signature_in(p, base, file, depth + 1)?;
                     out.types.extend(part.types);
                     out.values.extend(part.values);
+                    out.constants.extend(part.constants);
                     out.implicits.extend(part.implicits);
                 }
                 Some(out)
@@ -927,6 +932,7 @@ impl Lift {
             let value = &self.values[0][&id.name];
             exports.values.insert(id.name.clone(), Value { wild: false, ..value.clone() });
         }
+        self.name_constants(all.iter());
         // Its own names need no other form.
         all.iter_mut().for_each(|item| self.top_item(item));
         self.name_file(&stem);

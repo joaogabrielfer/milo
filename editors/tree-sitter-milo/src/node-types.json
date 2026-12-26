@@ -252,6 +252,10 @@
             "named": true
           },
           {
+            "type": "negative_type",
+            "named": true
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -350,6 +354,10 @@
           },
           {
             "type": "intersection_type",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -1801,6 +1809,10 @@
             "named": true
           },
           {
+            "type": "negative_type",
+            "named": true
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -2045,6 +2057,10 @@
           },
           {
             "type": "intersection_type",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -2366,6 +2382,10 @@
             "named": true
           },
           {
+            "type": "negative_type",
+            "named": true
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -2429,6 +2449,10 @@
           },
           {
             "type": "intersection_type",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -2504,6 +2528,10 @@
           "named": true
         },
         {
+          "type": "negative_type",
+          "named": true
+        },
+        {
           "type": "parenthesized_type",
           "named": true
         },
@@ -2572,6 +2600,10 @@
         },
         {
           "type": "intersection_type",
+          "named": true
+        },
+        {
+          "type": "negative_type",
           "named": true
         },
         {
@@ -3085,6 +3117,10 @@
         },
         {
           "type": "intersection_type",
+          "named": true
+        },
+        {
+          "type": "negative_type",
           "named": true
         },
         {
@@ -4063,6 +4099,10 @@
             "named": true
           },
           {
+            "type": "negative_type",
+            "named": true
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -4312,6 +4352,10 @@
           "named": true
         },
         {
+          "type": "negative_type",
+          "named": true
+        },
+        {
           "type": "parenthesized_type",
           "named": true
         },
@@ -4408,6 +4452,10 @@
           },
           {
             "type": "module_pattern",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -4828,6 +4876,10 @@
           },
           {
             "type": "intersection_type",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -5367,6 +5419,10 @@
             "named": true
           },
           {
+            "type": "negative_type",
+            "named": true
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -5430,6 +5486,10 @@
           },
           {
             "type": "intersection_type",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -6030,6 +6090,10 @@
             "named": true
           },
           {
+            "type": "negative_type",
+            "named": true
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -6067,6 +6131,25 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "negative_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "float",
+          "named": true
+        },
+        {
+          "type": "integer",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -6397,6 +6480,10 @@
         },
         {
           "type": "intersection_type",
+          "named": true
+        },
+        {
+          "type": "negative_type",
           "named": true
         },
         {
@@ -6977,6 +7064,10 @@
             "named": true
           },
           {
+            "type": "negative_type",
+            "named": true
+          },
+          {
             "type": "parenthesized_type",
             "named": true
           },
@@ -7522,6 +7613,10 @@
           "named": true
         },
         {
+          "type": "negative_type",
+          "named": true
+        },
+        {
           "type": "parenthesized_type",
           "named": true
         },
@@ -7590,6 +7685,10 @@
           },
           {
             "type": "intersection_type",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -7733,6 +7832,10 @@
         },
         {
           "type": "intersection_type",
+          "named": true
+        },
+        {
+          "type": "negative_type",
           "named": true
         },
         {
@@ -7882,6 +7985,10 @@
           },
           {
             "type": "intersection_type",
+            "named": true
+          },
+          {
+            "type": "negative_type",
             "named": true
           },
           {
@@ -8104,6 +8211,10 @@
         },
         {
           "type": "intersection_type",
+          "named": true
+        },
+        {
+          "type": "negative_type",
           "named": true
         },
         {

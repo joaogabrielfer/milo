@@ -2939,6 +2939,21 @@ impl<'a> Parser<'a> {
                     span: tok.span,
                 }
             }
+            // `-1`, which is one literal here.
+            TokenKind::Minus if matches!(self.peek_at(1), TokenKind::Int(_) | TokenKind::Float(_)) => {
+                self.bump();
+                let number = self.parse_negated(|p| p.parse_primary());
+                let kind = match number.kind {
+                    ExprKind::Int(n) => TypeKind::IntLit(n),
+                    ExprKind::Unary { expr, .. } => match expr.kind {
+                        ExprKind::Int(n) => TypeKind::IntLit(-n),
+                        ExprKind::Float(x) => TypeKind::FloatLit(-x),
+                        _ => TypeKind::Error,
+                    },
+                    _ => TypeKind::Error,
+                };
+                TypeExpr { kind, span: number.span }
+            }
             TokenKind::Int(n) => {
                 let n = self.bump_int(n);
                 TypeExpr {

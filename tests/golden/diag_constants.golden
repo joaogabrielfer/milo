@@ -1,0 +1,94 @@
+==== types with more than one value ====
+error[$unboundConstructor]: `SIZE` is a type, not a value
+  --> main.milo:4:6
+  |
+1 | SIZE :: 2 * 512
+  |         ------- the right side of `::` is a type, so this is a type of tuples
+...
+4 | a := SIZE + 1
+  |      ^^^^ a value is needed here
+  |
+  = help: compute a value with `:=`
+
+error[$unboundConstructor]: `Ports` is a type, not a value
+  --> main.milo:5:6
+  |
+5 | b := Ports
+  |      ^^^^^ a value is needed here
+  |
+  = note: only a type with one value, as in `MAX :: 1024`, is a value too
+
+error[$unboundConstructor]: `Pair` is a type, not a value
+  --> main.milo:6:6
+  |
+6 | c := Pair
+  |      ^^^^ a value is needed here
+
+==== bounds that aren't constants ====
+error[$notConstant]: a range in a pattern is between whole numbers that are known when the program is compiled
+  --> main.milo:3:11
+  |
+3 |     | 0..<k => 1
+  |           ^ not a whole number or a constant
+  |
+  = help: name one with `MAX :: 1024`, or compare in a guard: `| n if n < limit =>`
+
+error[$notConstant]: a range in a pattern is between whole numbers that are known when the program is compiled
+  --> main.milo:4:11
+  |
+4 |     | 5..=NAME => 2
+  |           ^^^^ not a whole number or a constant
+  |
+  = help: name one with `MAX :: 1024`, or compare in a guard: `| n if n < limit =>`
+
+==== not in the file ====
+error[$unboundConstructor]: `std.int` has no constant `MAXI`
+  --> main.milo:1:14
+  |
+1 | x := std.int.MAXI
+  |              ^^^^ not defined there
+  |
+  = help: did you mean `MAX`?
+  |
+1 | x := std.int.MAX
+  |              ~~~
+
+error[$unboundConstructor]: `std.int` has no constructor `Max`
+  --> main.milo:2:14
+  |
+2 | y := std.int.Max
+  |              ^^^ not defined there
+  |
+  = help: did you mean `MAX`?
+  |
+2 | y := std.int.MAX
+  |              ~~~
+
+==== a private one ====
+error[$unboundConstructor]: `a` has no constant `MAX`
+  --> main.milo:2:8
+  |
+2 | x := a.MAX
+  |        ^^^ private to its file
+  ::: a.milo:2:1
+  |
+2 | MAX :: 1
+  | --- it is `@private` here
+
+==== other names for each other ====
+error[$unboundConstructor]: `A` is a type, not a value
+  --> main.milo:3:6
+  |
+3 | x := A
+  |      ^ a value is needed here
+  |
+  = note: only a type with one value, as in `MAX :: 1024`, is a value too
+
+==== a number that doesn't fit ====
+error[$invalidNumber]: integer literal `9223372036854775808` out of 64-bit signed range
+  --> main.milo:1:8
+  |
+1 | BIG :: 9223372036854775808
+  |        ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `-9223372036854775808` fits, with the `-` directly before the number

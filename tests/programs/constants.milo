@@ -1,0 +1,81 @@
+// Constants: a type with one value is that value too (`docs/02`, "Widened Literals").
+
+MAX :: 1024
+LOW :: -5
+// Another name for one that comes later.
+OTHER :: LATER
+LATER :: LOW
+NAME :: "milo"
+PI :: 3.5
+HTTPS :: 443
+Red :: $red
+
+m := {
+    SIZE :: 7
+    AGAIN :: SIZE
+    inner := { DEEP :: 9 }
+    twice := SIZE * 2
+}
+
+@expect = (512, "milo!", 7.0, $red)
+values := (MAX / 2, NAME <> "!", PI * 2.0, Red)
+
+@expect = (-5, "1024 and -5")
+others := (OTHER, "$(MAX) and $(LOW)")
+
+@expect = (7, 7, 9, 14)
+in_modules := (m.SIZE, m.AGAIN, m.inner.DEEP, m.twice)
+
+@expect = 5
+in_a_block := (LOCAL :: 4; ALSO :: LOCAL; ALSO + 1)
+
+// Its value is an `Int` like any other, and `1024` where the type says so.
+@expect_type = Int
+widened := MAX
+
+@expect = 443
+checked: 80 | 443 = HTTPS
+
+@expect = [1024, 2048]
+next_to_a_hole := map [1, 2] (_ * MAX)
+
+// ---- Patterns --------------------------------------------------------------------------
+
+place (n: Int) := case n of
+    | std.int.MIN..<LOW => "low"
+    | OTHER..<0 => "negative"
+    | 0..<MAX => "in"
+    | MAX => "at"
+    | _ => "out"
+
+@expect = ["low", "low", "negative", "negative", "in", "in", "at", "out"]
+places := map [std.int.MIN, -6, -5, -1, 0, 1023, 1024, 1025] place
+
+// Every `Int`, without a `_`.
+digit (n: Int) := case n of
+    | std.int.MIN..<0 => "negative"
+    | 0..=9 => "digit"
+    | 10..=std.int.MAX => "more"
+
+@expect = ["negative", "digit", "more", "more"]
+digits := map [-1, 9, 10, std.int.MAX] digit
+
+@expect = (True, False)
+tested := (is_low := \(n: Int) => n is LOW; (is_low (-5), is_low 5))
+
+color (c: Atom) := case c of
+    | Red => "red"
+    | _ => "other"
+
+@expect = ["red", "other"]
+colors := map [$red, $blue] color
+
+// ---- Signatures ------------------------------------------------------------------------
+
+Limited :: { LIMIT :: 10; x: Int }
+small: Limited = { LIMIT :: 10; x = 3 }
+
+scaled (l: Limited) := l.LIMIT * l.x
+
+@expect = (10, 30, 11)
+from_signatures := (small.LIMIT, scaled small, small.LIMIT + 1)

@@ -95,3 +95,35 @@ load path := (
             (binary_expression
               left: (identifier)
               right: (identifier))))))))
+
+==================
+Constants
+==================
+
+LOW :: -5
+
+f n := case n of
+    | LOW..<0 => 1
+    | _ => 2
+
+---
+
+(source_file
+  (type_definition
+    (upper_identifier)
+    (negative_type
+      (integer)))
+  (definition
+    (identifier)
+    (identifier)
+    (case_expression
+      (identifier)
+      (branch
+        (range_pattern
+          (module_path
+            (upper_identifier))
+          (integer))
+        (integer))
+      (branch
+        (hole)
+        (integer)))))

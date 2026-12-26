@@ -4085,7 +4085,33 @@
         },
         {
           "type": "SYMBOL",
+          "name": "negative_type"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_type_atom"
+        }
+      ]
+    },
+    "negative_type": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "-"
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "integer"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "float"
+            }
+          ]
         }
       ]
     },
@@ -4886,6 +4912,14 @@
     [
       "_primary",
       "_type_atom"
+    ],
+    [
+      "_primary",
+      "negative_type"
+    ],
+    [
+      "range_pattern",
+      "negative_type"
     ],
     [
       "_atom_pattern",

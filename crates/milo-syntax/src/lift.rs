@@ -88,6 +88,8 @@ pub(crate) struct Module {
     /// The implicits that `use` activates, each with its name in the whole program if it is at
     /// the top of a file.
     pub implicits: Vec<(String, Option<String>)>,
+    /// The constants that its signature says: `LIMIT :: 10`.
+    pub constants: BTreeMap<String, ExprKind>,
     /// It copies another module, so it has more than this.
     pub open: bool,
 }
@@ -152,6 +154,20 @@ pub(crate) struct Lift {
     pub scopes: Vec<(HashMap<String, TypeName>, HashMap<String, Value>)>,
     /// Each `::` type at the top of a file: the file, and what it stands for.
     pub aliases: HashMap<String, (usize, TypeExpr)>,
+    /// What each constant is as a value: `MAX :: 1024` is a type with one value.
+    constants: HashMap<String, ExprKind>,
+}
+
+/// The only value of a type that is written as that value.
+pub(crate) fn only_value(ty: &TypeExpr) -> Option<ExprKind> {
+    Some(match &ty.kind {
+        TypeKind::IntLit(n) => ExprKind::Int(*n),
+        TypeKind::FloatLit(x) => ExprKind::Float(*x),
+        TypeKind::StringLit(s) => ExprKind::String(vec![StrPart::Text(s.clone())]),
+        TypeKind::Atom(a) => ExprKind::Atom(a.clone()),
+        TypeKind::Unit => ExprKind::Unit,
+        _ => return None,
+    })
 }
 
 /// The types and constructors that an item declares. The flag is for constructors.
@@ -319,6 +335,58 @@ impl Lift {
             let known = if ctor { &mut self.ctor_names } else { &mut self.type_names };
             known.insert(name.clone());
             module.types.insert(id.name.clone(), (Target::Name(name), is_private(item)));
+        }
+        let ItemKind::TypeDef { name, params, body } = &item.kind else { return };
+        let Some((Target::Name(global), _)) = module.types.get(&name.name) else { return };
+        if let Some(value) = only_value(body).filter(|_| params.is_empty()) {
+            self.constants.insert(global.clone(), value);
+        }
+    }
+
+    /// Finds the constants among `items` that are other names for one: `PORT :: config.PORT`. The
+    /// names that they use are in scope.
+    pub fn name_constants<'a>(&mut self, items: impl Iterator<Item = &'a Item>) {
+        let alias = |item: &'a Item| match &item.kind {
+            ItemKind::TypeDef { name, params, body: TypeExpr { kind: TypeKind::Named { path, args }, .. } } if params.is_empty() && args.is_empty() => {
+                Some((name, path))
+            }
+            _ => None,
+        };
+        let mut waiting: Vec<_> = items.filter_map(alias).collect();
+        // One can be another name for one that comes later.
+        loop {
+            let before = waiting.len();
+            waiting.retain(|(name, path)| {
+                let Some(Target::Name(global)) = self.type_name(&name.name).and_then(|t| t.target.clone()) else { return false };
+                let value = self.target_of(path).and_then(|to| self.constants.get(&to).cloned());
+                let Some(value) = value else { return true };
+                self.constants.insert(global, value);
+                false
+            });
+            if waiting.is_empty() || waiting.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// The name in the whole program of the type at `path`.
+    fn target_of(&self, path: &[Ident]) -> Option<String> {
+        let (last, inner) = path.split_last()?;
+        let target = match inner {
+            [] => self.type_name(&last.name)?.target.clone()?,
+            _ => self.module_at(inner)?.types.get(&last.name)?.0.clone(),
+        };
+        if let Target::Name(name) = target { Some(name) } else { None }
+    }
+
+    /// A type or a constructor as a value. The value of a constant is in its place.
+    fn value_at(&self, path: &[Ident], span: Span) -> Expr {
+        match path {
+            [id] if !self.ctor_names.contains(&id.name) => match self.constants.get(id.name.trim_start_matches(TOP)) {
+                Some(kind) => Expr { kind: kind.clone(), span },
+                None => path_expr(path, span),
+            },
+            _ => path_expr(path, span),
         }
     }
 
@@ -514,6 +582,7 @@ impl Lift {
         let (code, what) = match (is_upper(&id.name), kind) {
             (true, Kind::Type) => ("$unknownType", "type"),
             (true, Kind::TypeOrCtor) => ("$unknownType", "type or constructor"),
+            (true, Kind::Ctor) if id.name.len() > 1 && !id.name.contains(char::is_lowercase) => ("$unboundConstructor", "constant"),
             (true, Kind::Ctor) => ("$unboundConstructor", "constructor"),
             (false, _) => ("$missingField", "definition"),
         };
@@ -746,6 +815,7 @@ impl Lift {
         let mut own = defined(members.iter().filter_map(|m| if let ModuleMember::Item(item) = m { Some(item) } else { None }));
         own.extend(members.iter().filter_map(|m| if let ModuleMember::Pun { name, .. } = m { Some((name.name.clone(), name.span)) } else { None }));
         members.extend(self.bring_in(&uses, &own).into_iter().map(ModuleMember::Item));
+        self.name_constants(members.iter().filter_map(|m| if let ModuleMember::Item(item) = m { Some(item) } else { None }));
         let mut out: Vec<ModuleMember> = Vec::new();
         for m in members.drain(..) {
             match m {
@@ -813,6 +883,7 @@ impl Lift {
         self.reject_duplicates(own.iter());
         let types = module.types.into_iter().map(|(n, (t, _))| (n, TypeName { target: Some(t), ..TypeName::default() }));
         self.types.push(types.collect());
+        self.name_constants(own.iter());
         self.values.push(HashMap::new());
         for mut s in std::mem::take(stmts) {
             if let Stmt::Item(item) = &mut s {
@@ -1029,7 +1100,7 @@ impl Lift {
             }
             ExprKind::UpperIdent(name) => {
                 let to = self.read_type(&Ident { name: name.clone(), span: e.span });
-                *e = path_expr(&to, e.span);
+                *e = self.value_at(&to, e.span);
             }
             ExprKind::Ident(name) => {
                 let mut id = Ident { name: std::mem::take(name), span: e.span };
@@ -1045,8 +1116,13 @@ impl Lift {
             }
             ExprKind::Field { .. } => {
                 if let Some(path) = value_path(e) {
+                    let (last, inner) = path.split_last().expect("a path has names");
+                    if let Some(value) = self.module_at(inner).and_then(|m| m.constants.get(&last.name).cloned()) {
+                        e.kind = value;
+                        return;
+                    }
                     let to = self.resolve(&path, Kind::Ctor);
-                    *e = to.map_or(Expr { kind: ExprKind::Error, span: e.span }, |to| path_expr(&to, e.span));
+                    *e = to.map_or(Expr { kind: ExprKind::Error, span: e.span }, |to| self.value_at(&to, e.span));
                 } else if let ExprKind::Field { target, .. } = &mut e.kind {
                     self.expr(target, "");
                 }

@@ -28,7 +28,7 @@ Every function takes the value that it works on first, so pipelines read from le
 |---|---|
 | `std.list` | `fold`, `length`, `is_empty`, `sum`, `join`, `all`, `any`, `contains`, `count` · `first`, `last`, `at`, `find`, `find_map`, `min`, `max` · `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `partition`, `zip`, `enumerate` · `reverse`, `take`, `drop`, `split_at`, `take_while`, `drop_while`, `repeat` · `sort`, `sort_by`, `sort_with`, `dedupe`, `dedupe_by` |
 | `std.string` | `length`, `is_empty`, `chars`, `lines`, `split`, `split_once`, `take`, `drop`, `split_at`, `replace`, `contains`, `starts_with`, `ends_with`, `without_start`, `without_end`, `trim`, `to_lower`, `to_upper`, `repeat` |
-| `std.int` | `add`, `sub`, `mul`, `min`, `max`, `clamp`, `abs`, `parse`, `to_string` |
+| `std.int` | `add`, `sub`, `mul`, `min`, `max`, `clamp`, `abs`, `parse`, `to_string`, and the constants `MIN` and `MAX` |
 | `std.float` | `from_int`, `to_int`, `parse`, `to_string`, `floor`, `ceil`, `round`, `sqrt`, `min`, `max`, `abs` |
 | `std.option` | `is_some`, `is_none`, `and_then`, `or_else`, `filter`, `ok_or`, `to_list` |
 | `std.range` | `length`, `is_empty`, `contains`, `reverse`, `step`, `to_list` |
@@ -133,5 +133,4 @@ both := firsts "ab" ["b", "c"]
 ## Not Yet Implemented
 
 - **The other modules:** `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`, `std.atom`, `std.math`, and the drafts `std.html`, `std.css`, `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
-- **Constants such as `std.int.MAX`.** `MAX :: 1024` can't be used as a value or in a pattern yet.
 - **`@builtin` outside of `std`.** A declaration without a value is `$missingDefinition`.

@@ -1260,6 +1260,26 @@ fn reached_vars(t: &Ty, visit: &mut dyn FnMut(VarId)) {
 }
 
 /// An integer known without running anything: a literal, possibly negated.
+impl Checker {
+    /// The bounds of a range in a pattern are known when the program is compiled.
+    pub(super) fn check_bound(&mut self, e: &Expr) {
+        // An unknown constant is reported where names are resolved.
+        let is_name = match &e.kind {
+            ExprKind::Field { field, .. } => field.name.starts_with(char::is_uppercase),
+            ExprKind::UpperIdent(_) | ExprKind::Error => true,
+            _ => false,
+        };
+        if is_name || int_const(e).is_some() {
+            return;
+        }
+        self.diags.push(
+            Diagnostic::error("$notConstant", "a range in a pattern is between whole numbers that are known when the program is compiled", e.span)
+                .with_label("not a whole number or a constant")
+                .with_help("name one with `MAX :: 1024`, or compare in a guard: `| n if n < limit =>`"),
+        );
+    }
+}
+
 fn int_const(e: &Expr) -> Option<i64> {
     match &e.kind {
         ExprKind::Int(n) => Some(*n),

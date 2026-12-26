@@ -1840,7 +1840,12 @@ impl Checker {
                     Some(v)
                 }
             },
-            PatKind::Int(_) | PatKind::Range { .. } => Some(prim(Prim::Int, sp)),
+            PatKind::Int(_) => Some(prim(Prim::Int, sp)),
+            PatKind::Range { start, end, .. } => {
+                self.check_bound(start);
+                self.check_bound(end);
+                Some(prim(Prim::Int, sp))
+            }
             PatKind::Float(_) => Some(prim(Prim::Float, sp)),
             PatKind::String(_) => Some(prim(Prim::String, sp)),
             PatKind::Atom(a) => Some(mk(TyKind::AtomLit(Rc::from(a.as_str())), sp)),

@@ -1,6 +1,10 @@
 /// Whole numbers of 64 bits. A result that doesn't fit stops the program.
 @module.doc = "Functions on whole numbers"
 
+/// The smallest and the largest number.
+MIN :: -9223372036854775808
+MAX :: 9223372036854775807
+
 add (a: Int) (b: Int) -> Int = a + b
 sub (a: Int) (b: Int) -> Int = a - b
 mul (a: Int) (b: Int) -> Int = a * b

@@ -190,6 +190,45 @@ any_option (x: Option 'A) := x
 no_value := any_option None
 ```
 
+## Constants
+
+`MAX :: 1024` defines a type with one value. A constant is that value too, so it can be used in an expression and in a pattern, also as a bound of a range:
+
+```milo
+MAX :: 1024
+LOW :: -5
+
+@expect = 512
+half := MAX / 2
+
+place (n: Int) := case n of
+    | LOW..<0 => "a little too low"
+    | 0..<MAX => "in"
+    | MAX => "at the end"
+    | _ => "out"
+
+@expect = ["a little too low", "in", "at the end", "out"]
+places := map [-3, 7, 1024, -6] place
+```
+
+- **What can be one:** a number, a string without interpolation, an atom, `()`, or the name of another constant (`PORT :: config.PORT`).
+- **From elsewhere:** `m.MAX` works for the constants of a module or a file, and for those that a signature says (`{ LIMIT :: 10; … }`). The standard library has `std.int.MIN` and `std.int.MAX`.
+- **Its type** is the one of the literal: `x := MAX` is an `Int`, and `port: 80 | 443 = HTTPS` checks `443`.
+
+The right side of `::` is a type, so it can't compute anything, and a type with several values is only a type. The bounds of a range in a pattern must be known when the program is compiled:
+
+```milo
+SIZE :: 2 * 512
+
+@expect_error = $unboundConstructor
+double_size := SIZE * 2
+
+@expect_error = $notConstant
+under (n: Int) (limit: Int) := case n of
+    | 0..<limit => True
+    | _ => False
+```
+
 ## Checking a Type: `@expect_type`
 
 `@expect_type = Type` is a test for a type, as `@expect` is for a value. `milo test` compares `Type` with the type the compiler inferred. The binding itself isn't annotated, so the test can't change what is inferred:

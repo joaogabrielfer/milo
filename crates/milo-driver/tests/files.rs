@@ -189,6 +189,34 @@ module :> { Q: Type -> Type; empty: Q 'T; push: (Q 'T, 'T) -> Q 'T } = {
 }
 
 #[test]
+fn constants_go_across_files() {
+    let src = "use \"./config.milo\"
+use \"./config.milo\" { LOCAL as NEAR }
+MINE :: config.PORT
+@expect = (80, 80, 80, 9, \"low\")
+all := (config.PORT, NEAR, MINE, config.inner.DEEP, case 3 of | 0..<config.PORT => \"low\" | _ => \"high\")
+--- config.milo
+PORT :: 80
+LOCAL :: PORT
+inner := { DEEP :: 9 }
+";
+    assert_tests_pass(src, 1);
+}
+
+#[test]
+fn golden_diag_constants() {
+    let programs = [
+        ("types with more than one value", "SIZE :: 2 * 512\nPorts :: 80 | 443\nPair T :: T * T\na := SIZE + 1\nb := Ports\nc := Pair\n"),
+        ("bounds that aren't constants", "NAME :: \"x\"\nf (n: Int) (k: Int) := case n of\n    | 0..<k => 1\n    | 5..=NAME => 2\n    | _ => 3\n"),
+        ("not in the file", "x := std.int.MAXI\ny := std.int.Max\n"),
+        ("a private one", "use \"./a.milo\"\nx := a.MAX\n--- a.milo\n@private\nMAX :: 1\n"),
+        ("other names for each other", "A :: B\nB :: A\nx := A\n"),
+        ("a number that doesn't fit", "BIG :: 9223372036854775808\nx := BIG\n"),
+    ];
+    assert_golden("diag_constants.golden", &all_diagnostics(&programs));
+}
+
+#[test]
 fn golden_diag_imports() {
     let programs = [
         ("a file that isn't there", "use \"./nope.milo\"\nx := (import \"../lib/nope.milo\").x\n"),
