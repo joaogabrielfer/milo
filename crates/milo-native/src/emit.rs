@@ -4,14 +4,15 @@
 //! where it wants. Who owns what is as in the VM: writing to a register frees what is there,
 //! `Src::TAKE` moves out of one, and a function frees what is left when it returns.
 
-use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, MANYS, PAIRS, PLAIN, SHARED, TRIPLES};
+use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, MANYS, PAIRS, PLAIN, SHARED, TRIPLES, TUPLES};
 use crate::layout::*;
 use crate::image::Address;
 use crate::runtime::Helper;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     types, AbiParam, Block, BlockArg, ExtFuncData, ExternalName, FuncRef, Function, GlobalValue, GlobalValueData,
-    InstBuilder, MemFlagsData, SigRef, Signature, StackSlot, StackSlotData, StackSlotKind, UserExternalName, Value as V,
+    InstBuilder, MemFlagsData, SigRef, Signature, StackSlot, StackSlotData, StackSlotKind, TrapCode, UserExternalName,
+    Value as V,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
@@ -24,6 +25,11 @@ const I64: types::Type = types::I64;
 const I32: types::Type = types::I32;
 /// For reading and writing what is known to be there.
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
+/// Where only a mistake of the compiler gets.
+const NEVER: TrapCode = TrapCode::unwrap_user(1);
+/// Values with more parts than this are filled and emptied by `runtime.rs`: the code for each
+/// part costs more than it gives.
+const MOST_INLINE: u32 = 8;
 
 /// What the code of every function needs.
 pub struct Env<'a> {
@@ -600,6 +606,47 @@ impl Emit<'_, '_> {
         self.b.block_params(done)[0]
     }
 
+    /// `cell` for more values. The one that is there has to have as many.
+    fn large_cell(&mut self, to: Reg, tag: Option<Tag>, vals: &[Val]) -> V {
+        let old = self.reg(to);
+        let done = self.b.create_block();
+        self.b.append_block_param(done, I64);
+        if old.k & MANYS != 0 && vals.len() as u32 <= MOST_INLINE {
+            let (large, own, reuse, other) = (self.b.create_block(), self.b.create_block(), self.b.create_block(), self.b.create_block());
+            match self.is(old, MANYS) {
+                Some(is) => self.b.ins().brif(is, large, &[], other, &[]),
+                None => self.b.ins().jump(large, &[]),
+            };
+            self.b.switch_to_block(large);
+            let owners = self.load(old.w1, 0);
+            let one = self.b.ins().icmp_imm_s(IntCC::Equal, owners, 1);
+            self.b.ins().brif(one, own, &[], other, &[]);
+            self.b.switch_to_block(own);
+            let has = self.load(old.w1, MANY_COUNT);
+            let same = self.b.ins().icmp_imm_s(IntCC::Equal, has, vals.len() as i64);
+            self.b.ins().brif(same, reuse, &[], other, &[]);
+
+            self.b.switch_to_block(reuse);
+            let at = self.load(old.w1, MANY);
+            if old.k & FULL != 0 {
+                let count = self.int(vals.len() as u64);
+                helper!(self, empty_fields, [at, count], 0);
+            }
+            for (i, v) in vals.iter().enumerate() {
+                self.store(v.w0, at, 16 * i as i32);
+                self.store(v.w1, at, 16 * i as i32 + 8);
+            }
+            self.b.ins().jump(done, &[BlockArg::Value(old.w1)]);
+            self.b.switch_to_block(other);
+        }
+        let at = self.put_row(vals);
+        let (tag, count) = (self.int(u64::from(tag.map_or(u32::MAX, |t| t.0))), self.int(vals.len() as u64));
+        let v = helper!(self, many, [tag, at, count, old.w0, old.w1], 2);
+        self.b.ins().jump(done, &[BlockArg::Value(v[1])]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
     fn new_cell(&mut self, vals: &[Val]) -> V {
         match vals {
             [a] => helper!(self, cell1, [a.w0, a.w1], 1)[0],
@@ -627,17 +674,14 @@ impl Emit<'_, '_> {
                 Val { w0: self.int(w0), w1, k: only(kind) | FULL }
             }
             _ => {
-                let old = self.reg(to);
-                let at = self.put_row(vals);
-                let (tag, count) = (self.int(u64::from(tag.map_or(u32::MAX, |t| t.0))), self.int(u64::from(count)));
-                let v = helper!(self, many, [tag, at, count, old.w0, old.w1], 2);
-                Val { w0: self.int(w0), w1: v[1], k: only(kind) | FULL }
+                let w1 = self.large_cell(to, tag, vals);
+                Val { w0: self.int(w0), w1, k: only(kind) | FULL }
             }
         };
         self.write(to, v.w0, v.w1);
     }
 
-    fn unpack(&mut self, of: Reg, first: Reg, mask: u32) {
+    fn unpack(&mut self, of: Reg, first: Reg, mask: u32, size: u32) {
         let v = self.reg(of);
         self.taken(of);
         let parts: Vec<Reg> = (0..32).filter(|i| mask >> i & 1 == 1).collect();
@@ -646,13 +690,12 @@ impl Emit<'_, '_> {
             self.release(old);
         }
         let k = v.k & !FULL;
-        let count = match k {
-            k if k == only(CTOR1) => 1,
-            k if k & !PAIRS == 0 => 2,
-            k if k & !TRIPLES == 0 => 3,
-            // More code than this for each of them costs more than it gives.
-            k if k & !MANYS == 0 && parts.len() <= 16 => return self.unpack_many(v, of, first, &parts, mask),
-            _ => return self.unpack_any(v, of, first, &parts, mask),
+        let small = [(only(CTOR1), 1), (PAIRS, 2), (TRIPLES, 3)].into_iter().find(|(of, _)| k & !of == 0);
+        // Where the parts start, and how many there are.
+        let (at, offset, count) = match small {
+            Some((_, count)) => (v.w1, OWNED, count),
+            None if k & !MANYS == 0 && parts.len() <= 16 => (self.load(v.w1, MANY), 0, size),
+            None => return self.unpack_any(v, of, first, &parts, mask),
         };
         let (own, copy, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         let owners = self.load(v.w1, 0);
@@ -660,30 +703,27 @@ impl Emit<'_, '_> {
         self.b.ins().brif(one, own, &[], copy, &[]);
 
         self.b.switch_to_block(own);
-        for i in 0..count {
-            let offset = OWNED + 16 * i as i32;
-            let part = self.value_at(v.w1, offset, ANY);
-            // `Unit`, which has nothing in its other bytes.
-            let unit = self.b.ins().iconst(I32, 0);
-            self.b.ins().store(TRUSTED, unit, v.w1, offset);
-            if parts.contains(&i) {
-                self.write(first + i, part.w0, part.w1);
-            } else {
-                self.release(part);
+        if count > MOST_INLINE {
+            self.unpack_any(v, of, first, &parts, mask);
+        } else {
+            for i in 0..count {
+                let offset = offset + 16 * i as i32;
+                let part = self.value_at(at, offset, ANY);
+                // `Unit`, which has nothing in its other bytes.
+                let unit = self.b.ins().iconst(I32, 0);
+                self.b.ins().store(TRUSTED, unit, at, offset);
+                if parts.contains(&i) {
+                    self.write(first + i, part.w0, part.w1);
+                } else {
+                    self.release(part);
+                }
             }
+            self.write(of, v.w0, v.w1);
         }
-        self.write(of, v.w0, v.w1);
         self.b.ins().jump(done, &[]);
 
         self.b.switch_to_block(copy);
-        self.copy_parts(v, of, first, &parts, owners, (v.w1, OWNED));
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
-    }
-
-    /// Copies parts of a value with other owners, which start at a place, and is one owner less.
-    fn copy_parts(&mut self, v: Val, of: Reg, first: Reg, parts: &[Reg], owners: V, (at, offset): (V, i32)) {
-        for i in parts {
+        for i in &parts {
             let part = self.value_at(at, offset + 16 * *i as i32, ANY);
             self.retain(part);
             self.write(first + i, part.w0, part.w1);
@@ -692,25 +732,11 @@ impl Emit<'_, '_> {
         self.store(fewer, v.w1, 0);
         let unit = self.int(0);
         self.write(of, unit, unit);
-    }
-
-    /// `unpack` for four parts or more. A value that nothing else has is rarely taken apart: such
-    /// large ones are nodes of trees that stay, or what a loop keeps, which has its own registers.
-    fn unpack_many(&mut self, v: Val, of: Reg, first: Reg, parts: &[Reg], mask: u32) {
-        let (own, copy, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
-        let owners = self.load(v.w1, 0);
-        let one = self.b.ins().icmp_imm_s(IntCC::Equal, owners, 1);
-        self.b.ins().brif(one, own, &[], copy, &[]);
-        self.b.switch_to_block(own);
-        self.unpack_any(v, of, first, parts, mask);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(copy);
-        let at = self.load(v.w1, MANY);
-        self.copy_parts(v, of, first, parts, owners, (at, 0));
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
 
+    /// The same for a value that can be of several sizes, or that has many parts.
     fn unpack_any(&mut self, v: Val, of: Reg, first: Reg, parts: &[Reg], mask: u32) {
         // The first register of the row is for the value.
         let count = parts.last().map_or(0, |i| i + 1);
@@ -1175,26 +1201,37 @@ impl Emit<'_, '_> {
 
             Op::TupleGet { to, tuple: from, index } => {
                 let v = self.see(from);
-                let small = v.k & (only(TUPLE2) | only(TUPLE3));
                 let done = self.join();
-                let mut other = None;
-                if small != 0 {
-                    self.expect(v, small, &mut other);
+                for of in [only(TUPLE2) | only(TUPLE3), only(TUPLE_N)].into_iter().filter(|of| v.k & of != 0) {
+                    if index >= 4 && of != only(TUPLE_N) {
+                        continue;
+                    }
+                    let next = self.b.create_block();
+                    if let Some(is) = self.is(v, of) {
+                        let block = self.b.create_block();
+                        self.b.ins().brif(is, block, &[], next, &[]);
+                        self.b.switch_to_block(block);
+                    }
                     // Shorter ones have been ruled out by the type checker, as in the VM.
-                    let part = self.value_at(v.w1, OWNED + 16 * index as i32, ANY);
+                    if index >= 4 {
+                        let len = self.load(v.w1, MANY_COUNT);
+                        let long = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, i64::from(index));
+                        self.b.ins().trapz(long, NEVER);
+                    }
+                    let (at, offset) = if of == only(TUPLE_N) { (self.load(v.w1, MANY), 0) } else { (v.w1, OWNED) };
+                    let part = self.value_at(at, offset + 16 * index as i32, ANY);
                     self.retain(part);
                     self.give(done, part.w0, part.w1);
-                } else {
-                    let block = self.b.create_block();
-                    self.b.ins().jump(block, &[]);
-                    other = Some(block);
+                    self.b.switch_to_block(next);
                 }
-                if let Some(other) = other {
-                    self.b.switch_to_block(other);
+                // Nothing gets here if all that it can be was above.
+                if v.k & !TUPLES & !FULL != 0 {
                     let (runtime, index) = (self.runtime(), self.int(index.into()));
                     let part = helper!(self, tuple_get, [runtime, v.w0, v.w1, index], 2);
                     self.go_on(part[0]);
                     self.give(done, part[0], part[1]);
+                } else {
+                    self.b.ins().trap(NEVER);
                 }
                 let v = self.joined(done, ANY);
                 self.set(to, v);
@@ -1243,7 +1280,7 @@ impl Emit<'_, '_> {
                 };
                 self.set(to, part);
             }
-            Op::Unpack { of, first, mask } => self.unpack(of, first, mask),
+            Op::Unpack { of, first, mask, size } => self.unpack(of, first, mask, size.into()),
 
             Op::JumpNotTuple { value, len, at } => {
                 let v = self.reg(value);
@@ -1374,6 +1411,21 @@ impl Emit<'_, '_> {
                     let x = self.b.ins().fneg(x);
                     let w1 = self.b.ins().bitcast(I64, MemFlagsData::new(), x);
                     Val { w1, ..v }
+                } else if v.k == only(INT) {
+                    let (slow, done) = (self.b.create_block(), self.join());
+                    self.b.set_cold_block(slow);
+                    let next = self.b.create_block();
+                    let zero = self.int(0);
+                    let (w1, too_big) = self.b.ins().ssub_overflow(zero, v.w1);
+                    self.b.ins().brif(too_big, slow, &[], next, &[]);
+                    self.b.switch_to_block(next);
+                    self.give(done, v.w0, w1);
+                    self.b.switch_to_block(slow);
+                    let runtime = self.runtime();
+                    let failed = helper!(self, negate, [runtime, v.w0, v.w1], 2);
+                    self.go_on(failed[0]);
+                    self.give(done, failed[0], failed[1]);
+                    self.joined(done, k)
                 } else {
                     let runtime = self.runtime();
                     let v = helper!(self, negate, [runtime, v.w0, v.w1], 2);

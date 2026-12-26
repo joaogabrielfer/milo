@@ -451,7 +451,7 @@ impl Facts {
                 set!(to, ANY);
             }
             Op::Part { to, .. } => set!(to, ANY),
-            Op::Unpack { of, first, mask } => {
+            Op::Unpack { of, first, mask, .. } => {
                 regs[of as usize] = regs[of as usize] & (CTORS | TUPLES) & SHARED | only(UNIT);
                 for i in (0..32).filter(|i| mask >> i & 1 == 1) {
                     regs[(first + i) as usize] = ANY;

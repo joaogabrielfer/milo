@@ -34,6 +34,17 @@ fn values_that_move() {
     assert_eq!(report.results.len(), 10);
 }
 
+#[test]
+fn values_with_many_parts() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/programs/large_values.milo");
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("large_values.milo", std::fs::read_to_string(path).unwrap());
+    let report = test_file(&db, file);
+    let failed: Vec<_> = report.results.iter().filter(|r| !r.passed).map(|r| (&r.name, &r.detail)).collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(report.results.len(), 7, "{:?}", report.diagnostics);
+}
+
 /// Making, comparing, showing and freeing a value must not take a stack frame for each level.
 #[test]
 fn long_and_deep_values() {

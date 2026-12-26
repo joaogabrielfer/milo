@@ -338,7 +338,7 @@ impl Vm {
                         set(&mut regs[to as usize], v);
                     }
 
-                    Op::Unpack { of, first, mask } => cells::unpack(regs, of, first, mask),
+                    Op::Unpack { of, first, mask, .. } => cells::unpack(regs, of, first, mask),
 
                     Op::JumpNotTuple { value, len, at } => {
                         if regs[value as usize].as_tuple().is_none_or(|t| t.len() != len as usize) {

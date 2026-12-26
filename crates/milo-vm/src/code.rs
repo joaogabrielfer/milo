@@ -94,7 +94,8 @@ pub enum Op {
     Part { to: Reg, of: Reg, index: u32 },
     /// Moves the parts in `mask` to registers in a row, from a value that nobody reads later. If
     /// nothing else has it, its cell stays in `of`, empty, for a value of the same size.
-    Unpack { of: Reg, first: Reg, mask: u32 },
+    /// `size` is how many parts it has, if that is less than 256.
+    Unpack { of: Reg, first: Reg, mask: u32, size: u8 },
 
     JumpNotTuple { value: Reg, len: u32, at: u32 },
     JumpNotCtor { value: Reg, tag: Tag, at: u32 },

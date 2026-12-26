@@ -395,7 +395,7 @@ impl Compiler<'_> {
     }
 
     fn unpack(&mut self, Unpack { of, first, mask, size }: Unpack) {
-        self.emit(Op::Unpack { of, first, mask });
+        self.emit(Op::Unpack { of, first, mask, size: size.try_into().unwrap_or(u8::MAX) });
         self.cells.add_empty(of, size);
     }
 
