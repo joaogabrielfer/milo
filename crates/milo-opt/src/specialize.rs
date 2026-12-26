@@ -213,7 +213,7 @@ impl Specializer<'_> {
         let member = match native {
             Native::Show => "show",
             Native::Eq => "eq",
-            Native::Order => "compare",
+            Native::Order | Native::FloatOrder => "compare",
             Native::Out | Native::Err => "write",
             Native::Root => "panic",
         };
@@ -699,14 +699,19 @@ impl Specializer<'_> {
     fn order(&self, op: IrBinOp, lhs: &mut IrExpr, rhs: &IrExpr) -> Option<IrExprKind> {
         let IrExprKind::Call { callee, args, .. } = &mut lhs.kind else { return None };
         let IrExprKind::Global(g) = callee.kind else { return None };
-        if self.native.get(&g) != Some(&Native::Order) || args.len() != 2 {
+        let is_float = match self.native.get(&g) {
+            Some(Native::Order) => false,
+            Some(Native::FloatOrder) => true,
+            _ => return None,
+        };
+        if args.len() != 2 {
             return None;
         }
         let IrExprKind::MakeCtor { ctor_id, .. } = rhs.kind else { return None };
         let op = match (op, ctor_id) {
             (IrBinOp::Eq, CTOR_LESS) => IrBinOp::Lt,
-            (IrBinOp::Ne, CTOR_LESS) => IrBinOp::Ge,
-            (IrBinOp::Eq, CTOR_GREATER) => IrBinOp::Gt,
+            (IrBinOp::Ne, CTOR_LESS) if !is_float => IrBinOp::Ge,
+            (IrBinOp::Eq, CTOR_GREATER) if !is_float => IrBinOp::Gt,
             (IrBinOp::Ne, CTOR_GREATER) => IrBinOp::Le,
             _ => return None,
         };

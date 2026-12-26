@@ -93,7 +93,7 @@ fn binary(op: IrBinOp, a: &IrExprKind, b: &IrExprKind) -> Option<IrExprKind> {
             IrBinOp::Mul => Some(Float(x * y)),
             IrBinOp::Div => Some(Float(x / y)),
             IrBinOp::Rem => Some(Float(x % y)),
-            // The VM decides what it means for a NaN.
+            // A NaN is left for when it runs.
             _ => order(x.partial_cmp(y)?),
         },
         (String(x), String(y)) => match op {

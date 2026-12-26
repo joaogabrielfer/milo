@@ -170,3 +170,34 @@ main () := (
     println (larger 1 2);
     println short
 )
+
+// ---- A NaN has no order and equals nothing, in direct and in generic code
+
+nan := 0.0 / 0.0
+nan_none := (False, False, False, False, False)
+
+all_of a b := (a < b, a <= b, a > b, a >= b, a == b)
+all_floats (a: Float) (b: Float) := (a < b, a <= b, a > b, a >= b, a == b)
+
+@expect = [nan_none, nan_none, nan_none]
+nan_direct := [all_floats nan 1.0, all_floats 1.0 nan, all_floats nan nan]
+
+@expect = [nan_none, nan_none, nan_none]
+nan_generic := [all_of nan 1.0, all_of 1.0 nan, all_of nan nan]
+
+@expect = (True, True)
+nan_differs := (nan != nan, not_same nan nan)
+not_same a b := a != b
+
+@expect = (True, True, False)
+nan_branches := (if nan < 1.0 then False else True, not (nan >= 1.0), if 1.0 > nan then True else False)
+
+@expect = [(True, True, False, False, False), (False, True, False, True, True), (False, False, True, True, False)]
+floats_in_order := [all_of 1.0 2.0, all_of 2.0 2.0, all_of 3.0 2.0]
+
+// The left side still comes first when `>` asks `compare` the other way round.
+@expect = Err (IoFailed "left\n")
+left_first := (implicit failing_out; more_of ())
+failing_out: Writes $out = { Channel :: $out; write text = Err (IoFailed text) }
+said .{W: Writes $out} (text: String) (value: Int) -> Fallible (List Int) IoError = (println text ?; [value])
+more_of .{W: Writes $out} () -> Fallible Bool IoError = (said "left" 1 ?) > (said "right" 2 ?)

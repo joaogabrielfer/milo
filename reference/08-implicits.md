@@ -562,6 +562,21 @@ either (a: Option Int) (b: Option String) := a == b
 both_empty := either None None
 ```
 
+**A `Float` that is no number** isn't equal to anything, also not to itself, and has no order. All of `<`, `<=`, `>`, `>=` and `==` are `False` for it, in every function:
+
+```milo
+nan := 0.0 / 0.0
+in_order a b := a <= b or a > b
+
+@expect = (False, False, True)
+direct := (nan < 1.0, nan >= 1.0, nan != nan)
+
+@expect = (False, True)
+generic := (in_order nan 1.0, in_order 2.0 1.0)
+```
+
+`a > b` asks `Ord` for `compare b a`, which is what makes that work. `a` is still evaluated first.
+
 **Built-in types cost nothing.** Where the compiler knows that a type is built in, and no instance of yours comes first, `==` and `<` are one instruction.
 
 ## Deriving Instances

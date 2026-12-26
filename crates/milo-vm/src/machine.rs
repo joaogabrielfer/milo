@@ -586,7 +586,11 @@ pub fn compare_others(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
     let order = match (a, b) {
         _ if cmp == Cmp::Eq => return Ok(a == b),
         _ if cmp == Cmp::Ne => return Ok(a != b),
-        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+        (Value::Float(a), Value::Float(b)) => match a.partial_cmp(b) {
+            Some(order) => order,
+            // A NaN has no order.
+            None => return Ok(false),
+        },
         (Value::String(a), Value::String(b)) => a.cmp(b),
         _ => return fail(format!("cannot compare `{a}` and `{b}`")),
     };

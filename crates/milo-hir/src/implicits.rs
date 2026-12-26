@@ -77,8 +77,12 @@ pub(crate) fn native_of(item: &Item, def: &Def) -> Option<Native> {
             TypeKind::Atom(a) if a == "out" => Some(Native::Out),
             _ => Some(Native::Err),
         },
-        // `<` isn't `compare` for a `Float` that is no number, and there is none for lists.
-        "Ord" => named(&of?).filter(|(n, _)| n == "Int" || n == "String").map(|_| Native::Order),
+        // There is none for lists.
+        "Ord" => match named(&of?)?.0.as_str() {
+            "Int" | "String" => Some(Native::Order),
+            "Float" => Some(Native::FloatOrder),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -331,19 +335,41 @@ impl Lowerer {
     }
 
     /// `a == b`, `a < b` and the others, with the module that compares.
-    pub(crate) fn compare_with(&self, module: IrExpr, op: IrBinOp, args: Vec<IrExpr>, span: Span) -> IrExpr {
-        let member = if matches!(op, IrBinOp::Eq | IrBinOp::Ne) { "eq" } else { "compare" };
-        let found = call(member_of(module, member, span), args, false, span);
+    ///
+    /// `a > b` is `b < a`. That is the same for everything with an order. A NaN has none, and
+    /// `compare` still has to answer: it says `Greater` both ways, so all four are `False`.
+    pub(crate) fn compare_with(&mut self, module: IrExpr, op: IrBinOp, mut args: Vec<IrExpr>, span: Span) -> IrExpr {
+        if let IrBinOp::Eq | IrBinOp::Ne = op {
+            let same = call(member_of(module, "eq", span), args, false, span);
+            return match op {
+                IrBinOp::Eq => same,
+                _ => IrExprKind::Unary { op: IrUnaryOp::Not, expr: Box::new(same) }.at(span),
+            };
+        }
+        // `a` is still evaluated first.
+        let mut stmts = Vec::new();
+        if let IrBinOp::Gt | IrBinOp::Ge = op {
+            let is_ready = |x: &IrExpr| matches!(x.kind, IrExprKind::Local(_) | IrExprKind::Capture(_) | IrExprKind::Int(_) | IrExprKind::Float(_) | IrExprKind::String(_));
+            if !args.iter().any(is_ready) {
+                for x in &mut args {
+                    let slot = self.fn_stack.last_mut().expect("inside a context").alloc_local(None);
+                    let value = std::mem::replace(x, IrExprKind::Local(slot).at(span));
+                    stmts.push(IrStmt::StoreLocal { slot, value });
+                }
+            }
+            args.reverse();
+        }
+        let found = call(member_of(module, "compare", span), args, false, span);
         let (op, ctor_id) = match op {
-            IrBinOp::Eq => return found,
-            IrBinOp::Ne => return IrExprKind::Unary { op: IrUnaryOp::Not, expr: Box::new(found) }.at(span),
-            IrBinOp::Lt => (IrBinOp::Eq, CTOR_LESS),
-            IrBinOp::Ge => (IrBinOp::Ne, CTOR_LESS),
-            IrBinOp::Gt => (IrBinOp::Eq, CTOR_GREATER),
+            IrBinOp::Lt | IrBinOp::Gt => (IrBinOp::Eq, CTOR_LESS),
             _ => (IrBinOp::Ne, CTOR_GREATER),
         };
         let which = IrExprKind::MakeCtor { ctor_id, args: Vec::new() }.at(span);
-        IrExprKind::Binary { op, lhs: Box::new(found), rhs: Box::new(which) }.at(span)
+        let result = IrExprKind::Binary { op, lhs: Box::new(found), rhs: Box::new(which) }.at(span);
+        if stmts.is_empty() {
+            return result;
+        }
+        IrExprKind::Block { id: self.fresh_block(), stmts, result: Box::new(result) }.at(span)
     }
 
     /// The text of `value`, by the module that shows it.

@@ -961,17 +961,16 @@ impl Emit<'_, '_> {
             self.expect(a, only(FLOAT), &mut other);
             self.expect(b, only(FLOAT), &mut other);
             let (x, y) = (self.float(a), self.float(b));
-            // The VM orders a NaN as equal to everything, but it isn't `==` to anything.
-            let (code, not) = match cmp {
-                Cmp::Eq => (FloatCC::Equal, false),
-                Cmp::Ne => (FloatCC::Equal, true),
-                Cmp::Lt => (FloatCC::LessThan, false),
-                Cmp::Gt => (FloatCC::GreaterThan, false),
-                Cmp::Le => (FloatCC::GreaterThan, true),
-                Cmp::Ge => (FloatCC::LessThan, true),
+            // With a NaN, only `!=` holds.
+            let code = match cmp {
+                Cmp::Eq => FloatCC::Equal,
+                Cmp::Ne => FloatCC::NotEqual,
+                Cmp::Lt => FloatCC::LessThan,
+                Cmp::Gt => FloatCC::GreaterThan,
+                Cmp::Le => FloatCC::LessThanOrEqual,
+                Cmp::Ge => FloatCC::GreaterThanOrEqual,
             };
             let is = self.b.ins().fcmp(code, x, y);
-            let (yes, no) = if not { (no, yes) } else { (yes, no) };
             self.b.ins().brif(is, yes, &[], no, &[]);
         }
         if both & (only(INT) | only(FLOAT)) == 0 {

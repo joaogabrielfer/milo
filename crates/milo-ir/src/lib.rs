@@ -252,6 +252,8 @@ pub enum Native {
     Eq,
     /// `compare` gives `Less` if `IrBinOp::Lt` holds, and so on.
     Order,
+    /// The same for `Less`, but it also gives `Greater` for a NaN, which nothing is greater than.
+    FloatOrder,
     /// `write` is `BuiltinId::PrintOut`, if it was made from the root.
     Out,
     /// `write` is `BuiltinId::PrintErr`, if it was made from the root.
