@@ -8,7 +8,10 @@ use crate::span::FileId;
 
 /// Each file, with its path in the repository. The ones that `std/std.milo` has are modules of `std`.
 const FILES: &[(&str, &str)] = &[
+    ("std/atom.milo", include_str!("../../../std/atom.milo")),
+    ("std/css.milo", include_str!("../../../std/css.milo")),
     ("std/float.milo", include_str!("../../../std/float.milo")),
+    ("std/html.milo", include_str!("../../../std/html.milo")),
     ("std/int.milo", include_str!("../../../std/int.milo")),
     ("std/list.milo", include_str!("../../../std/list.milo")),
     ("std/option.milo", include_str!("../../../std/option.milo")),
@@ -22,7 +25,7 @@ const FILES: &[(&str, &str)] = &[
 
 /// The modules that are only drafts, or planned.
 const PLANNED: &[&str] = &[
-    "atom", "clock", "css", "fs", "html", "inspect", "io", "json", "log", "math", "memory", "milo", "random", "repl", "show", "slot", "trace", "web",
+    "clock", "fs", "inspect", "io", "json", "log", "math", "memory", "milo", "random", "repl", "show", "slot", "trace", "web",
 ];
 
 /// The id of the first file.

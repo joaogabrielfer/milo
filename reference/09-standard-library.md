@@ -33,6 +33,9 @@ Every function takes the value that it works on first, so pipelines read from le
 | `std.option` | `is_some`, `is_none`, `and_then`, `or_else`, `filter`, `ok_or`, `to_list` |
 | `std.range` | `length`, `is_empty`, `contains`, `reverse`, `step`, `to_list` |
 | `std.sequence` | `fold`, `length`, `to_list`, `equal`, for anything with a `Sequence` · `unsnoc` and `Snoc`, for the end of a list |
+| `std.atom` | `name`, the text of an atom without its `$` |
+| `std.html` | `Html`, `Attrs`, `Content` · `element` and one function for each common tag, `stylesheet`, `document` · `render`, `escape`, `styles_of` |
+| `std.css` | `Style` and its constructors · `sheet`, `class_name`, `normalize`, `utilities` |
 | `std.queue` | `Queue`, `empty`, `push`, `uncons`, and `banker`, another implementation |
 
 The comments in each file say what its functions do. [`tests/programs/std.milo`](../tests/programs/std.milo) has examples of all of them.
@@ -130,7 +133,28 @@ firsts .{A: Sequence 'S; B: Sequence 'T & { Item :: A.Item }} (a: 'S) (b: 'T) ->
 both := firsts "ab" ["b", "c"]
 ```
 
+## Pages
+
+`std.html` makes pages as values, and `render` gives their text. Each function takes the attributes, then what is inside: text, an element, or a list of both. `std.css` has styles as values too, with the class names of Tailwind:
+
+```milo
+use std.html.*
+use std.css.*
+
+card := [Pad 4, Rounded $md]
+
+@expect = "<p class=\"note rounded-md p-2\">1 &lt; 2, <a href=\"/why\">see why</a></p>"
+note := render (p { class = $note; css = card <> [Pad 2] } ["1 < 2, ", a { href = "/why" } "see why"])
+
+@expect = ".hover\\:bg-blue-600:hover { background-color: var(--color-blue-600) }"
+rules := sheet [On $hover [Bg $blue 600]]
+```
+
+- **Text is escaped.** `Raw` puts text in a page as it is, so only give it markup that you trust.
+- **The last style wins.** `Pad 2` replaces the `Pad 4` of `card`, since both set `padding`.
+- **`document`** makes a whole page. It collects the styles that its body uses in one `<style>` element.
+
 ## Not Yet Implemented
 
-- **The other modules:** `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`, `std.atom`, `std.math`, and the drafts `std.html`, `std.css`, `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
+- **The other modules:** `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`, `std.math`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
 - **`@builtin` outside of `std`.** A declaration without a value is `$missingDefinition`.

@@ -1,17 +1,16 @@
 /// HTML as plain data. Building a page has no effects: `render` turns it into text,
 /// and `std.web.mount` shows the same value in a browser.
 @module.doc = "HTML values and rendering"
-@module.since = "phase 2"
 
-use std.css { Style }
+use std { css, list, string }
 
 /// Attributes shared by every element. `name?: T` marks an optional field:
-/// it may be left out of a literal, and reading it gives `Option T`.
+/// it may be left out of a literal, and a pattern takes it out as an `Option T`.
 /// CSS classes stay atoms: an open vocabulary that becomes text. `css` takes utility
 /// styles from `std.css`; both end up in the element's `class` attribute.
 Attrs :: {
     class?: Atom
-    css?: List Style
+    css?: List css.Style
     id?: String
     href?: String
     title?: String
@@ -27,42 +26,40 @@ Html ::=
 /// What an element accepts as children: text, one element, or any nesting of lists.
 Content :: String | Html | List Content
 
-element (tag: String) (attrs: Attrs) (content: Content) -> Html =
-    Element tag attrs (flatten content)
+element (tag: String) (attrs: Attrs) (content: Content) -> Html = Element tag attrs (flatten content)
 
 flatten: Content -> List Html
 flatten (s: String) = [Text s]
 flatten (h: Html) = [h]
-flatten (xs: List Content) = xs |> std.list.flat_map flatten
+flatten (xs: List Content) = xs |> list.flat_map flatten
 
 // Elements. Each takes attributes first, then content: `p { class = $note } "hi"`.
-html_root attrs content := element "html" attrs content
-head attrs content := element "head" attrs content
-body attrs content := element "body" attrs content
-title attrs content := element "title" attrs content
-nav attrs content := element "nav" attrs content
-article attrs content := element "article" attrs content
-section attrs content := element "section" attrs content
-div attrs content := element "div" attrs content
-span attrs content := element "span" attrs content
-p attrs content := element "p" attrs content
-h1 attrs content := element "h1" attrs content
-h2 attrs content := element "h2" attrs content
-a attrs content := element "a" attrs content
-ul attrs content := element "ul" attrs content
-li attrs content := element "li" attrs content
-pre attrs content := element "pre" attrs content
-code attrs content := element "code" attrs content
+html_root (attrs: Attrs) (content: Content) -> Html = element "html" attrs content
+head (attrs: Attrs) (content: Content) -> Html = element "head" attrs content
+body (attrs: Attrs) (content: Content) -> Html = element "body" attrs content
+title (attrs: Attrs) (content: Content) -> Html = element "title" attrs content
+nav (attrs: Attrs) (content: Content) -> Html = element "nav" attrs content
+article (attrs: Attrs) (content: Content) -> Html = element "article" attrs content
+section (attrs: Attrs) (content: Content) -> Html = element "section" attrs content
+div (attrs: Attrs) (content: Content) -> Html = element "div" attrs content
+span (attrs: Attrs) (content: Content) -> Html = element "span" attrs content
+p (attrs: Attrs) (content: Content) -> Html = element "p" attrs content
+h1 (attrs: Attrs) (content: Content) -> Html = element "h1" attrs content
+h2 (attrs: Attrs) (content: Content) -> Html = element "h2" attrs content
+a (attrs: Attrs) (content: Content) -> Html = element "a" attrs content
+ul (attrs: Attrs) (content: Content) -> Html = element "ul" attrs content
+li (attrs: Attrs) (content: Content) -> Html = element "li" attrs content
+pre (attrs: Attrs) (content: Content) -> Html = element "pre" attrs content
+code (attrs: Attrs) (content: Content) -> Html = element "code" attrs content
 
 /// `<link rel="stylesheet">`, which has no children.
 stylesheet (url: String) -> Html = Raw "<link rel=\"stylesheet\" href=\"$(escape url)\">"
 
-/// A complete document with doctype, title, and extra head elements. The utility styles
+/// A complete document with a title and extra head elements. The utility styles
 /// the page uses are collected from its body and emitted as one `<style>` element.
 document (page_title: String) (head_extra: List Html) (content: Content) -> Html = (
     page_body := body {} content;
     Element "html" { lang = "en" } [
-        Raw "<!doctype html>",
         head {} [title {} page_title, utility_styles (styles_of page_body), ..head_extra],
         page_body,
     ]
@@ -70,44 +67,52 @@ document (page_title: String) (head_extra: List Html) (content: Content) -> Html
 
 /// Every utility style used in a tree, for `std.css.sheet`. A static build can also
 /// collect them across all pages into one stylesheet.
-styles_of: Html -> List Style
-styles_of (Element _ attrs children) = (attrs.css ?? []) <> (children |> std.list.flat_map styles_of)
+styles_of: Html -> List css.Style
+styles_of (Element _ { css := [] } children) = css <> (children |> list.flat_map styles_of)
 styles_of _ = []
 
 @private
-utility_styles (styles: List Style) -> Html =
-    case styles of
-        | [] => Raw ""
-        | _ => Raw "<style>$(std.css.sheet styles)</style>"
+utility_styles (styles: List css.Style) -> Html = case styles of
+    | [] => Raw ""
+    // A `</style>` in a value would end the element. In a string of CSS, `\/` is `/`.
+    | _ => Raw "<style>$(css.sheet styles |> string.replace "</" "<\\/")</style>"
 
+/// The text of a page or a part of one. An `html` element comes after its doctype.
 render: Html -> String
 render (Text s) = escape s
 render (Raw s) = s
-render (Element tag attrs children) =
-    "<$(tag)$(render_attrs attrs)>$(children |> std.list.map render |> join "")</$(tag)>"
+render (Element tag attrs children) = (
+    doctype := if tag == "html" then "<!doctype html>" else "";
+    inside := children |> list.map render |> list.join "";
+    "$(doctype)<$(tag)$(render_attrs attrs)>$(inside)</$(tag)>"
+)
 
 @private
 render_attrs (a: Attrs) -> String = (
+    { class?: Atom; css := []; id?: String; href?: String; title?: String; lang?: String } := a;
     // Conflicting utilities are resolved here: the later one wins.
-    classes := (case a.class of | Some c => [std.atom.name c] | None => [])
-        <> ((a.css ?? []) |> std.css.normalize |> std.list.map std.css.class_name);   // `??` binds looser than `|>`
-    pairs: List (String * Option String) = [
-        ("class", case classes of | [] => None | names => Some (join " " names)),
-        ("id", a.id),
-        ("href", a.href),
-        ("title", a.title),
-        ("lang", a.lang),
+    utilities := css |> std.css.normalize |> list.map std.css.class_name;
+    classes := case class of
+        | Some c => [std.atom.name c, ..utilities]
+        | None => utilities;
+    pairs := [
+        ("class", if list.is_empty classes then None else Some (list.join classes " ")),
+        ("id", id),
+        ("href", href),
+        ("title", title),
+        ("lang", lang),
     ];
     pairs
-        |> std.list.map (\(name, value) => case value of
-            | None => ""
-            | Some v => " $(name)=\"$(escape v)\"")
-        |> join ""
+        |> list.filter_map (\(name, value) => case value of
+            | None => None
+            | Some v => Some " $(name)=\"$(escape v)\"")
+        |> list.join ""
 )
 
+/// `s` with the characters that mean something in HTML written as text.
 escape (s: String) -> String =
     s
-        |> std.string.replace "&" "&amp;"
-        |> std.string.replace "<" "&lt;"
-        |> std.string.replace ">" "&gt;"
-        |> std.string.replace "\"" "&quot;"
+        |> string.replace "&" "&amp;"
+        |> string.replace "<" "&lt;"
+        |> string.replace ">" "&gt;"
+        |> string.replace "\"" "&quot;"

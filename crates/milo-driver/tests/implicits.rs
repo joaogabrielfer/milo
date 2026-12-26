@@ -61,6 +61,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/std.milo", 53);
     assert_program_passes("tests/programs/holes.milo", 16);
     assert_program_passes("tests/programs/constants.milo", 12);
+    assert_program_passes("tests/programs/html.milo", 13);
     assert_program_passes("tests/programs/operators.milo", 31);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);

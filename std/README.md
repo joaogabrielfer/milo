@@ -27,8 +27,9 @@ A module is `name.milo`, or `name/name.milo` when it has implementation files (b
 | [`prelude.milo`](./prelude.milo) | `Showable`, `Error`, `Eq`, `Ord`, `Hash` and their instances, `Sequence` and `Try`, `map_err`, `unreachable`. **Not a draft:** the compiler has it inside | Milo |
 | [`later/prelude.milo`](./later/prelude.milo) | What the prelude gets later: standard constructors and types | Milo |
 | [`list.milo`](./list.milo), [`string.milo`](./string.milo), [`int.milo`](./int.milo), [`float.milo`](./float.milo), [`option.milo`](./option.milo), [`range.milo`](./range.milo) | Functions on the types of the prelude. **Done** | Milo, and `@builtin` for text and `Float` |
-| [`css.milo`](./css.milo) | Draft. Tailwind-style utility styles as single-arity constructors, and stylesheet generation | Milo |
-| [`html.milo`](./html.milo) | Draft. HTML as plain data, plus rendering to text | Milo |
+| [`atom.milo`](./atom.milo) | `name`, the text of an atom. **Done** | `@builtin` |
+| [`css.milo`](./css.milo) | Tailwind-style utility styles as single-arity constructors, and stylesheet generation. **Done** | Milo |
+| [`html.milo`](./html.milo) | HTML as plain data, plus rendering to text. **Done** | Milo |
 | [`inspect.milo`](./inspect.milo) | Draft. `Inspect T`, how values are displayed by tools | Milo (default derived by the compiler) |
 | [`milo.milo`](./milo.milo) | Draft. The compiler as a library: load, check, query | Toolchain (`@builtin`) |
 | [`queue/queue.milo`](./queue/queue.milo) | Persistent FIFO queues: a sealed default (`module :> QueueSig`) and a `banker` alternative. **Done** | Milo |
@@ -42,4 +43,4 @@ Language features the drafts assume beyond Core v0:
 - **Views (`@view`)** (Phase 2) in `milo.syntax` and `web.snapshot`.
 - **`Cell`** (Phase 2) for event handlers and live state in `web.milo`.
 - **Internal file visibility** (exploratory) in `queue/impl/*.milo`.
-- Modules not drafted here: `std.atom` (`name: Atom -> String`), `std.math`, and the Phase 2 effect libraries (`std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`).
+- Modules not drafted here: `std.math`, and the Phase 2 effect libraries (`std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`).

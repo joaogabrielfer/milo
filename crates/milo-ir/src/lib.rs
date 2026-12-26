@@ -100,10 +100,11 @@ pub enum BuiltinId {
     FloatCeil,
     FloatRound,
     FloatSqrt,
+    AtomName,
 }
 
 impl BuiltinId {
-    pub const ALL: [BuiltinId; 34] = [
+    pub const ALL: [BuiltinId; 35] = [
         BuiltinId::Println,
         BuiltinId::Eprintln,
         BuiltinId::Panic,
@@ -138,6 +139,7 @@ impl BuiltinId {
         BuiltinId::FloatCeil,
         BuiltinId::FloatRound,
         BuiltinId::FloatSqrt,
+        BuiltinId::AtomName,
     ];
 
     /// The one that `std` declares with `@builtin`, by where it is: `std.string.trim`.
@@ -180,6 +182,7 @@ impl BuiltinId {
             BuiltinId::FloatCeil => "std.float.ceil",
             BuiltinId::FloatRound => "std.float.round",
             BuiltinId::FloatSqrt => "std.float.sqrt",
+            BuiltinId::AtomName => "std.atom.name",
             BuiltinId::FirstPiece => "first_piece",
             BuiltinId::HashOf => "hash_of",
             BuiltinId::ReadLine => "next_line",
