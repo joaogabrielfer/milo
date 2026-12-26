@@ -92,6 +92,11 @@ fn member_of(module: IrExpr, name: &str, span: Span) -> IrExpr {
     IrExprKind::GetField { module: Box::new(module), name: name.into() }.at(span)
 }
 
+/// Whether `name` stands for a fixed argument next to a hole (`fill_holes`).
+fn is_fixed(name: &str) -> bool {
+    name.starts_with("__fixed_")
+}
+
 impl Lowerer {
     /// `S`, and the name that evidence uses for it.
     fn parameter_names(&self, implicits: &[SigMember]) -> Vec<Vec<String>> {
@@ -185,6 +190,8 @@ impl Lowerer {
     pub(crate) fn takes_implicitly(&self, callee: &Expr) -> bool {
         match &callee.kind {
             ExprKind::Paren(e) => !self.facts.receives.contains_key(&callee.span) && self.takes_implicitly(e),
+            // What is at its place in the source has been evaluated, with its evidence.
+            ExprKind::Ident(name) if is_fixed(name) => false,
             ExprKind::Ident(_) | ExprKind::ImplicitApp { .. } => self.facts.evidence.contains_key(&callee.span),
             _ => false,
         }
@@ -192,6 +199,9 @@ impl Lowerer {
 
     /// The implicit arguments for the value of `e`.
     pub(crate) fn evidence_at(&mut self, e: &Expr) -> Option<Vec<IrExpr>> {
+        if matches!(&e.kind, ExprKind::Ident(name) if is_fixed(name)) {
+            return None;
+        }
         let evidence = self.facts.evidence.get(&e.span)?.clone();
         Some(evidence.iter().map(|x| self.lower_evidence(x, &[], e.span)).collect())
     }

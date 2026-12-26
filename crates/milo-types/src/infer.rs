@@ -22,7 +22,7 @@ use implicits::{leave_needs, needed_type, is_implicit, Implicits, Settling, Unme
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, bound_names, closest_match, is_prelude, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
+use milo_syntax::{bound_idents, bound_names, closest_match, fill_holes, is_prelude, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
 use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -2011,6 +2011,9 @@ impl Checker {
     fn infer_expr(&mut self, e: &Expr) -> Ty {
         let sp = e.span;
         let wanted = self.wanted.take();
+        if let Some(filled) = fill_holes(e, &mut |prefix| fresh_ident(&mut self.fresh_names, prefix)) {
+            return self.infer_wanted(&filled, wanted.as_ref());
+        }
         match &e.kind {
             ExprKind::Int(_) => prim(Prim::Int, sp),
             ExprKind::Float(_) => prim(Prim::Float, sp),
@@ -2092,10 +2095,6 @@ impl Checker {
                 mk(TyKind::Void, sp)
             }
             ExprKind::App { callee, args } => {
-                if args.iter().any(|a| matches!(a.kind, ExprKind::Hole)) {
-                    let lam = holes_to_lambda(e, &mut self.fresh_names);
-                    return self.infer(&lam);
-                }
                 self.infer_app(callee, args, sp)
             }
             ExprKind::Binary { op, lhs, rhs } => self.infer_binary(e, *op, lhs, rhs),
@@ -2343,12 +2342,6 @@ impl Checker {
 
     fn infer_binary(&mut self, whole: &Expr, op: BinOp, lhs: &Expr, rhs: &Expr) -> Ty {
         let sp = whole.span;
-        if !matches!(op, BinOp::PipeRight | BinOp::PipeLeft | BinOp::ComposeRight | BinOp::ComposeLeft)
-            && (matches!(lhs.kind, ExprKind::Hole) || matches!(rhs.kind, ExprKind::Hole))
-        {
-            let lam = holes_to_lambda(whole, &mut self.fresh_names);
-            return self.infer(&lam);
-        }
         let app = |callee: &Expr, args: Vec<Expr>| Expr {
             kind: ExprKind::App { callee: Box::new(callee.clone()), args },
             span: sp,
@@ -2984,39 +2977,6 @@ fn op_ref_lambda(op: BinOp, sp: Span, counter: &mut u32) -> Expr {
             }),
         },
         span: sp,
-    }
-}
-
-/// `add 2 _` as `\h => add 2 h`, and `_ * 2` as `\h => h * 2` (as `milo-hir` does).
-fn holes_to_lambda(e: &Expr, counter: &mut u32) -> Expr {
-    let mut params = Vec::new();
-    let mut fill = |x: &Expr, params: &mut Vec<Pat>| -> Expr {
-        if matches!(x.kind, ExprKind::Hole) {
-            let n = fresh_ident(counter, "hole");
-            params.push(Pat { kind: PatKind::Bind(n.clone()), span: x.span });
-            Expr { kind: ExprKind::Ident(n), span: x.span }
-        } else {
-            x.clone()
-        }
-    };
-    let body = match &e.kind {
-        ExprKind::App { callee, args } => Expr {
-            kind: ExprKind::App {
-                callee: callee.clone(),
-                args: args.iter().map(|a| fill(a, &mut params)).collect(),
-            },
-            span: e.span,
-        },
-        ExprKind::Binary { op, lhs, rhs } => {
-            let l = fill(lhs, &mut params);
-            let r = fill(rhs, &mut params);
-            Expr { kind: ExprKind::Binary { op: *op, lhs: Box::new(l), rhs: Box::new(r) }, span: e.span }
-        }
-        _ => e.clone(),
-    };
-    Expr {
-        kind: ExprKind::Lambda { implicits: Vec::new(), params, ret: None, body: Box::new(body) },
-        span: e.span,
     }
 }
 

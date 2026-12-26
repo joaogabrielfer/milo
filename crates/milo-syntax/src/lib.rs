@@ -3,6 +3,7 @@ pub mod derive;
 pub mod diag;
 pub mod free;
 pub mod hash;
+pub mod holes;
 pub mod lexer;
 pub mod lift;
 pub mod link;
@@ -22,6 +23,7 @@ pub use free::{
     bound_idents, bound_names, free_names, free_names_of_def, member_names, path_span, pun_expr, reads_of_def, reads_of_types,
     strongly_connected, FreeName, Reads,
 };
+pub use holes::fill_holes;
 pub use lexer::{lex, LexResult};
 pub use link::{is_name, link, stem_of, LinkResult, Source};
 pub use names::{declared_name, evidence_name, replace_names, shown_name, suggest_name, unbound_note, FileNames, Names, PRELUDE_TYPES, PRELUDE_VALUES, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, TOP};

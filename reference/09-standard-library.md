@@ -7,11 +7,11 @@
 use std.list
 
 @expect = "3, 5"
-odd := [2, 3, 4, 5] |> list.filter (\n => n % 2 == 1) |> list.map show |> list.join ", "
+odd := [2, 3, 4, 5] |> list.filter (_ % 2 == 1) |> list.map show |> list.join ", "
 
 // The full path works without a `use`.
 @expect = Some 3
-first_odd := std.list.find [2, 3, 4, 5] (\n => n % 2 == 1)
+first_odd := std.list.find [2, 3, 4, 5] (_ % 2 == 1)
 ```
 
 - **Any form of `use` works:** `use std.list`, `use std.list { sort, reverse }`, `use std { list, string }`, `use std.*`.
@@ -112,17 +112,6 @@ not_a_queue: Queue Int = [1]
 ```
 
 ## Surprising Cases
-
-**A hole belongs to the operator next to it.** `_ % 2 == 1` compares the function `_ % 2` with a number. Write the lambda.
-
-```milo
-
-@expect_error = $typeMismatch
-odd := [1, 2, 3] |> std.list.filter (_ % 2 == 1)
-
-@expect = [2, 3]
-one_operator := [1, 2, 3] |> std.list.filter (_ > 1)
-```
 
 **A signature after `.{…}` can use the types of the ones before it.** `equal` compares sequences of two types that have the same items.
 

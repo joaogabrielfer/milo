@@ -1,0 +1,72 @@
+// Partial application holes: `_` in applications and in chains of operators.
+
+use std.list
+
+xs := [1, 2, 3, 4]
+
+@expect = [2, 4]
+even := list.filter xs (_ % 2 == 0)
+
+@expect = [3, 5, 7, 9]
+arithmetic := list.map xs (_ * 2 + 1)
+
+@expect = [False, True]
+negated := list.map [True, False] (not _ and True)
+
+@expect = [9, 8, 7, 6]
+minus := list.map xs (-_ + 10)
+
+@expect = [1, 2]
+short_circuit := list.filter xs (_ < 3 or False)
+
+@expect = ["<a>", "<b>"]
+texts := list.map ["a", "b"] ("<" <> _ <> ">")
+
+// Each hole is a parameter.
+@expect = (True, False)
+two := (
+    in_order := (0 < _ and _ < 9);
+    (in_order 1 8, in_order 1 9)
+)
+
+// Parentheses and arguments end a chain.
+@expect = 8
+composed := 3 |> ((_ + 1) >> (_ * 2))
+
+@expect = [2, 3, 4, 5]
+of_an_argument := list.map xs (add _ 1)
+add a b := a + b
+
+@expect = [0, 7]
+fallback := list.map [None, Some 7] (_ ?? 0)
+
+@expect = [5, 6, 7, 8]
+after_a_pipe := xs |> list.map (_ + 4)
+
+// `?` next to a hole leaves the block that the lambda is made in.
+plus_parsed (text: String) := (
+    n := std.int.parse text ?;
+    f := (_ + (std.int.parse text ?) * n);
+    Some (f 1)
+)
+
+@expect = (Some 10, None)
+question_mark := (plus_parsed "3", plus_parsed "x")
+
+// A generic function made from a hole stays generic.
+pair_with_one := pair _ 1
+pair a b := (a, b)
+
+@expect = (("a", 1), (True, 1))
+generic := (pair_with_one "a", pair_with_one True)
+
+// A module keeps its place, so its members are checked with what it is for.
+@expect = "x:80"
+with_options := (connect _ { port = 80 }) "x"
+connect (host: String) (options: { port: Int }) := "$(host):$(options.port)"
+
+@expect = [[1, 9], [2, 9]]
+fixed_list := list.map [[1], [2]] (_ <> [4 + 5])
+
+@expect_error = $typeMismatch
+not_the_whole_call := list.filter xs (add _ 1 == 2)

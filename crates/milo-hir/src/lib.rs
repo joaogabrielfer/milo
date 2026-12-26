@@ -10,7 +10,7 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{is_prelude, bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span};
+use milo_syntax::{fill_holes, is_prelude, bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span};
 use milo_types::{Facts, PathFact, TryRow};
 use std::collections::{HashMap, HashSet};
 
@@ -1723,9 +1723,8 @@ impl Lowerer {
         if let Some(lowered) = self.lower_receiving(expr, exclude_self_global) {
             return lowered;
         }
-        // Handle partial application holes `_` on the nearest enclosing application or binary op
-        if self.contains_direct_hole(expr) {
-            return self.lower_hole_expression(expr);
+        if let Some(filled) = fill_holes(expr, &mut |prefix| self.fresh_name(prefix)) {
+            return self.lower_expr_excluding(&filled, exclude_self_global, is_tail);
         }
 
         match &expr.kind {
@@ -2055,7 +2054,9 @@ impl Lowerer {
             }
             ExprKind::Lambda { implicits, params, body, .. } => {
                 let value = self.lower_taking_lambda(implicits, params, body, expr.span);
-                match self.evidence_at(expr) {
+                // The function that holes make is at the place of its body, which has the evidence.
+                let evidence = if body.span == expr.span { None } else { self.evidence_at(expr) };
+                match evidence {
                     Some(args) => IrExprKind::Call { callee: Box::new(value), args, is_tail: false }.at(expr.span),
                     None => value,
                 }
@@ -2542,90 +2543,6 @@ impl Lowerer {
                 self.lower_expr(&rebuilt, is_tail)
             }
         }
-    }
-
-    fn contains_direct_hole(&self, expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::App { args, .. } => args.iter().any(|a| matches!(a.kind, ExprKind::Hole)),
-            ExprKind::Binary { op, lhs, rhs }
-                if !matches!(
-                    op,
-                    BinOp::PipeRight | BinOp::PipeLeft | BinOp::ComposeRight | BinOp::ComposeLeft
-                ) =>
-            {
-                matches!(lhs.kind, ExprKind::Hole) || matches!(rhs.kind, ExprKind::Hole)
-            }
-            _ => false,
-        }
-    }
-
-    fn lower_hole_expression(&mut self, expr: &Expr) -> IrExpr {
-        let mut params = Vec::new();
-        let replaced = match &expr.kind {
-            ExprKind::App { callee, args } => {
-                let mut new_args = Vec::with_capacity(args.len());
-                for arg in args {
-                    if matches!(arg.kind, ExprKind::Hole) {
-                        let name = self.fresh_name("hole");
-                        params.push(Pat {
-                            kind: PatKind::Bind(name.clone()),
-                            span: arg.span,
-                        });
-                        new_args.push(Expr {
-                            kind: ExprKind::Ident(name),
-                            span: arg.span,
-                        });
-                    } else {
-                        new_args.push(arg.clone());
-                    }
-                }
-                Expr {
-                    kind: ExprKind::App {
-                        callee: callee.clone(),
-                        args: new_args,
-                    },
-                    span: expr.span,
-                }
-            }
-            ExprKind::Binary { op, lhs, rhs } => {
-                let new_lhs = if matches!(lhs.kind, ExprKind::Hole) {
-                    let name = self.fresh_name("hole");
-                    params.push(Pat {
-                        kind: PatKind::Bind(name.clone()),
-                        span: lhs.span,
-                    });
-                    Expr {
-                        kind: ExprKind::Ident(name),
-                        span: lhs.span,
-                    }
-                } else {
-                    (**lhs).clone()
-                };
-                let new_rhs = if matches!(rhs.kind, ExprKind::Hole) {
-                    let name = self.fresh_name("hole");
-                    params.push(Pat {
-                        kind: PatKind::Bind(name.clone()),
-                        span: rhs.span,
-                    });
-                    Expr {
-                        kind: ExprKind::Ident(name),
-                        span: rhs.span,
-                    }
-                } else {
-                    (**rhs).clone()
-                };
-                Expr {
-                    kind: ExprKind::Binary {
-                        op: *op,
-                        lhs: Box::new(new_lhs),
-                        rhs: Box::new(new_rhs),
-                    },
-                    span: expr.span,
-                }
-            }
-            _ => unreachable!(),
-        };
-        self.lower_lambda(&params, &replaced, expr.span)
     }
 
     fn lower_op_ref(&mut self, op: BinOp, span: Span) -> IrExpr {

@@ -149,16 +149,12 @@ impl Def {
     /// function, but its body never sees its name.
     pub fn is_lambda(&self) -> bool {
         fn makes_one(e: &Expr) -> bool {
-            let is_hole = |e: &Expr| matches!(e.kind, ExprKind::Hole);
             match &e.kind {
                 ExprKind::Lambda { .. } | ExprKind::MultiLambda(_) | ExprKind::OpRef(_) => true,
                 // `(_ * 2)`
                 ExprKind::Paren(e) => makes_one(e),
-                ExprKind::App { args, .. } => args.iter().any(is_hole),
                 ExprKind::Binary { op: BinOp::ComposeRight | BinOp::ComposeLeft, .. } => true,
-                ExprKind::Binary { op: BinOp::PipeRight | BinOp::PipeLeft, .. } => false,
-                ExprKind::Binary { lhs, rhs, .. } => is_hole(lhs) || is_hole(rhs),
-                _ => false,
+                _ => crate::holes::only_holes(e),
             }
         }
         !self.is_function() && makes_one(&self.body)

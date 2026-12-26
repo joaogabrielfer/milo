@@ -59,6 +59,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/try.milo", 24);
     assert_program_passes("tests/programs/families.milo", 31);
     assert_program_passes("tests/programs/std.milo", 53);
+    assert_program_passes("tests/programs/holes.milo", 16);
     assert_program_passes("tests/programs/operators.milo", 31);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
@@ -634,6 +635,28 @@ main () := (
     let mut io = BufferedIo::default();
     run_file(&db, id, &mut io).unwrap();
     assert_eq!((io.out.as_str(), io.err.as_str()), ("1\n> 2\n4\n", "e1\ne2\n"));
+}
+
+/// What is fixed next to a hole is evaluated once, in order, when the lambda is made.
+#[test]
+fn fixed_arguments_of_holes_run_once() {
+    let src = "made (x: Int) := (println \"made $(x)\" !!; x)
+add3 a b c := a + b + c
+main () := (
+    f := add3 (made 1) _ (made 2);
+    g := (_ + made 3 > 0 and made 4 > 0);
+    println \"calls\" ?;
+    println (f 10) ?;
+    println (f 20) ?;
+    println (g (-9)) ?;
+    println (g 1)
+)
+";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", src);
+    let mut io = BufferedIo::default();
+    run_file(&db, id, &mut io).unwrap();
+    assert_eq!(io.out, "made 1\nmade 2\nmade 3\ncalls\n13\n23\nFalse\nmade 4\nTrue\n");
 }
 
 #[test]

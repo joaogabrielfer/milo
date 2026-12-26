@@ -65,7 +65,7 @@ changed := (
 )
 
 @expect = ([1, 3], [2, 4])
-parted := list.partition [1, 2, 3, 4] (\n => n % 2 == 1)
+parted := list.partition [1, 2, 3, 4] (_ % 2 == 1)
 
 @expect = ([(1, "a"), (2, "b")], [(0, "a"), (1, "b")])
 paired := (list.zip [1, 2, 3] ["a", "b"], list.enumerate ["a", "b"])
@@ -111,7 +111,7 @@ deduped := (list.dedupe [1, 2, 1, 3, 2], list.dedupe_by ["a", "b", "bb", "cc"] s
 @test
 long_lists () := (
     xs := std.range.to_list (1..=200000);
-    ys := xs |> list.map (_ + 1) |> list.filter (\n => n % 2 == 0) |> list.reverse |> list.sort;
+    ys := xs |> list.map (_ + 1) |> list.filter (_ % 2 == 0) |> list.reverse |> list.sort;
     if list.length ys != 100000 or list.first ys != Some 2 or list.last ys != Some 200000 then Err "wrong items";
     if list.length (list.flat_map xs (\x => [x, x])) != 400000 then Err "wrong length"
 )
