@@ -1067,6 +1067,10 @@ impl Checker {
         }
         let saved = self.s.save();
         let determined = self.assume_generic(&r.need.ty, g);
+        if g.unmet == Unmet::Refuse && !determined && self.is_about_outside(&r.need.ty) {
+            self.s.restore(saved);
+            return false;
+        }
         let found = match determined || force && g.unmet != Unmet::Defer {
             true => {
                 self.implicits.trials = 0;
@@ -1111,6 +1115,8 @@ impl Checker {
                     let slot = self.new_slot(Slot::Native(Evidence::Native));
                     self.implicits.slots[r.slot] = self.implicits.slots[slot].clone();
                 }
+                // What the function around it takes isn't known yet.
+                Unmet::Refuse if self.is_about_outside(&r.need.ty) => return false,
                 Unmet::Refuse | Unmet::Value | Unmet::Root => self.report_unresolved(r, g, endless || !r.without.is_empty()),
                 Unmet::Defer => return false,
             },
@@ -1247,6 +1253,29 @@ impl Checker {
             known = false;
         }
         known
+    }
+
+    /// Whether `t` is open only because of what a function around this one takes.
+    fn is_about_outside(&self, t: &Ty) -> bool {
+        let mut from = Vec::new();
+        vars_in(t, &mut from);
+        let (mut i, mut found) = (0, false);
+        while i < from.len() {
+            let v = from[i];
+            i += 1;
+            let state = &self.s.vars[v.0 as usize];
+            if state.level < self.s.level {
+                // Nothing is around the ones at the top of a file.
+                found |= state.level > 0;
+                continue;
+            }
+            // The callers of this one choose it, unless its type is written.
+            if self.implicits.written_vars.contains_key(&v) || state.lower.is_empty() && self.known_bound(&self.flows_to(v).1).is_none() {
+                return false;
+            }
+            state.lower.iter().for_each(|l| vars_in(l, &mut from));
+        }
+        found
     }
 
     /// Whether something that a `?` gives may get to `vars`, and that `?` isn't decided yet.
@@ -2208,7 +2237,15 @@ impl Checker {
         match function {
             _ if effect(&r.need.ty).is_some() => match g.unmet {
                 Unmet::Value => d.with_note("a value outside of functions is made once, before `main`, so it can't have effects").with_help(format!("make it a function, or a producer that takes what it needs, as in `f .{{{}: {shown}}} -> …`", r.need.name)),
-                _ => d.with_help(format!("a function with its result type written lists its effects: `{} .{{{}: {shown}}}`", shown_name(g.name), r.need.name)),
+                _ => {
+                    // With the ones that it lists already.
+                    let mut listed: Vec<String> = split_needs(&g.ty).0.iter().map(|n| format!("{}: {}", n.name, self.s.display_need(n))).collect();
+                    let is_taken = |name: &str| split_needs(&g.ty).0.iter().any(|n| &*n.name == name);
+                    let numbered = (2..).map(|i| format!("{}{i}", r.need.name));
+                    let name = std::iter::once(r.need.name.to_string()).chain(numbered).find(|n| !is_taken(n)).expect("there are more numbers than parameters");
+                    listed.push(format!("{name}: {shown}"));
+                    d.with_help(format!("a function with its result type written lists its effects: `{} .{{{}}}`", shown_name(g.name), listed.join("; ")))
+                }
             },
             true if r.native && shown.contains('\'') && !self.implicits.written_vars.values().any(|n| shown.contains(&format!("'{n}"))) => d.with_help(format!("write the type of the parameter, or list what it needs: `{} .{{{}: {shown}}}`", shown_name(g.name), r.need.name)),
             true => d.with_help(format!(

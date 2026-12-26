@@ -201,3 +201,46 @@ left_first := (implicit failing_out; more_of ())
 failing_out: Writes $out = { Channel :: $out; write text = Err (Other text) }
 said .{W: Writes $out} (text: String) (value: Int) -> Fallible (List Int) IoError = (println text ?; [value])
 more_of .{W: Writes $out} () -> Fallible Bool IoError = (said "left" 1 ?) > (said "right" 2 ?)
+
+// ---- Functions with written types inside others ----------------------------------
+
+// What they need of the other function's parameters is decided with that function.
+counted: (Int, Int) -> Int
+counted count bits = (
+    go (index: Int) -> Int =
+        if index == count or index > bits then index else go (index + 1);
+    go 0
+)
+
+@expect = (3, 5)
+count_results := (counted 3 9, counted 9 4)
+
+@expect_type = .{E: Eq ('A | Int)} -> 'A -> Bool
+is_one count := (
+    go (i: Int) -> Bool = i == count;
+    go 1
+)
+
+@expect = (True, False)
+one_results := (is_one 1, is_one 2)
+
+same_inside .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = (
+    go (_: Int) -> Bool = a == b;
+    go 1
+)
+
+@expect = (True, False)
+same_results := (same_inside "a" "a", same_inside [1] [2])
+
+// Two functions deep.
+within: (Int, String) -> String
+within limit text = (
+    go (i: Int) -> String = (
+        fits (j: Int) -> Bool = i + j <= limit;
+        if fits 1 then text else show i
+    );
+    go 1
+)
+
+@expect = ("yes", "1")
+within_results := (within 2 "yes", within 1 "yes")

@@ -59,7 +59,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/try.milo", 24);
     assert_program_passes("tests/programs/families.milo", 31);
     assert_program_passes("tests/programs/std.milo", 53);
-    assert_program_passes("tests/programs/operators.milo", 26);
+    assert_program_passes("tests/programs/operators.milo", 31);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
     assert_program_passes("tests/programs/deriving.milo", 12);
@@ -575,6 +575,10 @@ order_of_options := Some 1 < Some 2
 unlisted a b -> Bool = a == b
 no_type x -> Bool = x < 3
 generic (x: 'T) -> String = show x
+inside (a: 'T) (b: 'T) -> Bool = (go (_: Int) -> Bool = a == b; go 1)
+inside_declared: ('T, 'T) -> Bool
+inside_declared a b = (go (_: Int) -> Bool = a == b; go 1)
+inside_with_int (count: 'T) -> Bool = (go (i: Int) -> Bool = i == count; go 1)
 geo := { Shape ::= Dot | Line Int deriving Showable; dot := Dot }
 not_activated := show (geo.Line 1)
 Ids :: { Id: Type; first: Id }

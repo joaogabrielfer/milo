@@ -1473,14 +1473,21 @@ impl Checker {
         let mut tv = TvCtx::flex(self.s.level);
         let t = self.infer_clauses(clauses, declared, &mut tv);
         self.type_vars = around;
+        self.callers_choose(&tv);
+        self.leave_scope(scope);
+        t
+    }
+
+    /// The type variables that a definition writes are up to its callers.
+    fn callers_choose(&mut self, tv: &TvCtx) {
         for (name, t) in &tv.vars {
             if let TyKind::Var(v) = t.kind {
-                self.implicits.generic.push(v);
+                if !self.implicits.generic.contains(&v) {
+                    self.implicits.generic.push(v);
+                }
                 self.implicits.written_vars.insert(v, Rc::from(name.split('/').next().unwrap_or(name)));
             }
         }
-        self.leave_scope(scope);
-        t
     }
 
     fn infer_clauses(&mut self, clauses: &[(&Item, &Def)], declared: Declared<'_>, tv: &mut TvCtx) -> Ty {
@@ -1652,6 +1659,8 @@ impl Checker {
                 _ => None,
             };
             self.type_vars.extend(tv.vars.iter().map(|(n, t)| (n.clone(), t.clone())));
+            // The functions inside are decided before this one is.
+            self.callers_choose(tv);
             let body = self.infer_literal_as(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             self.check_definition_ops(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             let ctx = match &ret_ann {

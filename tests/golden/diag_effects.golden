@@ -80,7 +80,7 @@ error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
 12 | only_err .{W: Writes $err} (n: Int) -> Status IoError = println n
    |                                                         ^^^^^^^ `println` needs it
    |
-   = help: a function with its result type written lists its effects: `only_err .{W: Writes $out}`
+   = help: a function with its result type written lists its effects: `only_err .{W: Writes $err; W2: Writes $out}`
 
 error[$typeMismatch]: mismatched types in the field `panic`
     --> main.milo:13:21
