@@ -1,0 +1,172 @@
+@module.doc = "`?`, `?!`, `!!` and `??` on types of your own, through `Try`."
+
+Validation T E ::= Valid T | Invalid E
+
+implicit Try (Validation 'T 'E) = {
+    Value :: 'T
+    Failure :: Invalid 'E
+    split v = case v of
+        | Valid x => Continue x
+        | Invalid e => Break (Invalid e)
+}
+
+positive: Int -> Validation Int String
+positive n = if n > 0 then Valid n else Invalid "$(n) isn't positive"
+
+// ---- `?` unwraps, or leaves the block with the failure -------------------------
+
+add a b := (
+    x := positive a ?;
+    y := positive b ?;
+    Valid (x + y)
+)
+
+@expect_type = Validation Int String
+@expect = Valid 5
+both := add 2 3
+
+@expect = Invalid "-1 isn't positive"
+second := add 2 (-1)
+
+// A result type that is written limits what can leave.
+checked: (Int, Int) -> Validation Int String
+checked a b = Valid ((positive a ?) * (positive b ?))
+
+@expect = Invalid "0 isn't positive"
+checked_fails := checked 0 2
+
+// ---- The other operators -------------------------------------------------------
+
+@expect = 7
+fallback := positive 0 ?? 7
+
+@expect = 3
+no_fallback := positive 3 ?? 7
+
+out_of_function n := (
+    x := (y := positive n ?!; y + 1);
+    Valid x
+)
+
+@expect = [Valid 5, Invalid "0 isn't positive"]
+function_exits := [out_of_function 4, out_of_function 0]
+
+@expect = 4
+unwrapped := positive 4 !!
+
+// ---- One operator after the other ----------------------------------------------
+
+parsed: String -> Fallible (Validation Int String) String
+parsed s = if s == "" then Err "empty" else positive (if s == "one" then 1 else -1)
+
+twice s := (parsed s ? ?) + 10
+
+@expect = [11, Invalid "-1 isn't positive", Err "empty"]
+nested := [twice "one", twice "two", twice ""]
+
+// ---- Generic payloads ----------------------------------------------------------
+
+first_of v d := v ?? d
+
+wrap x := Valid x ?
+
+@expect = 5
+wrapped := wrap 5
+
+get: (Validation 'T 'E, 'T) -> 'T
+get v d = v ?? d
+
+@expect = "x"
+got := get (Invalid 1) "x"
+
+both_of (a: Validation 'A 'E) (b: Validation 'B 'E) := Valid ((a ?), (b ?))
+
+@expect = Valid (1, "b")
+pair := both_of (Valid 1) (Valid "b")
+
+@expect = Invalid $no
+no_pair := both_of (Valid 1) (Invalid $no)
+
+// ---- In recursive functions and loops ------------------------------------------
+
+sum xs := case xs of
+    | [] => Valid 0
+    | [x, ..rest] => Valid ((positive x ?) + (sum rest ?))
+
+@expect = [Valid 6, Invalid "0 isn't positive"]
+sums := [sum [1, 2, 3], sum [1, 0, 3]]
+
+// ---- Another type, whose failure is another value ------------------------------
+
+Step ::= Next Int | Done
+
+implicit Try Step = {
+    Value :: Int
+    Failure :: Done
+    split s = case s of
+        | Next n => Continue n
+        | Done => Break Done
+}
+
+advance (s: Step) := Next ((s ?) + 1)
+
+@expect = [Next 2, Done]
+steps := [advance (Next 1), advance Done]
+
+// ---- Local modules, and modules that need others -------------------------------
+
+Got ::= Got Int | Lost
+
+local n := (
+    implicit Try Got = { Value :: Int; Failure :: Lost; split g = case g of | Got x => Continue x | Lost => Break Lost };
+    g := if n > 0 then Got n else Lost;
+    g ?? -1
+)
+
+@expect = [4, -1]
+locals := [local 4, local 0]
+
+// ---- Functions that ask for a `Try` --------------------------------------------
+
+or_else .{T: Try 'M} (x: 'M) (d: T.Value) -> T.Value = case T.split x of
+    | Continue v => v
+    | Break _ => d
+
+@expect = 1
+of_own := or_else (Invalid "a") 1
+
+@expect = [1, 2]
+of_options := [or_else (Some 1) 5, or_else None 2]
+
+maybe: Int -> Int | None
+maybe n = if n > 0 then n else None
+
+@expect = [1, 2]
+of_nullables := [or_else (maybe 1) 5, or_else (maybe 0) 2]
+
+failing: Int -> Fallible Int String
+failing n = if n > 0 then n else Err "no"
+
+@expect = [1, 2]
+of_fallibles := [or_else (failing 1) 5, or_else (failing 0) 2]
+
+result: Int -> Result Int String
+result n = if n > 0 then Ok n else Err "no"
+
+@expect = [1, 2]
+of_results := [or_else (result 1) 5, or_else (result 0) 2]
+
+// Inferred functions ask their callers.
+or_zero x := or_else x 0
+
+@expect = [3, 0, 4]
+zeros := [or_zero (Valid 3), or_zero (Invalid "a"), or_zero (Some 4)]
+
+// The standard types stay as they are, and so does generic code.
+generic x := x ?? 0
+
+@expect = Invalid "a"
+only_err := generic (Invalid "a")
+
+@expect = 0
+replaced := generic (Err "a")

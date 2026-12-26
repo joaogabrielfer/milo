@@ -36,6 +36,8 @@ pub enum TryRow {
     Option,
     /// `None` fails, and everything else passes through as it is.
     Nullable,
+    /// A module of the program says it, which is the evidence at the same place.
+    Module,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

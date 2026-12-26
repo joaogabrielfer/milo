@@ -20,8 +20,8 @@ A module is `name.milo`, or `name/name.milo` when it has implementation files (b
 | Module | What it is | Implemented by |
 |---|---|---|
 | [`std.milo`](./std.milo) | The root: one static `import` binding per module | Milo |
-| [`prelude.milo`](./prelude.milo) | `Showable`, `Error`, `Eq`, `Ord`, `Hash` and their instances, `map_err`, `unreachable`. **Not a draft:** the compiler has it inside | Milo |
-| [`later/prelude.milo`](./later/prelude.milo) | What the prelude gets later: standard constructors and types, `Try` | Milo |
+| [`prelude.milo`](./prelude.milo) | `Showable`, `Error`, `Eq`, `Ord`, `Hash` and their instances, `Sequence` and `Try`, `map_err`, `unreachable`. **Not a draft:** the compiler has it inside | Milo |
+| [`later/prelude.milo`](./later/prelude.milo) | What the prelude gets later: standard constructors and types | Milo |
 | [`css.milo`](./css.milo) | Tailwind-style utility styles as single-arity constructors, and stylesheet generation | Milo |
 | [`html.milo`](./html.milo) | HTML as plain data, plus rendering to text | Milo |
 | [`inspect.milo`](./inspect.milo) | `Inspect T`, how values are displayed by tools | Milo (default derived by the compiler) |

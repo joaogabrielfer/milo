@@ -208,6 +208,7 @@ impl<'a> Parser<'a> {
             items,
             hides_types: false,
             names_sequence: false,
+            names_try: false,
             imports: self.imports(),
             names: Names::default(),
             derived: Vec::new(),

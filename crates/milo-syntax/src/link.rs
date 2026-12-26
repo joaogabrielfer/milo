@@ -71,7 +71,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     let Some(root) = sources.last() else { panic!("a program has a file") };
     let (module_attrs, span, several) = (Vec::new(), root.file.span, sources.len() > 1);
     let last = sources.len() - 1;
-    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, names_sequence: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
+    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, names_sequence: false, names_try: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
     for (i, source) in sources.into_iter().enumerate() {
         file.module_attrs.extend(source.file.module_attrs.iter().cloned());
         let items = l.file(source, i == last, several);
@@ -89,6 +89,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     file.items.splice(0..0, l.wanted.items());
     file.hides_types = l.hides_types || l.wanted.names_types();
     file.names_sequence = l.wanted.names_sequence();
+    file.names_try = l.wanted.names_try();
     file.names = l.names;
     let mut diagnostics = l.diagnostics;
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));

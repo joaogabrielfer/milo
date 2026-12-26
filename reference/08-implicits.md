@@ -561,6 +561,7 @@ The prelude is a Milo file, [`std/prelude.milo`](../std/prelude.milo), that the 
 | `Hash T :: { equality: Eq T; hash: T -> Int }` | For what has an `Eq` |
 | `Error E :: { error: E -> String }` | For `IoError` |
 | `Sequence S :: { Item: Type; uncons: S -> Nil \| Cons Item S }` | For lists, ranges and strings |
+| `Try T :: { Value: Type; Failure: Type; split: T -> Continue Value \| Break Failure }` | For `Fallible`, `Result`, `Option` and `Nullable` |
 | `map_err x f` | Changes the error in an `Err` |
 | `unreachable why` | Stops the program, for a place that is never reached |
 
@@ -852,6 +853,59 @@ found := for x in Doubled (1..=10) => (if x > 5 then Err x else ())
 ```milo
 @expect_error = $typeMismatch
 over_a_number () := for x in 5 => println x
+```
+
+## Failing With Your Types
+
+`?`, `?!`, `!!` and `??` work on a type of yours that has a `Try`. Its `split` says whether a value is a success, and what is in it:
+
+```milo
+Validation T E ::= Valid T | Invalid E
+
+implicit Try (Validation 'T 'E) = {
+    Value :: 'T
+    Failure :: Invalid 'E
+    split v = case v of
+        | Valid x => Continue x
+        | Invalid e => Break (Invalid e)
+}
+
+positive (n: Int) := if n > 0 then Valid n else Invalid "$(n) isn't positive"
+
+@expect_type = (Int, Int) -> Validation Int String
+add a b := (
+    x := positive a ?;
+    y := positive b ?;
+    Valid (x + y)
+)
+
+@expect = [Valid 5, Invalid "0 isn't positive"]
+sums := [add 2 3, add 2 0]
+
+@expect = 7
+replaced := positive 0 ?? 7
+```
+
+- **What fails leaves as it is.** `?` gives the block what is in the `Break`, so a block can fail with an `Invalid` and with an `Err`.
+- **The compiler knows the standard types by itself:** what is in the [table of failures](02-functions-and-control.md) comes first, and an instance of yours changes nothing there. A `Validation Int String | Err $offline` has an `Err`, so only that fails.
+- **Generic code still fails only with `Err`.** `x ?? 0` in a function that takes anything does the same for a `Validation` as for a number.
+- **Loose statements don't use `Try`.** `positive 0;` goes on to the next statement, with a warning about the value that is dropped.
+- **Without a `Try`**, the type can't fail, which is the `useless_try` warning. For a union of your type and another, use `case` first.
+
+A function can also ask for a `Try`. Then the standard types fit too, each by the kind that it is:
+
+```milo
+or_else .{T: Try 'M} (x: 'M) (d: T.Value) -> T.Value = case T.split x of
+    | Continue v => v
+    | Break _ => d
+
+@expect = [1, 2]
+of_options := [or_else (Some 1) 5, or_else None 2]
+
+parse s := if s == "one" then 1 else Err "not a number"
+
+@expect = [1, 0]
+of_errors := [or_else (parse "one") 0, or_else (parse "?") 0]
 ```
 
 ## Deriving Instances
@@ -1157,7 +1211,7 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **The other signatures of the standard library.** `Files`, `Logs`, `Try` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
+- **The other signatures of the standard library.** `Files`, `Logs` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
 - **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Signatures of types that take types** (`Functor 'F`).
 - **The files of `Interacts`.**

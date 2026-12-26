@@ -333,7 +333,7 @@ fn covered_programs_check_and_run() {
 /// What fails depends on the static type, and `Err` leaves a block at a loose statement.
 #[test]
 fn failing_programs_check_and_run() {
-    assert_program_passes("tests/programs/failures.milo", 19);
+    assert_program_passes("tests/programs/failures.milo", 26);
 }
 
 #[test]

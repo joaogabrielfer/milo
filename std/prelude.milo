@@ -56,6 +56,18 @@ Neg T :: Pure { neg: T -> T }
 /// Values that are equal by `equality` have the same `hash`.
 Hash T :: Pure { equality: Eq T; hash: T -> Int }
 
+/// What `?`, `?!`, `!!` and `??` do with a type of your own: whether a value is a success, which
+/// goes on as a `Value`, or a failure, which leaves as it is. The compiler knows by itself how
+/// `Fallible`, `Result`, `Option` and `Nullable` fail.
+Try T :: Pure {
+    Value: Type
+    Failure: Type
+    split: T -> Continue Value | Break Failure
+}
+
+Continue (value: 'V)
+Break (failure: 'F)
+
 /// What `for x in s` loops over. `uncons` gives the first item and the others.
 Sequence S :: {
     Item: Type
@@ -413,3 +425,44 @@ hash_part .{H: Hash 'T} (x: 'T) -> Int = H.hash x
 @private
 mix (before: Int) (hash: Int) -> Int =
     (before % 2_147_483_647 * 1_000_003 + hash % 2_147_483_647) % 2_147_483_647
+
+// ---- Success and failure -------------------------------------------------------
+
+// For functions that ask for a `Try`. More than one of these can fit, so the compiler chooses by
+// what the type can be: only `Ok` and `Err`, else an `Err`, else only `Some` and `None`, else a `None`.
+
+@implicit
+try_fallible: Try (Fallible 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split x = case x of
+        | Err e => Break (Err e)
+        | v => Continue v
+}
+
+@implicit
+try_result: Try (Result 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split x = case x of
+        | Ok v => Continue v
+        | Err e => Break (Err e)
+}
+
+@implicit
+try_option: Try (Option 'T) = {
+    Value :: 'T
+    Failure :: None
+    split x = case x of
+        | Some v => Continue v
+        | None => Break None
+}
+
+@implicit
+try_nullable: Try (Nullable 'T) = {
+    Value :: 'T
+    Failure :: None
+    split x = case x of
+        | None => Break None
+        | v => Continue v
+}

@@ -173,3 +173,52 @@ small n := if n > 3 then Err $big else n
 
 @expect = [3, Err $big, Err $small]
 chained := [and_then 3 small, and_then 5 small, and_then (Err $small) small]
+
+// ---- Parameters that only a declaration types ----------------------------------
+
+or_other: (Option 'T, 'T) -> 'T
+or_other x d = x ?? d
+
+@expect = 5
+none_replaced := or_other None 5
+
+number_or: (Int | None, Int) -> Int
+number_or x d = x ?? d
+
+@expect = [1, 5]
+numbers_or := [number_or 1 5, number_or None 5]
+
+both_inner: Result (Option Int) String -> Result Int String | None
+both_inner x = Ok (x ? ?)
+
+@expect = [Ok 1, None, Err "a"]
+inner_parts := [both_inner (Ok (Some 1)), both_inner (Ok None), both_inner (Err "a")]
+
+// Also for what they are taken apart into.
+of_pair: (Option Int * Int) -> Int
+of_pair (a, b) = a ?? b
+
+@expect = 4
+pair_replaced := of_pair (None, 4)
+
+or_zeros: List (Option Int) -> List Int
+or_zeros xs = case xs of
+    | [] => []
+    | [x, ..rest] => [x ?? 0, ..or_zeros rest]
+
+@expect = [0, 1]
+zeros_replaced := or_zeros [None, Some 1]
+
+added: List (Int | Err String) -> Int | Err String
+added xs = case xs of
+    | [] => 0
+    | [x, ..rest] => (x ?) + (added rest ?)
+
+@expect = [3, Err "a"]
+all_added := [added [1, 2], added [1, Err "a", 2]]
+
+checked_first: (() | Err String) -> Int | Err String
+checked_first x = (x; 6)
+
+@expect = [6, Err "a"]
+loose_ones := [checked_first (), checked_first (Err "a")]

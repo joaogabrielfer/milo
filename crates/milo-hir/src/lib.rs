@@ -2783,7 +2783,21 @@ impl Lowerer {
     ) -> IrExpr {
         let failing = self.fn_stack.last_mut().unwrap().alloc_local(None);
         let unwrapped = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let branch = |pat: IrPat, body: IrExpr| IrBranch { pat, guard: None, body, span };
         let (failure, wrapper) = match row {
+            TryRow::Module => {
+                let split = match self.operator_module(span) {
+                    Some(module) => self.combine_with(module, "split", vec![operand], false, span),
+                    None => operand,
+                };
+                let failed = on_failure(self, IrExprKind::Local(failing).at(span));
+                let of = |ctor: &str, slot| IrPat::Ctor { ctor_id: self.ctor_names[ctor], args: vec![IrPat::Bind(slot)] };
+                let branches = vec![
+                    branch(of("Break", failing), failed),
+                    branch(of("Continue", unwrapped), IrExprKind::Local(unwrapped).at(span)),
+                ];
+                return IrExprKind::Case { scrutinee: Box::new(split), branches, pass_through: false }.at(span);
+            }
             TryRow::Fallible => (IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Wild] }, None),
             TryRow::Result => (IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Wild] }, Some(CTOR_OK)),
             TryRow::Option => (IrPat::Ctor { ctor_id: CTOR_NONE, args: Vec::new() }, Some(CTOR_SOME)),
@@ -2794,7 +2808,6 @@ impl Lowerer {
             Some(ctor_id) => IrPat::Ctor { ctor_id, args: vec![IrPat::Bind(unwrapped)] },
             None => IrPat::Bind(unwrapped),
         };
-        let branch = |pat: IrPat, body: IrExpr| IrBranch { pat, guard: None, body, span };
         let branches = vec![
             branch(IrPat::As { pat: Box::new(failure), slot: failing }, failed),
             branch(success, IrExprKind::Local(unwrapped).at(span)),

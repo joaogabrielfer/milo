@@ -16,6 +16,8 @@ pub struct File {
     pub hides_types: bool,
     /// The program says how to loop over a type, or may: it names `Sequence`.
     pub names_sequence: bool,
+    /// The program says how a type of its own fails, or may: it names `Try`.
+    pub names_try: bool,
     /// The files that it imports, with `import` or `use`, and where.
     pub imports: Vec<(String, Span)>,
     /// What each file calls the names of the program.

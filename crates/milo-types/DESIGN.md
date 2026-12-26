@@ -180,6 +180,14 @@ A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the tes
 1. `decide_failures(level)` runs at the end of each local definition and each group of recursive bindings, before generalizing. It picks the row from what has reached the operand so far.
 2. `record_failures` runs when everything is solved, and works the row out again. If it changed, that is `$unclearFailure`, since the types were computed with the first one. Then it fills `Facts`.
 
+**Types of the program** (`TryRow::Module`). A type in no row, all of whose parts are known, can have a `Try` (`split_by_module`):
+- It is only looked for in a program that names `Try` (`File::names_try`), and where a module in scope may be for one of the parts (`may_split`). Otherwise the operator is useless, as before.
+- The module is evidence at the operator, and `milo-hir` calls its `split`. The success is its `Value`, and its `Failure` goes where failures go.
+- The requirement is never forwarded: how a type fails is known where the operator is written.
+- The prelude has a module for each other row, for functions that ask for a `Try 'M`. They overlap, so `standard_try` picks one by the row of the type. An operator never uses them.
+
+**Parameters that only a declaration types** (`get: (Option 'T, 'T) -> 'T`) have what the declaration says (`said`) as their parts.
+
 **Loose statements.** `foo;` exits the enclosing block with the `Err` members of its static type:
 - A generic type never exits, so generic code does the same at every instantiation.
 - If the statement is always an error (or `Void`), the rest of the block adds nothing to the block's type.
@@ -194,7 +202,6 @@ A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the tes
 **Display.** Unions put type variables first and failures last (`'A | Int | Err $e`). Next to an `Err`, `'A \ Err Any` prints as `'A`.
 
 **Limits:**
-- A library can't define its own `Try` until implicits arrive (M5).
 - `println` has the type `… -> () | Err ?`. Its error is unknown until `std` exists, so a block with a loose `println` shows `Err ?`.
 
 ## The type table (slice 3.5)
@@ -405,7 +412,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.4** (done) | Derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`; result types that come from evidence (`S.R`); arithmetic and `<>`; definitions of operators | 5.2, 5.3 |
 | **5.5** (done) | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
 | **5.6** (done) | `Pure` | 5.5 |
-| **5.7** (`Sequence` done) | `Sequence` in `for`, `Try` in `?`, and `Error` in `!!` and `main` | 5.4 |
+| **5.7** (`Sequence` and `Try` done) | `Sequence` in `for`, `Try` in `?`, and `Error` in `!!` and `main` | 5.4 |
 
 ### Operators
 
@@ -495,7 +502,7 @@ It costs 2–6% of the time to check a program.
 | `$errorInSuccess` | The success part of a `Fallible` can be an `Err`. |
 | `$unclearFailure` | What `?` (or `?!`, `??`, `!!`) treats as a failure was decided before the type was known, and turned out different. |
 | `$unusedValue` | Lint `unused_value`, reported by `milo-hir` from `Facts`: a statement drops a value other than `()`. |
-| `$uselessTry` | Lint `useless_try`, likewise: the operand can't fail. |
+| `$uselessTry` | Lint `useless_try`, likewise: the operand can't fail, and the program has no `Try` for it. |
 | `$missingField` | A module lacks a field that is read, or a field or type that its signature needs. |
 | `$optionalField` | A field that may be absent is used as if it were there. |
 | `$hiddenField` | A module's type doesn't mention an optional field, so it could have one of another type. |

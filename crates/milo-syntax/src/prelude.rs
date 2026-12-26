@@ -24,7 +24,7 @@ pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
 
 /// The signatures that it has implicits of, each with a member that only it has.
 const SIGNATURES: &[(&str, &str)] =
-    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Sequence", "uncons")];
+    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Sequence", "uncons"), ("Try", "split")];
 
 /// The signatures of the operators that give a result of another type, each with its member. The
 /// operators only look for modules of the ones that a program names: without another module, only
@@ -191,7 +191,8 @@ impl Wanted {
 
     /// Notes a member of a signature, because one of the prelude's fits any with the same members.
     pub fn member(&mut self, name: &str) {
-        if let Some((signature, _)) = SIGNATURES.iter().find(|(_, member)| *member == name) {
+        // `split` is a name that much else has: see `arithmetic`.
+        if let Some((signature, _)) = SIGNATURES.iter().find(|(s, member)| *member == name && *s != "Try") {
             self.names.insert(signature.to_string());
         }
         if BASE.iter().any(|(_, member)| *member == name) {
@@ -199,8 +200,11 @@ impl Wanted {
         }
     }
 
-    /// Notes the members of a signature that is for an operator, as `Mul` in the prelude is.
+    /// Notes the members of a signature that is for an operator, as `Mul` and `Try` in the prelude are.
     pub fn arithmetic(&mut self, members: &[&str]) {
+        if ["split", "Value", "Failure"].iter().all(|m| members.contains(m)) {
+            self.names.insert("Try".to_string());
+        }
         for (signature, member) in ARITHMETIC {
             if members.contains(member) && (*signature == "Neg" || members.contains(&"R")) {
                 self.names.insert(signature.to_string());
@@ -213,10 +217,15 @@ impl Wanted {
         self.names.contains("Sequence")
     }
 
+    /// The same for `Try`.
+    pub fn names_try(&self) -> bool {
+        self.names.contains("Try")
+    }
+
     /// Whether the program has signatures of the prelude whose modules say a type. One that only
     /// has loops has no use for what the type checker does for those.
     pub fn names_types(&self) -> bool {
-        self.names_sequence() || ARITHMETIC.iter().any(|(s, _)| self.names.contains(*s))
+        self.names_sequence() || self.names_try() || ARITHMETIC.iter().any(|(s, _)| self.names.contains(*s))
     }
 
     /// The items to put before the ones of the program.

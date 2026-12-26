@@ -683,6 +683,55 @@ impl Checker {
         self.implicits.globals.contains_key(name)
     }
 
+    /// Which of the definitions inferred together is being inferred.
+    pub(super) fn owner(&self) -> usize {
+        self.implicits.owner
+    }
+
+    /// Whether a `Try` of the program may be for one of `parts`, for a use at `at`.
+    pub(super) fn may_split(&self, parts: &[Ty], scope: &Rc<Scope>, at: Span) -> bool {
+        let is_hidden = |t: &Ty| matches!(t.kind, TyKind::Abstract(..));
+        let is_for = |t: &Ty| {
+            let head = self.head(t);
+            match t.kind {
+                TyKind::Var(_) => true,
+                _ if is_hidden(t) => parts.iter().any(is_hidden),
+                _ => head.is_some() && parts.iter().any(|p| self.head(p) == head),
+            }
+        };
+        let mut scope = Some(scope);
+        while let Some(s) = scope.filter(|s| !Rc::ptr_eq(s, &self.implicits.prelude)) {
+            let fits = |c: &Rc<Candidate>| match &*c.scheme.borrow() {
+                Some(Scheme::Mono(t) | Scheme::Poly { ty: t, .. }) => {
+                    matches!(self.subject(split_needs(t).1), Some(("Try", of)) if self.s.sources(&of).iter().any(is_for))
+                }
+                None => false,
+            };
+            if s.own.iter().any(|c| !c.is_around(at) && fits(c)) {
+                return true;
+            }
+            scope = s.outer.as_ref();
+        }
+        false
+    }
+
+    /// Asks for the module that splits a value of the type `t`, which `of` is without what else
+    /// gets to `t`. It says the types in `gives`: of a success and of a failure.
+    pub(super) fn ask_to_split(&mut self, of: &Ty, t: &Ty, gives: [&Ty; 2], sym: &str, at: Span, (scope, owner): (Rc<Scope>, usize)) {
+        let whole = subst(&self.template("Try").expect("the program names it"), std::slice::from_ref(t));
+        let TyKind::Exists(_, body) = &whole.kind else { return };
+        let given = |m: &TypeMember| gives[usize::from(&*m.name == "Failure")].clone();
+        let known: Vec<(u32, TypeMember)> =
+            Solver::hidden_members(&whole).into_iter().map(|(id, m)| (id, TypeMember { ty: given(&m), ..m })).collect();
+        let ty = self.s.fill(body, &known);
+        let need = Need { name: Rc::from("T"), ty, written: Some(Written { name: Rc::from("Try"), args: vec![(of.clone(), false)] }), from: None };
+        // It is `Pure`, so nothing around it carries effects because of it.
+        let slot = self.require_in(need, at, &Rc::from(sym), scope, owner, Vec::new(), Vec::new());
+        self.implicits.requirements.last_mut().expect("just added").native = true;
+        self.implicits.uses.insert(at, vec![slot]);
+        self.decide_last();
+    }
+
     /// Decides what was asked for last, if its types say enough. Otherwise it waits.
     pub(super) fn decide_last(&mut self) {
         let r = self.implicits.requirements.pop().expect("just asked for");
@@ -980,6 +1029,7 @@ impl Checker {
     /// the function around it.
     fn decide(&mut self, r: &Requirement, groups: &[Settling<'_>], force: bool) -> bool {
         let g = groups.get(r.owner).unwrap_or(&groups[0]);
+        let is_try = r.native && matches!(self.subject(&r.need.ty), Some(("Try", _)));
         if let Some((a, b)) = &r.compared {
             let mut vars = Vec::new();
             vars_in(a, &mut vars);
@@ -1017,6 +1067,8 @@ impl Checker {
             // What is missing is decided on its own.
             Found::Partly(choice) if !endless => self.use_choice(&choice, r),
             _ => match g.unmet {
+                // How a type fails is known where the operator is written.
+                Unmet::Forward if is_try => self.report_unresolved(r, g, endless || !r.without.is_empty()),
                 Unmet::Forward => self.forward(r, g),
                 Unmet::Refuse | Unmet::Value | Unmet::Root if r.native && self.combine_as_built_in(&r.need, &r.what, r.at) => {
                     let slot = self.new_slot(Slot::Native(Evidence::Native));
@@ -1575,7 +1627,7 @@ impl Checker {
     /// Makes a module for a union out of those of its cases.
     fn search_cases(&mut self, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Option<Found> {
         let (signature, of) = self.subject(&need.ty)?;
-        if matches!(signature, "Ord" | "Sequence") || is_arithmetic(signature) {
+        if matches!(signature, "Ord" | "Sequence" | "Try") || is_arithmetic(signature) {
             return None;
         }
         let cases = self.cases(&of)?;
@@ -1732,9 +1784,14 @@ impl Checker {
         let mut fits: Vec<(Rc<Candidate>, Choice)> = Vec::new();
         let tried = tried_for(path, &path[path.len() - 1].goal);
         let own = &scope.own;
+        let row = match self.standard_try(need).filter(|_| std::ptr::eq(scope, &*self.implicits.prelude)) {
+            // An operator only asks for what is in none of the prelude's rows.
+            Some(_) if r.native && path.len() == 1 => Some(""),
+            row => row,
+        };
         // The same module registered twice in a scope is one candidate.
         let again = |c: &Rc<Candidate>| tried.iter().any(|t| Rc::ptr_eq(t, c) || t.id == c.id && own.iter().any(|o| Rc::ptr_eq(o, t))) || c.is_around(r.at);
-        for c in self.likely(scope, need).into_iter().filter(|c| !again(c)) {
+        for c in self.likely(scope, need).into_iter().filter(|c| !again(c) && row.is_none_or(|row| *c.id == *row)) {
             if c.hidden.get() || c.after && c.span.file == r.at.file && r.at.start < c.span.end || fits.iter().any(|(f, _)| f.id == c.id) {
                 continue;
             }
@@ -2001,6 +2058,14 @@ impl Checker {
                 return;
             }
         }
+        if let Some(("Try", of)) = self.subject(&r.need.ty).filter(|_| r.native) {
+            let sources = self.s.sources(&of);
+            let first = sources.first().and_then(|t| self.head(t));
+            if sources.iter().any(|t| self.head(t) != first) {
+                self.push_once(d.with_help(format!("`{}` takes one kind of value apart: use `case` first to tell them apart", r.what)));
+                return;
+            }
+        }
         let (how, why) = (self.how_to_get(r), self.why_not(r));
         if self.implicits.mixed && why.is_none() && !(r.native && shown.contains('\'')) {
             d = d.with_note("this is a union with cases that can't be told apart when the program runs");
@@ -2195,6 +2260,11 @@ impl Checker {
         if r.get_type("Item").is_some() {
             if let Some(TyKind::Fn(params, _)) = r.get("uncons").map(|f| &f.ty.kind) {
                 return Some(("Sequence", params.first()?.clone()));
+            }
+        }
+        if r.get_type("Value").is_some() && r.get_type("Failure").is_some() {
+            if let Some(TyKind::Fn(params, _)) = r.get("split").map(|f| &f.ty.kind) {
+                return Some(("Try", params.first()?.clone()));
             }
         }
         let known = [("eq", "Eq"), ("compare", "Ord"), ("hash", "Hash"), ("show", "Showable"), ("error", "Error")];

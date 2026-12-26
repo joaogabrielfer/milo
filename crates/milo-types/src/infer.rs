@@ -232,10 +232,15 @@ pub struct Checker {
     hints: Vec<Vec<Ty>>,
     /// The type that is written for the module literal about to be inferred.
     wanted: Option<Ty>,
+    /// The parameters that have a type because their function is declared. All that they can be gets
+    /// to them once the function is checked against its declaration.
+    declared_params: Vec<VarId>,
     /// What a declaration says about parameters, which their variables don't have.
     said: HashMap<VarId, Ty>,
     /// See `File::names_sequence`.
     names_sequence: bool,
+    /// See `File::names_try`.
+    names_try: bool,
     /// See `File::hides_types`.
     hides_types: bool,
     /// The type variables that the definitions around what is being inferred write.
@@ -277,7 +282,7 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Applicative", "Files", "Functor", "Logs", "Try", "Type",
+    "Applicative", "Files", "Functor", "Logs", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -321,8 +326,10 @@ impl Checker {
             type_reads: Rc::default(),
             hints: Vec::new(),
             wanted: None,
+            declared_params: Vec::new(),
             said: HashMap::default(),
             names_sequence: false,
+            names_try: false,
             hides_types: false,
             type_vars: HashMap::default(),
             mentions: HashMap::default(),
@@ -1120,7 +1127,7 @@ impl Checker {
 
     pub fn check_file(&mut self, file: &File) {
         self.s.packages.used = file.hides_types;
-        (self.names_sequence, self.hides_types) = (file.names_sequence, file.hides_types);
+        (self.names_sequence, self.names_try, self.hides_types) = (file.names_sequence, file.names_try, file.hides_types);
         self.names = file.names.clone();
         self.derived = file.derived.clone();
         self.type_reads = Rc::new(TypeReads::new(&file.items));
@@ -1270,6 +1277,7 @@ impl Checker {
         let lambda_inputs = Rc::new(self.reached_from(&self.lambda_params));
         self.owners.push(Owner { ty: shown, inputs: Rc::default(), lambda_inputs });
         self.params.clear();
+        self.declared_params.clear();
         self.said.clear();
         self.lambda_params.clear();
         self.written.clear();
@@ -1398,6 +1406,7 @@ impl Checker {
             }
         }
         self.params.clear();
+        self.declared_params.clear();
         self.lambda_params.clear();
         self.written.clear();
         self.untested.clear();
@@ -1512,7 +1521,10 @@ impl Checker {
         self.params.extend(&vars);
         // Without a declaration, callers choose what they are.
         match signature.or(member) {
-            Some(_) => self.implicits.given.extend(vars),
+            Some(_) => {
+                self.declared_params.extend(&vars);
+                self.implicits.given.extend(vars);
+            }
             None => self.implicits.generic.extend(vars),
         }
         // With no clause that takes anything, the clauses say what the parameters are.
@@ -1920,7 +1932,6 @@ impl Checker {
         }
     }
 
-    /// The element type of `for … in source`, or `?` if the source isn't known yet.
     // ---- Expressions -------------------------------------------------------------------
 
     pub fn infer(&mut self, e: &Expr) -> Ty {

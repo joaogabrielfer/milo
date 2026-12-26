@@ -56,6 +56,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/pure.milo", 36);
     assert_program_passes("tests/programs/loops.milo", 18);
     assert_program_passes("tests/programs/sequences.milo", 14);
+    assert_program_passes("tests/programs/try.milo", 24);
     assert_program_passes("tests/programs/operators.milo", 26);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
@@ -156,6 +157,35 @@ fn golden_loop_diagnostics() {
         of("implicit Sequence P = { Item :: Int; uncons p = Nil }\nimplicit Sequence P = { Item :: Int; uncons p = Cons 1 p }\ny := for x in P 1 => ()\n"),
     ];
     assert_golden("diag_loops.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_try_diagnostics() {
+    let of = |src: &str| {
+        let module = "{ Value :: 'T; Failure :: B 'E; split v = case v of | A x => Continue x | B e => Break (B e) }";
+        diagnostics("main.milo", &format!("V T E ::= A T | B E\nimplicit Try (V 'T 'E) = {module}\n{}", src.replace("AGAIN", module)))
+    };
+    let shown = [
+        // What still can't fail.
+        of("f (n: Int) := (n ?) + 1\n"),
+        diagnostics("main.milo", "V T E ::= A T | B E\nf (v: V Int Int) := (x := v ?; x)\n"),
+        // The failure doesn't fit what is written, and the success isn't what is used.
+        of("f (v: V Int String) -> V Int Int = (x := v ?; A x)\n"),
+        of("f (v: V Int Int) := (x := v ?; x <> \"a\")\n"),
+        // Loose statements don't use it.
+        of("f (v: V Int Int) := (v; 1)\n"),
+        // One of two types has one, and one type has two.
+        of("W ::= C Int | D\nf (v: V Int Int | W) := v ?? 1\n"),
+        of("implicit Try (V 'T 'E) = AGAIN\nf (v: V Int Int) := v ?? 1\n"),
+        // Instances with mistakes.
+        diagnostics("main.milo", "P ::= P Int | Q\nimplicit Try P = { Value :: String; Failure :: Q; split p = case p of | P n => Continue n | Q => Break Q }\n"),
+        diagnostics("main.milo", "P ::= P Int | Q\nimplicit Try P = { split p = case p of | P n => Continue n | Q => Break Q }\n"),
+        // Known only once the function is checked against its declaration.
+        diagnostics("main.milo", "f: (Option Int * String) -> String\nf (a, b) = a ?? b\ng: (Option Int * String) -> String\ng (a, b) = (x := a ?; b)\nh: List (Int | Err String) -> Int\nh xs = case xs of | [] => 0 | [x, ..rest] => x ?\n"),
+        // A top-level value has nothing to leave.
+        of("x := A 1 ?\n"),
+    ];
+    assert_golden("diag_try.golden", &shown.join("\n"));
 }
 
 #[test]
