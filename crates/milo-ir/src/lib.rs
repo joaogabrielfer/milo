@@ -21,6 +21,9 @@ pub const CTOR_BREAK: CtorId = CtorId(7);
 pub const CTOR_LESS: CtorId = CtorId(8);
 pub const CTOR_EQUAL: CtorId = CtorId(9);
 pub const CTOR_GREATER: CtorId = CtorId(10);
+/// The cases of `IoError` that the runtime gives.
+pub const CTOR_BROKEN_PIPE: CtorId = CtorId(11);
+pub const CTOR_OTHER: CtorId = CtorId(12);
 
 #[derive(Debug, Clone)]
 pub struct IrCtor {
@@ -30,7 +33,7 @@ pub struct IrCtor {
     pub is_prelude: bool,
 }
 
-/// Returns the fixed table of prelude constructors (`CtorId(0..=10)`).
+/// Returns the fixed table of prelude constructors (`CtorId(0..=12)`).
 pub fn prelude_ctors() -> Vec<IrCtor> {
     vec![
         IrCtor { id: CTOR_NIL, name: "Nil".into(), arity: 0, is_prelude: true },
@@ -44,6 +47,8 @@ pub fn prelude_ctors() -> Vec<IrCtor> {
         IrCtor { id: CTOR_LESS, name: "Less".into(), arity: 0, is_prelude: true },
         IrCtor { id: CTOR_EQUAL, name: "Equal".into(), arity: 0, is_prelude: true },
         IrCtor { id: CTOR_GREATER, name: "Greater".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_BROKEN_PIPE, name: "BrokenPipe".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_OTHER, name: "Other".into(), arity: 1, is_prelude: true },
     ]
 }
 
@@ -65,10 +70,14 @@ pub enum BuiltinId {
     Quoted,
     /// A number for an `Int`, `Float`, `String` or atom. Equal ones have the same.
     HashOf,
+    ReadLine,
+    Args,
+    Now,
+    Entropy,
 }
 
 impl BuiltinId {
-    pub const ALL: [BuiltinId; 8] = [
+    pub const ALL: [BuiltinId; 12] = [
         BuiltinId::Println,
         BuiltinId::Eprintln,
         BuiltinId::Panic,
@@ -77,6 +86,10 @@ impl BuiltinId {
         BuiltinId::PrintErr,
         BuiltinId::Quoted,
         BuiltinId::HashOf,
+        BuiltinId::ReadLine,
+        BuiltinId::Args,
+        BuiltinId::Now,
+        BuiltinId::Entropy,
     ];
 
     pub fn name(self) -> &'static str {
@@ -89,6 +102,10 @@ impl BuiltinId {
             BuiltinId::PrintErr => "print_err",
             BuiltinId::Quoted => "quoted",
             BuiltinId::HashOf => "hash_of",
+            BuiltinId::ReadLine => "next_line",
+            BuiltinId::Args => "given_args",
+            BuiltinId::Now => "time_now",
+            BuiltinId::Entropy => "random_bits",
         }
     }
 }

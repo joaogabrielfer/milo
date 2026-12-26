@@ -5,10 +5,10 @@ use milo_driver::{
     render_diagnostics_with, run_built, run_stages, test_file_with, type_at, Backend, InMemoryDb, RunFailure, SourceDb, TypeAt,
 };
 use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
-use milo_vm::{RuntimeError, Value};
+use milo_vm::{RuntimeError, StdIo, Value};
 use std::env;
 use std::fs;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process;
 use std::time::Duration;
@@ -27,7 +27,7 @@ fn main() {
     const STACK: usize = 1 << 30;
     // What `milo build` makes is this program, with another one in it.
     let main = move || match executable::program_inside() {
-        Some(built) => exit_with(run_built(&built, &mut milo_vm::StdIo)),
+        Some(built) => exit_with(run_built(&built, &mut StdIo { args: arguments().collect() })),
         None => run_command(),
     };
     let compiler = std::thread::Builder::new().stack_size(STACK).spawn(main);
@@ -39,12 +39,17 @@ fn main() {
 
 /// Ends the process with the result of `main ()`.
 fn exit_with(result: Result<Value, RuntimeError>) -> ! {
-    let (code, message) = match result {
+    let (mut code, mut message) = match result {
         Ok(value) => exit_status(&value),
         Err(e) => (1, Some(e.to_string())),
     };
+    // Text without a new line at its end may still wait to be written.
+    if let (Err(e), 0) = (std::io::stdout().flush(), code) {
+        (code, message) = (1, Some(format!("error: the output could not be written: {e}")));
+    }
     if let Some(message) = message {
-        eprintln!("{message}");
+        // There may be nobody to read it.
+        let _ = writeln!(std::io::stderr(), "{message}");
     }
     process::exit(code);
 }
@@ -57,8 +62,13 @@ fn print_times(stages: &[(&'static str, Duration)]) {
     line("= run", run.1);
 }
 
+/// What the process was started with, without its name.
+fn arguments() -> impl Iterator<Item = String> {
+    env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned())
+}
+
 fn run_command() {
-    let mut args: Vec<String> = env::args().skip(1).collect();
+    let mut args: Vec<String> = arguments().collect();
     // These are for `run` and `test`. What comes later is a file.
     let (mut backend, mut times) = (Backend::default(), false);
     loop {
@@ -103,7 +113,9 @@ fn run_command() {
             let Some(program) = compiled.program else {
                 process::exit(1);
             };
-            let (result, more) = run_stages(backend, program, &mut milo_vm::StdIo, Vec::new());
+            // What comes after the file is for the program.
+            let mut io = StdIo { args: args.split_off(2) };
+            let (result, more) = run_stages(backend, program, &mut io, Vec::new());
             if times {
                 stages.extend(more);
                 print_times(&stages);
@@ -340,7 +352,7 @@ fn print_usage() {
     eprintln!("Usage:");
     eprintln!("  milo parse <file>                  Parse a file with full Core v0 grammar");
     eprintln!("  milo check <file>                  Report errors and warnings");
-    eprintln!("  milo run <file>                    Execute `main ()` on the Milo VM");
+    eprintln!("  milo run <file> [args...]          Execute `main ()` on the Milo VM");
     eprintln!("  milo test <file...>                Run `@expect`, `@expect_type`, `@test` and `@expect_error` bindings");
     eprintln!("  milo build <file> [-o <out>]       Compile to an executable file that runs `main ()`");
     eprintln!("  milo run --native, milo test --native   The same, in machine code");

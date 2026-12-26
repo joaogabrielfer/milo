@@ -56,6 +56,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/prelude.milo", 22);
     assert_program_passes("tests/programs/deriving.milo", 12);
     assert_program_passes("tests/programs/writes.milo", 25);
+    assert_program_passes("tests/programs/interacts.milo", 16);
 }
 
 /// The definitions in the IR, by the names that a file writes.
@@ -396,6 +397,9 @@ goes_on: Panics = { panic _ = () }
 @expect = Err 1
 in_the_test := println 1
 members: { run: () -> Status IoError } = { run () = println 1 }
+read_once := read_line ()
+started .{C: Clock} := C.now ()
+unlisted (n: Int) -> List String = args ()
 ";
     assert_golden("diag_effects.golden", &diagnostics("main.milo", src));
 }
@@ -476,4 +480,16 @@ used .{F: Files} x := F.read x
 fine := unused 1 == 2
 ";
     assert_golden("diag_planned_signatures.golden", &diagnostics("implicits.milo", src));
+}
+
+/// A program can use the names of `IoError` and of the functions that read for something else.
+#[test]
+fn names_of_the_effects_can_be_hidden() {
+    let src = "Door ::= Closed | Ajar Int deriving Showable
+Other ::= Other Int Int deriving Showable
+print x := \"mine $(x)\"
+args := [1]
+main () := (println (Closed, Ajar 1, Other 1 2); println (print args))
+";
+    assert_eq!(output(src), "(Closed, Ajar 1, Other 1 2)\nmine [1]\n");
 }

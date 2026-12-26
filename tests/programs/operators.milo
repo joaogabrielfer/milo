@@ -196,8 +196,8 @@ nan_branches := (if nan < 1.0 then False else True, not (nan >= 1.0), if 1.0 > n
 floats_in_order := [all_of 1.0 2.0, all_of 2.0 2.0, all_of 3.0 2.0]
 
 // The left side still comes first when `>` asks `compare` the other way round.
-@expect = Err (IoFailed "left\n")
+@expect = Err (Other "left\n")
 left_first := (implicit failing_out; more_of ())
-failing_out: Writes $out = { Channel :: $out; write text = Err (IoFailed text) }
+failing_out: Writes $out = { Channel :: $out; write text = Err (Other text) }
 said .{W: Writes $out} (text: String) (value: Int) -> Fallible (List Int) IoError = (println text ?; [value])
 more_of .{W: Writes $out} () -> Fallible Bool IoError = (said "left" 1 ?) > (said "right" 2 ?)

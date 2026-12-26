@@ -1,0 +1,116 @@
+/// `Reads`, `Args`, `Clock`, `Entropy` and `print`: from the root, and from modules of this file.
+
+// ---- The root of a test: nothing to read, no arguments, a clock at 0
+
+@expect_type = .{R: Reads} -> () -> Fallible (Option String) IoError
+next () := read_line ()
+
+@expect_type = .{A: Args} -> () -> List String
+given () := args ()
+
+now .{C: Clock} () := C.now ()
+number .{E: Entropy} () := E.entropy ()
+
+@test
+reads_nothing () := (next () ?) == None
+
+@test
+has_no_arguments () := given () == []
+
+@test
+clock_stands_still () := now () == 0 and now () == 0
+
+@test
+numbers_differ () := (
+    first := number ();
+    second := number ();
+    first != second and first >= 0 and second >= 0
+)
+
+// Every test starts with the same ones.
+@test
+numbers_start_over () := (number (), number ()) == (8_147_104_208_329_303_767, 3_980_143_261_097_177_850)
+
+// ---- Modules of this file
+
+ana: Reads = { read_line () = Some "ana" }
+no_more: Reads = { read_line () = None }
+broken: Reads = { read_line () = Err (Closed "input") }
+two_args: Args = { args () = ["a", "b"] }
+noon: Clock = { now () = 43_200_000 }
+three: Entropy = { entropy () = 3 }
+
+@expect_type = .{W: Writes $out; R: Reads} -> String -> Fallible (Option String) IoError
+ask (question: String) := (
+    print question ?;
+    read_line ()
+)
+
+discard: Writes $out = { Channel :: $out; write _ = () }
+echo: Writes $out = { Channel :: $out; write text = Err (Other text) }
+
+@expect = [Some "ana", None, Err (Closed "input"), Err (Other "name? ")]
+answers := (
+    implicit discard;
+    [ask.{R = ana} "name? ", ask.{R = no_more} "name? ", ask.{R = broken} "name? ", ask.{W = echo; R = ana} "name? "]
+)
+
+// `print` adds no new line, and shows any value.
+@expect = Err (Other "[Some \"a\"]")
+printed := (implicit echo; print [Some "a"])
+
+@expect = (["a", "b"], 43_200_000, 3)
+replaced := (
+    implicit two_args;
+    implicit noon;
+    implicit three;
+    (given (), now (), number ())
+)
+
+// ---- An effect that is made from another
+
+Random :: { int_in: Range -> Int }
+
+@implicit
+system_random .{E: Entropy} -> Random = {
+    int_in r = r.first + E.entropy () % (r.last - r.first + 1)
+}
+
+roll .{R: Random} () := R.int_in (1..=6)
+
+@expect = 4
+with_three := (implicit three; roll ())
+
+@test
+at_the_root () := (
+    n := roll ();
+    1 <= n and n <= 6
+)
+
+// ---- One module for several of them
+
+Console :: Terminal & Reads
+
+console: Console = {
+    print _ text = Err (Other "console: $(text)")
+    read_line () = Some "typed"
+}
+
+@expect = (Err (Other "console: hi\n"), Some "typed")
+in_a_console := (implicit console; (println "hi", read_line ()))
+
+// ---- `IoError`
+
+@expect = [
+    "not found: a", "already exists: a", "permission denied: a", "is a directory: a",
+    "directory not empty: a", "broken pipe", "already closed: a", "a",
+]
+messages := [
+    message (NotFound "a"), message (AlreadyExists "a"), message (PermissionDenied "a"), message (IsDirectory "a"),
+    message (NotEmpty "a"), message BrokenPipe, message (Closed "a"), message (Other "a"),
+]
+message .{E: Error 'E} (e: 'E) := E.error e
+
+@expect = ("NotFound \"a\"", False, True)
+as_data := ("$(NotFound "a")", same_error (NotFound "a") (Closed "a"), same_error BrokenPipe BrokenPipe)
+same_error (a: IoError) (b: IoError) := a == b

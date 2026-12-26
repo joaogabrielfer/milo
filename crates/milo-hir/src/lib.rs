@@ -3255,6 +3255,10 @@ impl Lowerer {
             "~print_out" => Some(BuiltinId::PrintOut),
             "~print_err" => Some(BuiltinId::PrintErr),
             "~stop" => Some(BuiltinId::Panic),
+            "~next_line" => Some(BuiltinId::ReadLine),
+            "~given_args" => Some(BuiltinId::Args),
+            "~time_now" => Some(BuiltinId::Now),
+            "~random_bits" => Some(BuiltinId::Entropy),
             _ => None,
         } {
             return IrExpr {

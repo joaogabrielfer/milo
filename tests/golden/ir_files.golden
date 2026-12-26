@@ -1,7 +1,11 @@
-ctor #11 BrokenPipe (arity=0)
-ctor #12 IoFailed (arity=1)
-ctor #13 Circle (arity=1)
-ctor #14 Dot (arity=0)
+ctor #13 NotFound (arity=1)
+ctor #14 AlreadyExists (arity=1)
+ctor #15 PermissionDenied (arity=1)
+ctor #16 IsDirectory (arity=1)
+ctor #17 NotEmpty (arity=1)
+ctor #18 Closed (arity=1)
+ctor #19 Circle (arity=1)
+ctor #20 Dot (arity=0)
 global #0 geo.pi = <value>
 global #1 geo.area = fn#0
 global #2 geo = <value>

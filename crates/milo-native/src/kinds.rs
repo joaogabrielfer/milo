@@ -560,8 +560,11 @@ impl Facts {
             Op::CallBuiltin { to, builtin, .. } => {
                 let k = match builtin {
                     BuiltinId::Show | BuiltinId::Quoted => only(STRING),
-                    BuiltinId::HashOf => only(INT),
-                    BuiltinId::Println | BuiltinId::Eprintln | BuiltinId::PrintOut | BuiltinId::PrintErr | BuiltinId::Panic => only(UNIT),
+                    BuiltinId::HashOf | BuiltinId::Now | BuiltinId::Entropy => only(INT),
+                    BuiltinId::Println | BuiltinId::Eprintln | BuiltinId::PrintOut | BuiltinId::PrintErr => only(UNIT) | only(CTOR1),
+                    BuiltinId::Panic => only(UNIT),
+                    BuiltinId::ReadLine => only(CTOR0) | only(CTOR1),
+                    BuiltinId::Args => LISTS,
                 };
                 set!(to, k);
             }

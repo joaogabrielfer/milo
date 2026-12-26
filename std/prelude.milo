@@ -32,8 +32,16 @@ Hash T :: { equality: Eq T; hash: T -> Int }
 
 // ---- Effects -------------------------------------------------------------------
 
-/// Why reading or writing failed.
-IoError ::= BrokenPipe | IoFailed String
+/// Why reading or writing failed. Most say which path it was about.
+IoError ::=
+    | NotFound String
+    | AlreadyExists String
+    | PermissionDenied String
+    | IsDirectory String
+    | NotEmpty String
+    | BrokenPipe
+    | Closed String
+    | Other String
 
 /// Writing text somewhere. `Channel` keeps `Writes $out` and `Writes $err` apart.
 Writes C :: {
@@ -47,16 +55,40 @@ Panics :: { panic: String -> Void }
 /// The raw terminal.
 Terminal :: { print: ($out | $err, String) -> Status IoError }
 
+/// Lines of text from the input. After the last one, there is `None`.
+Reads :: { read_line: () -> Fallible (Option String) IoError }
+
+/// What was written after the name of the program when it started.
+Args :: { args: () -> List String }
+
+/// The time, in milliseconds since the start of 1970 (UTC).
+Clock :: { now: () -> Int }
+
+/// A number that can't be guessed. It is never negative.
+Entropy :: { entropy: () -> Int }
+
 /// What the world outside gives a program. Only `main` and tests get one.
-Interacts :: Terminal & Panics
+Interacts :: Terminal & Reads & Args & Clock & Entropy & Panics
 
 @private
 root: Interacts = {
     print channel text = case channel of
         | $out => print_out text
         | $err => print_err text
+    read_line () = next_line ()
+    args () = given_args ()
+    now () = time_now ()
+    entropy () = random_bits ()
     panic message = stop message
 }
+
+/// Prints without a new line at the end.
+print .{S: Showable 'T; W: Writes $out} (x: 'T) -> Status IoError = W.write (S.show x)
+
+/// The next line of the input, without its end.
+read_line .{R: Reads} () -> Fallible (Option String) IoError = R.read_line ()
+
+args .{A: Args} () -> List String = A.args ()
 
 @implicit
 terminal_out .{T: Terminal} -> Writes $out = {
@@ -82,8 +114,14 @@ unreachable (why: String) -> Void = stop "this was reached: $(why)"
 @implicit
 io_error: Error IoError = {
     error e = case e of
+        | NotFound path => "not found: $(path)"
+        | AlreadyExists path => "already exists: $(path)"
+        | PermissionDenied path => "permission denied: $(path)"
+        | IsDirectory path => "is a directory: $(path)"
+        | NotEmpty path => "directory not empty: $(path)"
         | BrokenPipe => "broken pipe"
-        | IoFailed why => why
+        | Closed path => "already closed: $(path)"
+        | Other why => why
 }
 
 // ---- Implicits -----------------------------------------------------------------

@@ -5,7 +5,7 @@ use crate::code::{Chunk, Cmp, FieldUse, ModuleSpec, Op, Src};
 use crate::compile::{compile, function, Program};
 use crate::value::{last, list, write_quoted, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
 use crate::{RuntimeError, RuntimeIo};
-use milo_ir::{BuiltinId, FnId, IrExpr, IrProgram};
+use milo_ir::{BuiltinId, CtorId, FnId, IrExpr, IrProgram, CTOR_BROKEN_PIPE, CTOR_ERR, CTOR_NONE, CTOR_OTHER, CTOR_SOME};
 use std::cmp::Ordering;
 use std::mem::take;
 use std::rc::Rc;
@@ -729,28 +729,51 @@ pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<
         text
     };
     match b {
-        BuiltinId::Println => io.write_out(&line()),
-        BuiltinId::Eprintln => io.write_err(&line()),
+        BuiltinId::Println => Ok(status(io.write_out(&line()))),
+        BuiltinId::Eprintln => Ok(status(io.write_err(&line()))),
         BuiltinId::PrintOut | BuiltinId::PrintErr => {
             let Value::String(s) = arg else { return fail(format!("`{}` expects a string, got {arg}", b.name())) };
-            if b == BuiltinId::PrintOut { io.write_out(s) } else { io.write_err(s) }
+            Ok(status(if b == BuiltinId::PrintOut { io.write_out(s) } else { io.write_err(s) }))
         }
-        BuiltinId::Show => {
-            return Ok(match arg {
-                Value::String(_) => arg.clone(),
-                _ => Value::string(arg.show_text()),
-            });
-        }
+        BuiltinId::ReadLine => Ok(match io.read_line() {
+            Ok(Some(line)) => constructed(CTOR_SOME, "Some", [Value::string(line)]),
+            Ok(None) => constructed(CTOR_NONE, "None", []),
+            Err(e) => failed(&e),
+        }),
+        BuiltinId::Args => Ok(list(io.args().into_iter().map(Value::string), Value::Ctor0(NIL))),
+        BuiltinId::Now => Ok(Value::Int(io.now())),
+        BuiltinId::Entropy => Ok(Value::Int(io.entropy())),
+        BuiltinId::Show => Ok(match arg {
+            Value::String(_) => arg.clone(),
+            _ => Value::string(arg.show_text()),
+        }),
         BuiltinId::Quoted => {
             let Value::String(s) = arg else { return fail(format!("`quoted` expects a string, got {arg}")) };
             let mut text = String::with_capacity(s.len() + 2);
             write_quoted(s, &mut text);
-            return Ok(Value::string(text));
+            Ok(Value::string(text))
         }
-        BuiltinId::HashOf => return hash_of(arg),
-        BuiltinId::Panic => return fail(format!("panic: {arg}")),
+        BuiltinId::HashOf => hash_of(arg),
+        BuiltinId::Panic => fail(format!("panic: {arg}")),
     }
-    Ok(Value::Unit)
+}
+
+fn constructed<const N: usize>(id: CtorId, name: &str, fields: [Value; N]) -> Value {
+    Value::ctor(Tag::new(id, name), fields.into_iter())
+}
+
+/// A `Status IoError`.
+fn status(written: std::io::Result<()>) -> Value {
+    written.map_or_else(|e| failed(&e), |()| Value::Unit)
+}
+
+/// `Err` with an `IoError`.
+fn failed(why: &std::io::Error) -> Value {
+    let why = match why.kind() {
+        std::io::ErrorKind::BrokenPipe => constructed(CTOR_BROKEN_PIPE, "BrokenPipe", []),
+        _ => constructed(CTOR_OTHER, "Other", [Value::string(why.to_string())]),
+    };
+    constructed(CTOR_ERR, "Err", [why])
 }
 
 /// The same for the same value in every run.

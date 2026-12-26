@@ -44,8 +44,13 @@ impl Checker {
 
     /// `Status IoError`.
     pub(super) fn status_of_io(&self, at: Span) -> Ty {
+        mk(TyKind::Union(vec![prim(Prim::Unit, at), self.failed_io(at)]), at)
+    }
+
+    /// `Err IoError`.
+    pub(super) fn failed_io(&self, at: Span) -> Ty {
         let why = mk(TyKind::Sum(Rc::from("IoError"), vec![]), at);
-        mk(TyKind::Union(vec![prim(Prim::Unit, at), mk(TyKind::Ctor(Rc::from("Err"), vec![why]), at)]), at)
+        mk(TyKind::Ctor(Rc::from("Err"), vec![why]), at)
     }
 
     /// The type of what stops the program with a message.

@@ -67,9 +67,9 @@ error[$missingField]: this module lacks the type `Channel`
    |
  9 | no_channel: Writes $out = { write _ = () }
    |                           ^^^^^^^^^^^^^^^^ missing `Channel`
-   ::: std/prelude.milo:40:5
+   ::: std/prelude.milo:48:5
    |
-40 |     Channel :: C
+48 |     Channel :: C
    |     ------- `Channel` is declared here
    |
    = help: say which type it is, as in `Channel :: …`
@@ -87,9 +87,9 @@ error[$typeMismatch]: mismatched types in the field `panic`
    |
 13 | goes_on: Panics = { panic _ = () }
    |                     ^^^^^ expected `String -> Void`, found `Any -> ()`
-   ::: std/prelude.milo:45:30
+   ::: std/prelude.milo:53:30
    |
-45 | Panics :: { panic: String -> Void }
+53 | Panics :: { panic: String -> Void }
    |                              ---- `Void` is expected because of this
    |
    = note: `()` is not a `Void`
@@ -111,3 +111,20 @@ error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
    |
    = help: make it a function, or a producer that takes what it needs, as in `f .{W: Writes $out} -> …`
    = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$unresolvedImplicit]: no implicit gives `R: Reads`
+   --> main.milo:17:14
+   |
+17 | read_once := read_line ()
+   |              ^^^^^^^^^ `read_line` needs it
+   |
+   = help: make it a function, or a producer that takes what it needs, as in `f .{R: Reads} -> …`
+   = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$unresolvedImplicit]: no implicit gives `A: Args`
+   --> main.milo:19:36
+   |
+19 | unlisted (n: Int) -> List String = args ()
+   |                                    ^^^^ `args` needs it
+   |
+   = help: a function with its result type written lists its effects: `unlisted .{A: Args}`

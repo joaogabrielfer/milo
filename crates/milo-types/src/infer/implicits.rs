@@ -211,6 +211,7 @@ fn effect(module: &Ty) -> Option<Effect> {
     match r.fields.len() {
         1 if is("write") => Some(Effect::Writes),
         1 if is("panic") => Some(Effect::Panics),
+        1 if ["print", "read_line", "args", "now", "entropy"].into_iter().any(is) => Some(Effect::Base),
         _ => None,
     }
 }
@@ -219,6 +220,8 @@ fn effect(module: &Ty) -> Option<Effect> {
 enum Effect {
     Writes,
     Panics,
+    /// Another part of the root.
+    Base,
 }
 
 /// Which modules to use for a requirement.
@@ -1264,7 +1267,7 @@ impl Checker {
         match effect(&need.ty) {
             Some(Effect::Panics) => self.implicits.root != Root::Nothing,
             Some(Effect::Writes) => self.implicits.root == Root::Everything && !self.has_terminal(scope),
-            None => false,
+            Some(Effect::Base) | None => false,
         }
     }
 

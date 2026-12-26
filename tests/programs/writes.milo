@@ -1,8 +1,8 @@
 /// `Writes`, `Panics`, and the root that gives them to `main` and tests.
 
 // A writer that fails says what it was given, so a test can see it.
-echo: Writes $out = { Channel :: $out; write text = Err (IoFailed text) }
-echo_err: Writes $err = { Channel :: $err; write text = Err (IoFailed "err: $(text)") }
+echo: Writes $out = { Channel :: $out; write text = Err (Other text) }
+echo_err: Writes $err = { Channel :: $err; write text = Err (Other "err: $(text)") }
 discard: Writes $out = { Channel :: $out; write _ = () }
 
 each (xs: List 'T) (f: 'T -> Status 'E) -> Status 'E = for x in xs => f x
@@ -10,10 +10,10 @@ each (xs: List 'T) (f: 'T -> Status 'E) -> Status 'E = for x in xs => f x
 @expect_type = .{S: Showable 'A; W: Writes $out} -> 'A -> Status IoError
 greet name := println "hello, $(name)"
 
-@expect = Err (IoFailed "hello, ana\n")
+@expect = Err (Other "hello, ana\n")
 handled := (implicit echo; greet "ana")
 
-@expect = Err (IoFailed "[Some \"a\"]\n")
+@expect = Err (Other "[Some \"a\"]\n")
 shown := (implicit echo; println [Some "a"])
 
 // ---- Both channels
@@ -21,26 +21,26 @@ shown := (implicit echo; println [Some "a"])
 @expect_type = .{W: Writes $out; W2: Writes $err} -> () -> Status IoError
 both () := (println "out"; eprintln "err")
 
-@expect = Err (IoFailed "err: err\n")
+@expect = Err (Other "err: err\n")
 only_err_fails := (implicit discard; implicit echo_err; both ())
 
 // ---- As a value
 
-@expect = Err (IoFailed "1\n")
+@expect = Err (Other "1\n")
 passed := (implicit echo; each [1, 2] println)
 
-@expect = Err (IoFailed "2\n")
+@expect = Err (Other "2\n")
 in_a_lambda := (implicit echo; each [1, 2] (\n => println (n + 1)))
 
 print_all := \xs => each xs println
 
-@expect = Err (IoFailed "x\n")
+@expect = Err (Other "x\n")
 kept := (implicit echo; print_all ["x"])
 
-@expect = Err (IoFailed "3\n")
+@expect = Err (Other "3\n")
 given := println.{W = echo} 3
 
-@expect = Err (IoFailed "<3>\n")
+@expect = Err (Other "<3>\n")
 given_both := println.{angled, echo} 3
 angled: Showable Int = { show n = "<$(n)>" }
 
@@ -48,7 +48,7 @@ angled: Showable Int = { show n = "<$(n)>" }
 
 listed .{W: Writes $out} (n: Int) -> Status IoError = println n
 
-@expect = Err (IoFailed "4\n")
+@expect = Err (Other "4\n")
 through_a_declared_one := (implicit echo; listed 4)
 
 twice .{W: Writes $out} -> Writes $out = {
@@ -56,14 +56,14 @@ twice .{W: Writes $out} -> Writes $out = {
     write text = W.write (text <> text)
 }
 
-@expect = Err (IoFailed "a\na\n")
+@expect = Err (Other "a\na\n")
 wrapped := (implicit echo; (implicit twice; println "a"))
 
 // ---- Recursion
 
 countdown n := if n == 0 then println "go" else (println n; countdown (n - 1))
 
-@expect = Err (IoFailed "2\n")
+@expect = Err (Other "2\n")
 recursive := (implicit echo; countdown 2)
 
 @expect = ()
@@ -72,14 +72,14 @@ ends := (implicit discard; countdown 1000)
 ping n := if n == 0 then () else pong (n - 1)
 pong n := (println "pong"; ping n)
 
-@expect = Err (IoFailed "pong\n")
+@expect = Err (Other "pong\n")
 mutual := (implicit echo; ping 3)
 
 // ---- Members of modules
 
 chatty := { hi name := greet name; quiet n := n + 1 }
 
-@expect = Err (IoFailed "hello, bob\n")
+@expect = Err (Other "hello, bob\n")
 member := (implicit echo; chatty.hi "bob")
 
 @expect = 2
@@ -87,10 +87,10 @@ pure_member := chatty.quiet 1
 
 // ---- One part of the root
 
-no_terminal: Terminal = { print channel text = Err (IoFailed "$(channel): $(text)") }
+no_terminal: Terminal = { print channel text = Err (Other "$(channel): $(text)") }
 
 @test
-faked () := (implicit no_terminal; println "a") == Err (IoFailed "$out: a\n")
+faked () := (implicit no_terminal; println "a") == Err (Other "$out: a\n")
 
 @test
 the_root () := both () == ()

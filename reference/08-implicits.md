@@ -335,14 +335,14 @@ forced := Some 3 !!
 
 ```milo
 discard: Writes $out = { Channel :: $out; write _ = () }
-refuse: Writes $out = { Channel :: $out; write text = Err (IoFailed text) }
+refuse: Writes $out = { Channel :: $out; write text = Err (Other text) }
 
 greet name := println "hello, $(name)"
 
 @expect = ()
 quiet := (implicit discard; greet "ana")
 
-@expect = Err (IoFailed "hello, ana\n")
+@expect = Err (Other "hello, ana\n")
 refused := (implicit refuse; greet "ana")
 
 @expect_error = $missingField
@@ -361,6 +361,88 @@ goes_on: Panics = { panic _ = () }
 ```
 
 `unreachable "why"` stops the program too, and needs nothing. It is for a place that is never reached.
+
+### Input, Arguments, Time and Random Numbers
+
+| Effect | What it has | What `main` gets |
+|---|---|---|
+| `Reads` | `read_line: () -> Fallible (Option String) IoError` | The next line of the input without its end, or `None` after the last one |
+| `Args` | `args: () -> List String` | What was written after the name of the program |
+| `Clock` | `now: () -> Int` | Milliseconds since the start of 1970, in UTC |
+| `Entropy` | `entropy: () -> Int` | A number that nobody can guess, never negative |
+
+The prelude has the functions `read_line ()` and `args ()`. It also has `print x`, which is `println x` without the new line. The other two are used through their module, since `now` and random numbers belong to the standard library:
+
+```milo
+@expect_type = .{W: Writes $out; R: Reads} -> String -> Fallible (Option String) IoError
+ask (question: String) := (print question ?; read_line ())
+
+Random :: { int_in: Range -> Int }
+
+@implicit
+from_entropy .{E: Entropy} -> Random = {
+    int_in r = r.first + E.entropy () % (r.last - r.first + 1)
+}
+
+roll .{R: Random} () := R.int_in (1..=6)
+
+discard: Writes $out = { Channel :: $out; write _ = () }
+ana: Reads = { read_line () = Some "ana" }
+three: Entropy = { entropy () = 3 }
+
+@expect = (Some "ana", 4)
+fixed := (
+    implicit discard;
+    implicit ana;
+    implicit three;
+    (ask "name? ", roll ())
+)
+```
+
+**A test gets a fake root,** which is the same in every run: there is nothing to read, there are no arguments, the clock stands still at 0, and the random numbers are always the same ones.
+
+```milo
+now .{C: Clock} () := C.now ()
+
+@test
+in_a_test () := (read_line () ?) == None and args () == [] and now () == 0
+```
+
+**`Interacts` is all of them,** and one module can stand for several:
+
+```milo
+Console :: Terminal & Reads
+
+console: Console = {
+    print _ text = Err (Other "on the console: $(text)")
+    read_line () = Some "typed"
+}
+
+@expect = (Err (Other "on the console: hi\n"), Some "typed")
+both := (implicit console; (println "hi", read_line ()))
+```
+
+**Reading and writing can fail** with an `IoError`, for example when nobody reads what the program writes any more (`BrokenPipe`), or when a disk is full. A loop or a block that prints stops there, and `main` ends with that error.
+
+| `IoError` | |
+|---|---|
+| `NotFound path`, `AlreadyExists path`, `PermissionDenied path`, `IsDirectory path`, `NotEmpty path`, `Closed path` | Only files give these, which don't exist yet |
+| `BrokenPipe` | Nobody reads the output any more |
+| `Other why` | Anything else, in the words of the operating system |
+
+They are names like `Some`: a file that declares its own `Closed` or `Other` hides these.
+
+```milo
+Door ::= Closed | Ajar Int deriving Showable
+
+@expect = "Closed"
+mine := show Closed
+
+message .{E: Error 'E} (e: 'E) := E.error e
+
+@expect = "not found: notes.txt"
+explained := message (NotFound "notes.txt")
+```
 
 ## Implicits of Other Modules
 
@@ -441,7 +523,7 @@ The prelude is a Milo file, [`std/prelude.milo`](../std/prelude.milo), that the 
 | `Eq T :: { eq: (T, T) -> Bool }` | For the same types |
 | `Ord T :: { compare: (T, T) -> Ordering }` | For `Int`, `Float`, `String` and lists |
 | `Hash T :: { equality: Eq T; hash: T -> Int }` | For what has an `Eq` |
-| `Error E :: { error: E -> String }` | Nothing has it yet |
+| `Error E :: { error: E -> String }` | For `IoError` |
 | `map_err x f` | Changes the error in an `Err` |
 | `unreachable why` | Stops the program, for a place that is never reached |
 
@@ -801,9 +883,8 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **The other signatures of the standard library.** `Reads`, `Clock`, `Sequence` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
-- **Writing never fails yet.** The type says that it can, but the runtime never gives an `IoError`.
+- **The other signatures of the standard library.** `Files`, `Logs`, `Sequence` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
 - **The signatures of the other operators** (`Add`, `Mul`, `Concat`, …). Those operators are still built in.
 - **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).
-- **`Pure`,** and the parts of `Interacts` other than `Terminal` and `Panics`.
+- **`Pure`,** and the files of `Interacts`.

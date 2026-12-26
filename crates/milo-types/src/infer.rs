@@ -246,9 +246,8 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Add", "Applicative", "Args", "Clock", "Concat", "Div", "Entropy", "Files", "Functor", "Hash",
-    "Logs", "Mul", "Neg", "Pure", "Reads", "Rem", "Sequence", "Sub",
-    "Try", "Type",
+    "Add", "Applicative", "Concat", "Div", "Files", "Functor", "Logs", "Mul", "Neg", "Pure", "Rem",
+    "Sequence", "Sub", "Try", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -843,6 +842,7 @@ impl Checker {
     }
 
     fn builtin(&mut self, name: &str, span: Span) -> Ty {
+        let from_unit = |to: Ty| mk(TyKind::Fn(vec![prim(Prim::Unit, span)], to), span);
         match name {
             "println" => self.printing("out", span),
             "eprintln" => self.printing("err", span),
@@ -857,6 +857,13 @@ impl Checker {
                 mk(TyKind::Fn(vec![mk(TyKind::Union(takes), span)], prim(Prim::Int, span)), span)
             }
             "~stop" => Self::stopping(span),
+            "~next_line" => {
+                let line = mk(TyKind::Sum(Rc::from("Option"), vec![prim(Prim::String, span)]), span);
+                let failed = self.failed_io(span);
+                from_unit(mk(TyKind::Union(vec![line, failed]), span))
+            }
+            "~given_args" => from_unit(mk(TyKind::Sum(Rc::from("List"), vec![prim(Prim::String, span)]), span)),
+            "~time_now" | "~random_bits" => from_unit(prim(Prim::Int, span)),
             "panic" => {
                 let need = self.effect_need("Panics", &[]);
                 needing(Self::stopping(span), need.into_iter().collect())

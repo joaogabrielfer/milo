@@ -28,6 +28,9 @@ const SIGNATURES: &[(&str, &str)] =
 
 /// What the root gives, which the type checker looks for by this name.
 pub const ROOT: &str = "~prelude.root";
+/// The effects that it gives by itself, each with its member.
+const BASE: &[(&str, &str)] =
+    &[("Terminal", "print"), ("Reads", "read_line"), ("Args", "args"), ("Clock", "now"), ("Entropy", "entropy"), ("Panics", "panic")];
 
 /// The functions that what is derived for `signature` uses, by their names in a program.
 fn parts(signature: &str) -> impl Iterator<Item = String> {
@@ -35,7 +38,7 @@ fn parts(signature: &str) -> impl Iterator<Item = String> {
 }
 
 /// Functions of the runtime that only the prelude uses.
-pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted", "print_out", "print_err", "stop"];
+pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted", "print_out", "print_err", "stop", "next_line", "given_args", "time_now", "random_bits"];
 
 struct Prelude {
     items: Vec<Item>,
@@ -168,6 +171,9 @@ impl Wanted {
         if let Some((signature, _)) = SIGNATURES.iter().find(|(_, member)| *member == name) {
             self.names.insert(signature.to_string());
         }
+        if BASE.iter().any(|(_, member)| *member == name) {
+            self.names.insert(ROOT.to_string());
+        }
     }
 
     /// The items to put before the ones of the program.
@@ -201,6 +207,10 @@ impl Wanted {
                         waiting.extend(parts(name).flat_map(|n| of(&n).collect::<Vec<_>>()));
                     }
                 }
+            }
+            // A function that asks for one gets it from the root in the end.
+            if BASE.iter().any(|(name, _)| of(name).any(|i| needed[i])) {
+                waiting.extend(of(ROOT).filter(|i| !needed[*i]));
             }
             about.retain(|i| {
                 let is_used = of(&p.about[i]).any(|t| needed[t]);
