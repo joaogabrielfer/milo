@@ -78,10 +78,32 @@ pub enum BuiltinId {
     Args,
     Now,
     Entropy,
+    // The ones of `std`, which are `milo-vm`'s `library.rs`.
+    TextLength,
+    TextChars,
+    TextLines,
+    TextTrim,
+    TextLower,
+    TextUpper,
+    TextSplit,
+    TextSplitFirst,
+    TextSplitChars,
+    TextReplace,
+    TextHas,
+    TextCutStart,
+    TextCutEnd,
+    IntParse,
+    FloatParse,
+    FloatFromInt,
+    FloatToInt,
+    FloatFloor,
+    FloatCeil,
+    FloatRound,
+    FloatSqrt,
 }
 
 impl BuiltinId {
-    pub const ALL: [BuiltinId; 13] = [
+    pub const ALL: [BuiltinId; 34] = [
         BuiltinId::Println,
         BuiltinId::Eprintln,
         BuiltinId::Panic,
@@ -95,7 +117,38 @@ impl BuiltinId {
         BuiltinId::Args,
         BuiltinId::Now,
         BuiltinId::Entropy,
+        BuiltinId::TextLength,
+        BuiltinId::TextChars,
+        BuiltinId::TextLines,
+        BuiltinId::TextTrim,
+        BuiltinId::TextLower,
+        BuiltinId::TextUpper,
+        BuiltinId::TextSplit,
+        BuiltinId::TextSplitFirst,
+        BuiltinId::TextSplitChars,
+        BuiltinId::TextReplace,
+        BuiltinId::TextHas,
+        BuiltinId::TextCutStart,
+        BuiltinId::TextCutEnd,
+        BuiltinId::IntParse,
+        BuiltinId::FloatParse,
+        BuiltinId::FloatFromInt,
+        BuiltinId::FloatToInt,
+        BuiltinId::FloatFloor,
+        BuiltinId::FloatCeil,
+        BuiltinId::FloatRound,
+        BuiltinId::FloatSqrt,
     ];
+
+    /// The one that `std` declares with `@builtin`, by where it is: `std.string.trim`.
+    pub fn of_std(path: &str) -> Option<BuiltinId> {
+        Self::ALL.into_iter().find(|b| b.is_of_std() && b.name() == path)
+    }
+
+    /// These only give a result.
+    pub fn is_of_std(self) -> bool {
+        self.name().starts_with("std.")
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -106,6 +159,27 @@ impl BuiltinId {
             BuiltinId::PrintOut => "print_out",
             BuiltinId::PrintErr => "print_err",
             BuiltinId::Quoted => "quoted",
+            BuiltinId::TextLength => "std.string.length",
+            BuiltinId::TextChars => "std.string.chars",
+            BuiltinId::TextLines => "std.string.lines",
+            BuiltinId::TextTrim => "std.string.trim",
+            BuiltinId::TextLower => "std.string.to_lower",
+            BuiltinId::TextUpper => "std.string.to_upper",
+            BuiltinId::TextSplit => "std.string.split_text",
+            BuiltinId::TextSplitFirst => "std.string.split_first",
+            BuiltinId::TextSplitChars => "std.string.split_chars",
+            BuiltinId::TextReplace => "std.string.replace_text",
+            BuiltinId::TextHas => "std.string.has_text",
+            BuiltinId::TextCutStart => "std.string.cut_start",
+            BuiltinId::TextCutEnd => "std.string.cut_end",
+            BuiltinId::IntParse => "std.int.parse",
+            BuiltinId::FloatParse => "std.float.parse",
+            BuiltinId::FloatFromInt => "std.float.from_int",
+            BuiltinId::FloatToInt => "std.float.to_int",
+            BuiltinId::FloatFloor => "std.float.floor",
+            BuiltinId::FloatCeil => "std.float.ceil",
+            BuiltinId::FloatRound => "std.float.round",
+            BuiltinId::FloatSqrt => "std.float.sqrt",
             BuiltinId::FirstPiece => "first_piece",
             BuiltinId::HashOf => "hash_of",
             BuiltinId::ReadLine => "next_line",

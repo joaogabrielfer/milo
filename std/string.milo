@@ -1,0 +1,102 @@
+/// Text. A character is what a reader sees as one (a grapheme): `é` and an emoji count once,
+/// however many code points they have.
+@module.doc = "Functions on text"
+
+/// How many characters it has. It counts them each time.
+@builtin
+length: String -> Int
+
+is_empty (text: String) -> Bool = text == ""
+
+/// Its characters, as `for` gives them.
+@builtin
+chars: String -> List String
+
+/// The parts between each `by`: `split "a,b,,c" ","` is `["a", "b", "", "c"]`. An empty `by`
+/// gives the characters.
+split (text: String) (by: String) -> List String =
+    if by == "" then chars text else split_text (text, by)
+
+/// What is before the first `by`, and what is after it.
+split_once (text: String) (by: String) -> Option (String * String) = split_first (text, by)
+
+/// The lines, without the characters that end them.
+@builtin
+lines: String -> List String
+
+/// The first `n` characters, or all of them if there are fewer.
+take (text: String) (n: Int) -> String = (
+    (before, _) := split_chars (text, n);
+    before
+)
+
+/// The text without its first `n` characters.
+drop (text: String) (n: Int) -> String = (
+    (_, after) := split_chars (text, n);
+    after
+)
+
+/// `(take text n, drop text n)`.
+split_at (text: String) (n: Int) -> String * String = split_chars (text, n)
+
+/// `text` with `new` in place of each `old`. An empty `old` changes nothing.
+replace (text: String) (old: String) (new: String) -> String = replace_text (text, old, new)
+
+contains (text: String) (part: String) -> Bool = has_text (text, part)
+
+starts_with (text: String) (start: String) -> Bool = without_start text start is Some _
+
+ends_with (text: String) (end: String) -> Bool = without_end text end is Some _
+
+/// What is after `start`, if the text starts with it.
+without_start (text: String) (start: String) -> Option String = cut_start (text, start)
+
+/// What is before `end`, if the text ends with it.
+without_end (text: String) (end: String) -> Option String = cut_end (text, end)
+
+/// The text without the white space at both ends.
+@builtin
+trim: String -> String
+
+@builtin
+to_lower: String -> String
+
+@builtin
+to_upper: String -> String
+
+/// `n` times the text.
+repeat (text: String) (n: Int) -> String = repeated text n ""
+
+@private
+repeated (text: String) (n: Int) (done: String) -> String =
+    if n <= 0 then done else repeated text (n - 1) (done <> text)
+
+// The runtime's own functions take one argument.
+
+@private
+@builtin
+split_text: String * String -> List String
+
+@private
+@builtin
+split_first: String * String -> Option (String * String)
+
+@private
+@builtin
+split_chars: String * Int -> String * String
+
+@private
+@builtin
+replace_text: String * String * String -> String
+
+@private
+@builtin
+has_text: String * String -> Bool
+
+@private
+@builtin
+cut_start: String * String -> Option String
+
+@private
+@builtin
+cut_end: String * String -> Option String

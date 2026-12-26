@@ -56,7 +56,6 @@ pub fn evidence_name(name: &str, span: Span) -> String {
 /// Why a name that people may expect to exist doesn't.
 pub fn unbound_note(name: &str) -> Option<&'static str> {
     match name {
-        "std" => Some("the standard library isn't part of the compiler yet"),
         "module" => Some("`module` only says what a file is, as in `module :> S = …`; it isn't a value"),
         _ => None,
     }

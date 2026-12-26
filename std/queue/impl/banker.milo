@@ -22,8 +22,8 @@ uncons (q: Queue 'T) -> Nil | Cons 'T (Queue 'T) =
 balance (q: Queue 'T) -> Queue 'T =
     if q.back_size <= q.front_size then q
     else {
-        front = q.front <> std.list.reverse q.back
-        front_size = q.front_size + q.back_size
-        back = []
-        back_size = 0
+        front := q.front <> std.list.reverse q.back
+        front_size := q.front_size + q.back_size
+        back := []
+        back_size := 0
     }

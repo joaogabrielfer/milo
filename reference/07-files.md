@@ -344,4 +344,3 @@ other: Ordering = Less
 
 ## Not Yet Implemented
 
-- **`std`.** The standard library needs the rest of M5, so `use std.list` is `$unboundName`.

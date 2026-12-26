@@ -451,6 +451,8 @@ impl<'a> Ranges<'a> {
                     BuiltinId::FirstPiece | BuiltinId::Args => &[(CTOR_CONS.0, 0), (CTOR_CONS.0, 1)],
                     BuiltinId::ReadLine => &[(milo_ir::CTOR_SOME.0, 0), (milo_ir::CTOR_OTHER.0, 0)],
                     BuiltinId::PrintOut | BuiltinId::PrintErr => &[(milo_ir::CTOR_OTHER.0, 0)],
+                    // Any of `std` may give a list or an option.
+                    b if b.is_of_std() => &[(CTOR_CONS.0, 0), (CTOR_CONS.0, 1), (milo_ir::CTOR_SOME.0, 0)],
                     _ => &[],
                 };
                 made.iter().for_each(|(c, i)| self.write(Place::Part(*c, *i), Any));

@@ -82,6 +82,8 @@ impl Lowerer {
                     .with_help("put the declaration first"),
                 None if items.iter().any(|x| binds(x, &name.name)) => d
                     .with_help("a pattern takes its types inside, so there is no declaration to write: `(a: Int, b) := …`"),
+                None if item.attrs.iter().any(|a| a.is("builtin")) => d
+                    .with_help("give it one: only the files of `std` can leave it to the compiler with `@builtin`"),
                 None => d.with_help(format!("define it below, as in `{} = …`, or `= todo` to leave it for later", name.name)),
             };
             self.emit_diag(d);

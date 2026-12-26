@@ -1,0 +1,20 @@
+/// Whole numbers of 64 bits. A result that doesn't fit stops the program.
+@module.doc = "Functions on whole numbers"
+
+add (a: Int) (b: Int) -> Int = a + b
+sub (a: Int) (b: Int) -> Int = a - b
+mul (a: Int) (b: Int) -> Int = a * b
+
+min (a: Int) (b: Int) -> Int = if b < a then b else a
+max (a: Int) (b: Int) -> Int = if b > a then b else a
+
+/// The nearest number to `n` that isn't below `low` or above `high`.
+clamp (n: Int) (low: Int) (high: Int) -> Int = max low (min n high)
+
+abs (n: Int) -> Int = if n < 0 then -n else n
+
+to_string (n: Int) -> String = "$(n)"
+
+/// The number that `text` is: digits, with a `-` or `+` before them if there is one.
+@builtin
+parse: String -> Option Int

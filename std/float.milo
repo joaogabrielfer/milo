@@ -1,0 +1,36 @@
+/// Numbers with a fraction: `F64`.
+@module.doc = "Functions on numbers with a fraction"
+
+/// The nearest `Float`. Above 2^53 not every `Int` has one of its own.
+@builtin
+from_int: Int -> Float
+
+/// `x` without its fraction, or `None` if that doesn't fit in an `Int`.
+@builtin
+to_int: Float -> Option Int
+
+/// The number that `text` is, as in `1.5`, `-2` or `1e9`.
+@builtin
+parse: String -> Option Float
+
+/// The greatest whole number that isn't above `x`.
+@builtin
+floor: Float -> Float
+
+/// The least whole number that isn't below `x`.
+@builtin
+ceil: Float -> Float
+
+/// The nearest whole number. A half goes away from zero: `round 2.5` is `3.0`.
+@builtin
+round: Float -> Float
+
+@builtin
+sqrt: Float -> Float
+
+min (a: Float) (b: Float) -> Float = if b < a then b else a
+max (a: Float) (b: Float) -> Float = if b > a then b else a
+
+abs (x: Float) -> Float = if x < 0.0 then -x else x
+
+to_string (x: Float) -> String = "$(x)"

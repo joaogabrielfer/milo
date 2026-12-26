@@ -221,7 +221,7 @@ div { class = $card } [ … ]
 
 ### Partial application holes (`_`)
 
-`_` in expression position turns the **nearest enclosing application or operator expression** into a lambda over its holes, taken left to right. Fixed arguments are evaluated once, when the lambda is created:
+`_` in expression position turns the **nearest enclosing application or chain of operators** into a lambda over its holes, taken left to right. A chain is arithmetic, `<>`, comparisons, `not`, `and` and `or`, up to the nearest parentheses, argument, or looser operator. Fixed arguments are evaluated once, when the lambda is created:
 
 ```text
 add 2 _                                    // \x => add 2 x
@@ -229,6 +229,8 @@ Rect 2.0 _                                 // \h => Rect 2.0 h
 f _ 10 _                                   // \a b => f a 10 b
 f (g _)                                    // f (\x => g x): the hole belongs to `g _`
 xs |> map (_ + 1)                          // operators too: \x => x + 1
+xs |> filter (_ % 2 == 0)                  // the whole chain: \x => x % 2 == 0
+(_ > 0 and _ < 9)                          // two holes: \a b => a > 0 and b < 9
 ```
 
 ### Pipes and composition

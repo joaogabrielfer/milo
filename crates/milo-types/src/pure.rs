@@ -23,9 +23,9 @@ pub fn pure(t: &Ty) -> Ty {
 fn pure_by<'a>(t: &Ty, contents: &dyn Fn(&str) -> Option<&'a Contents>) -> Ty {
     let go = |x: &Ty| pure_by(x, contents);
     match &t.kind {
-        TyKind::Prim(_) | TyKind::AtomLit(_) | TyKind::Lit(_) | TyKind::Void | TyKind::Unknown | TyKind::Pure => t.clone(),
+        TyKind::Prim(_) | TyKind::AtomLit(_) | TyKind::Lit(_) | TyKind::Void | TyKind::Unknown | TyKind::Pure | TyKind::Family(..) => t.clone(),
         TyKind::Any => mk(TyKind::Pure, t.prov),
-        TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..) => holding(t, Holds::Promised),
+        TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..) | TyKind::Applied(..) => holding(t, Holds::Promised),
         TyKind::Sum(n, args) => match contents(n) {
             // `Pure (List T)` is `List (Pure T)`.
             Some(c) if !c.carries => {
@@ -46,7 +46,7 @@ fn pure_by<'a>(t: &Ty, contents: &dyn Fn(&str) -> Option<&'a Contents>) -> Ty {
 fn plain(t: &Ty) -> Ty {
     match &t.kind {
         TyKind::Pure => mk(TyKind::Any, t.prov),
-        TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..) => match t.holds {
+        TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..) | TyKind::Applied(..) => match t.holds {
             Holds::Promised => holding(t, Holds::Unsaid),
             _ => t.clone(),
         },
@@ -76,7 +76,7 @@ fn contents_of(t: &Ty, sums: &HashMap<Rc<str>, Contents>, own: &mut Contents) {
                 *p = true;
             }
         }
-        TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Abstract(..) => own.carries |= matches!(t.holds, Holds::Unsaid),
+        TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Abstract(..) | TyKind::Applied(..) => own.carries |= matches!(t.holds, Holds::Unsaid),
         TyKind::Any => own.carries = true,
         TyKind::Sum(n, args) if !matches!(t.holds, Holds::Promised) => {
             let Some(c) = sums.get(n) else { return };
@@ -167,7 +167,11 @@ impl Solver {
                 Some(b) => self.constrain(&b, all).map_err(|_| Self::failed(t, all, MismatchKind::Impure(Vec::new()))),
                 None => impure(),
             },
-            (TyKind::Prim(_) | TyKind::AtomLit(_) | TyKind::Lit(_) | TyKind::Pure | TyKind::Void | TyKind::Unknown, _) => Ok(()),
+            (TyKind::Applied(..), _) => match self.applied_now(t) {
+                Some(now) => self.constrain(&now, all),
+                _ => impure(),
+            },
+            (TyKind::Prim(_) | TyKind::AtomLit(_) | TyKind::Lit(_) | TyKind::Pure | TyKind::Void | TyKind::Unknown | TyKind::Family(..), _) => Ok(()),
             (TyKind::Var(_) | TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Any, _) => impure(),
         }
     }
@@ -246,7 +250,8 @@ impl Solver {
                 self.contents.get(n).is_some_and(|c| !c.carries && args.iter().zip(&c.params).all(|(a, held)| !held || go(a)))
             }
             (TyKind::Abstract(_, id, args), _) => self.packages.behind.get(id).is_some_and(|m| go(&m.apply(args))),
-            (TyKind::Prim(_) | TyKind::AtomLit(_) | TyKind::Lit(_) | TyKind::Pure | TyKind::Void | TyKind::Unknown, _) => true,
+            (TyKind::Applied(..), _) => self.applied_now(t).is_some_and(|now| go(&now)),
+            (TyKind::Prim(_) | TyKind::AtomLit(_) | TyKind::Lit(_) | TyKind::Pure | TyKind::Void | TyKind::Unknown | TyKind::Family(..), _) => true,
             (TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Any, _) => false,
         }
     }
@@ -270,7 +275,7 @@ impl Solver {
             (TyKind::Fn(..) | TyKind::Needs(..), TyKind::Fn(..) | TyKind::Needs(..)) if !matches!(source.holds, Holds::Unsaid) => {
                 return holding(written, source.holds.clone());
             }
-            (TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Any | TyKind::Skolem(..) | TyKind::Abstract(..), _) => {
+            (TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Any | TyKind::Skolem(..) | TyKind::Abstract(..) | TyKind::Applied(..), _) => {
                 let same = Capture { name: Rc::from(""), at: Span::dummy(), ty: found.clone(), effect: None };
                 let known = if self.may_carry(found) { vec![same] } else { Vec::new() };
                 return holding(written, Holds::Only(known.into()));

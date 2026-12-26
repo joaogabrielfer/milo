@@ -107,23 +107,131 @@ error[$invalidModuleName]: `case` can't be the name of a module
 3 | use "./case.milo" as case_file
   |                  ~~~~~~~~~~~~~
 
-==== std ====
-error[$unboundName]: unbound name `std`
-  --> main.milo:1:5
-  |
-1 | use std.list
-  |     ^^^ not found in this scope
-  |
-  = note: the standard library isn't part of the compiler yet
-
 ==== std as a value ====
-error[$unboundName]: unbound name `std`
+error[$stdAsValue]: `std` isn't a value
   --> main.milo:1:6
   |
-1 | x := std.list.map
-  |      ^^^ not found in this scope
+1 | x := std
+  |      ^^^ the whole standard library
   |
-  = note: the standard library isn't part of the compiler yet
+  = help: name one of its modules, as in `std.list`
+
+error[$stdAsValue]: `s` isn't a value
+  --> main.milo:3:6
+  |
+3 | y := s
+  |      ^ the whole standard library
+  |
+  = help: name one of its modules, as in `std.list`
+
+==== a module that std doesn't have ====
+error[$missingField]: `std` has no definition `lisst`
+  --> main.milo:1:10
+  |
+1 | x := std.lisst.map
+  |          ^^^^^ not defined there
+  |
+  = help: did you mean `list`?
+  |
+1 | x := std.list.map
+  |          ~~~~
+
+error[$missingField]: `std` has no definition `lsit`
+  --> main.milo:2:9
+  |
+2 | use std.lsit
+  |         ^^^^ not defined there
+  |
+  = help: did you mean `list`?
+  |
+2 | use std.list
+  |         ~~~~
+
+==== a module that is planned ====
+error[$missingField]: `std` has no definition `fs`
+  --> main.milo:1:9
+  |
+1 | use std.fs { read }
+  |         ^^ not defined there
+  |
+  = note: `std.fs` is planned, but it isn't part of the compiler yet
+
+error[$missingField]: `std` has no definition `log`
+  --> main.milo:2:10
+  |
+2 | x := std.log.info
+  |          ^^^ not defined there
+  |
+  = note: `std.log` is planned, but it isn't part of the compiler yet
+
+==== a name that a module of std doesn't have ====
+error[$missingField]: `std.list` has no definition `mapp`
+  --> main.milo:1:16
+  |
+1 | use std.list { mapp, turned }
+  |                ^^^^ not defined there
+  |
+  = help: did you mean `map`?
+  |
+1 | use std.list { map, turned }
+  |                ~~~
+
+error[$missingField]: `std.list` has no definition `turned`
+    --> main.milo:1:22
+    |
+  1 | use std.list { mapp, turned }
+    |                      ^^^^^^ private to its file
+    ::: std/list.milo:128:1
+    |
+128 | turned (xs: List 'T) (done: List 'T) -> List 'T = case xs of
+    | ------ it is `@private` here
+
+error[$unboundConstructor]: `std.list` has no constructor `Mapp`
+  --> main.milo:2:15
+  |
+2 | x := std.list.Mapp
+  |               ^^^^ not defined there
+
+==== types of std in messages ====
+error[$typeMismatch]: mismatched types
+  --> main.milo:2:22
+  |
+2 | x: queue.Queue Int = 5
+  |    --------------- expected because of this annotation
+  |                      ^ expected `queue.Queue Int`, found `Int`
+  |
+  = note: `queue.Queue Int` is abstract: only its module knows what it is
+
+error[$typeMismatch]: mismatched types in argument 1 of `std.list.map`
+   --> main.milo:3:19
+   |
+ 3 | y := std.list.map 5 show
+   |                   ^ expected `List Any`, found `Int`
+   ::: std/list.milo:82:10
+   |
+82 | map (xs: List 'T) (f: 'T -> 'R) -> List 'R = turned (fold xs [] (\done x => [f x, ..done])) []
+   |          ------- `List Any` is expected because of this
+
+error[$typeMismatch]: mismatched types in argument 1 of `std.string.trim`
+   --> main.milo:4:6
+   |
+ 4 | z := std.queue.push queue.empty 1 |> std.sequence.to_list |> std.list.sort |> std.list.first |> std.string.trim
+   |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `String`, found `Option Void`
+   ::: std/string.milo:59:7
+   |
+59 | trim: String -> String
+   |       ------ `String` is expected because of this
+   |
+   = note: `Some Void` is not a `String`
+
+==== builtin outside of std ====
+error[$missingDefinition]: `f` has a type but no value
+  --> main.milo:1:1
+  |
+1 | @builtin
+  | ^^^^^^^^ only declared
+  |
+  = help: give it one: only the files of `std` can leave it to the compiler with `@builtin`
 
 ==== module as a value ====
 error[$unboundName]: unbound name `module`

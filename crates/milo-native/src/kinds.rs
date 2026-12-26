@@ -574,6 +574,8 @@ impl Facts {
                     BuiltinId::Panic => only(UNIT),
                     BuiltinId::ReadLine => only(CTOR0) | only(CTOR1),
                     BuiltinId::Args => LISTS,
+                    // A program can't tell, and little is gained from knowing.
+                    _ => ANY,
                 };
                 set!(to, k);
             }

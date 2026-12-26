@@ -67,9 +67,9 @@ error[$missingField]: this module lacks the type `Channel`
     |
   9 | no_channel: Writes $out = { write _ = () }
     |                           ^^^^^^^^^^^^^^^^ missing `Channel`
-    ::: std/prelude.milo:113:5
+    ::: std/prelude.milo:124:5
     |
-113 |     Channel :: C
+124 |     Channel :: C
     |     ------- `Channel` is declared here
     |
     = help: say which type it is, as in `Channel :: …`
@@ -80,16 +80,16 @@ error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
 12 | only_err .{W: Writes $err} (n: Int) -> Status IoError = println n
    |                                                         ^^^^^^^ `println` needs it
    |
-   = help: a function with its result type written lists its effects: `only_err .{W: Writes $out}`
+   = help: a function with its result type written lists its effects: `only_err .{W: Writes $err; W2: Writes $out}`
 
 error[$typeMismatch]: mismatched types in the field `panic`
     --> main.milo:13:21
     |
  13 | goes_on: Panics = { panic _ = () }
     |                     ^^^^^ expected `Pure (String -> Void)`, found `Any -> ()`
-    ::: std/prelude.milo:118:35
+    ::: std/prelude.milo:129:35
     |
-118 | Panics :: Pure { panic: String -> Void }
+129 | Panics :: Pure { panic: String -> Void }
     |                                   ---- `Void` is expected because of this
     |
     = note: `()` is not a `Void`

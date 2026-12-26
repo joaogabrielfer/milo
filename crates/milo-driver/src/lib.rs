@@ -1,7 +1,7 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
 use milo_ir::{json, FnId, IrExpr, IrExprKind, IrProgram};
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
-use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE};
+use milo_syntax::{lex, link, parse, std_file, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE};
 use milo_vm::watch::Call;
 use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::cell::RefCell;
@@ -192,6 +192,7 @@ fn keep_items(file: &File, keep: impl Fn(usize) -> bool) -> File {
         hides_types: file.hides_types,
         names_sequence: file.names_sequence,
         names_try: file.names_try,
+        std: file.std.clone(),
         imports: file.imports.iter().filter(|(_, span)| !is_left(span)).cloned().collect(),
         names: file.names.clone(),
         derived: file.derived.clone(),
@@ -758,7 +759,7 @@ pub fn render_diagnostics_with(
     // Finding the lines of a file takes as long as reading it, so each file does it once.
     let lines: RefCell<HashMap<FileId, Rc<LineIndex>>> = RefCell::default();
     let lookup = |file| {
-        let (name, src) = if file == PRELUDE_FILE { (PRELUDE_PATH, PRELUDE_SOURCE) } else { (db.file_name(file), db.source(file)) };
+        let (name, src) = if file == PRELUDE_FILE { (PRELUDE_PATH, PRELUDE_SOURCE) } else { std_file(file).unwrap_or_else(|| (db.file_name(file), db.source(file))) };
         let index = lines.borrow_mut().entry(file).or_insert_with(|| Rc::new(LineIndex::new(src))).clone();
         (name, src, index)
     };

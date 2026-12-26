@@ -1,0 +1,160 @@
+error[$unresolvedImplicit]: no implicit gives `M: Functor Reader`
+  --> main.milo:2:6
+  |
+2 | x := map (Reader (\x => x + 1)) (\x => x)
+  |      ^^^ `map` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `map.{…}`
+
+error[$ambiguousImplicit]: nothing says which `Applicative` is needed here
+    --> main.milo:1:6
+    |
+  1 | x := pure 5
+    |      ^^^^ `pure` needs one
+    ::: std/prelude.milo:219:1
+    |
+219 | option_ops: Applicative Option = {
+    | ---------- this one fits
+...
+229 | list_ops: Applicative List = {
+    | -------- this one fits
+    |
+    = help: write the type of the value, so that only one fits
+    = help: choose one, as in `pure.{option_ops}`, or register one of them in a narrower scope
+
+error[$unresolvedImplicit]: no implicit gives `M: Functor 'F`
+  --> main.milo:1:27
+  |
+1 | f (x: 'F Int) -> 'F Int = map x (\n => n)
+  |                           ^^^ `map` needs it
+  |
+  = help: define one with `@implicit`, or list it as a parameter: `f .{M: Functor 'F}`
+
+error[$typeMismatch]: mismatched types in argument 1 of `map`
+    --> main.milo:1:10
+    |
+  1 | x := map 5 (\x => x)
+    |          ^ expected `'F Any`, found `Int`
+    ::: std/prelude.milo:210:27
+    |
+210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+    |                           ----- `'F Any` is expected because of this
+    |
+    = note: `'F Any` stands for a type that is given another, such as `Option Int`
+
+error[$typeMismatch]: mismatched types in argument 1 of `map`
+    --> main.milo:1:28
+    |
+  1 | f (n: Nullable Int) := map n (\x => x)
+    |                            ^ expected `'F Any`, found `Int | None`
+    ::: std/prelude.milo:210:27
+    |
+210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+    |                           ----- `'F Any` is expected because of this
+    |
+    = note: `'F Any` stands for a type by its name, such as `Option Int`, and `Int | None` is a union without one
+
+error[$typeMismatch]: mismatched types in argument 1 of `map`
+    --> main.milo:2:33
+    |
+  2 | g (r: Result Int String) := map r (\x => x)
+    |                                 ^ expected `'F Any`, found `Ok Int | Err String`
+    ::: std/prelude.milo:210:27
+    |
+210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+    |                           ----- `'F Any` is expected because of this
+    |
+    = note: `'F Any` stands for a type by its name, such as `Option Int`, and `Ok Int | Err String` is a union without one
+
+error[$typeMismatch]: mismatched types in argument 3 of `lift2`
+    --> main.milo:1:23
+    |
+  1 | x := [1] |> lift2 (+) (Some 2)
+    |                       ^^^^^^^^ expected `List Number`, found `Some Int`
+    ::: std/prelude.milo:215:65
+    |
+215 | lift2 .{M: Applicative 'F} (xs: 'F 'A) (f: ('A, 'B) -> 'C) (ys: 'F 'B) -> 'F 'C =
+    |                                                                 ----- `List Number` is expected because of this
+
+error[$typeMismatch]: mismatched types in argument 1
+    --> main.milo:1:27
+    |
+  1 | x := map.{M = option_ops} [1] (\x => x)
+    |                           ^^^ expected `Option Any`, found `List Int`
+    ::: std/prelude.milo:210:27
+    |
+210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+    |                           ----- `Option Any` is expected because of this
+    |
+    = note: `Nil` is not an `Option Any`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:1:47
+  |
+1 | f .{M: Functor 'F} (x: 'F Int) -> 'F String = M.map x (\n => n + 1)
+  |                                   --------- expected because of this annotation
+  |                                               ^^^^^^^^^^^^^^^^^^^^^ expected `'F String`, found `'F Int`
+  |
+  = note: `Int` is not a `String`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:2:30
+  |
+2 | g (x: 'F Int) -> 'F Number = x
+  |                  --------- expected because of this annotation
+  |                              ^ expected `'F Number`, found `'F Int`
+  |
+  = note: nothing says what `'F` does with what it is given, so that has to be the same type
+
+error[$arityMismatch]: `'F` takes nothing here, and 1 type elsewhere
+  --> main.milo:1:36
+  |
+1 | f .{M: Functor 'F} (x: 'F Int) (y: 'F) := 1
+  |                                    ^^ takes nothing
+  |
+  = help: a type variable always takes the same number of types
+
+error[$arityMismatch]: `'F` takes 2 types here, and 1 type elsewhere
+  --> main.milo:2:24
+  |
+2 | g .{M: Functor 'F} (x: 'F Int Int) := 1
+  |                        ^^^^^^^^^^ takes 2 types
+  |
+  = help: a type variable always takes the same number of types
+
+error[$typeMismatch]: mismatched types in the field `map`
+   --> main.milo:2:25
+   |
+ 2 | bad: Functor Reader = { map (Reader g) f = Reader (\x => g (f x)) }
+   |                         ^^^ expected `Pure ((Reader 'A, 'A -> 'B) -> Reader 'B)`, found `(Reader 'A, 'A -> 'A) -> Reader ('A -> Int)`
+   ::: std/prelude.milo:73:45
+   |
+73 | Functor (F: Type -> Type) :: Pure { map: (F 'A, 'A -> 'B) -> F 'B }
+   |                                             -- `'A` is expected because of this
+   |
+   = note: `'B` is not a `'A`
+
+error[$arityMismatch]: `Functor` needs a type that takes 1 type, and this one takes no types
+  --> main.milo:1:14
+  |
+1 | bad: Functor Int = { map x f = x }
+  |              ^^^ takes no types
+  |
+  = help: `F` is given its argument inside `Functor`: write `List`, not `List Int`
+
+error[$arityMismatch]: `Functor` needs a type that takes 1 type, and this one takes no types
+  --> main.milo:2:16
+  |
+2 | worse: Functor (List Int) = { map x f = x }
+  |                ^^^^^^^^^^ takes no types
+  |
+  = help: `F` is given its argument inside `Functor`: write `List`, not `List Int`
+
+error[$typeMismatch]: mismatched types in the field `pure`
+  --> main.milo:1:68
+  |
+1 | bad: Applicative Option = { map x f = x with Some y => Some (f y); pure x = [x]; apply x f = None }
+  |                  ------ `Option 'A` is expected because of this
+  |                                                                    ^^^^ expected `Pure ('A -> Option 'A)`, found `'A -> List 'A`
+  |
+  = note: `Nil` is not an `Option 'A`

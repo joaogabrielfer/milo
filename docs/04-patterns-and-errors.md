@@ -227,7 +227,7 @@ Errors are ordinary values. Propagation happens only at explicit syntactic posit
 | `foo;` | **Loose statement:** if `foo`'s value is in `Err Any`, exits the enclosing block with it; otherwise discards the value. |
 | `expr ?` | **Block propagate:** unwraps success; on failure, exits the enclosing block with the failure. |
 | `expr ?!` | **Function propagate:** unwraps success; on failure, exits the innermost enclosing function (lambdas included), skipping inner blocks. |
-| `expr !!` | **Panic unwrap:** unwraps success; panics (`Void`) on failure. Requires `Panics`. |
+| `expr !!` | **Panic unwrap:** unwraps success; panics (`Void`) on failure. Requires `Panics`. The message comes from the error's `Error` implementation, if there is one ([below](#error-formatting-and-main)). |
 | `expr ?? fallback` | **Fallback unwrap:** returns the unwrapped success, or lazily evaluates `fallback` on failure. |
 
 What counts as success and failure for `?`, `?!`, `!!`, and `??` is defined by the [`Try` signature](#the-try-signature).
@@ -372,9 +372,13 @@ implicit Error MyError = {
 
 An `Error E` implementation formats payloads only—it never causes a bare `Foo` to act as an error without `Err`.
 
+`main`, `@test`, and `!!` use it for the errors that end them. They never require it: without an implementation, or for an error of a generic type, they show the value's default rendering, and nothing is forwarded to callers. Two implementations that both fit are still an ambiguity error.
+
 ### Errors From Several Sources
 
 Errors widen into unions (`FileError | ParseError`). When every member of a union has an `Error` implementation and their values don't overlap, the union has one too, which dispatches on the value at runtime ([§3](./03-implicits.md#derivation)). A single constructor or module gets none, because a person should write the message. Because constructors are disjoint by declaration identity, unions of constructor error types across libraries never collide. If two members can produce the same value, there is none, and you write the union's implementation yourself.
+
+Where an implementation is optional (`main`, `@test`, `!!`), one member without it doesn't take the messages of the others away: each member uses its own, and the ones without show their default rendering. Code that asks for an `Error (A | B)` still needs one for every member.
 
 ### Program Entry Point
 

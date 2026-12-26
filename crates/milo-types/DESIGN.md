@@ -340,7 +340,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **All of this is off unless a signature in the file hides a type** (`File::hides_types`, set by lifting). The levels, the hints and the extra looks cost nothing in other programs, and their inferred types stay as they were.
 
-**Types that take types.** `F: Type -> Type` is a member with parameters, and `Abstract` has arguments (`Queue 'T`). An alias with such a parameter is expanded with the constructor filled in (`with_constructors`), so `Functor List` never holds a type without its arguments. There are no variables for them: `'F` stays unknown until M5.
+**Types that take types.** `F: Type -> Type` is a member with parameters, and `Abstract` has arguments (`Queue 'T`). An alias with such a parameter is expanded with the constructor filled in (`with_constructors`), so `Functor List` never holds a type without its arguments. Variables for them (`'F`) are in [the next part](#types-that-take-types).
 
 **Run-time tests** need types that `milo-hir` can read without the checker. `Facts::tests` has them for targets with types of their own (`x is { T :: Int; v: T }`).
 
@@ -413,6 +413,20 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.5** (done) | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
 | **5.6** (done) | `Pure` | 5.5 |
 | **5.7** (done) | `Sequence` in `for`, `Try` in `?`, and `Error` in `!!` and `main` | 5.4 |
+| **5.8** (done) | `Functor 'F`: variables for types that take types | 5.2, 4.3 |
+
+### Types that take types
+
+`'F 'A` is `Applied(head, args)`, and its head is an ordinary variable (or a skolem). `families.rs` has the rules.
+
+- **A head can only be equal to something:** another head, or a `Family`, which is a type by its name (`List`). So its bounds always go both ways, and copying, generalizing and undoing work as for any variable.
+- **`List Int <: 'F 'A` says that `'F` is `List`,** and then it is `List Int <: List 'A`. A constructor goes by the `::=` type that declares it. A union without a name fits nothing: aliases like `Nullable` are expanded before the checker compares anything.
+- **Nothing is replaced when a head becomes known.** Whoever reads a type asks `applied_now` (or `unfold`, which does), and gets `List Int`. A walk that looks at the kind of a type must do that first.
+- **The arguments are invariant until the head is known,** since `'F` could be a type of functions. What is shown doesn't count that: `'F (Some 'A)` rather than `'F ('B | Some 'A)`.
+- **Such a type isn't copied to another level.** Its variables move out instead (`lower_level`), because a copy would only be a bound on one side. `save` and `restore` cover levels for this.
+- **A pattern can say which one it is.** `case pure 5 of | Some n => …` makes it an `Option`, if all the patterns are about one `::=` type. The `None` and `Err` that `??` drops say nothing.
+- **A requirement only mentions the head** (`Functor 'F`), so the search, forwarding and stand-ins are the ones for any type.
+- **The kind of a variable is how many types it is written with.** `written_family` keeps it in the variable's key (`F/1`).
 
 ### Operators
 

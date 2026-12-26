@@ -147,6 +147,10 @@ impl Checker {
                     }
                 }
             }
+            TyKind::Applied(..) => match self.s.applied_now(t) {
+                Some(now) => self.collect_members(&now, ops, inputs, seen, m),
+                _ => m.generic = true,
+            },
             TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Inter(_) => m.generic = true,
             TyKind::Unknown | TyKind::When(..) => m.unknown = true,
             _ => {

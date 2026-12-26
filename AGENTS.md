@@ -7,7 +7,7 @@ Guidance for AI agents (and humans) working in this repository.
 **Milo** (`.milo`) is a strict, immutable-by-default, module-oriented functional language with structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
 
 - **A Rust compiler implements milestones M0–M4** and runs programs on a bytecode VM, or as machine code with `--native`: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`, the structural type checker, and modules (signatures, patterns, type members, sealing, `import`, `use`, `module :> S`). M5 (implicits, effects) has started: implicits and forwarding work, also across files. Status: `reference/README.md`.
-- **The compiler doesn't cover all of `docs/` yet.** Code in `std/`, `site/`, and most of `experiments/` must parse, but uses features from later milestones, so it is still checked by reading.
+- **The compiler doesn't cover all of `docs/` yet.** Code in the drafts of `std/`, in `site/`, and most of `experiments/` must parse, but uses features from later milestones, so it is still checked by reading.
 - **Backends:** the bytecode VM (development and the live environment) is the default. Cranelift makes machine code from the same bytecode (`milo-native`). WebAssembly (web) isn't started: the web is one target, not the main focus.
 
 ## Layout
@@ -18,7 +18,8 @@ Guidance for AI agents (and humans) working in this repository.
 | `docs/06-reference.md` | Compact index: tokens, precedence, grammar sketch | Read first |
 | `reference/` | What the compiler runs today; every `milo` block is a doctest | Must match the compiler |
 | `examples/` | Small programs in Core v0 | Must follow `docs/` |
-| `std/`, `site/` | Drafts of standard modules and of the language website, written in Milo | Drafts on top of `docs/` |
+| `std/` | The standard library, written in Milo. The compiler has the modules that `std/std.milo` lists inside it | Must pass; the others are drafts on top of `docs/` |
+| `site/` | A draft of the language website, written in Milo | Draft on top of `docs/` |
 | `experiments/<topic>/` | Proposals not fully decided yet (`effects`, `comptime`, `constructors`, …) | Ideas, not rules; the README's status says what is merged |
 | `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"` except in `milo-native`) | See below |
 | `tests/golden/` | Snapshots of diagnostics, tokens and IR | `UPDATE_GOLDEN=1 cargo test` regenerates |

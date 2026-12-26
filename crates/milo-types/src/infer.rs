@@ -22,7 +22,7 @@ use implicits::{leave_needs, needed_type, is_implicit, Implicits, Settling, Unme
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, bound_names, closest_match, is_prelude, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
+use milo_syntax::{bound_idents, bound_names, closest_match, fill_holes, is_prelude, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
 use milo_syntax::hash::{HashMap, HashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -181,6 +181,8 @@ pub struct Checker {
     /// What the parameters of `::` types take, for the ones with a parameter like
     /// `F: Type -> Type`.
     alias_kinds: HashMap<String, Vec<usize>>,
+    /// The variables like `'F` that were given something that has no name to go by. That is reported.
+    nameless: Vec<VarId>,
     /// Where the outermost alias being expanded is used.
     alias_use: Option<Span>,
     /// The aliases being expanded.
@@ -284,7 +286,7 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Applicative", "Files", "Functor", "Logs", "Type",
+    "Files", "Logs", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -297,6 +299,7 @@ impl Checker {
             globals: HashMap::default(),
             aliases: HashMap::default(),
             alias_kinds: HashMap::default(),
+            nameless: Vec::new(),
             alias_use: None,
             rereading: Vec::new(),
             diags: Vec::new(),
@@ -487,6 +490,26 @@ impl Checker {
 
     // ---- Type expressions -----------------------------------------------------------
 
+    /// The type variable that is written as `name`, which takes `takes` types where it is written.
+    fn written_family(&mut self, name: &str, takes: usize, cx: &mut TvCtx, sp: Span) -> Ty {
+        let key = |n: usize| if n == 0 { name.to_string() } else { format!("{name}/{n}") };
+        let template = matches!(cx.mode, TvMode::Template);
+        let known = |k: &String| if template { cx.vars.contains_key(&format!("var:{k}")) } else { cx.vars.contains_key(k) };
+        if let Some(n) = (0..4).find(|n| *n != takes && known(&key(*n))) {
+            let what = |n: usize| match n {
+                0 => "nothing".to_string(),
+                1 => "1 type".to_string(),
+                n => format!("{n} types"),
+            };
+            let d = Diagnostic::error("$arityMismatch", format!("`'{name}` takes {} here, and {} elsewhere", what(takes), what(n)), sp)
+                .with_label(format!("takes {}", what(takes)))
+                .with_help("a type variable always takes the same number of types");
+            self.push_once(d);
+            return unknown();
+        }
+        self.written_var(&key(takes), cx, sp)
+    }
+
     /// The type variable that is written as `name`.
     fn written_var(&mut self, name: &str, cx: &mut TvCtx, sp: Span) -> Ty {
         if let TvMode::Template = cx.mode {
@@ -497,7 +520,7 @@ impl Checker {
         }
         let t = match cx.mode {
             TvMode::Flex(level) => self.s.fresh(level, sp),
-            _ => self.s.skolem(name, sp),
+            _ => self.s.skolem(name.split('/').next().unwrap_or(name), sp),
         };
         cx.vars.insert(name.to_string(), t.clone());
         t
@@ -626,10 +649,12 @@ impl Checker {
                 }
             }
             TypeKind::Var { name, args } => {
-                if !args.is_empty() {
-                    return unknown();
+                let head = self.written_family(name, args.len(), cx, sp);
+                if args.is_empty() || matches!(head.kind, TyKind::Unknown) {
+                    return head;
                 }
-                self.written_var(name, cx, sp)
+                let args = args.iter().map(|a| self.ty_of(a, cx)).collect();
+                mk(TyKind::Applied(head, args), sp)
             }
             TypeKind::Atom(a) => mk(TyKind::AtomLit(Rc::from(a.as_str())), sp),
             TypeKind::IntLit(n) if cx.literals => mk(TyKind::Lit(Lit::Ints(*n, *n)), sp),
@@ -1114,7 +1139,7 @@ impl Checker {
             let at = if m.path.is_empty() { String::new() } else { format!("in the field `{}`, ", m.path.join(".")) };
             d = d.with_note(format!("{at}`{inner_f}` is not {} `{inner_e}`", article(&inner_e)));
         }
-        if let Some(note) = self.mismatch_note(&m.found, &m.expected) {
+        if let Some(note) = self.mismatch_note(&m.found, &m.expected).or_else(|| self.nameless_note(&m)) {
             d = d.with_note(note);
         }
         if let Some(name) = self.untested_names.get(&m.found.prov).filter(|_| matches!(m.found.kind, TyKind::Any)) {
@@ -1459,14 +1484,21 @@ impl Checker {
         let mut tv = TvCtx::flex(self.s.level);
         let t = self.infer_clauses(clauses, declared, &mut tv);
         self.type_vars = around;
-        for (name, t) in &tv.vars {
-            if let TyKind::Var(v) = t.kind {
-                self.implicits.generic.push(v);
-                self.implicits.written_vars.insert(v, Rc::from(name.as_str()));
-            }
-        }
+        self.callers_choose(&tv);
         self.leave_scope(scope);
         t
+    }
+
+    /// The type variables that a definition writes are up to its callers.
+    fn callers_choose(&mut self, tv: &TvCtx) {
+        for (name, t) in &tv.vars {
+            if let TyKind::Var(v) = t.kind {
+                if !self.implicits.generic.contains(&v) {
+                    self.implicits.generic.push(v);
+                }
+                self.implicits.written_vars.insert(v, Rc::from(name.split('/').next().unwrap_or(name)));
+            }
+        }
     }
 
     fn infer_clauses(&mut self, clauses: &[(&Item, &Def)], declared: Declared<'_>, tv: &mut TvCtx) -> Ty {
@@ -1638,6 +1670,8 @@ impl Checker {
                 _ => None,
             };
             self.type_vars.extend(tv.vars.iter().map(|(n, t)| (n.clone(), t.clone())));
+            // The functions inside are decided before this one is.
+            self.callers_choose(tv);
             let body = self.infer_literal_as(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             self.check_definition_ops(&def.body, ret_ann.as_ref().map(|(t, _)| t).or(declared));
             let ctx = match &ret_ann {
@@ -1988,6 +2022,9 @@ impl Checker {
     fn infer_expr(&mut self, e: &Expr) -> Ty {
         let sp = e.span;
         let wanted = self.wanted.take();
+        if let Some(filled) = fill_holes(e, &mut |prefix| fresh_ident(&mut self.fresh_names, prefix)) {
+            return self.infer_wanted(&filled, wanted.as_ref());
+        }
         match &e.kind {
             ExprKind::Int(_) => prim(Prim::Int, sp),
             ExprKind::Float(_) => prim(Prim::Float, sp),
@@ -2069,10 +2106,6 @@ impl Checker {
                 mk(TyKind::Void, sp)
             }
             ExprKind::App { callee, args } => {
-                if args.iter().any(|a| matches!(a.kind, ExprKind::Hole)) {
-                    let lam = holes_to_lambda(e, &mut self.fresh_names);
-                    return self.infer(&lam);
-                }
                 self.infer_app(callee, args, sp)
             }
             ExprKind::Binary { op, lhs, rhs } => self.infer_binary(e, *op, lhs, rhs),
@@ -2320,12 +2353,6 @@ impl Checker {
 
     fn infer_binary(&mut self, whole: &Expr, op: BinOp, lhs: &Expr, rhs: &Expr) -> Ty {
         let sp = whole.span;
-        if !matches!(op, BinOp::PipeRight | BinOp::PipeLeft | BinOp::ComposeRight | BinOp::ComposeLeft)
-            && (matches!(lhs.kind, ExprKind::Hole) || matches!(rhs.kind, ExprKind::Hole))
-        {
-            let lam = holes_to_lambda(whole, &mut self.fresh_names);
-            return self.infer(&lam);
-        }
         let app = |callee: &Expr, args: Vec<Expr>| Expr {
             kind: ExprKind::App { callee: Box::new(callee.clone()), args },
             span: sp,
@@ -2961,39 +2988,6 @@ fn op_ref_lambda(op: BinOp, sp: Span, counter: &mut u32) -> Expr {
             }),
         },
         span: sp,
-    }
-}
-
-/// `add 2 _` as `\h => add 2 h`, and `_ * 2` as `\h => h * 2` (as `milo-hir` does).
-fn holes_to_lambda(e: &Expr, counter: &mut u32) -> Expr {
-    let mut params = Vec::new();
-    let mut fill = |x: &Expr, params: &mut Vec<Pat>| -> Expr {
-        if matches!(x.kind, ExprKind::Hole) {
-            let n = fresh_ident(counter, "hole");
-            params.push(Pat { kind: PatKind::Bind(n.clone()), span: x.span });
-            Expr { kind: ExprKind::Ident(n), span: x.span }
-        } else {
-            x.clone()
-        }
-    };
-    let body = match &e.kind {
-        ExprKind::App { callee, args } => Expr {
-            kind: ExprKind::App {
-                callee: callee.clone(),
-                args: args.iter().map(|a| fill(a, &mut params)).collect(),
-            },
-            span: e.span,
-        },
-        ExprKind::Binary { op, lhs, rhs } => {
-            let l = fill(lhs, &mut params);
-            let r = fill(rhs, &mut params);
-            Expr { kind: ExprKind::Binary { op: *op, lhs: Box::new(l), rhs: Box::new(r) }, span: e.span }
-        }
-        _ => e.clone(),
-    };
-    Expr {
-        kind: ExprKind::Lambda { implicits: Vec::new(), params, ret: None, body: Box::new(body) },
-        span: e.span,
     }
 }
 

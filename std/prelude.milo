@@ -68,6 +68,17 @@ Try T :: Pure {
 Continue (value: 'V)
 Break (failure: 'F)
 
+/// Types that hold values, such as `List` and `Option`: `map` gives the same shape with other values
+/// in it.
+Functor (F: Type -> Type) :: Pure { map: (F 'A, 'A -> 'B) -> F 'B }
+
+/// The ones that can also hold a value from outside, and combine: `apply` gives the values of the
+/// first to the functions in the second.
+Applicative (F: Type -> Type) :: Functor F & Pure {
+    pure: 'A -> F 'A
+    apply: (F 'A, F ('A -> 'B)) -> F 'B
+}
+
 /// What `for x in s` loops over. `uncons` gives the first item and the others.
 Sequence S :: {
     Item: Type
@@ -193,6 +204,49 @@ io_error: Error IoError = {
 
 /// The module that the search finds: `eq_time = summon`.
 summon .{S: 'S} -> 'S = S
+
+// ---- `Functor` and `Applicative` -----------------------------------------------
+
+map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+
+pure .{M: Applicative 'F} (x: 'A) -> 'F 'A = M.pure x
+
+/// `f` for the values in `xs` and `ys`: `Some 1 |> lift2 (+) (Some 2)` is `Some 3`.
+lift2 .{M: Applicative 'F} (xs: 'F 'A) (f: ('A, 'B) -> 'C) (ys: 'F 'B) -> 'F 'C =
+    M.apply ys (M.map xs (\x => \y => f x y))
+
+@implicit
+option_ops: Applicative Option = {
+    map x f = x with Some value => Some (f value)
+    pure x = Some x
+    apply x f = case (x, f) of
+        | (Some value, Some call) => Some (call value)
+        | _ => None
+}
+
+/// Each function in turn, with every item.
+@implicit
+list_ops: Applicative List = {
+    map xs f = turned (mapped_onto xs f []) []
+    pure x = [x]
+    apply xs fs = applied xs fs []
+}
+
+@private
+applied (xs: List 'A) (fs: List ('A -> 'B)) (done: List 'B) -> List 'B = case fs of
+    | [] => turned done []
+    | [f, ..rest] => applied xs rest (mapped_onto xs f done)
+
+/// `done` holds the items so far, the last one first. So a list can have any length.
+@private
+mapped_onto (xs: List 'A) (f: 'A -> 'B) (done: List 'B) -> List 'B = case xs of
+    | [] => done
+    | [x, ..rest] => mapped_onto rest f [f x, ..done]
+
+@private
+turned (xs: List 'T) (done: List 'T) -> List 'T = case xs of
+    | [] => done
+    | [x, ..rest] => turned rest [x, ..done]
 
 // ---- `Showable` ----------------------------------------------------------------
 

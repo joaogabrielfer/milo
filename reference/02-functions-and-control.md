@@ -102,7 +102,8 @@ runtime error: stack overflow: 1000000 calls are waiting for another one to retu
 - **`|>`** supplies its left operand as the **first** argument of the right-hand call (`x |> f a b` becomes `f x a b`). When the right-hand call directly contains a hole `_`, `|>` fills that first hole instead (`x |> f 10 _` becomes `f 10 x`).
 - **`<|`** applies right-to-left (`f <| x` becomes `f x`).
 - **`>>`** and **`<<`** compose functions left-to-right and right-to-left.
-- **`_`** turns its nearest enclosing application or binary operator into a lambda over the holes left-to-right.
+- **`_`** turns its nearest enclosing application into a lambda over the holes, left to right. With operators, it is the whole chain of arithmetic, `<>`, comparisons, `not`, `and` and `or`: `_ % 2 == 0` is `\x => x % 2 == 0`. Parentheses, arguments and looser operators, such as `|>`, end a chain.
+- **What is fixed is evaluated once,** when the lambda is made: `add (cost x) _` calls `cost` once. The right side of `and`, `or` and `??` waits, since it may not be needed. So do the members of a module literal.
 
 ```milo
 sub a b := a - b
@@ -120,6 +121,17 @@ p2 := 3 |> sub 10 _
 
 @expect = 15
 p3 := inc <| mul 2 7
+
+even := (_ % 2 == 0)
+
+@expect = (True, False)
+whole_chain := (even 4, even 3)
+
+// Each hole is a parameter of its own.
+both_positive := (_ > 0 and _ > 0)
+
+@expect = False
+two_holes := both_positive 1 (-1)
 ```
 
 ## Conditionals (`if`) and `todo`

@@ -57,7 +57,10 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/loops.milo", 20);
     assert_program_passes("tests/programs/sequences.milo", 14);
     assert_program_passes("tests/programs/try.milo", 24);
-    assert_program_passes("tests/programs/operators.milo", 26);
+    assert_program_passes("tests/programs/families.milo", 31);
+    assert_program_passes("tests/programs/std.milo", 53);
+    assert_program_passes("tests/programs/holes.milo", 16);
+    assert_program_passes("tests/programs/operators.milo", 31);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
     assert_program_passes("tests/programs/deriving.milo", 12);
@@ -242,6 +245,31 @@ fn golden_try_diagnostics() {
         of("x := A 1 ?\n"),
     ];
     assert_golden("diag_try.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_family_diagnostics() {
+    let of = |src: &str| diagnostics("main.milo", src);
+    let shown = [
+        // No module for it, and nothing says which.
+        of("Reader T ::= Reader (T -> Int)\nx := map (Reader (\\x => x + 1)) (\\x => x)\n"),
+        of("x := pure 5\n"),
+        of("f (x: 'F Int) -> 'F Int = map x (\\n => n)\n"),
+        // What isn't given anything, and unions, which have no name.
+        of("x := map 5 (\\x => x)\n"),
+        of("f (n: Nullable Int) := map n (\\x => x)\ng (r: Result Int String) := map r (\\x => x)\n"),
+        // Two types that take types, or two that they are given.
+        of("x := [1] |> lift2 (+) (Some 2)\n"),
+        of("x := map.{M = option_ops} [1] (\\x => x)\n"),
+        of("f .{M: Functor 'F} (x: 'F Int) -> 'F String = M.map x (\\n => n + 1)\ng (x: 'F Int) -> 'F Number = x\n"),
+        // A type variable takes one number of types.
+        of("f .{M: Functor 'F} (x: 'F Int) (y: 'F) := 1\ng .{M: Functor 'F} (x: 'F Int Int) := 1\n"),
+        // Modules with mistakes.
+        of("Reader T ::= Reader (T -> Int)\nbad: Functor Reader = { map (Reader g) f = Reader (\\x => g (f x)) }\n"),
+        of("bad: Functor Int = { map x f = x }\nworse: Functor (List Int) = { map x f = x }\n"),
+        of("bad: Applicative Option = { map x f = x with Some y => Some (f y); pure x = [x]; apply x f = None }\n"),
+    ];
+    assert_golden("diag_families.golden", &shown.join("\n"));
 }
 
 #[test]
@@ -548,6 +576,10 @@ order_of_options := Some 1 < Some 2
 unlisted a b -> Bool = a == b
 no_type x -> Bool = x < 3
 generic (x: 'T) -> String = show x
+inside (a: 'T) (b: 'T) -> Bool = (go (_: Int) -> Bool = a == b; go 1)
+inside_declared: ('T, 'T) -> Bool
+inside_declared a b = (go (_: Int) -> Bool = a == b; go 1)
+inside_with_int (count: 'T) -> Bool = (go (i: Int) -> Bool = i == count; go 1)
 geo := { Shape ::= Dot | Line Int deriving Showable; dot := Dot }
 not_activated := show (geo.Line 1)
 Ids :: { Id: Type; first: Id }
@@ -603,6 +635,28 @@ main () := (
     let mut io = BufferedIo::default();
     run_file(&db, id, &mut io).unwrap();
     assert_eq!((io.out.as_str(), io.err.as_str()), ("1\n> 2\n4\n", "e1\ne2\n"));
+}
+
+/// What is fixed next to a hole is evaluated once, in order, when the lambda is made.
+#[test]
+fn fixed_arguments_of_holes_run_once() {
+    let src = "made (x: Int) := (println \"made $(x)\" !!; x)
+add3 a b c := a + b + c
+main () := (
+    f := add3 (made 1) _ (made 2);
+    g := (_ + made 3 > 0 and made 4 > 0);
+    println \"calls\" ?;
+    println (f 10) ?;
+    println (f 20) ?;
+    println (g (-9)) ?;
+    println (g 1)
+)
+";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", src);
+    let mut io = BufferedIo::default();
+    run_file(&db, id, &mut io).unwrap();
+    assert_eq!(io.out, "made 1\nmade 2\nmade 3\ncalls\n13\n23\nFalse\nmade 4\nTrue\n");
 }
 
 #[test]

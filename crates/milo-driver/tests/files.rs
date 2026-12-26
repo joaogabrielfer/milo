@@ -198,11 +198,33 @@ fn golden_diag_imports() {
         ("itself", "use \"./main.milo\"\n"),
         ("syntax errors", "use \"./a.milo\"\nx := a.y\n--- a.milo\ny := )\n"),
         ("not a name", "use \"./my-file.milo\"\nuse \"./2d.milo\" { self }\nuse \"./case.milo\"\n--- my-file.milo\nx := 1\n--- 2d.milo\n--- case.milo\n"),
-        ("std", "use std.list\nx := std.list.map\n"),
-        ("std as a value", "x := std.list.map\n"),
+        ("std as a value", "x := std\nuse std as s\ny := s\n"),
+        ("a module that std doesn't have", "x := std.lisst.map\nuse std.lsit\n"),
+        ("a module that is planned", "use std.fs { read }\nx := std.log.info\n"),
+        ("a name that a module of std doesn't have", "use std.list { mapp, turned }\nx := std.list.Mapp\n"),
+        ("types of std in messages", "use std.queue\nx: queue.Queue Int = 5\ny := std.list.map 5 show\nz := std.queue.push queue.empty 1 |> std.sequence.to_list |> std.list.sort |> std.list.first |> std.string.trim\n"),
+        ("builtin outside of std", "@builtin\nf: Int -> Int\n"),
         ("module as a value", "module := { a := 1 }\nx := module\n"),
     ];
     assert_golden("diag_imports.golden", &all_diagnostics(&programs));
+}
+
+/// Each file of `std` has no errors and no warnings in all of what it defines.
+#[test]
+fn all_of_std_is_checked() {
+    for module in milo_syntax::std_modules() {
+        let (db, main) = files(&format!("m := std.{module}\n"));
+        let out = compile_file(&db, main);
+        assert!(out.diagnostics.is_empty(), "{module}: {}", render_diagnostics(&db, &out.diagnostics));
+    }
+}
+
+/// A program only has what it uses of `std`.
+#[test]
+fn the_rest_of_std_is_left_out() {
+    let (db, main) = files("use std.list\nmain () := println (list.reverse [1])\n");
+    let program = compile_file(&db, main).program.unwrap().dump();
+    assert!(program.contains("list.turned") && !program.contains("list.sort"), "{program}");
 }
 
 #[test]
@@ -552,7 +574,7 @@ fn what_is_missing_is_reported_once() {
     // Nothing is said about the names that the missing file would have.
     assert_eq!(codes("use \"./nope.milo\" { a, T }\nx: T = a\n"), ["$fileNotFound"]);
     assert_eq!(codes("use \"./a.milo\" { b }\nx := b + b\n--- a.milo\n"), ["$missingField"]);
-    assert_eq!(codes("use std.list { map }\nx := map [1] show\ny := map\n"), ["$unboundName"]);
+    assert_eq!(codes("use std.lists { map }\nx := map [1] show\ny := map\n"), ["$missingField"]);
     // But other mistakes are.
     assert_eq!(codes("use \"./a.milo\"\nx := a.b\ny := nope\n--- a.milo\n"), ["$missingField", "$unboundName"]);
 }

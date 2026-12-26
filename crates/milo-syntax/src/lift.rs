@@ -65,6 +65,8 @@ pub(crate) struct Value {
 pub(crate) enum Origin {
     /// Nothing else is in it.
     File(usize),
+    /// `std`, with the modules that a file names.
+    Std,
     #[default]
     Literal,
     /// The signature that it is checked with.
@@ -88,6 +90,13 @@ pub(crate) struct Module {
     pub implicits: Vec<(String, Option<String>)>,
     /// It copies another module, so it has more than this.
     pub open: bool,
+}
+
+impl Module {
+    /// It has nothing but what is known.
+    fn is_closed_file(&self) -> bool {
+        matches!(self.origin, Origin::File(_) | Origin::Std)
+    }
 }
 
 #[derive(Default)]
@@ -133,6 +142,8 @@ pub(crate) struct Lift {
     pub repeated: HashSet<String>,
     /// The files that its import paths lead to.
     pub imports: HashMap<String, usize>,
+    /// What `std` is, for a file that has nothing else with that name.
+    pub std: Value,
 
     // ---- The files before it -----------------------------------------------------------
     pub exports: Vec<Rc<Module>>,
@@ -345,7 +356,7 @@ impl Lift {
     // ---- Names ---------------------------------------------------------------------------
 
     pub fn value(&self, name: &str) -> Option<&Value> {
-        self.values.iter().rev().find_map(|s| s.get(name))
+        self.values.iter().rev().find_map(|s| s.get(name)).or_else(|| (name == "std" && self.std.module.is_some()).then_some(&self.std))
     }
 
     pub fn type_name(&self, name: &str) -> Option<&TypeName> {
@@ -376,6 +387,7 @@ impl Lift {
                 self.report_clash(&id.name, clash, id.span);
             }
             Some(Value { global: Some(global), .. }) => id.name = global.clone(),
+            Some(Value { module: Some(m), .. }) if m.origin == Origin::Std => self.std_as_value(id),
             Some(_) => {}
             None if !self.wanted.is_prelude && prelude_value(&id.name).is_some() => {
                 id.name = prelude_value(&id.name).expect("just found");
@@ -389,6 +401,15 @@ impl Lift {
                 _ => {}
             },
         }
+    }
+
+    fn std_as_value(&mut self, id: &Ident) {
+        self.broken = true;
+        self.diagnostics.push(
+            Diagnostic::error("$stdAsValue", format!("`{}` isn't a value", id.name), id.span)
+                .with_label("the whole standard library")
+                .with_help("name one of its modules, as in `std.list`"),
+        );
     }
 
     /// The path that a type or constructor name stands for.
@@ -438,10 +459,12 @@ impl Lift {
         let (root, inner) = inner.split_first().expect("a path has a module");
         let mut out = vec![root.clone()];
         let mut module = self.value(&root.name).and_then(|v| v.module.clone());
-        self.read(&mut out[0]);
+        if module.as_ref().is_none_or(|m| m.origin != Origin::Std) {
+            self.read(&mut out[0]);
+        }
         for (i, id) in inner.iter().enumerate() {
             let found = module.as_ref().and_then(|m| m.values.get(&id.name)).cloned();
-            if let (None, Some(m)) = (&found, module.as_ref().filter(|m| matches!(m.origin, Origin::File(_)))) {
+            if let (None, Some(m)) = (&found, module.as_ref().filter(|m| m.is_closed_file())) {
                 self.missing(&m.clone(), &path[..=i], id, Kind::Ctor);
                 return None;
             }
@@ -477,7 +500,7 @@ impl Lift {
         } else if let Some(Value { global: Some(name), .. }) = m.values.get(&last.name) {
             return Some(vec![Ident { name: name.clone(), span: whole }]);
         }
-        if matches!(m.origin, Origin::File(_)) && !m.values.contains_key(&last.name) {
+        if m.is_closed_file() && !m.values.contains_key(&last.name) {
             self.missing(&m, &path[..path.len() - 1], last, kind);
             return None;
         }
@@ -499,8 +522,14 @@ impl Lift {
             d = d.with_label("private to its file").with_secondary(*at, "it is `@private` here");
         } else {
             d = d.with_label("not defined there");
+            let is_std = m.origin == Origin::Std;
+            if is_std && crate::std_files::is_planned(&id.name) {
+                self.diagnostics.push(d.with_note(format!("`std.{}` is planned, but it isn't part of the compiler yet", id.name)));
+                return;
+            }
             let public = m.types.iter().filter(|(_, (_, private))| !private).map(|(n, _)| n).chain(m.values.keys());
-            let same_case = public.map(String::as_str).filter(|n| is_upper(n) == is_upper(&id.name));
+            let all = is_std.then(crate::std_modules).into_iter().flatten();
+            let same_case = public.map(|n| n as &str).chain(all.map(|n| n as &str)).filter(|n| is_upper(n) == is_upper(&id.name));
             if let Some(best) = crate::closest_match(&id.name, same_case) {
                 d = d.with_suggestion(id.span, best, format!("did you mean `{best}`?"));
             }

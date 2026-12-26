@@ -362,7 +362,8 @@ impl Checker {
             return None;
         }
         let [id] = &path[..] else {
-            if self.declaring {
+            // `S.Item`, for an implicit parameter `S`, is a plain type.
+            if self.declaring || needed_type(path, args, cx).is_some() {
                 return None;
             }
             return self.type_member(path, false).map(|m| m.params.len());
@@ -408,6 +409,64 @@ impl Checker {
         TypeMember { name: Rc::from(label.name.as_str()), params: ids.into(), ty, prov: label.span }
     }
 
+    /// The type variable `family` as a function of its arguments.
+    fn constructor_of(&mut self, family: &Ty, label: &Ident, arity: usize) -> TypeMember {
+        if matches!(family.kind, TyKind::Unknown) {
+            return self.unknown_constructor(label, arity);
+        }
+        let params: Vec<Ty> = (0..arity).map(|i| self.s.skolem(&format!("^{}", param_letter(i)), label.span)).collect();
+        let ids: Vec<u32> = params.iter().filter_map(|t| if let TyKind::Skolem(_, id) = t.kind { Some(id) } else { None }).collect();
+        let ty = mk(TyKind::Applied(family.clone(), params), label.span);
+        TypeMember { name: Rc::from(label.name.as_str()), params: ids.into(), ty, prov: label.span }
+    }
+
+    /// Says why nothing like `'F 'A` can be the type of what was found, and notes that it is
+    /// reported.
+    pub(super) fn nameless_note(&mut self, m: &Mismatch) -> Option<String> {
+        let TyKind::Applied(h, args) = &m.expected.kind else { return None };
+        let TyKind::Var(v) = h.kind else { return None };
+        if self.s.known_family(h).is_some() {
+            return None;
+        }
+        if let TyKind::Applied(..) = m.found.kind {
+            let family = self.s.display(&mk(TyKind::Applied(h.clone(), Vec::new()), m.expected.prov), false);
+            return Some(format!("nothing says what `{family}` does with what it is given, so that has to be the same type"));
+        }
+        self.nameless.extend(self.s.same_family(v));
+        let (found, wanted) = (self.s.display(&m.found, true), self.s.display(&m.expected, false));
+        let mut all = Vec::new();
+        super::coverage::flatten_union(std::slice::from_ref(&m.found), &mut all);
+        Some(match all.len() {
+            1 => format!("`{wanted}` stands for a type that is given {}, such as `Option Int`", if args.len() == 1 { "another" } else { "others" }),
+            _ => format!("`{wanted}` stands for a type by its name, such as `Option Int`, and `{found}` is a union without one"),
+        })
+    }
+
+    /// What `te` is, where a type that takes types goes: `'F` or `List`. It is only for messages.
+    pub(super) fn family(&mut self, te: &TypeExpr, arity: usize, cx: &mut TvCtx) -> Ty {
+        if let (TypeKind::Var { name, .. }, _) = (&te.kind, arity) {
+            let family = self.written_family(name, arity, cx, te.span);
+            return mk(TyKind::Applied(family, Vec::new()), te.span);
+        }
+        let label = Ident { name: "F".into(), span: te.span };
+        let of = match self.constructor_arity(te, cx) {
+            Some(n) if n == arity => self.constructor(te, &label, arity, cx).ty,
+            _ => return unknown(),
+        };
+        match &of.kind {
+            TyKind::Applied(h, _) => mk(TyKind::Applied(h.clone(), Vec::new()), te.span),
+            TyKind::Sum(n, _) | TyKind::Ctor(n, _) => mk(TyKind::Family(n.clone(), None), te.span),
+            TyKind::Abstract(n, id, _) => mk(TyKind::Family(n.clone(), Some(*id)), te.span),
+            _ => match &te.kind {
+                TypeKind::Named { path, .. } => {
+                    let name: Vec<&str> = path.iter().map(|id| id.name.as_str()).collect();
+                    mk(TyKind::Family(Rc::from(name.join(".")), None), te.span)
+                }
+                _ => unknown(),
+            },
+        }
+    }
+
     /// `Functor List`: a type with a parameter that takes types.
     pub(super) fn with_constructors(&mut self, name: &str, args: &[TypeExpr], cx: &mut TvCtx, sp: Span) -> Ty {
         let (params, body) = self.aliases[name].clone();
@@ -423,8 +482,17 @@ impl Checker {
                 continue;
             }
             let label = Ident { name: p.clone(), span: a.span };
-            // A variable that stands for such a type is for implicits (M5).
-            let given = if matches!(a.kind, TypeKind::Var { .. }) { None } else { Some(self.constructor_arity(a, cx)) };
+            // `Functor 'F`
+            let given = if let TypeKind::Var { name: var, args } = &a.kind {
+                if args.is_empty() {
+                    let family = self.written_family(var, arity, cx, a.span);
+                    constructors.insert(p, self.constructor_of(&family, &label, arity));
+                    continue;
+                }
+                None
+            } else {
+                Some(self.constructor_arity(a, cx))
+            };
             let c = match given {
                 Some(Some(n)) if n == arity => self.constructor(a, &label, arity, cx),
                 Some(n) => {

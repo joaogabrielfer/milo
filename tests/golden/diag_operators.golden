@@ -102,18 +102,43 @@ error[$unresolvedImplicit]: no implicit gives `S: Showable 'T`
    |
    = help: define one with `@implicit`, or list it as a parameter: `generic .{S: Showable 'T}`
 
-error[$unresolvedImplicit]: no implicit gives `S: Showable (geo.Line Int)`
-   --> main.milo:19:18
+error[$unresolvedImplicit]: no implicit gives `E: Eq 'T`
+   --> main.milo:18:57
    |
-19 | not_activated := show (geo.Line 1)
+18 | inside (a: 'T) (b: 'T) -> Bool = (go (_: Int) -> Bool = a == b; go 1)
+   |                                                         ^^^^^^ `==` needs it
+   |
+   = help: define one with `@implicit`, or list it as a parameter: `inside .{E: Eq 'T}`
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq 'T`
+   --> main.milo:20:46
+   |
+20 | inside_declared a b = (go (_: Int) -> Bool = a == b; go 1)
+   |                                              ^^^^^^ `==` needs it
+   |
+   = help: define one with `@implicit`, or list it as a parameter: `inside_declared .{E: Eq 'T}`
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq ('T | Int)`
+   --> main.milo:21:62
+   |
+21 | inside_with_int (count: 'T) -> Bool = (go (i: Int) -> Bool = i == count; go 1)
+   |                                                              ^^^^^^^^^^ `==` needs it
+   |
+   = help: define one with `@implicit`, or list it as a parameter: `inside_with_int .{E: Eq ('T | Int)}`
+   = note: this is a union, and nothing gives `Eq 'T` for one of its cases
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable (geo.Line Int)`
+   --> main.milo:23:18
+   |
+23 | not_activated := show (geo.Line 1)
    |                  ^^^^ `show` needs it
    |
    = help: `geo` derives one, which `use implicit geo` activates
 
 error[$unresolvedImplicit]: no implicit gives `E: Eq ids.Id`
-   --> main.milo:22:13
+   --> main.milo:26:13
    |
-22 | abstract := ids.first == ids.first
+26 | abstract := ids.first == ids.first
    |             ^^^^^^^^^^^^^^^^^^^^^^ `==` needs it
    |
    = help: export one from the module, with an `@implicit` member of the type `Eq …` in its signature, and activate it with `use implicit ids`

@@ -1,0 +1,227 @@
+// Types that take types: `Functor`, `Applicative` and signatures like them.
+
+// ---- The prelude's -------------------------------------------------------------
+
+@expect = [2, 3, 4]
+mapped_list := [1, 2, 3] |> map (\x => x + 1)
+
+@expect = Some "1"
+mapped_option := Some 1 |> map show
+
+@expect = None
+mapped_none := map None (\x => x + 1)
+
+@expect = []
+mapped_empty := map [] (\x => x + 1)
+
+@expect = ["1", "2"]
+wrapper_as_value: List String = (
+    xs: List Int = [1, 2];
+    xs |> map show
+)
+
+@expect = Some 30
+lifted: Option Int = (
+    a: Option Int = Some 10;
+    a |> lift2 (+) (Some 20)
+)
+
+@expect = None
+lifted_none := Some 10 |> lift2 (+) None
+
+@expect = [11, 21, 12, 22]
+every_pair := lift2 [1, 2] (+) [10, 20]
+
+@expect = Some 5
+made: Option Int = pure 5
+
+@expect = [5]
+made_list: List Int = pure 5
+
+@expect = [Some 2, None]
+nested := [Some 1, None] |> map (\o => map o (\x => x + 1))
+
+@expect = 200000
+long_list := (
+    build n acc := if n == 0 then acc else build (n - 1) [n, ..acc];
+    length xs n := case xs of
+        | [] => n
+        | [_, ..rest] => length rest (n + 1);
+    build 200000 [] |> map (\x => x * 2) |> length 0
+)
+
+// ---- Generic functions ---------------------------------------------------------
+
+// Nothing is written, so it takes what `map` needs from its callers.
+twice xs f := map (map xs f) f
+
+@expect = ([3, 4], Some 3)
+twice_each := (twice [1, 2] (\x => x + 1), twice (Some 1) (\x => x + 1))
+
+@expect_type = .{M: Functor 'F} -> 'F 'A -> 'F (Some 'A)
+wrapped xs := map xs (\x => Some x)
+
+@expect = [Some 1]
+wrapped_one := wrapped [1]
+
+lengths .{M: Functor 'F} (xs: 'F String) -> 'F Int = M.map xs (\s => if s == "" then 0 else 1)
+
+@expect = (Some 1, [0, 1])
+both_lengths := (lengths (Some "a"), lengths ["", "b"])
+
+/// An `Applicative` is a `Functor`.
+bump .{A: Applicative 'F} (x: 'F Int) -> 'F Int = lift2 (map x (\n => n + 1)) (*) (pure 10)
+
+@expect = (Some 20, [20, 30])
+bumped := (bump (Some 1), bump [1, 2])
+
+// ---- Types of the file ---------------------------------------------------------
+
+Tree T ::= Leaf | Node (Tree T) T (Tree T)
+
+@implicit
+tree_functor: Functor Tree = {
+    map tree f = case tree of
+        | Leaf => Leaf
+        | Node l x r => Node (map l f) (f x) (map r f)
+}
+
+@expect = Node Leaf "1" (Node Leaf "2" Leaf)
+mapped_tree := Node Leaf 1 (Node Leaf 2 Leaf) |> map show
+
+// A constructor without a `::=` is a type by itself.
+Box (value: 'T)
+
+@implicit
+box_functor: Functor Box = { map box f = case box of Box x => Box (f x) }
+
+@expect = Box 2
+mapped_box := Box 1 |> map (\x => x + 1)
+
+// An inner module comes first.
+@expect = None
+nearest := (
+    implicit Functor Option = { map _ _ = None };
+    map (Some 1) (\x => x + 1)
+)
+
+@expect = Some 0
+given := map.{M = option_ops_here} (Some 5) (\_ => 0)
+
+option_ops_here: Functor Option = { map x f = x with Some y => Some (f y) }
+
+// ---- Signatures of the file ----------------------------------------------------
+
+Monad (F: Type -> Type) :: Applicative F & { bind: (F 'A, 'A -> F 'B) -> F 'B }
+
+@implicit
+option_monad: Monad Option = {
+    map x f = x with Some y => Some (f y)
+    pure x = Some x
+    apply x f = case (x, f) of
+        | (Some y, Some g) => Some (g y)
+        | _ => None
+    bind x f = case x of
+        | Some y => f y
+        | None => None
+}
+
+chain .{M: Monad 'M} (x: 'M 'A) (f: 'A -> 'M 'B) -> 'M 'B = M.bind x f
+
+half (n: Int) -> Option Int = if n % 2 == 0 then Some (n / 2) else None
+
+@expect = (Some 2, None)
+chained := (chain (Some 8) half |> chain half, chain (Some 6) half |> chain half)
+
+// The two parts of a pair have types of their own.
+Bifunctor (F: (Type, Type) -> Type) :: { bimap: (F 'A 'B, 'A -> 'C, 'B -> 'D) -> F 'C 'D }
+
+Either A B ::= Left A | Right B
+
+@implicit
+either_bifunctor: Bifunctor Either = {
+    bimap e f g = case e of
+        | Left a => Left (f a)
+        | Right b => Right (g b)
+}
+
+both .{B: Bifunctor 'F} (e: 'F 'A 'A) (f: 'A -> 'B) -> 'F 'B 'B = B.bimap e f f
+
+@expect = [Left 2, Right 3]
+each_side := (
+    es: List (Either Int Int) = [Left 1, Right 2];
+    es |> map (\e => both e (\x => x + 1))
+)
+
+// ---- Types that only their module knows ----------------------------------------
+
+Queues :: {
+    Queue: Type -> Type
+    empty: Queue 'T
+    push: (Queue 'T, 'T) -> Queue 'T
+    items: Queue 'T -> List 'T
+    functor: Functor Queue
+}
+
+make () :> Queues = {
+    Queue T :: List T
+    empty = []
+    push q x = [x, ..q]
+    items q = q
+    functor = { map q f := lift2 q (\x _ => f x) [()] }
+}
+
+queues := make ()
+
+@implicit
+queue_functor: Functor queues.Queue = queues.functor
+
+@expect = [3, 2]
+mapped_queue := queues.items (map (queues.push (queues.push queues.empty 1) 2) (\x => x + 1))
+
+// ---- What patterns say ---------------------------------------------------------
+
+@expect = 5
+known_by_pattern := case pure 5 of
+    | Some n => n
+    | None => 0
+
+// The function says it, not where the value is made.
+first_or f x := case f x of
+    | Some y => y
+    | None => 0
+
+@expect = 3
+through_function := first_or pure 3
+
+// ---- Values that wait for their type -------------------------------------------
+
+@expect = (Some 1, [1])
+one_of_each := (
+    one () := pure 1;
+    a: Option Int = one ();
+    b: List Int = one ();
+    (a, b)
+)
+
+/// It calls itself, and passes the module on.
+times .{M: Functor 'F} (n: Int) (x: 'F Int) -> 'F Int = if n == 0 then x else times (n - 1) (map x (\y => y * 2))
+
+@expect = (Some 8, [8, 16])
+many_times := (times 3 (Some 1), times 3 [1, 2])
+
+untyped n x := if n == 0 then x else untyped (n - 1) (map x (\y => y * 2))
+
+@expect = (Some 8, [8, 16])
+many_times_untyped := (untyped 3 (Some 1), untyped 3 [1, 2])
+
+@expect = [Some [2], None]
+three_deep := [Some [1], None] |> map (\o => o |> map (\l => l |> map (\x => x + 1)))
+
+/// A type of the file that holds one.
+Fix (F: Type -> Type) :: { value: F Int }
+
+fixed .{M: Functor 'F} (x: Fix 'F) := M.map x.value (\n => n + 1)
+
+@expect = [2]
+in_a_field := fixed { value = [1] }
