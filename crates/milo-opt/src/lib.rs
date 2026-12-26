@@ -9,6 +9,7 @@ mod check;
 mod constants;
 mod fold;
 mod inline;
+mod specialize;
 
 pub use check::check;
 
@@ -22,6 +23,7 @@ pub struct Pass {
 /// The passes in order.
 pub const PASSES: &[Pass] = &[
     Pass { name: "constants", run: constants::run },
+    Pass { name: "specialize", run: specialize::run },
     Pass { name: "inline", run: inline::run },
     // Arguments that were constants are in the middle of expressions now.
     Pass { name: "fold", run: fold::run },

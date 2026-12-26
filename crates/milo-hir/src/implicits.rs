@@ -8,9 +8,9 @@
 //!   one out of a definition where it isn't called.
 
 use crate::{sources, FnCtx, Lowerer};
-use milo_ir::{BuiltinId, FnId, IrBinOp, IrExpr, IrExprKind, IrFn, IrStmt, IrUnaryOp, CTOR_GREATER, CTOR_LESS};
+use milo_ir::{BuiltinId, FnId, IrBinOp, IrExpr, IrExprKind, IrFn, IrStmt, IrUnaryOp, Native, CTOR_GREATER, CTOR_LESS};
 use milo_syntax::ast::*;
-use milo_syntax::{evidence_name, pun_expr, union_module, Span};
+use milo_syntax::{evidence_name, is_prelude, pun_expr, union_module, Span};
 use milo_types::Evidence;
 
 /// How many arguments a definition takes.
@@ -44,6 +44,25 @@ pub(crate) struct Call {
 
 fn call(callee: IrExpr, args: Vec<IrExpr>, is_tail: bool, span: Span) -> IrExpr {
     IrExprKind::Call { callee: Box::new(callee), args, is_tail }.at(span)
+}
+
+/// What the runtime does in place of an instance of the prelude for a built-in type.
+pub(crate) fn native_of(item: &Item, def: &Def) -> Option<Native> {
+    let named = |te: &TypeExpr| match &te.kind {
+        TypeKind::Named { path, args } => Some((path.last()?.name.clone(), args.first().cloned())),
+        _ => None,
+    };
+    if !is_prelude(item.span.file) || !item.attrs.iter().any(|a| a.is("implicit")) {
+        return None;
+    }
+    let (signature, of) = named(&def.ret.as_ref()?.1)?;
+    match signature.as_str() {
+        "Showable" => Some(Native::Show),
+        "Eq" => Some(Native::Eq),
+        // `<` isn't `compare` for a `Float` that is no number, and there is none for lists.
+        "Ord" => named(&of?).filter(|(n, _)| n == "Int" || n == "String").map(|_| Native::Order),
+        _ => None,
+    }
 }
 
 fn member_of(module: IrExpr, name: &str, span: Span) -> IrExpr {

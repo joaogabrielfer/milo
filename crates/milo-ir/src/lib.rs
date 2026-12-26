@@ -224,7 +224,21 @@ pub struct IrGlobal {
     pub is_fn: bool,
     pub init: Option<IrExpr>,
     pub fn_id: Option<FnId>,
+    /// The members of this module, or of the one that this function makes from modules like it,
+    /// do what the runtime does.
+    pub native: Option<Native>,
     pub span: Span,
+}
+
+/// What an instance of the prelude for a built-in type is the same as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Native {
+    /// `show` is `BuiltinId::Show`.
+    Show,
+    /// `eq` is `IrBinOp::Eq`.
+    Eq,
+    /// `compare` gives `Less` if `IrBinOp::Lt` holds, and so on.
+    Order,
 }
 
 #[derive(Debug, Clone)]
@@ -261,10 +275,27 @@ pub enum IrStmt {
     Expr(IrExpr),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct IrExpr {
     pub kind: IrExprKind,
     pub span: Span,
+}
+
+/// A long list is as deep as it is long, so copying it must not take stack for each item.
+impl Clone for IrExpr {
+    fn clone(&self) -> IrExpr {
+        let mut cells = Vec::new();
+        let mut e = self;
+        while let IrExprKind::MakeCtor { ctor_id: CTOR_CONS, args } = &e.kind {
+            let [head, tail] = &args[..] else { break };
+            cells.push((head.clone(), e.span));
+            e = tail;
+        }
+        let end = IrExpr { kind: e.kind.clone(), span: e.span };
+        cells.into_iter().rev().fold(end, |tail, (head, span)| {
+            IrExprKind::MakeCtor { ctor_id: CTOR_CONS, args: vec![head, tail] }.at(span)
+        })
+    }
 }
 
 #[derive(Debug, Clone)]

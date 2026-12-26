@@ -2,7 +2,7 @@ mod implicits;
 mod init_order;
 mod modules;
 
-use implicits::{Call, Clause, Takes};
+use implicits::{native_of, Call, Clause, Takes};
 use milo_ir::{
     prelude_ctors, BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrBranch, IrCtor,
     IrExpect, IrExpr, IrExprKind, IrFn, IrGlobal, IrPat, IrPatField, IrPatFieldKind, IrProgram,
@@ -860,6 +860,7 @@ impl Lowerer {
                 is_fn,
                 init: None,
                 fn_id,
+                native: native_of(item, def),
                 span: item.span,
             });
             groups.push(TopGroup {
@@ -951,7 +952,7 @@ impl Lowerer {
 
     fn add_value_global(&mut self, name: String, span: Span) -> u16 {
         let slot = self.globals.len() as u16;
-        self.globals.push(IrGlobal { slot, name, is_fn: false, init: None, fn_id: None, span });
+        self.globals.push(IrGlobal { slot, name, is_fn: false, init: None, fn_id: None, native: None, span });
         slot
     }
 

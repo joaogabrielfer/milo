@@ -217,7 +217,7 @@ fn rename_slots(p: &mut IrPat, base: u16) {
     p.for_each_slot_mut(&mut |s| *s += base);
 }
 
-fn first_free_block(program: &mut IrProgram) -> u32 {
+pub(crate) fn first_free_block(program: &mut IrProgram) -> u32 {
     let mut next = 0;
     crate::each_body(program, &mut |e| {
         bottom_up(e, &mut |x| {
@@ -230,7 +230,7 @@ fn first_free_block(program: &mut IrProgram) -> u32 {
 }
 
 /// How many locals a top-level value uses.
-fn locals_of(e: &mut IrExpr) -> u16 {
+pub(crate) fn locals_of(e: &mut IrExpr) -> u16 {
     let mut next = 0;
     bottom_up(e, &mut |x| {
         let mut see = |s: u16| next = next.max(s + 1);

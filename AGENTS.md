@@ -34,7 +34,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `milo-hir` | Name resolution, lowering to Core IR, most diagnostics |
 | `milo-types` | The type checker: algebraic subtyping on the AST; see its `DESIGN.md` |
 | `milo-ir` | Core IR |
-| `milo-opt` | Passes from Core IR to Core IR (constants, inlining), and `check`, which debug builds run after each pass |
+| `milo-opt` | Passes from Core IR to Core IR (constants, copies of functions for what they are given, inlining), and `check`, which debug builds run after each pass |
 | `milo-vm` | Bytecode compiler and VM |
 | `milo-native` | From bytecode to machine code, with Cranelift. The only crate with `unsafe` code; see its `DESIGN.md` |
 | `milo-driver` | Pipeline over a `SourceDb` (no direct filesystem access), test runner |
