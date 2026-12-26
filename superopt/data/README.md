@@ -77,4 +77,4 @@ v4_costs.py <in> <out>                       Cranelift
 v4_tokens.py <file>…                         tokens, in place
 ```
 
-**`found_v4.jsonl.gz`** has what egg and the v4 model found, as tokens. **`rewrites_v4.json.gz`** has what is proven and costs less in Cranelift, with LLVM's versions, for `milo-superopt native`. **`unproven_v4.json`** has the 31 versions of the model that our prover can't decide: nearly all swap the sides of a `*` that can overflow. None has a known input with another answer.
+**`found_v4.jsonl.gz`** has what egg and the v4 model found, as tokens. **`rewrites_v4.json.gz`** has what is proven and costs less in Cranelift, with LLVM's versions, for `milo-superopt native`. **`unproven_v4.json`** has the 4 versions of the first set that our prover can't decide. (`v4lib.py` puts the sides of `*` and the like in one order, which settled 27 more.) The versions `by` `new` are from the model's second set. None has a known input with another answer.

@@ -227,6 +227,9 @@ def equal(a, b):
 NO, YES = z3.BoolVal(False), z3.BoolVal(True)
 
 
+COMMUTES = {"Add", "Mul", "Eq", "Ne", "Min", "Max", "BitAnd", "BitOr", "BitXor"}
+
+
 class Meaning:
     """The value of an expression, when it stops, and when no branch fits."""
 
@@ -306,7 +309,9 @@ class Meaning:
         raise Unknown(k)
 
     def binary(self, op, a, b):
-        wide = lambda f: f(z3.SignExt(1, a), z3.SignExt(1, b))
+        # The same order on both sides: Z3 can take very long to see that `a * b` is `b * a`.
+        if op in COMMUTES and a.get_id() > b.get_id():
+            a, b = b, a
         match op:
             case "Add": return a + b, z3.Not(z3.And(z3.BVAddNoOverflow(a, b, True), z3.BVAddNoUnderflow(a, b)))
             case "Sub": return a - b, z3.Not(z3.And(z3.BVSubNoOverflow(a, b), z3.BVSubNoUnderflow(a, b, True)))

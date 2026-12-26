@@ -27,7 +27,7 @@ milo-superopt bench <file> [--rounds <n>]                             time no-op
 milo-superopt report <file>                                           list the regions and the changes
 milo-superopt --dump-pure-ir <out.json> <file>... [--limit <s>]       run each and write what to train on
 milo-superopt --dump-v4 <out.json> <file>... [--limit <s>]            the same with wider regions, for the next model
-milo-superopt native <file> --rewrites <r.json> [--rounds <n>]         time wider parts with proven versions, as machine code
+milo-superopt native <file> --rewrites <r.json> [--rounds <n>] [--sets egg/egg,model]  time wider parts with proven versions, as machine code
 milo-superopt --lift <in.json> <out.json>                             tokens back to code
 milo-superopt --clif <in.json> <out.json> [--object <o>]              what each function costs as machine code
 milo-superopt --tokens <in.json> <out.json>                           lists of functions, as tokens of the model
@@ -56,7 +56,7 @@ fn args() -> Args {
     let mut rest = std::env::args().skip(1).peekable();
     while let Some(a) = rest.next() {
         match a.strip_prefix("--") {
-            Some(o) if ["dump-pure-ir", "dump-v4", "clif", "object", "tokens", "versions", "lift", "rewrites", "pair", "cache", "rounds", "limit"].contains(&o) => {
+            Some(o) if ["dump-pure-ir", "dump-v4", "clif", "object", "tokens", "versions", "lift", "rewrites", "sets", "pair", "cache", "rounds", "limit"].contains(&o) => {
                 options.insert(o.to_string(), rest.next().unwrap_or_else(|| fail(format!("--{o} needs a value"))));
             }
             Some(o) => {
@@ -160,7 +160,7 @@ fn command() {
         "native" => {
             let file = a.options.get("rewrites").unwrap_or_else(|| fail("it needs --rewrites <file>"));
             let all: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_else(|e| fail(e))).unwrap_or_else(|e| fail(e));
-            native(&program, &types, &apply::Rewrites::read(&all), a.options.get("rounds").map_or(9, |n| n.parse().unwrap_or(9)), a.options.contains_key("vm"));
+            native(&program, &types, &apply::Rewrites::read(&all), a.options.get("rounds").map_or(9, |n| n.parse().unwrap_or(9)), a.options.contains_key("vm"), a.options.get("sets").map(String::as_str));
         }
         "bench" => bench(&program, &types, &cache, a.options.get("rounds").map_or(7, |n| n.parse().unwrap_or(7))),
         _ => fail(format!("usage:\n{USAGE}")),
@@ -338,7 +338,7 @@ fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {
 /// Times the program as machine code: as it is, with small functions put into their callers (`in`),
 /// and each of the two with the versions that egg, the model and LLVM found, at last also of parts that end
 /// with a call. The order changes in every round.
-fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds: usize, vm: bool) {
+fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds: usize, vm: bool, sets: Option<&str>) {
     let mut inlined = program.clone();
     v4::inline(&mut inlined);
     let mut versions = vec![("as it is", program.clone(), Vec::new()), ("in", inlined.clone(), Vec::new())];
@@ -351,6 +351,9 @@ fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds
         ("in: + LLVM", &inlined, all, false),
         ("in: + calls", &inlined, all, true),
     ];
+    // Others in place of those: who found them, by `,`, and the sets by `/`.
+    let given: Vec<Vec<&str>> = sets.into_iter().flat_map(|s| s.split('/')).map(|s| s.split(',').collect()).collect();
+    let tries: Vec<_> = if given.is_empty() { tries.to_vec() } else { given.iter().map(|by| (sets.map_or("", |s| s.split('/').nth(given.iter().position(|g| g == by).unwrap_or(0)).unwrap_or("")), program, &by[..], false)).collect() };
     for (name, from, by, exits) in tries {
         let mut p = from.clone();
         let changed = apply::apply(&mut p, types, rewrites, by, exits);

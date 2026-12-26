@@ -73,6 +73,7 @@ Least of 7 runs, in ms, without compiling (26 December 2026). Every version prin
 - **Steps of the model's runtime aren't time.** Four fifths of the steps that it saves are `x % 4 == 0` as `x & 3 == 0`, in `memory.load32`. Cranelift makes the same 24 bytes of both, without a division. The next model should learn from `clif_cycles` or a measured time.
 - **Some versions are really cheaper:** `word.ctz64` goes from 9 cycles to 1, `memory.store64` from 4 to 1. They are too small a part of their programs to see.
 - **Fast chess gains 2–4%,** which needed many runs to see: 1.8, 2.7 and 3.9% by the median in three times 101 rounds. egg alone gives about 0.6%.
+- **The second set of the model adds nothing measurable** (`new`: 399 parts, 115 versions in these programs, all proven). It predicts 16% more cycles saved, and changes 17 more places in fast chess and 111 in SQLite. In three times 101 rounds, fast chess gains 2.6, 3.2 and 1.7% with it, and 2.4, 3.2 and 1.7% without. Clear chess, fast JSON, fast inflate, bzip2 and SQLite don't change.
 - **LLVM's versions add nothing to that** (2.3, 2.5 and 3.9%).
 - **Nor do parts that end with a call** (`+ calls`): 1,860 places change in SQLite and 199 in bzip2, and no program gets faster by more than noise. Only clear chess, with small functions put in first, gains about 2%, in all of three measurements.
 - **Most cells that these save are never made.** They are the tuple of `case (xs, acc) of`, which `milo-vm`'s compiler takes apart already, and the calls themselves, which `clif.rs` counts as cells.

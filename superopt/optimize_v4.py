@@ -196,7 +196,7 @@ def choose(a):
     jobs = [(e, by, Plain().go(b)) for e, by, b in jobs]
     with ProcessPoolExecutor(8) as pool:
         good = list(pool.map(right, [(e["milo_fn"], b, e["proven_ranges"], e["proven_parts"]) for e, _, b in jobs], chunksize=20))
-    for who in ("egg", "model", "llvm"):
+    for who in dict.fromkeys(by for _, by, _ in jobs):
         ours = [g for (_, by, _), g in zip(jobs, good) if by == who]
         print(f"{who}: {len(ours)} versions, {sum(ours)} proven again")
     print(f"{no_code} have no code (vectors)")
