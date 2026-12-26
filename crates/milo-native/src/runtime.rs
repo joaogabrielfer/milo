@@ -74,7 +74,7 @@ macro_rules! helpers {
 helpers! {
     drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 many
     module closure sibling range list_start list_push list_end tuple_get
-    get_field has_field part unpack payload_length passes iterator next
+    get_field has_field part unpack passes iterator next
     arithmetic negate not_bool compare concat concat_all apply builtin
     wrong_arity too_deep not_ready match_fail todo todo_text
 }
@@ -223,10 +223,6 @@ pub unsafe extern "C" fn unpack(w: Raw, to: *mut Value, count: u64, mask: u64) -
     to[0] = unsafe { own(w) };
     cells::unpack(to, 0, 1, mask as u32);
     raw(take(&mut to[0]))
-}
-
-pub unsafe extern "C" fn payload_length(w0: u64, w1: u64) -> u64 {
-    unsafe { see(w0, w1) }.payload().map_or(0, |p| p.len() as u64)
 }
 
 pub unsafe extern "C" fn passes(test: &Test, w0: u64, w1: u64) -> u64 {

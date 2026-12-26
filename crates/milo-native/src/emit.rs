@@ -4,7 +4,7 @@
 //! where it wants. Who owns what is as in the VM: writing to a register frees what is there,
 //! `Src::TAKE` moves out of one, and a function frees what is left when it returns.
 
-use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, PAIRS, PLAIN, SHARED, TRIPLES};
+use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, MANYS, PAIRS, PLAIN, SHARED, TRIPLES};
 use crate::layout::*;
 use crate::image::Address;
 use crate::runtime::Helper;
@@ -650,23 +650,9 @@ impl Emit<'_, '_> {
             k if k == only(CTOR1) => 1,
             k if k & !PAIRS == 0 => 2,
             k if k & !TRIPLES == 0 => 3,
-            _ => {
-                // The first register of the row is for the value.
-                let count = parts.last().map_or(0, |i| i + 1);
-                let at = self.row(count + 1);
-                for i in 0..count + 1 {
-                    let unit = self.int(0);
-                    self.store(unit, at, 16 * i as i32);
-                }
-                let (n, mask) = (self.int(u64::from(count + 1)), self.int(u64::from(mask)));
-                let left = helper!(self, unpack, [v.w0, v.w1, at, n, mask], 2);
-                self.write(of, left[0], left[1]);
-                for i in &parts {
-                    let part = self.value_at(at, 16 * (*i as i32 + 1), ANY);
-                    self.write(first + i, part.w0, part.w1);
-                }
-                return;
-            }
+            // More code than this for each of them costs more than it gives.
+            k if k & !MANYS == 0 && parts.len() <= 16 => return self.unpack_many(v, of, first, &parts, mask),
+            _ => return self.unpack_any(v, of, first, &parts, mask),
         };
         let (own, copy, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
         let owners = self.load(v.w1, 0);
@@ -690,8 +676,15 @@ impl Emit<'_, '_> {
         self.b.ins().jump(done, &[]);
 
         self.b.switch_to_block(copy);
-        for i in &parts {
-            let part = self.value_at(v.w1, OWNED + 16 * *i as i32, ANY);
+        self.copy_parts(v, of, first, &parts, owners, (v.w1, OWNED));
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    /// Copies parts of a value with other owners, which start at a place, and is one owner less.
+    fn copy_parts(&mut self, v: Val, of: Reg, first: Reg, parts: &[Reg], owners: V, (at, offset): (V, i32)) {
+        for i in parts {
+            let part = self.value_at(at, offset + 16 * *i as i32, ANY);
             self.retain(part);
             self.write(first + i, part.w0, part.w1);
         }
@@ -699,8 +692,40 @@ impl Emit<'_, '_> {
         self.store(fewer, v.w1, 0);
         let unit = self.int(0);
         self.write(of, unit, unit);
+    }
+
+    /// `unpack` for four parts or more. A value that nothing else has is rarely taken apart: such
+    /// large ones are nodes of trees that stay, or what a loop keeps, which has its own registers.
+    fn unpack_many(&mut self, v: Val, of: Reg, first: Reg, parts: &[Reg], mask: u32) {
+        let (own, copy, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        let owners = self.load(v.w1, 0);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, owners, 1);
+        self.b.ins().brif(one, own, &[], copy, &[]);
+        self.b.switch_to_block(own);
+        self.unpack_any(v, of, first, parts, mask);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(copy);
+        let at = self.load(v.w1, MANY);
+        self.copy_parts(v, of, first, parts, owners, (at, 0));
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
+    }
+
+    fn unpack_any(&mut self, v: Val, of: Reg, first: Reg, parts: &[Reg], mask: u32) {
+        // The first register of the row is for the value.
+        let count = parts.last().map_or(0, |i| i + 1);
+        let at = self.row(count + 1);
+        for i in 0..count + 1 {
+            let unit = self.int(0);
+            self.store(unit, at, 16 * i as i32);
+        }
+        let (n, mask) = (self.int(u64::from(count + 1)), self.int(u64::from(mask)));
+        let left = helper!(self, unpack, [v.w0, v.w1, at, n, mask], 2);
+        self.write(of, left[0], left[1]);
+        for i in parts {
+            let part = self.value_at(at, 16 * (*i as i32 + 1), ANY);
+            self.write(first + i, part.w0, part.w1);
+        }
     }
 
     // ---- Calls ---------------------------------------------------------------------------------
@@ -1206,6 +1231,11 @@ impl Emit<'_, '_> {
                     let part = self.value_at(v.w1, OWNED + 16 * index as i32, ANY);
                     self.retain(part);
                     part
+                } else if v.k & !MANYS & !FULL == 0 {
+                    let at = self.load(v.w1, MANY);
+                    let part = self.value_at(at, 16 * index as i32, ANY);
+                    self.retain(part);
+                    part
                 } else {
                     let index = self.int(index.into());
                     let part = helper!(self, part, [v.w0, v.w1, index], 2);
@@ -1225,7 +1255,7 @@ impl Emit<'_, '_> {
                         self.b.ins().brif(is, many, &[], at, &[]);
                         self.b.switch_to_block(many);
                     }
-                    let count = helper!(self, payload_length, [v.w0, v.w1], 1)[0];
+                    let count = self.load(v.w1, MANY_COUNT);
                     let same = self.b.ins().icmp_imm_s(IntCC::Equal, count, i64::from(len));
                     self.jump_if(Some(same), false, at, next);
                 } else {

@@ -31,6 +31,8 @@ pub const ANY: Kinds = (1 << INTERNAL) - 1 | FULL;
 const ALL: Kinds = ANY | 1 << INTERNAL;
 pub const CTORS: Kinds = only(CTOR0) | only(CTOR1) | only(CTOR2) | only(CTOR3) | only(CTOR_N);
 pub const TUPLES: Kinds = only(TUPLE2) | only(TUPLE3) | only(TUPLE_N);
+/// Those that have their parts in a place of their own.
+pub const MANYS: Kinds = only(CTOR_N) | only(TUPLE_N);
 pub const PAIRS: Kinds = only(CTOR2) | only(TUPLE2);
 pub const TRIPLES: Kinds = only(CTOR3) | only(TUPLE3);
 const LISTS: Kinds = only(CTOR0) | only(CTOR2);

@@ -65,6 +65,10 @@ fn everything_is_freed() {
         "go n acc := if n == 0 then acc else (for i in 0..<3 => (x := [i]; if x == [7] then println \"no\" else ()); go (n - 1) (acc + 1))\nmain () := println (show (go N 0))\n",
         // Five parts, which are in memory of another kind.
         "Five ::= Five Int (List Int) Int Int (List Int) deriving Showable\ngo n v := if n == 0 then v else (case v of\n  | Five a xs b c ys => go (n - 1) (Five (a + 1) ys b c (if a % 3 == 0 then [a] else xs)))\nmain () := println (show (go N (Five 0 [] 1 2 [])))\n",
+        // The same with other owners: walks through a tree that stays, and changes to a shared one.
+        "Tree ::= Leaf | Four Tree Tree (List Int) Int\nmake n := if n == 0 then Leaf else Four (make (n - 1)) (make (n - 1)) [n] n\nwalk t k := case t of\n  | Leaf => [k]\n  | Four l r xs n => if k % 2 == 0 then walk l (k / 2) else (if k % 7 == 0 then xs else walk r (k / 2))\nput t k := case t of\n  | Leaf => Leaf\n  | Four l r xs n => if k % 2 == 0 then Four (put l (k / 2)) r [k] n else Four l (put r (k / 2)) xs k\ngo n t old acc := if n == 0 then acc else go (n - 1) (put t n) t (case (walk t n, walk old n) of\n  | ([x, .._], [y, .._]) => acc + x - y\n  | _ => acc)\nmain () := (t := make 6; println (show (go N t t 0)))\n",
+        // Tuples of five, with one part or all of them used, while something else has them.
+        "third t := case t of (_, _, c, _, _) => c\nturn t := case t of (a, b, c, d, e) => (e, a, b, c, d)\ngo n t acc := if n == 0 then acc else (u := turn t; go (n - 1) u (case (third t, third u) of\n  | ([x, .._], _) => acc + x\n  | (_, [y, .._]) => acc + y\n  | _ => acc))\nmain () := println (show (go N ([1], [], [2, 3], [], [4]) 0))\n",
         // Leaves a function early, with values in many places.
         "find xs k := case xs of\n  | [] => Err [k]\n  | [x, ..rest] => if x == k then [x] else find rest k\ngo n acc := if n == 0 then acc else (case find [1, 2, 3] (n % 5) of\n  | Err ks => go (n - 1) (acc + 1)\n  | found => go (n - 1) acc)\nmain () := println (show (go N 0))\n",
     ];
