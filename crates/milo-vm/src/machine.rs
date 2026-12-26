@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::mem::take;
 use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
 
 type Result<T> = std::result::Result<T, RuntimeError>;
 
@@ -697,6 +698,16 @@ pub fn module(spec: &ModuleSpec, values: impl Iterator<Item = Value>) -> Value {
     Value::Module(Rc::new(ModuleObj { shape, values: ManyFields(found.into()) }))
 }
 
+/// How many bytes the first grapheme of `s` has: what a reader sees as one character, which can be
+/// several code points (`é` as `e` and an accent, or a flag). `s` isn't empty.
+fn first_piece(s: &str) -> usize {
+    match s.as_bytes() {
+        // Nothing joins two of these but the end of a line.
+        [a] | [a, 0..=127, ..] if a.is_ascii() && !(s.starts_with("\r\n")) => 1,
+        _ => s.graphemes(true).next().map_or(0, str::len),
+    }
+}
+
 /// What a `for` keeps while it goes through `source`.
 pub fn iterator(source: Value) -> Result<Value> {
     let numbers = |next, end, inclusive| {
@@ -739,9 +750,10 @@ pub fn next(i: &mut Internal) -> Result<Option<Value>> {
             Value::Ctor0(NIL) => None,
             other => return fail(format!("malformed list tail `{other}` in `for`")),
         },
-        Internal::Text { text, at } => text[*at..].chars().next().map(|c| {
-            *at += c.len_utf8();
-            Value::string(c)
+        Internal::Text { text, at } => (*at < text.len()).then(|| {
+            let start = *at;
+            *at += first_piece(&text[start..]);
+            Value::string(&text[start..*at])
         }),
         Internal::Elements(_) => unreachable!("not an iterator"),
     })
@@ -795,11 +807,11 @@ pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<
         }
         BuiltinId::FirstPiece => {
             let Value::String(s) = arg else { return fail(format!("`first_piece` expects a string, got {arg}")) };
-            let mut rest = s.chars();
-            Ok(match rest.next() {
-                Some(c) => Value::ctor(CONS, [Value::string(c), Value::string(rest.as_str())].into_iter()),
-                None => Value::Ctor0(NIL),
-            })
+            if s.is_empty() {
+                return Ok(Value::Ctor0(NIL));
+            }
+            let (first, rest) = s.split_at(first_piece(s));
+            Ok(Value::ctor(CONS, [Value::string(first), Value::string(rest)].into_iter()))
         }
         BuiltinId::HashOf => hash_of(arg),
         BuiltinId::Panic => fail(format!("panic: {arg}")),

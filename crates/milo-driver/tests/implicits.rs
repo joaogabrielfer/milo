@@ -54,7 +54,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/arithmetic.milo", 31);
     assert_program_passes("tests/programs/effects.milo", 28);
     assert_program_passes("tests/programs/pure.milo", 36);
-    assert_program_passes("tests/programs/loops.milo", 18);
+    assert_program_passes("tests/programs/loops.milo", 20);
     assert_program_passes("tests/programs/sequences.milo", 14);
     assert_program_passes("tests/programs/try.milo", 24);
     assert_program_passes("tests/programs/operators.milo", 26);

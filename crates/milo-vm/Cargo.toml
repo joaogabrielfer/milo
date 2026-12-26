@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 milo-ir = { path = "../milo-ir" }
 milo-syntax = { path = "../milo-syntax" }
+# What one character is for a reader, by the tables of Unicode.
+unicode-segmentation = "1.13"
 
 [lints]
 workspace = true

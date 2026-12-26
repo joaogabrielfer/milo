@@ -50,6 +50,16 @@ from_up := to_list (Up 1 3)
 @expect_type = List String
 from_text := to_list "héy"
 
+// One item is what a reader sees as one character, however many code points it has.
+@expect = ["é", "🇧🇷", "👩‍👩‍👧", "👍🏽", "\r\n", "a", "\n"]
+graphemes := to_list "é🇧🇷👩‍👩‍👧👍🏽\r\na\n"
+
+@expect = Err "👩‍👩‍👧"
+second_one := (
+    seen := "🇧🇷";
+    for c in "🇧🇷👩‍👩‍👧" => (if c == seen then () else Err c)
+)
+
 @expect = [3, 4]
 @expect_type = List Int
 from_range := to_list (3..<5)
