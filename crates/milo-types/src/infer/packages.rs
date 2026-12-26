@@ -362,7 +362,8 @@ impl Checker {
             return None;
         }
         let [id] = &path[..] else {
-            if self.declaring {
+            // `S.Item`, for an implicit parameter `S`, is a plain type.
+            if self.declaring || needed_type(path, args, cx).is_some() {
                 return None;
             }
             return self.type_member(path, false).map(|m| m.params.len());

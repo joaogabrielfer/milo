@@ -113,11 +113,15 @@ impl Prelude {
     }
 }
 
-fn reads_of_item(item: &Item) -> Vec<String> {
+pub(crate) fn reads_of_item(item: &Item) -> Vec<String> {
     let reads = match &item.kind {
         ItemKind::Def(def) => reads_of_def(def),
         ItemKind::Decl { ty, .. } | ItemKind::TypeDef { body: ty, .. } => reads_of_types([ty]),
         ItemKind::QuickEnum { variants, .. } => reads_of_types(variants.iter().flat_map(|v| &v.params).filter_map(|p| match p {
+            CtorParam::Type(ty) | CtorParam::Named { ty, .. } => Some(ty),
+            CtorParam::Untyped(_) => None,
+        })),
+        ItemKind::CtorHead(decl) => reads_of_types(decl.params.iter().filter_map(|p| match p {
             CtorParam::Type(ty) | CtorParam::Named { ty, .. } => Some(ty),
             CtorParam::Untyped(_) => None,
         })),

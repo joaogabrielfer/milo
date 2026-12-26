@@ -1,0 +1,35 @@
+/// Ranges, such as `0..=9`. `for` walks one without making a list.
+@module.doc = "Functions on ranges"
+
+/// How many numbers it has.
+length (r: Range) -> Int = if r.last < r.first then 0 else r.last - r.first + 1
+
+is_empty (r: Range) -> Bool = r.last < r.first
+
+contains (r: Range) (n: Int) -> Bool = r.first <= n and n <= r.last
+
+/// `[last, …, first]`.
+reverse (r: Range) -> List Int = counted r.first r.last []
+
+/// Every `n`th number, from the first one: `step (0..=9) 3` is `[0, 3, 6, 9]`. If `n` is below 1
+/// there are none.
+step (r: Range) (n: Int) -> List Int =
+    if n < 1 or is_empty r then [] else (
+        // The last one that is in it.
+        end := r.last - (r.last - r.first) % n;
+        going_down r.first end n []
+    )
+
+to_list (r: Range) -> List Int = step r 1
+
+/// The numbers from `next` up to `last`, before `done` and the last one first.
+@private
+counted (next: Int) (last: Int) (done: List Int) -> List Int =
+    if next > last then done
+    else if next == last then [next, ..done]
+    else counted (next + 1) last [next, ..done]
+
+/// The numbers from `first` up to `next`, before `done`.
+@private
+going_down (first: Int) (next: Int) (n: Int) (done: List Int) -> List Int =
+    if next == first then [next, ..done] else going_down first (next - n) n [next, ..done]

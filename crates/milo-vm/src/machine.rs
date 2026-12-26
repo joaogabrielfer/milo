@@ -4,6 +4,7 @@ use crate::cells::{self, row, set};
 use crate::code::{Chunk, Cmp, FieldUse, ModuleSpec, Op, Src};
 use crate::compile::{compile, compile_with, function, Program};
 use crate::value::{last, list, write_quoted, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
+use crate::library;
 use crate::watch::{Call, Watch};
 use crate::{RuntimeError, RuntimeIo};
 use milo_ir::{BuiltinId, CtorId, FnId, IrExpr, IrProgram, CTOR_BROKEN_PIPE, CTOR_ERR, CTOR_NONE, CTOR_OTHER, CTOR_SOME};
@@ -13,7 +14,7 @@ use std::mem::take;
 use std::rc::Rc;
 use unicode_segmentation::UnicodeSegmentation;
 
-type Result<T> = std::result::Result<T, RuntimeError>;
+pub(crate) type Result<T> = std::result::Result<T, RuntimeError>;
 
 #[derive(Debug)]
 pub struct Vm {
@@ -700,7 +701,7 @@ pub fn module(spec: &ModuleSpec, values: impl Iterator<Item = Value>) -> Value {
 
 /// How many bytes the first grapheme of `s` has: what a reader sees as one character, which can be
 /// several code points (`é` as `e` and an accent, or a flag). `s` isn't empty.
-fn first_piece(s: &str) -> usize {
+pub(crate) fn first_piece(s: &str) -> usize {
     match s.as_bytes() {
         // Nothing joins two of these but the end of a line.
         [a] | [a, 0..=127, ..] if a.is_ascii() && !(s.starts_with("\r\n")) => 1,
@@ -815,6 +816,7 @@ pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<
         }
         BuiltinId::HashOf => hash_of(arg),
         BuiltinId::Panic => fail(format!("panic: {arg}")),
+        of_std => library::run(of_std, arg),
     }
 }
 

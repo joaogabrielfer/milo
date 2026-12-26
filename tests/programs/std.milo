@@ -1,0 +1,296 @@
+// The standard library: every function of every module.
+
+use std { list, string }
+use std.queue
+
+// ---- list ----------------------------------------------------------------------
+
+@expect = "abc"
+folded := list.fold ["a", "b", "c"] "" (\text x => text <> x)
+
+@expect = (3, 0, True, False)
+sizes := (list.length [1, 2, 3], list.length [], list.is_empty [], list.is_empty [1])
+
+@expect = (6, 0.75)
+sums := (list.sum [1, 2, 3] 0, list.sum [0.5, 0.25] 0.0)
+
+@expect = ("a, b", "a", "")
+joined := (list.join ["a", "b"] ", ", list.join ["a"] ", ", list.join [] ", ")
+
+@expect = (True, False, True, True, False, False)
+tested := (
+    list.all [1, 2] (_ > 0), list.all [1, -2] (_ > 0), list.all empty_list (_ > 0),
+    list.any [1, -2] (_ < 0), list.any [1] (_ < 0), list.any empty_list (_ < 0),
+)
+
+@expect = (True, False, 2)
+found := (list.contains ["a", "b"] "b", list.contains [] 1, list.count [1, 2, 3] (_ > 1))
+
+@expect = (Some 1, None, Some 3, Some 3, None)
+ends := (list.first [1, 2, 3], list.first empty_list, list.last [1, 2, 3], list.last [3], list.last empty_list)
+empty_list: List Int = []
+
+@expect = (Some "a", Some "c", None, None)
+places := (
+    xs := ["a", "b", "c"];
+    (list.at xs 0, list.at xs 2, list.at xs 3, list.at xs (-1))
+)
+
+@expect = (Some 2, None, Some "2", None)
+searched := (
+    even n := n % 2 == 0;
+    text n := if even n then Some "$(n)" else None;
+    (list.find [1, 2, 4] even, list.find [1] even, list.find_map [1, 2, 4] text, list.find_map [1] text)
+)
+
+@expect = (Some 1, Some 3, None, Some "b")
+extremes := (list.min [2, 1, 3], list.max [2, 1, 3], list.min empty_list, list.max ["a", "b"])
+
+// The first of the ones that are equal.
+@expect = (Some (Pair 1 "a"), Some (Pair 1 "a"))
+first_extremes := (
+    xs := [Pair 1 "a", Pair 1 "b"];
+    (list.min xs, list.max xs)
+)
+Pair ::= Pair Int String
+implicit Ord Pair = { compare (Pair a _) (Pair b _) = ord_int.compare a b }
+
+@expect = ([2, 3], [2], [20], [1, 1, 2, 2], [1, 2, 3])
+changed := (
+    list.map [1, 2] (_ + 1),
+    list.filter [1, 2, 3] (_ == 2),
+    list.filter_map [1, 2, 3] (\x => if x == 2 then Some (x * 10) else None),
+    list.flat_map [1, 2] (\x => [x, x]),
+    list.flatten [[1], [], [2, 3]],
+)
+
+@expect = ([1, 3], [2, 4])
+parted := list.partition [1, 2, 3, 4] (\n => n % 2 == 1)
+
+@expect = ([(1, "a"), (2, "b")], [(0, "a"), (1, "b")])
+paired := (list.zip [1, 2, 3] ["a", "b"], list.enumerate ["a", "b"])
+
+@expect = ([3, 2, 1], [1, 2], [1, 2, 3], [], [3], [1, 2, 3], [])
+cut := (
+    xs := [1, 2, 3];
+    (list.reverse xs, list.take xs 2, list.take xs 9, list.take xs (-1), list.drop xs 2, list.drop xs (-1), list.drop xs 9)
+)
+
+@expect = (([1], [2, 3]), [1, 2], [3, 1], ["a", "a"], [])
+more_cut := (
+    xs := [1, 2, 3, 1];
+    (list.split_at [1, 2, 3] 1, list.take_while xs (_ < 3), list.drop_while xs (_ < 3), list.repeat "a" 2, list.repeat 1 (-1))
+)
+
+@expect = ([1, 2, 3, 4, 5], ["a", "b"], [], [7])
+sorted := (list.sort [3, 5, 1, 4, 2], list.sort ["b", "a"], list.sort empty_list, list.sort [7])
+
+// Equal items keep their order.
+@expect = ["b", "a", "cc", "bb", "ddd"]
+sorted_by := list.sort_by ["cc", "b", "ddd", "bb", "a"] string.length
+
+// Every length, with the order that equal items had.
+@test
+sorts () := (
+    for n in 0..=40 => (
+        xs := std.range.to_list (0..<n) |> list.map (\i => (i * 7 % 5, i));
+        ys := xs |> list.sort_by (\(key, _) => key);
+        in_order := list.zip ys (list.drop ys 1) |> list.all (\((a, i), (b, j)) => a < b or a == b and i < j);
+        if not in_order or list.length ys != n then Err (n, ys);
+        if list.sort xs != list.reverse (list.sort_with xs (\(a, i) (b, j) => (summon: Ord (Int * Int)).compare (b, j) (a, i))) then Err (n, ys)
+    )
+)
+
+@expect = [3, 2, 1]
+sorted_down := list.sort_with [1, 3, 2] (\a b => ord_int.compare b a)
+
+@expect = ([1, 2, 3], ["a", "bb"])
+deduped := (list.dedupe [1, 2, 1, 3, 2], list.dedupe_by ["a", "b", "bb", "cc"] string.length)
+
+// None of them needs a deep stack.
+@test
+long_lists () := (
+    xs := std.range.to_list (1..=200000);
+    ys := xs |> list.map (_ + 1) |> list.filter (\n => n % 2 == 0) |> list.reverse |> list.sort;
+    if list.length ys != 100000 or list.first ys != Some 2 or list.last ys != Some 200000 then Err "wrong items";
+    if list.length (list.flat_map xs (\x => [x, x])) != 400000 then Err "wrong length"
+)
+
+// ---- string --------------------------------------------------------------------
+
+// An accent of its own, and an emoji of several code points.
+@expect = (0, 5, 2)
+lengths := (string.length "", string.length "héllo", string.length "é👩‍🚀")
+
+@expect = (["h", "é"], [], True, False)
+characters := (string.chars "hé", string.chars "", string.is_empty "", string.is_empty " ")
+
+@expect = (["a", "b", "", "c"], ["ab"], [""], ["a", "b"])
+split := (string.split "a,b,,c" ",", string.split "ab" ",", string.split "" ",", string.split "ab" "")
+
+@expect = (Some ("k", "v=w"), None, ["a", "b", "", "c"])
+split_more := (string.split_once "k=v=w" "=", string.split_once "k" "=", string.lines "a\nb\n\nc\n")
+
+@expect = ("hé", "llo", ("h", "éllo"), "héllo", "", "", "héllo")
+text_parts := (
+    s := "héllo";
+    (string.take s 2, string.drop s 2, string.split_at s 1, string.take s 99, string.take s (-1), string.drop s 99, string.drop s (-1))
+)
+
+@expect = ("a+b", "ab", "aXXb", "")
+replaced := (string.replace "a-b" "-" "+", string.replace "ab" "" "+", string.replace "a--b" "-" "X", string.replace "--" "-" "")
+
+@expect = (True, False, True, True, False, True, False)
+text_tests := (
+    string.contains "abc" "bc", string.contains "abc" "ca", string.contains "abc" "",
+    string.starts_with "abc" "ab", string.starts_with "abc" "b", string.ends_with "abc" "bc", string.ends_with "abc" "b",
+)
+
+@expect = (Some "c", None, Some "a", None)
+without := (string.without_start "abc" "ab", string.without_start "abc" "b", string.without_end "abc" "bc", string.without_end "abc" "b")
+
+@expect = ("hi", "", "é!", "É!", "ababab", "")
+text_changes := (string.trim " \t hi\n", string.trim "  ", string.to_lower "É!", string.to_upper "é!", string.repeat "ab" 3, string.repeat "ab" 0)
+
+// ---- int and float -------------------------------------------------------------
+
+@expect = (3, -1, 6, 1, 2, 10, 0, 5)
+int_results := (
+    use std.int;
+    (int.add 1 2, int.sub 1 2, int.mul 2 3, int.min 1 2, int.max 1 2, int.clamp 99 0 10, int.clamp (-1) 0 10, int.abs (-5))
+)
+
+@expect = (Some 42, Some (-7), Some 7, None, None, None, None)
+int_texts := (
+    p := std.int.parse;
+    (p "42", p "-7", p "+7", p "", p " 1", p "1.5", p "9223372036854775808")
+)
+
+@expect = ("-7", "1.5")
+as_text := (std.int.to_string (-7), std.float.to_string 1.5)
+
+@expect = (2.0, -3.0, 3.0, 3.0, 3.0, 0.5, 1.5, 0.5)
+float_results := (
+    use std.float;
+    (float.floor 2.7, float.floor (-2.1), float.ceil 2.1, float.round 2.5, float.sqrt 9.0, float.min 0.5 1.5, float.max 0.5 1.5, float.abs (-0.5))
+)
+
+@expect = (3.0, Some 2, Some (-2), None, None)
+converted := (
+    big := 9223372036854775807;
+    f := std.float.from_int;
+    (f 3, std.float.to_int 2.9, std.float.to_int (-2.9), std.float.to_int (f big), std.float.to_int (0.0 / 0.0))
+)
+
+@expect = (Some 1.5, Some (-2.0), Some 1000.0, None, None, None, None)
+float_texts := (
+    p := std.float.parse;
+    (p "1.5", p "-2", p "1e3", p "inf", p "NaN", p "1.", p "")
+)
+
+@test
+int_overflow () := if std.int.mul 3037000499 3037000499 != 9223372030926249001 then Err "wrong"
+
+// ---- option --------------------------------------------------------------------
+
+@expect = (True, False, False, True)
+option_tests := (
+    use std.option;
+    none: Option Int = None;
+    (option.is_some (Some 1), option.is_some none, option.is_none (Some 1), option.is_none none)
+)
+
+@expect = (Some 2, None, None, Some 1, Some 9)
+chained := (
+    use std.option { and_then, or_else };
+    next n := if n < 5 then Some (n + 1) else None;
+    none: Option Int = None;
+    (and_then (Some 1) next, and_then (Some 5) next, and_then none next, or_else (Some 1) (\() => Some 9), or_else none (\() => Some 9))
+)
+
+@expect = (Some 2, None, Ok 1, Err $not_found, [1], [])
+option_results := (
+    none: Option Int = None;
+    (std.option.filter (Some 2) (_ > 1), std.option.filter (Some 1) (_ > 1), std.option.ok_or (Some 1) $not_found, std.option.ok_or none $not_found, std.option.to_list (Some 1), std.option.to_list none)
+)
+
+// ---- range ---------------------------------------------------------------------
+
+@expect = (10, 0, True, False, True, False)
+range_tests := (
+    use std.range;
+    (range.length (0..=9), range.length (0..<0), range.is_empty (1..=0), range.is_empty (1..=1), range.contains (1..=3) 3, range.contains (1..<3) 3)
+)
+
+@expect = ([3, 2, 1], [], [0, 3, 6, 9], [0, 3, 6], [5], [], [1, 2])
+range_lists := (
+    use std.range;
+    (range.reverse (1..=3), range.reverse (1..=0), range.step (0..=9) 3, range.step (0..=8) 3, range.step (5..=6) 9, range.step (0..=9) 0, range.to_list (1..=2))
+)
+
+// There is no `Int` after the last one.
+@expect = ([9223372036854775807, 9223372036854775806], [9223372036854775806, 9223372036854775807])
+range_at_the_end := (
+    r := 9223372036854775806..=9223372036854775807;
+    (std.range.reverse r, std.range.to_list r)
+)
+
+// ---- sequence and queue --------------------------------------------------------
+
+@expect = (6, 3, [1, 2, 3], ["a", "b"], True, False, False)
+sequences := (
+    use std.sequence;
+    (
+        sequence.fold (1..=3) 0 (+), sequence.length "abc", sequence.to_list (1..=3), sequence.to_list "ab",
+        sequence.equal (1..=3) [1, 2, 3], sequence.equal [1] [1, 2], sequence.equal [2] [1],
+    )
+)
+
+@expect = "1, 2 then 3"
+from_the_end := case std.sequence.unsnoc [1, 2, 3] of
+    | Nil => "nothing"
+    | Snoc init last => "$(init |> list.map show |> list.join ", ") then $(last)"
+use std.sequence { Snoc }
+
+// `use std.queue` activates its `Sequence`.
+numbers: queue.Queue Int = queue.empty |> queue.push 1 |> queue.push 2 |> queue.push 3
+
+@expect = ([1, 2, 3], 6)
+queue_items := (
+    total: Int = std.sequence.fold numbers 0 (+);
+    (std.sequence.to_list numbers, total)
+)
+
+@test
+queue_in_a_loop () := (
+    for n in numbers => if n > 3 then Err n
+)
+
+@expect = Some 1
+next_in_queue := case queue.uncons numbers of
+    | Nil => None
+    | Cons n _ => Some n
+
+@expect = [1, 2]
+other_queue := (
+    q := queue.banker.empty |> queue.banker.push 1 |> queue.banker.push 2;
+    all q := case queue.banker.uncons q of
+        | Nil => []
+        | Cons x rest => [x, ..all rest];
+    all q
+)
+
+// Each implementation has a type of its own.
+@expect_error = $typeMismatch
+mixed := queue.push queue.banker.empty 1
+
+// A file's own names are not the library's.
+@expect_error = $missingField
+hidden := list.turned [1] []
+
+// Something else can be called `std`.
+@expect = 3
+own_std := (
+    std := { list := 3 };
+    std.list
+)

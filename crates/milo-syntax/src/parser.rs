@@ -145,6 +145,32 @@ impl<'a> Parser<'a> {
         found
     }
 
+    /// Every `list` after `std.` or in `use std { … }`, or all there are after a `use std` that may
+    /// bring them in. Another thing called `std` only makes this find too much.
+    fn std(&self) -> Vec<String> {
+        let kind = |i: usize| self.tokens.get(i).map(|t| &t.kind);
+        let mut found: Vec<String> = Vec::new();
+        for i in 0..self.tokens.len() {
+            let is_std = matches!(kind(i), Some(TokenKind::Ident(name)) if name == "std");
+            let before = i.checked_sub(1).and_then(kind);
+            if !is_std || before == Some(&TokenKind::Dot) {
+                continue;
+            }
+            match (kind(i + 1), kind(i + 2)) {
+                (Some(TokenKind::Dot), Some(TokenKind::Ident(name))) => found.push(name.clone()),
+                (Some(TokenKind::LBrace), _) if before == Some(&TokenKind::Use) => {
+                    let picked = (i + 2..).map_while(kind).take_while(|k| **k != TokenKind::RBrace);
+                    found.extend(picked.filter_map(|k| if let TokenKind::Ident(name) = k { Some(name.clone()) } else { None }));
+                }
+                _ if matches!(before, Some(TokenKind::Use | TokenKind::Implicit)) => found.extend(crate::std_modules().map(str::to_string)),
+                _ => {}
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     fn parse_file(&mut self) -> File {
         let start = self.cur().span;
         let mut module_attrs = Vec::new();
@@ -210,6 +236,7 @@ impl<'a> Parser<'a> {
             names_sequence: false,
             names_try: false,
             imports: self.imports(),
+            std: self.std(),
             names: Names::default(),
             derived: Vec::new(),
             span: start.merge(end),

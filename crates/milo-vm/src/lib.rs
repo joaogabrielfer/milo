@@ -9,6 +9,7 @@ pub mod code;
 #[doc(hidden)]
 pub mod compile;
 #[doc(hidden)]
+mod library;
 pub mod machine;
 mod uses;
 #[doc(hidden)]

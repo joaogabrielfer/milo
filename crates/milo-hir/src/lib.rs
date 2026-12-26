@@ -3314,7 +3314,7 @@ impl Lowerer {
             "~given_args" => Some(BuiltinId::Args),
             "~time_now" => Some(BuiltinId::Now),
             "~random_bits" => Some(BuiltinId::Entropy),
-            _ => None,
+            _ => name.strip_prefix('~').and_then(BuiltinId::of_std),
         } {
             return IrExpr {
                 kind: IrExprKind::Builtin(b),

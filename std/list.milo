@@ -1,0 +1,234 @@
+/// Lists. Every function takes the list first, so pipelines read left to right:
+/// `xs |> filter (_ > 0) |> map double |> sum`.
+///
+/// None of them uses a deep stack, so a list can have any length. The ones that may find nothing
+/// give an `Option`, because an item can be `None` itself.
+@module.doc = "Functions on lists"
+
+// ---- One value from a list -----------------------------------------------------
+
+/// `f (f (f init a) b) c` for `[a, b, c]`.
+fold (xs: List 'T) (init: 'A) (f: ('A, 'T) -> 'A) -> 'A = case xs of
+    | [] => init
+    | [x, ..rest] => fold rest (f init x) f
+
+length (xs: List 'T) -> Int = fold xs 0 (\n _ => n + 1)
+
+is_empty (xs: List 'T) -> Bool = case xs of
+    | [] => True
+    | _ => False
+
+sum .{A: Add 'T 'T & { R :: 'T }} (xs: List 'T) (zero: 'T) -> 'T = fold xs zero A.add
+
+/// The strings one after another, with `between` between them.
+join (xs: List String) (between: String) -> String = case xs of
+    | [] => ""
+    | [x, ..rest] => fold rest x (\text x => text <> between <> x)
+
+/// Whether `f` holds for every item. It stops at the first one that it doesn't hold for.
+all (xs: List 'T) (f: 'T -> Bool) -> Bool = case xs of
+    | [] => True
+    | [x, ..rest] => f x and all rest f
+
+/// Whether `f` holds for some item.
+any (xs: List 'T) (f: 'T -> Bool) -> Bool = case xs of
+    | [] => False
+    | [x, ..rest] => f x or any rest f
+
+contains .{E: Eq 'T} (xs: List 'T) (x: 'T) -> Bool = any xs (E.eq _ x)
+
+count (xs: List 'T) (f: 'T -> Bool) -> Int = fold xs 0 (\n x => if f x then n + 1 else n)
+
+// ---- One item ------------------------------------------------------------------
+
+first (xs: List 'T) -> Option 'T = case xs of
+    | [] => None
+    | [x, .._] => Some x
+
+last (xs: List 'T) -> Option 'T = case xs of
+    | [] => None
+    | [x] => Some x
+    | [_, ..rest] => last rest
+
+/// The item with `i` others before it.
+at (xs: List 'T) (i: Int) -> Option 'T = case xs of
+    | [] => None
+    | [x, ..rest] => if i == 0 then Some x else if i < 0 then None else at rest (i - 1)
+
+/// The first item that `f` holds for.
+find (xs: List 'T) (f: 'T -> Bool) -> Option 'T = case xs of
+    | [] => None
+    | [x, ..rest] => if f x then Some x else find rest f
+
+/// What `f` gives for the first item that it gives something for.
+find_map (xs: List 'T) (f: 'T -> Option 'R) -> Option 'R = case xs of
+    | [] => None
+    | [x, ..rest] => case f x of
+        | None => find_map rest f
+        | found => found
+
+/// The least item, or the first of the least ones.
+min .{O: Ord 'T} (xs: List 'T) -> Option 'T = case xs of
+    | [] => None
+    | [x, ..rest] => Some (fold rest x (\best x => if O.compare x best is Less then x else best))
+
+/// The greatest item, or the first of the greatest ones.
+max .{O: Ord 'T} (xs: List 'T) -> Option 'T = case xs of
+    | [] => None
+    | [x, ..rest] => Some (fold rest x (\best x => if O.compare x best is Greater then x else best))
+
+// ---- A list from each item -----------------------------------------------------
+
+map (xs: List 'T) (f: 'T -> 'R) -> List 'R = turned (fold xs [] (\done x => [f x, ..done])) []
+
+filter (xs: List 'T) (f: 'T -> Bool) -> List 'T =
+    turned (fold xs [] (\done x => if f x then [x, ..done] else done)) []
+
+/// What `f` gives for each item, without the `None`s.
+filter_map (xs: List 'T) (f: 'T -> Option 'R) -> List 'R =
+    turned (fold xs [] (\done x => case f x of
+        | Some y => [y, ..done]
+        | None => done)) []
+
+/// The lists that `f` gives, one after another.
+flat_map (xs: List 'T) (f: 'T -> List 'R) -> List 'R =
+    turned (fold xs [] (\done x => turned (f x) done)) []
+
+/// The lists in `xs`, one after another.
+flatten (xs: List (List 'T)) -> List 'T = flat_map xs (\x => x)
+
+/// The items that `f` holds for, and the others.
+partition (xs: List 'T) (f: 'T -> Bool) -> List 'T * List 'T = (
+    (yes, no) := fold xs ([], []) (\(yes, no) x => if f x then ([x, ..yes], no) else (yes, [x, ..no]));
+    (reverse yes, reverse no)
+)
+
+/// The first items of both, then the second ones, up to the end of the shorter list.
+zip (xs: List 'A) (ys: List 'B) -> List ('A * 'B) = zipped xs ys []
+
+@private
+zipped (xs: List 'A) (ys: List 'B) (done: List ('A * 'B)) -> List ('A * 'B) = case (xs, ys) of
+    | ([x, ..more_xs], [y, ..more_ys]) => zipped more_xs more_ys [(x, y), ..done]
+    | _ => turned done []
+
+/// Each item after its place: `[(0, a), (1, b)]`.
+enumerate (xs: List 'T) -> List (Int * 'T) = numbered xs 0 []
+
+@private
+numbered (xs: List 'T) (i: Int) (done: List (Int * 'T)) -> List (Int * 'T) = case xs of
+    | [] => turned done []
+    | [x, ..rest] => numbered rest (i + 1) [(i, x), ..done]
+
+// ---- Parts and order -----------------------------------------------------------
+
+reverse (xs: List 'T) -> List 'T = turned xs []
+
+/// `xs` in reverse, then `done`.
+@private
+turned (xs: List 'T) (done: List 'T) -> List 'T = case xs of
+    | [] => done
+    | [x, ..rest] => turned rest [x, ..done]
+
+/// The first `n` items, or all of them if there are fewer.
+take (xs: List 'T) (n: Int) -> List 'T = (
+    (before, _) := split_at xs n;
+    before
+)
+
+/// The list without its first `n` items.
+drop (xs: List 'T) (n: Int) -> List 'T = case xs of
+    | [_, ..rest] if n > 0 => drop rest (n - 1)
+    | _ => xs
+
+/// `(take xs n, drop xs n)`.
+split_at (xs: List 'T) (n: Int) -> List 'T * List 'T = split_from xs n []
+
+@private
+split_from (xs: List 'T) (n: Int) (before: List 'T) -> List 'T * List 'T = case xs of
+    | [x, ..rest] if n > 0 => split_from rest (n - 1) [x, ..before]
+    | _ => (reverse before, xs)
+
+/// The items before the first one that `f` doesn't hold for.
+take_while (xs: List 'T) (f: 'T -> Bool) -> List 'T = taken xs f []
+
+@private
+taken (xs: List 'T) (f: 'T -> Bool) (done: List 'T) -> List 'T = case xs of
+    | [x, ..rest] if f x => taken rest f [x, ..done]
+    | _ => reverse done
+
+/// The first item that `f` doesn't hold for, and all after it.
+drop_while (xs: List 'T) (f: 'T -> Bool) -> List 'T = case xs of
+    | [x, ..rest] if f x => drop_while rest f
+    | _ => xs
+
+/// `n` times `x`.
+repeat (x: 'T) (n: Int) -> List 'T = repeated x n []
+
+@private
+repeated (x: 'T) (n: Int) (done: List 'T) -> List 'T =
+    if n <= 0 then done else repeated x (n - 1) [x, ..done]
+
+// ---- Sorting -------------------------------------------------------------------
+
+/// From the least to the greatest. Equal items keep their order.
+sort .{O: Ord 'T} (xs: List 'T) -> List 'T = sort_with xs O.compare
+
+/// Sorted by what `key` gives for each item, which it is asked for once.
+sort_by .{O: Ord 'K} (xs: List 'T) (key: 'T -> 'K) -> List 'T =
+    xs |> map (\x => (key x, x)) |> sort_with (\(a, _) (b, _) => O.compare a b) |> map (\(_, x) => x)
+
+/// Sorted by an order of your own: `compare a b` is `Less` if `a` comes first.
+sort_with (xs: List 'T) (compare: ('T, 'T) -> Ordering) -> List 'T = case xs of
+    | [] => []
+    | [x, ..rest] => merge_all (runs rest compare x [x] []) compare False
+
+/// The parts of a list that are in order already, each from its last item to its first. `run` is
+/// the part before `xs`, which ends with `last`.
+@private
+runs (xs: List 'T) (compare: ('T, 'T) -> Ordering) (last: 'T) (run: List 'T) (done: List (List 'T)) -> List (List 'T) = case xs of
+    | [] => reverse [run, ..done]
+    | [x, ..rest] =>
+        if compare x last is Less then runs rest compare x [x] [run, ..done]
+        else runs rest compare x [x, ..run] done
+
+// A merge gives its items in reverse, so each round goes the other way from the one before.
+// `up`: the runs are from the least item to the greatest.
+@private
+merge_all (runs: List (List 'T)) (compare: ('T, 'T) -> Ordering) (up: Bool) -> List 'T = case runs of
+    | [] => []
+    | [run] => if up then run else reverse run
+    | _ => merge_all (merge_pairs runs compare up []) compare (not up)
+
+@private
+merge_pairs (runs: List (List 'T)) (compare: ('T, 'T) -> Ordering) (up: Bool) (done: List (List 'T)) -> List (List 'T) = case runs of
+    | [a, b, ..rest] => merge_pairs rest compare up [merge a b compare up [], ..done]
+    | [a] => reverse [reverse a, ..done]
+    | [] => reverse done
+
+/// Of two equal items, the one of `xs` is before the one of `ys` if the runs go up, and after it
+/// if they go down.
+@private
+merge (xs: List 'T) (ys: List 'T) (compare: ('T, 'T) -> Ordering) (up: Bool) (done: List 'T) -> List 'T = case (xs, ys) of
+    | ([], _) => turned ys done
+    | (_, []) => turned xs done
+    | ([x, ..more_xs], [y, ..more_ys]) =>
+        if (compare y x is Less) == up then merge xs more_ys compare up [y, ..done]
+        else merge more_xs ys compare up [x, ..done]
+
+// ---- Repeated items ------------------------------------------------------------
+
+/// The items without the ones that are equal to one before them.
+dedupe .{E: Eq 'T} (xs: List 'T) -> List 'T = dedupe_by xs (\x => x)
+
+/// The items without the ones whose `key` is equal to that of one before them.
+dedupe_by .{E: Eq 'K} (xs: List 'T) (key: 'T -> 'K) -> List 'T = without_repeats xs key [] []
+
+// It compares each key with all before it, so it is for short lists until there are sets.
+@private
+without_repeats .{E: Eq 'K} (xs: List 'T) (key: 'T -> 'K) (seen: List 'K) (done: List 'T) -> List 'T = case xs of
+    | [] => reverse done
+    | [x, ..rest] => (
+        k := key x;
+        if contains seen k then without_repeats rest key seen done
+        else without_repeats rest key [k, ..seen] [x, ..done]
+    )

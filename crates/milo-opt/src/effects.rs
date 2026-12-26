@@ -260,6 +260,7 @@ fn of_builtin(b: BuiltinId) -> Effects {
         BuiltinId::ReadLine | BuiltinId::Args | BuiltinId::Now | BuiltinId::Entropy => Effects::READS,
         BuiltinId::Panic => Effects::STOPS,
         BuiltinId::Show | BuiltinId::Quoted | BuiltinId::FirstPiece | BuiltinId::HashOf => Effects::NONE,
+        _ => Effects::NONE,
     }
 }
 

@@ -2,8 +2,8 @@
 
 use crate::{has_errors, without_expect_errors, SourceDb};
 use milo_syntax::ast::File;
-use milo_syntax::{parse, stem_of, Diagnostic, FileId, Source, Span};
-use std::collections::HashMap;
+use milo_syntax::{find_std, parse, std_file, std_module, stem_of, Diagnostic, FileId, Source, Span};
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) struct Loaded {
     /// Each file after the ones that it imports, and the one that is run last.
@@ -35,6 +35,14 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
+    fn name(&self, id: FileId) -> &str {
+        std_file(id).map_or_else(|| self.db.file_name(id), |(path, _)| path)
+    }
+
+    fn source(&self, id: FileId) -> &str {
+        std_file(id).map_or_else(|| self.db.source(id), |(_, text)| text)
+    }
+
     fn add(&mut self, id: FileId, file: File) {
         self.open.push(id);
         let mut imports = HashMap::new();
@@ -43,10 +51,18 @@ impl Loader<'_> {
                 imports.insert(path.clone(), i);
             }
         }
+        let mut std = BTreeMap::new();
+        for name in &file.std {
+            // One that isn't there is reported where it is used, unless `std` is something else.
+            let Some(id) = std_module(name).filter(|id| !self.open.contains(id)) else { continue };
+            if let Some(i) = self.load(id) {
+                std.insert(name.clone(), i);
+            }
+        }
         self.open.pop();
         self.loaded.insert(id, Some(self.out.sources.len()));
-        let stem = stem_of(self.db.file_name(id));
-        self.out.sources.push(Source { file, stem, imports });
+        let stem = stem_of(self.name(id));
+        self.out.sources.push(Source { file, stem, imports, std });
     }
 
     fn import(&mut self, path: &str, span: Span) -> Option<usize> {
@@ -61,10 +77,15 @@ impl Loader<'_> {
             self.out.diagnostics.push(self.cycle(start, id, span));
             return None;
         }
+        self.load(id)
+    }
+
+    /// Where the file is in `sources`.
+    fn load(&mut self, id: FileId) -> Option<usize> {
         if let Some(done) = self.loaded.get(&id) {
             return *done;
         }
-        let parsed = parse(id, self.db.source(id));
+        let parsed = parse(id, self.source(id));
         let failed = has_errors(&parsed.diagnostics);
         self.out.diagnostics.extend(parsed.diagnostics);
         if failed {
@@ -86,8 +107,9 @@ impl Loader<'_> {
             let is_plain = !path.is_empty() && !path.starts_with('/');
             return Err(Box::new(if is_plain { d.with_suggestion(inside, format!("./{path}"), "for a file in the same directory") } else { d }));
         }
-        let name = beside(self.db.file_name(span.file), path);
-        self.db.find(&name).ok_or_else(|| {
+        let name = beside(self.name(span.file), path);
+        let found = if std_file(span.file).is_some() { find_std(&name) } else { self.db.find(&name) };
+        found.ok_or_else(|| {
             let d = Diagnostic::error("$fileNotFound", format!("there is no file `{name}`"), span).with_label("not found");
             let with_ending = format!("{path}.milo");
             Box::new(match self.db.find(&format!("{name}.milo")) {
@@ -98,7 +120,7 @@ impl Loader<'_> {
     }
 
     fn cycle(&self, start: usize, id: FileId, span: Span) -> Diagnostic {
-        let name = |f: &FileId| format!("`{}`", self.db.file_name(*f));
+        let name = |f: &FileId| format!("`{}`", self.name(*f));
         let d = Diagnostic::error("$cyclicImport", format!("{} imports itself", name(&id)), span);
         let around = &self.open[start..];
         if around.len() == 1 {

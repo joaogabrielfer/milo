@@ -12,6 +12,7 @@ use crate::ast::*;
 use crate::diag::{closest_match, Diagnostic};
 use crate::free::{free_names, pun_expr, reads_of_def, reads_of_types};
 use crate::lift::*;
+use crate::prelude::reads_of_item;
 use crate::names::{shown_name, unbound_note, FileNames, Names, IMPLICIT, IMPLICIT_USED, PRELUDE, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
 use crate::derive::{expand, DERIVED_FILE};
 use crate::span::{FileId, Span};
@@ -26,12 +27,14 @@ pub struct Source {
     pub stem: String,
     /// The paths that it imports, and which files they are.
     pub imports: HashMap<String, usize>,
+    /// The modules of `std` that it may use, and which files they are.
+    pub std: BTreeMap<String, usize>,
 }
 
 impl Source {
     /// A program of one file.
     pub fn alone(file: File) -> Self {
-        Self { file, stem: "main".into(), imports: HashMap::new() }
+        Self { file, stem: "main".into(), imports: HashMap::new(), std: BTreeMap::new() }
     }
 }
 
@@ -71,7 +74,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     let Some(root) = sources.last() else { panic!("a program has a file") };
     let (module_attrs, span, several) = (Vec::new(), root.file.span, sources.len() > 1);
     let last = sources.len() - 1;
-    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, names_sequence: false, names_try: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
+    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, names_sequence: false, names_try: false, imports: Vec::new(), std: Vec::new(), names: Names::default(), derived: Vec::new(), span };
     for (i, source) in sources.into_iter().enumerate() {
         file.module_attrs.extend(source.file.module_attrs.iter().cloned());
         let ends = |i: &Item| i.attrs.iter().any(|a| a.is("test")) || matches!(&i.kind, ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) if id.name == "main");
@@ -83,6 +86,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     }
     file.items.append(&mut l.lifted);
     if several {
+        drop_unused_std(&mut file.items);
         drop_unread(&mut file.items);
     }
     let (derived, cannot) = expand(&mut file.items, &l.derive_in, DERIVED_FILE);
@@ -105,7 +109,7 @@ pub(crate) fn link_prelude(file: File, derived: FileId) -> Vec<Item> {
     let mut l = Lift::default();
     l.wanted.is_prelude = true;
     let span = file.span;
-    let mut items = l.file(Source { file, stem: "prelude".into(), imports: HashMap::new() }, false, false);
+    let mut items = l.file(Source { file, stem: "prelude".into(), imports: HashMap::new(), std: BTreeMap::new() }, false, false);
     items.append(&mut l.lifted);
     assert!(l.diagnostics.is_empty(), "the prelude has mistakes: {:?}", l.diagnostics);
     let (_, cannot) = expand(&mut items, &l.derive_in, derived);
@@ -113,6 +117,69 @@ pub(crate) fn link_prelude(file: File, derived: FileId) -> Vec<Item> {
     // Nothing can read it as a module.
     items.retain(|i| i.span != span);
     items
+}
+
+/// `@builtin trim: String -> String` of `std/string.milo` is the runtime's `std.string.trim`.
+fn define_builtins(items: &mut Vec<Item>, module: &str) {
+    let of = |item: &Item| match &item.kind {
+        ItemKind::Decl { name, .. } if item.attrs.iter().any(|a| a.is("builtin")) => {
+            let body = Expr { kind: ExprKind::Ident(format!("~std.{module}.{}", name.name)), span: name.span };
+            let mut def = definition(name.clone(), body);
+            if let ItemKind::Def(def) = &mut def {
+                def.op = DefOp::Check;
+            }
+            Some(Item { attrs: Vec::new(), kind: def, span: item.span })
+        }
+        _ => None,
+    };
+    let defs: Vec<Item> = items.iter().filter_map(of).collect();
+    items.extend(defs);
+}
+
+/// Removes what a program doesn't use of the standard library, as if it weren't there.
+fn drop_unused_std(items: &mut Vec<Item>) {
+    let is_std = |item: &Item| crate::is_std(item.span.file);
+    if !items.iter().any(is_std) {
+        return;
+    }
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    // The implicits of each file, which its other definitions may use.
+    let mut implicits: HashMap<FileId, Vec<usize>> = HashMap::new();
+    for (i, item) in items.iter().enumerate().filter(|(_, item)| is_std(item)) {
+        let value = match &item.kind {
+            ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) | ItemKind::Decl { name: id, .. } => Some(id),
+            _ => None,
+        };
+        for id in value.into_iter().chain(declared(item).into_iter().map(|(id, _)| id)) {
+            by_name.entry(&id.name).or_default().push(i);
+        }
+        if item.attrs.iter().any(|a| a.is("implicit")) {
+            implicits.entry(item.span.file).or_default().push(i);
+        }
+    }
+    let mut needed: Vec<bool> = items.iter().map(|i| !is_std(i)).collect();
+    let mut waiting: Vec<usize> = (0..items.len()).filter(|i| needed[*i]).collect();
+    while let Some(i) = waiting.pop() {
+        let of_file = if is_std(&items[i]) { implicits.remove(&items[i].span.file) } else { None };
+        for name in reads_of_item(&items[i]) {
+            waiting_for(&by_name, &name, &mut needed, &mut waiting);
+        }
+        for i in of_file.into_iter().flatten() {
+            if !std::mem::replace(&mut needed[i], true) {
+                waiting.push(i);
+            }
+        }
+    }
+    let mut needed = needed.into_iter();
+    items.retain(|_| needed.next().expect("one for each"));
+}
+
+fn waiting_for(by_name: &HashMap<&str, Vec<usize>>, name: &str, needed: &mut [bool], waiting: &mut Vec<usize>) {
+    for &i in by_name.get(name.trim_start_matches(TOP)).into_iter().flatten() {
+        if !std::mem::replace(&mut needed[i], true) {
+            waiting.push(i);
+        }
+    }
 }
 
 /// Removes the module values of files that nothing reads: `use "./geometry.milo"` defines
@@ -413,6 +480,14 @@ impl Lift {
                     self.unbound_module(&path[0]);
                     return found;
                 }
+                // A module that `std` doesn't have.
+                if let (Some(m), [_, name, ..]) = (self.module_at(&path[..1]).filter(|m| m.origin == Origin::Std), &path[..]) {
+                    if !m.values.contains_key(&name.name) {
+                        self.broken = true;
+                        self.missing(&m, &path[..1], name, Kind::TypeOrCtor);
+                        return found;
+                    }
+                }
                 (self.module_at(path), path.clone())
             }
         };
@@ -504,7 +579,9 @@ impl Lift {
             }
             UseTarget::Path(_) if path.len() == 1 => {
                 let root = self.value(&path[0].name).cloned().unwrap_or_default();
-                let body = root.global.is_none().then(|| pun_expr(path));
+                // `std` isn't a value.
+                let is_std = root.module.as_ref().is_some_and(|m| m.origin == Origin::Std);
+                let body = (root.global.is_none() && !is_std).then(|| pun_expr(path));
                 found.values.push((name.clone(), Value { wild: false, ..root }, body));
             }
             UseTarget::Path(_) => {
@@ -714,10 +791,13 @@ impl Lift {
 
     /// Links a file, after the ones it imports. Returns its items with their new names.
     fn file(&mut self, source: Source, is_root: bool, several: bool) -> Vec<Item> {
-        let Source { file, stem, imports } = source;
+        let Source { file, stem, imports, std } = source;
         let index = self.exports.len();
+        let source_stem = stem.clone();
         self.file = file.span.file;
         self.imports = imports;
+        let modules = std.into_iter().map(|(name, i)| (name, self.file_as_value(i))).collect();
+        self.std = Value { module: Some(Rc::new(Module { origin: Origin::Std, values: modules, ..Module::default() })), ..Value::default() };
         let stem = if self.wanted.is_prelude { PRELUDE.to_string() } else { self.unique_stem(&as_name(&stem)) };
         self.stem = stem.clone();
         self.several = several;
@@ -732,6 +812,9 @@ impl Lift {
             // Only the file that is run is tested.
             let test = |a: &Attr| ["expect", "expect_type", "test"].iter().any(|n| a.is(n));
             items.iter_mut().for_each(|i| i.attrs.retain(|a| !test(a)));
+        }
+        if crate::is_std(self.file) {
+            define_builtins(&mut items, &as_name(&source_stem));
         }
         self.reject_duplicates(items.iter());
         self.repeated = items.iter().filter(|i| repeats_prelude(i)).flat_map(declared).map(|(id, _)| id.name.clone()).collect();
@@ -922,6 +1005,11 @@ impl Lift {
         self.diagnostics.push(d);
     }
 
+    /// Another file, as what a name stands for.
+    fn file_as_value(&self, i: usize) -> Value {
+        Value { global: Some(file_value(&self.stems[i])), module: Some(self.exports[i].clone()), ..Value::default() }
+    }
+
     /// The file as a module value.
     fn as_value(&mut self, stem: &str, public: &[Ident], exports: &Module, span: Span) -> Item {
         let mut members = Vec::new();
@@ -969,6 +1057,9 @@ impl Lift {
         if self.several {
             add(stem, "");
         }
+        if let Some(m) = &self.std.module {
+            self.name_module(m, "std", 0, &mut add);
+        }
         for (local, v) in &self.values[0] {
             if let Some(global) = v.global.as_deref().filter(|g| *g != local && !local.starts_with('~')) {
                 add(global, local);
@@ -989,8 +1080,11 @@ impl Lift {
 
     /// The names of the files that a module leads to.
     fn name_module(&self, m: &Module, local: &str, depth: u32, add: &mut dyn FnMut(&str, &str)) {
-        let Origin::File(i) = m.origin else { return };
-        add(&self.stems[i], local);
+        match m.origin {
+            Origin::File(i) => add(&self.stems[i], local),
+            Origin::Std => {}
+            Origin::Literal | Origin::Signature => return,
+        }
         if depth < 8 {
             for (name, v) in &m.values {
                 if let Some(inner) = &v.module {
@@ -1027,7 +1121,7 @@ mod tests {
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
             let find = |path: &str| files.iter().position(|(s, _)| *s == stem_of(path));
             let imports = parsed.file.imports.iter().filter_map(|(p, _)| Some((p.clone(), find(p)?))).collect();
-            Source { file: parsed.file, stem: stem.to_string(), imports }
+            Source { file: parsed.file, stem: stem.to_string(), imports, std: BTreeMap::new() }
         });
         let mut result = link(sources.collect());
         result.file.items.retain(|i| !crate::is_prelude(i.span.file));

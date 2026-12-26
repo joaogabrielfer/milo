@@ -1,0 +1,33 @@
+/// `Option T`: `Some` value or `None`. The prelude has `map` and `lift2` for it, and `??` gives a
+/// value in place of `None`.
+@module.doc = "Functions on optional values"
+
+is_some (x: Option 'T) -> Bool = case x of
+    | Some _ => True
+    | None => False
+
+is_none (x: Option 'T) -> Bool = not (is_some x)
+
+/// What `f` gives for the value, if there is one.
+and_then (x: Option 'T) (f: 'T -> Option 'R) -> Option 'R = case x of
+    | Some value => f value
+    | None => None
+
+/// `x`, or what `other` gives if it is `None`.
+or_else (x: Option 'T) (other: () -> Option 'T) -> Option 'T = case x of
+    | Some value => Some value
+    | None => other ()
+
+/// The value if `f` holds for it.
+filter (x: Option 'T) (f: 'T -> Bool) -> Option 'T = case x of
+    | Some value => if f value then Some value else None
+    | None => None
+
+/// The value, or an `Err` with `error`: `lookup key |> ok_or $not_found ?`.
+ok_or (x: Option 'T) (error: 'E) -> Result 'T 'E = case x of
+    | Some value => Ok value
+    | None => Err error
+
+to_list (x: Option 'T) -> List 'T = case x of
+    | Some value => [value]
+    | None => []

@@ -20,6 +20,8 @@ pub struct File {
     pub names_try: bool,
     /// The files that it imports, with `import` or `use`, and where.
     pub imports: Vec<(String, Span)>,
+    /// The modules of `std` that it may use.
+    pub std: Vec<String>,
     /// What each file calls the names of the program.
     pub names: Names,
     /// What `derive.rs` built, whose text is in a file that nobody wrote.

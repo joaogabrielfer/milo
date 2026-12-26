@@ -9,15 +9,17 @@
 /// `name :> Sig = import "./name.milo"`.
 @module.doc = "The Milo standard library"
 
-prelude := import "./prelude.milo"          // also in scope in every file, outside it
+// `prelude.milo` is in scope in every file, outside of it.
 
-css := import "./css.milo"
-html := import "./html.milo"
-inspect := import "./inspect.milo"
-milo := import "./milo.milo"
+float := import "./float.milo"
+int := import "./int.milo"
+list := import "./list.milo"
+option := import "./option.milo"
 queue := import "./queue/queue.milo"
+range := import "./range.milo"
 sequence := import "./sequence.milo"
-trace := import "./trace.milo"
-web := import "./web.milo"
+string := import "./string.milo"
 
-// Not drafted: list, string, int, float, math, atom, option, io, fs, log, clock, random, …
+// Drafts that the compiler doesn't have yet: `css.milo`, `html.milo`, `inspect.milo`, `milo.milo`,
+// `trace.milo`, `web.milo`.
+// Not drafted: atom, math, io, fs, log, clock, random, …
