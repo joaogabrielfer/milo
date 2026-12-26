@@ -28,6 +28,7 @@
   <header>
     <h1 id="top">Milo runs real programs, and most are still far slower than native tools</h1>
     <p class="mb-lead">Built with <code>milo build</code>, Milo programs run from <b data-draw="least" data-source="gain" data-field="least" data-row="0">—</b> to <b data-draw="most" data-source="gain" data-field="most" data-row="0">—</b> times as fast as on its bytecode VM. They still take from <b data-draw="near" data-source="range" data-field="near" data-row="0">—</b> to <b data-draw="far" data-source="range" data-field="far" data-row="0">—</b> times as long as the fastest other tool for the same job.</p>
+    <p>Measured on 26 December 2026 with the compiler at <code>3d098a1</code>, which has implicits and effects (M5).</p>
   </header>
 
   <section class="mb-sec">
@@ -53,7 +54,7 @@
     <div class="mb-scroll"><table id="compile-table" data-source="stages" data-row-key="program,backend">
       <thead><tr><th data-field="program">Program</th><th data-field="backend">Backend</th><th class="mb-n" data-field="front">Checking and optimizing, ms</th><th class="mb-n" data-field="make">Making the code, ms</th><th class="mb-n" data-field="run">Running, ms</th><th class="mb-n" data-field="total">Total, ms</th></tr></thead>
       <tbody data-draw="stagerows"></tbody></table></div>
-    <p>JSON query and SQLite take most of a second to check because each is several megabytes of Milo: the data of one is written in it, and the other is all of SQLite.</p>
+    <p>JSON query and SQLite take the longest to check because each is several megabytes of Milo: the data of one is written in it, and the other is all of SQLite.</p>
   </section>
 
   <section class="mb-sec">
@@ -81,8 +82,8 @@
   </section>
 
   <section class="mb-sec">
-    <div><h2 id="superopt">The superoptimizer changes nothing measurable yet</h2>
-    <p>Change in running time on the VM against no superoptimizer, measured on 24 December. Negative is faster, and anything inside the shaded band, 1% either way, is noise.</p></div>
+    <div><h2 id="superopt">The superoptimizer changes almost nothing yet</h2>
+    <p>Change in running time on the VM against no superoptimizer. Negative is faster, and anything inside the shaded band, 1% either way, is noise.</p></div>
     <div class="mb-card" id="superopt-chart" data-embeddable data-source="superopt">
       <div class="mb-key"><span><i style="background:var(--mb-1)"></i>egg + Z3</span><span><i style="background:var(--mb-2)"></i>Hybrid, with the model</span></div>
       <div class="mb-plot" data-draw="superopt" data-source="superopt"></div>
@@ -95,7 +96,7 @@
 
   <section class="mb-sec">
     <div><h2 id="check">How checking grows with the program</h2>
-    <p>Time to check a program against the lines it reads, imports included. Both scales are logarithmic, and the dashed line is growth in step with the number of lines. Fixing two quadratic steps took the check of an older, 355,700-line translation of SQLite from <b data-draw="before" data-source="fix" data-field="before_s">—</b> s to <b data-draw="after" data-source="fix" data-field="after_s">—</b> s.</p></div>
+    <p>Time to check a program against the lines it reads, imports included. Both scales are logarithmic, and the dashed line is growth in step with the number of lines. Chess search takes much longer than its size explains since M5, and the cause isn't known yet. Fixing two quadratic steps took the check of an older, 355,700-line translation of SQLite from <b data-draw="before" data-source="fix" data-field="before_s">—</b> s to <b data-draw="after" data-source="fix" data-field="after_s">—</b> s.</p></div>
     <div class="mb-card" id="check-chart" data-embeddable data-source="check"><div class="mb-plot" data-draw="check" data-source="check"></div></div>
     <div class="mb-scroll"><table id="check-table" data-source="check" data-row-key="program">
       <thead><tr><th data-field="program">Program</th><th class="mb-n" data-field="lines">Lines</th><th class="mb-n" data-field="check_ms">Check, ms</th></tr></thead>

@@ -1,42 +1,42 @@
 [
  {
   "program": "N-body",
-  "clear_vm": 345.9,
-  "fast_vm": 52.1,
-  "clear_native": 102.6,
-  "fast_native": 25.2,
+  "clear_vm": 341.5,
+  "fast_vm": 50.6,
+  "clear_native": 103.0,
+  "fast_native": 30.4,
   "tool": "C (gcc -O2)",
-  "tool_ms": 2.4,
-  "slower": 10.5
+  "tool_ms": 2.8,
+  "slower": 10.9
  },
  {
   "program": "JSON query",
-  "clear_vm": 490.5,
-  "fast_vm": 472.6,
-  "clear_native": 273.3,
-  "fast_native": 230.1,
+  "clear_vm": 475.9,
+  "fast_vm": 468.3,
+  "clear_native": 225.7,
+  "fast_native": 216.8,
   "tool": "Python (json)",
-  "tool_ms": 65.3,
-  "slower": 3.5
+  "tool_ms": 65.4,
+  "slower": 3.3
  },
  {
   "program": "Chess search",
-  "clear_vm": 3120.7,
-  "fast_vm": 353.1,
-  "clear_native": 1049.6,
-  "fast_native": 58.3,
+  "clear_vm": 3044.6,
+  "fast_vm": 335.0,
+  "clear_native": 367.7,
+  "fast_native": 38.3,
   "tool": "C (gcc -O2)",
-  "tool_ms": 13.5,
-  "slower": 4.3
+  "tool_ms": 10.1,
+  "slower": 3.8
  },
  {
   "program": "Inflate",
-  "clear_vm": 5584.4,
-  "fast_vm": 1056.5,
-  "clear_native": 2242.0,
-  "fast_native": 576.0,
+  "clear_vm": 5258.0,
+  "fast_vm": 1013.2,
+  "clear_native": 861.4,
+  "fast_native": 391.2,
   "tool": "gzip -dc",
-  "tool_ms": 2.5,
-  "slower": 230.4
+  "tool_ms": 2.9,
+  "slower": 134.9
  }
 ]

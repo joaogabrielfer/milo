@@ -1,47 +1,47 @@
 [
  {
   "program": "JSON query",
-  "regions": 32,
+  "regions": 33,
   "egg_better": 0,
   "hybrid_better": 0,
-  "none_ms": 464.82,
-  "egg_ms": 469.87,
-  "hybrid_ms": 469.22
+  "none_ms": 474.29,
+  "egg_ms": 475.84,
+  "hybrid_ms": 478.81
  },
  {
   "program": "Chess search",
-  "regions": 76,
-  "egg_better": 5,
-  "hybrid_better": 6,
-  "none_ms": 2951.09,
-  "egg_ms": 2934.43,
-  "hybrid_ms": 2943.13
+  "regions": 77,
+  "egg_better": 4,
+  "hybrid_better": 5,
+  "none_ms": 2997.63,
+  "egg_ms": 2943.58,
+  "hybrid_ms": 2958.49
  },
  {
   "program": "Inflate",
-  "regions": 60,
-  "egg_better": 2,
-  "hybrid_better": 2,
-  "none_ms": 5178.12,
-  "egg_ms": 5222.85,
-  "hybrid_ms": 5187.88
+  "regions": 64,
+  "egg_better": 0,
+  "hybrid_better": 0,
+  "none_ms": 5179.28,
+  "egg_ms": 5171.19,
+  "hybrid_ms": 5168.46
  },
  {
   "program": "Milo in Milo",
-  "regions": 24,
+  "regions": 26,
   "egg_better": 0,
   "hybrid_better": 0,
-  "none_ms": 165.07,
-  "egg_ms": 168.18,
-  "hybrid_ms": 167.29
+  "none_ms": 171.95,
+  "egg_ms": 172.39,
+  "hybrid_ms": 172.66
  },
  {
   "program": "bzip2",
-  "regions": 1431,
-  "egg_better": 1,
-  "hybrid_better": 1,
-  "none_ms": 6924.0,
-  "egg_ms": 6920.46,
-  "hybrid_ms": 6943.66
+  "regions": 1427,
+  "egg_better": 0,
+  "hybrid_better": 0,
+  "none_ms": 5281.44,
+  "egg_ms": 5318.21,
+  "hybrid_ms": 5303.57
  }
 ]
