@@ -833,8 +833,15 @@ impl<'a> Parser<'a> {
         let op_tok = self.bump();
         let op = self.token_to_binop(&op_tok.kind).unwrap();
         let rp = self.bump().span;
-        let lhs = DefLhs::Op(op, lp.merge(rp));
-        self.parse_fn_def_tail(attrs, start, lhs)
+        let name = Ident { name: op.function_name(), span: lp.merge(rp) };
+        if !op.is_overloadable() {
+            self.diagnostics.push(
+                Diagnostic::error("$notOverloadable", format!("`{}` can't be defined", op.symbol()), name.span)
+                    .with_label("this means the same in every program")
+                    .with_note("arithmetic, `<>` and comparisons are the operators that can be defined"),
+            );
+        }
+        self.parse_fn_def_tail(attrs, start, DefLhs::Name(name))
     }
 
     fn parse_ident_item(&mut self, attrs: Vec<Attr>, start: Span) -> Item {
@@ -1981,11 +1988,13 @@ impl<'a> Parser<'a> {
             | TokenKind::At
             | TokenKind::DocComment(_) => true,
             TokenKind::Underscore => matches!(self.peek_at(1), TokenKind::ColonEq | TokenKind::Eq),
-            TokenKind::Ident(_) => self.scan_for_def_op_before_delim(),
+            TokenKind::Ident(_) => self.scan_for_def_op_before_delim(1),
             TokenKind::UpperIdent(_) => {
                 matches!(self.peek_at(1), TokenKind::ColonColon | TokenKind::ColonColonEq)
-                    || self.scan_for_def_op_before_delim()
+                    || self.scan_for_def_op_before_delim(1)
             }
+            // `(*) a b := …`
+            _ if self.is_op_def_start() => self.scan_for_def_op_before_delim(3),
             TokenKind::LParen | TokenKind::LBrace | TokenKind::LBracket | TokenKind::Dot => {
                 self.scan_pat_then_def_op()
             }
@@ -1994,9 +2003,9 @@ impl<'a> Parser<'a> {
     }
 
     /// Scans past a function header `name .{...} params [-> T]` to check if `:=` or `=` appears
-    /// at paren/brace/bracket depth 0 before `;`, `)`, `,`, or `=>`.
-    fn scan_for_def_op_before_delim(&self) -> bool {
-        let mut i = 1;
+    /// at paren/brace/bracket depth 0 before `;`, `)`, `,`, or `=>`. `from` is after the name.
+    fn scan_for_def_op_before_delim(&self, from: usize) -> bool {
+        let mut i = from;
         let mut depth = 0usize;
         loop {
             match self.peek_at(i) {

@@ -1068,6 +1068,22 @@ impl Solver {
         }
     }
 
+    /// Moves the variables of `t` out to `level`, so they aren't generalized.
+    pub fn lower_level(&mut self, t: &Ty, level: u32) {
+        let mut work = vec![t.clone()];
+        while let Some(t) = work.pop() {
+            if let TyKind::Var(v) = t.kind {
+                let state = &mut self.vars[v.0 as usize];
+                if state.level > level {
+                    state.level = level;
+                    work.extend(state.lower.iter().chain(&state.upper).cloned());
+                }
+            } else {
+                work.extend(parts(&t).into_iter().map(|(x, _)| x.clone()));
+            }
+        }
+    }
+
     /// Makes an operand that comes from outside a generic definition know about the operator in
     /// one use of it, so that what the operand gets later is compared with the others there:
     /// `n` in `f n := (g x := x * n; g 2.0)`.

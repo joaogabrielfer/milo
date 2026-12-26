@@ -217,7 +217,6 @@ impl Walk {
                 match &def.lhs {
                     DefLhs::Name(id) => self.bind(vec![id.name.clone()]),
                     DefLhs::Pat(p) => self.bind(bound_names(p)),
-                    DefLhs::Op(..) => {}
                 }
             }
             ItemKind::ModuleDef { value: e, .. } | ItemKind::ImplicitDef { body: e, .. } | ItemKind::ImplicitStmt(e) => {
@@ -412,7 +411,6 @@ pub fn member_names(members: &[ModuleMember]) -> Vec<String> {
                     match &def.lhs {
                         DefLhs::Name(id) => out.push(id.name.clone()),
                         DefLhs::Pat(p) => out.extend(bound_names(p)),
-                        DefLhs::Op(..) => {}
                     }
                 }
             }

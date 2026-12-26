@@ -26,6 +26,18 @@ pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
 const SIGNATURES: &[(&str, &str)] =
     &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write")];
 
+/// The signatures of the operators that give a result of another type, each with its member. The
+/// operators only look for modules of the ones that a program names: without another module, only
+/// numbers, strings and lists fit.
+pub const ARITHMETIC: &[(&str, &str)] =
+    &[("Add", "add"), ("Sub", "sub"), ("Mul", "mul"), ("Div", "div"), ("Rem", "rem"), ("Concat", "concat"), ("Neg", "neg")];
+
+/// The implicit of the prelude that a program has if it names `signature`, one of `ARITHMETIC`.
+pub fn arithmetic_instance(signature: &str) -> String {
+    let of = if signature == "Concat" { "string" } else { "int" };
+    format!("{PRELUDE}.{}_{of}", signature.to_lowercase())
+}
+
 /// What the root gives, which the type checker looks for by this name.
 pub const ROOT: &str = "~prelude.root";
 /// The effects that it gives by itself, each with its member.
@@ -176,6 +188,20 @@ impl Wanted {
         }
     }
 
+    /// Notes the members of a signature that is for an operator, as `Mul` in the prelude is.
+    pub fn arithmetic(&mut self, members: &[&str]) {
+        for (signature, member) in ARITHMETIC {
+            if members.contains(member) && (*signature == "Neg" || members.contains(&"R")) {
+                self.names.insert(signature.to_string());
+            }
+        }
+    }
+
+    /// Whether the program has the prelude's signatures of operators, whose modules say a type.
+    pub fn names_arithmetic(&self) -> bool {
+        ARITHMETIC.iter().any(|(s, _)| self.names.contains(*s))
+    }
+
     /// The items to put before the ones of the program.
     pub fn items(&self) -> Vec<Item> {
         if self.names.is_empty() && !self.implicits {
@@ -185,7 +211,7 @@ impl Wanted {
         let mut needed = vec![false; p.items.len()];
         let of = |name: &str| p.by_name.get(name).into_iter().flatten().copied();
         let mut waiting: Vec<usize> = self.names.iter().flat_map(|n| of(n)).collect();
-        let mut implicits = self.implicits;
+        let mut implicits = self.implicits || self.names_arithmetic();
         // Only what mentions a signature can need a module of it.
         let mut signatures: Vec<&str> = Vec::new();
         let mut about: Vec<usize> = Vec::new();
@@ -196,7 +222,7 @@ impl Wanted {
                     implicits |= p.takes[i];
                 }
             }
-            for (name, _) in SIGNATURES {
+            for (name, _) in SIGNATURES.iter().chain(ARITHMETIC) {
                 if implicits && !signatures.contains(name) && of(name).any(|i| needed[i]) {
                     signatures.push(name);
                     let of_all = p.implicits.get(*name).into_iter().flatten();

@@ -142,14 +142,26 @@ impl Def {
     /// Whether it is a lambda with a name, as in `f := \x => …`. It takes implicits like a
     /// function, but its body never sees its name.
     pub fn is_lambda(&self) -> bool {
-        !self.is_function() && matches!(self.body.kind, ExprKind::Lambda { .. } | ExprKind::MultiLambda(_))
+        fn makes_one(e: &Expr) -> bool {
+            let is_hole = |e: &Expr| matches!(e.kind, ExprKind::Hole);
+            match &e.kind {
+                ExprKind::Lambda { .. } | ExprKind::MultiLambda(_) | ExprKind::OpRef(_) => true,
+                // `(_ * 2)`
+                ExprKind::Paren(e) => makes_one(e),
+                ExprKind::App { args, .. } => args.iter().any(is_hole),
+                ExprKind::Binary { op: BinOp::ComposeRight | BinOp::ComposeLeft, .. } => true,
+                ExprKind::Binary { op: BinOp::PipeRight | BinOp::PipeLeft, .. } => false,
+                ExprKind::Binary { lhs, rhs, .. } => is_hole(lhs) || is_hole(rhs),
+                _ => false,
+            }
+        }
+        !self.is_function() && makes_one(&self.body)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DefLhs {
     Name(Ident),
-    Op(BinOp, Span),
     Pat(Pat),
 }
 
@@ -197,6 +209,44 @@ pub enum ModuleMember {
     /// A type or constructor of this module, which `link` declared at the top of the file
     /// as `global`. The parser never makes these.
     Type { name: Ident, global: String, ctor: bool, private: bool },
+}
+
+impl BinOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Concat => "<>",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            BinOp::PipeRight => "|>",
+            BinOp::PipeLeft => "<|",
+            BinOp::ComposeRight => ">>",
+            BinOp::ComposeLeft => "<<",
+            BinOp::Coalesce => "??",
+        }
+    }
+
+    /// The name of the function that the operator is: `(*)`.
+    pub fn function_name(self) -> String {
+        format!("({})", self.symbol())
+    }
+
+    /// Whether a program can define it. The others only move values around, or don't always
+    /// evaluate both sides.
+    pub fn is_overloadable(self) -> bool {
+        use BinOp::*;
+        matches!(self, Add | Sub | Mul | Div | Rem | Concat | Eq | Ne | Lt | Le | Gt | Ge)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

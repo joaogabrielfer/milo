@@ -246,8 +246,7 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Add", "Applicative", "Concat", "Div", "Files", "Functor", "Logs", "Mul", "Neg", "Pure", "Rem",
-    "Sequence", "Sub", "Try", "Type",
+    "Applicative", "Files", "Functor", "Logs", "Pure", "Sequence", "Try", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -1087,7 +1086,6 @@ impl Checker {
                     groups.push((String::new(), vec![(item, def)]));
                     continue;
                 }
-                DefLhs::Op(..) => continue,
             };
             if !def.params.is_empty() {
                 if let Some((n, cl)) = groups.last_mut() {
@@ -1980,12 +1978,8 @@ impl Checker {
             ExprKind::Unary { op, expr } => {
                 let t = self.infer(expr);
                 match op {
-                    UnaryOp::Neg => {
-                        let n = self.s.op_var(self.s.level, OpClass::Numeric, "-", sp);
-                        let _ = self.s.constrain(&n, &prim(Prim::Number, sp));
-                        self.check(&t, &n, expr.span, Ctx::Operator("-", OpClass::Numeric));
-                        n
-                    }
+                    UnaryOp::Neg if self.has_modules("Neg", sp) => self.ask_to_negate(&t, sp),
+                    UnaryOp::Neg => self.negate_number(&t, expr.span, sp),
                     UnaryOp::Not => {
                         self.check(&t, &Self::bool_ty(sp), expr.span, Ctx::Logic("not"));
                         Self::bool_ty(sp)
@@ -2264,8 +2258,12 @@ impl Checker {
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let (l, r) = (self.infer(lhs), self.infer(rhs));
                 let signature = if matches!(op, BinOp::Eq | BinOp::Ne) { "Eq" } else { "Ord" };
-                self.ask_to_compare(signature, &l, &r, sp, binop_symbol(op));
+                self.ask_to_compare(signature, &l, &r, sp, op.symbol());
                 Self::bool_ty(sp)
+            }
+            BinOp::Concat | BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem if self.has_modules(signature_of(op), sp) => {
+                let (l, r) = (self.infer(lhs), self.infer(rhs));
+                self.ask_to_combine(op, [&l, &r], [lhs.span, rhs.span], sp)
             }
             BinOp::Concat => {
                 let c = self.s.op_var(self.s.level, OpClass::Concat, "<>", sp);
@@ -2280,7 +2278,7 @@ impl Checker {
                 c
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                let sym = binop_symbol(op);
+                let sym = op.symbol();
                 let n = self.s.op_var(self.s.level, OpClass::Numeric, sym, sp);
                 let _ = self.s.constrain(&n, &prim(Prim::Number, sp));
                 let mut ok = true;
@@ -2292,6 +2290,22 @@ impl Checker {
                 n
             }
         }
+    }
+
+    /// The type of `l op r` for two numbers of one type.
+    fn combine_alike(&mut self, op: BinOp, of: [&Ty; 2], spans: [Span; 2], sp: Span) -> Ty {
+        let sym = op.symbol();
+        let n = self.s.op_var(self.s.level, OpClass::Numeric, sym, sp);
+        let _ = self.s.constrain(&n, &prim(Prim::Number, sp));
+        let _ = of.iter().zip(spans).all(|(t, at)| self.check(t, &n, at, Ctx::Operator(sym, OpClass::Numeric)));
+        n
+    }
+
+    fn negate_number(&mut self, t: &Ty, at: Span, sp: Span) -> Ty {
+        let n = self.s.op_var(self.s.level, OpClass::Numeric, "-", sp);
+        let _ = self.s.constrain(&n, &prim(Prim::Number, sp));
+        self.check(t, &n, at, Ctx::Operator("-", OpClass::Numeric));
+        n
     }
 
     fn lambda_param(&mut self, span: Span) -> Ty {
@@ -2597,7 +2611,6 @@ impl Checker {
                 let binds = self.pattern_def(p, clauses[0].0, def);
                 self.bind_all(binds);
             }
-            DefLhs::Op(..) => {}
         }
     }
 
@@ -2666,6 +2679,8 @@ impl Checker {
             let unmet = match () {
                 _ if !(def.is_function() || def.is_lambda()) || g.given.is_some() => Unmet::Defer,
                 _ if def.ret.is_some() || g.declared.is_some() => Unmet::Refuse,
+                // Something else says its type, so it can't take more than that says.
+                _ if def.op == DefOp::Check => Unmet::Defer,
                 _ => Unmet::Forward,
             };
             settling.push(Settling { name: &g.id.name, span: g.id.span, unmet, ty: t.clone() });
@@ -2774,23 +2789,19 @@ fn def_name_span(def: &Def) -> Option<Span> {
     }
 }
 
-fn binop_symbol(op: BinOp) -> &'static str {
+/// The signature of an operator that gives a result of any type.
+fn signature_of(op: BinOp) -> &'static str {
     match op {
-        BinOp::Add => "+",
-        BinOp::Sub => "-",
-        BinOp::Mul => "*",
-        BinOp::Div => "/",
-        BinOp::Rem => "%",
-        BinOp::Concat => "<>",
-        BinOp::Lt => "<",
-        BinOp::Le => "<=",
-        BinOp::Gt => ">",
-        BinOp::Ge => ">=",
-        BinOp::Eq => "==",
-        BinOp::Ne => "!=",
-        _ => "?",
+        BinOp::Add => "Add",
+        BinOp::Sub => "Sub",
+        BinOp::Mul => "Mul",
+        BinOp::Div => "Div",
+        BinOp::Rem => "Rem",
+        BinOp::Concat => "Concat",
+        _ => unreachable!("the others are not for this"),
     }
 }
+
 
 fn fresh_ident(counter: &mut u32, prefix: &str) -> String {
     *counter += 1;

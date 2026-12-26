@@ -287,6 +287,9 @@ impl Solver {
                 Some(self.extrude(&widened, positive, level, seen))
             }
             TyKind::Module(r) => {
+                // A type of the module is that type on both sides, so there can't be a copy of it
+                // that is more, or less.
+                r.types.iter().filter(|m| m.ty.has(Has::VAR)).for_each(|m| self.lower_level(&m.ty, level));
                 let own: Vec<(u32, Rc<str>)> =
                     r.types.iter().filter_map(|m| Some((defines(m)?, m.name.clone()))).filter(|(id, _)| self.is_deep(*id, level)).collect();
                 if own.is_empty() || !positive {

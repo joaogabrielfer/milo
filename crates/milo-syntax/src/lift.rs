@@ -241,7 +241,6 @@ impl Lift {
                 vec![(id.name.clone(), Value { module, ..Value::default() })]
             }
             DefLhs::Pat(p) => bound_names(p).into_iter().map(|n| (n, Value::default())).collect(),
-            DefLhs::Op(..) => Vec::new(),
         }
     }
 
@@ -805,6 +804,13 @@ impl Lift {
                 self.wanted.member(&name.name);
             }
         }
+        let names: Vec<&str> = members
+            .iter()
+            .map(|m| match &m.kind {
+                SigMemberKind::Value { name, .. } | SigMemberKind::TypeMember { name, .. } => name.name.as_str(),
+            })
+            .collect();
+        self.wanted.arithmetic(&names);
         self.hides_types |= members.iter().any(|m| match &m.kind {
             SigMemberKind::Value { name, .. } => is_upper(&name.name),
             SigMemberKind::TypeMember { .. } => false,
@@ -1038,6 +1044,20 @@ impl Lift {
             ExprKind::App { callee, args } => {
                 self.expr(callee, "");
                 args.iter_mut().for_each(|x| self.expr(x, ""));
+            }
+            ExprKind::Binary { op, .. } | ExprKind::OpRef(op) if self.value(&op.function_name()).is_some() => {
+                // `(*) a b = …` in scope: the operator is a call of that.
+                let callee = Expr { kind: ExprKind::Ident(op.function_name()), span: e.span };
+                match std::mem::replace(&mut e.kind, ExprKind::Error) {
+                    ExprKind::Binary { lhs, rhs, .. } => {
+                        // The name is between its operands.
+                        let span = Span { start: lhs.span.end, end: rhs.span.start, ..e.span };
+                        let callee = Box::new(Expr { span, ..callee });
+                        e.kind = ExprKind::App { callee, args: vec![*lhs, *rhs] };
+                    }
+                    _ => *e = callee,
+                }
+                self.expr(e, "");
             }
             ExprKind::Binary { lhs: a, rhs: b, .. } | ExprKind::Range { start: a, end: b, .. } => {
                 self.expr(a, "");

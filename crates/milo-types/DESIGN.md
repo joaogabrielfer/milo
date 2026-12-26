@@ -42,7 +42,7 @@ Sums are nominal *shortcuts*, not separate types: `Option Int` and `Some Int | N
 
 ## Operators before implicits
 
-The docs type `add x y := x + y` as `.{S: Add 'A 'B} -> ('A, 'B) -> S.R`. That needs implicits (M5). Until then:
+The docs type `add x y := x + y` as `.{S: Add 'A 'B} -> ('A, 'B) -> S.R`. That is what a program gets when it names one of the signatures (see [Operators](#operators)). A program that doesn't has only built-in types to combine, and is checked without modules:
 
 - **Arithmetic** (`+ - * / %`, unary `-`) puts both operands and the result in one *numeric variable*, bounded by `Number`.
 - **Comparison** (`< <= > >=`) puts both operands in one *ordered variable*, bounded by `Int | Float | String`. The result is `Bool`.
@@ -50,7 +50,7 @@ The docs type `add x y := x + y` as `.{S: Add 'A 'B} -> ('A, 'B) -> S.R`. That n
 - **`==` / `!=`** take any two values.
 - **After solving,** each such variable (including the copies made at each call of a generic function) must have one kind of value flowing in. `1 + 2.0` is `$mixedOperands`, the same mistake the VM would hit at run time.
 
-M5 replaces these variables with real `Add`, `Ord` and `Concat` implicits, and keeps the same results on concrete types.
+Both ways give the same results on concrete types.
 
 ## Unknown, for staged delivery
 
@@ -364,7 +364,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 ## Implicits and effects (M5)
 
-`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.3, half of 5.4 and 5.5 are done: `infer/implicits.rs` and `infer/operators.rs` here, and `implicits.rs` in `milo-hir`.
+`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.5 are done: `infer/implicits.rs` and `infer/operators.rs` here, and `implicits.rs` in `milo-hir`.
 
 **Evidence is an ordinary argument.** The checker writes down, by position in the source, which modules each use is given (`Facts::evidence`), which parameters inference added to a function (`Facts::forwarded`), and which ones a lambda receives (`Facts::receives`). `milo-hir` turns those into parameters and arguments. The IR, its passes and the VM don't know about implicits, so inlining works on them as on anything else.
 
@@ -402,8 +402,8 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.1** (done) | `.{…}` in definitions, types and calls; `@implicit`, `implicit T = …`, `implicit e`; the search, in one file | |
 | **5.2** (done) | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
 | **5.3** (done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
-| **5.4** (started) | Done: derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`. Next: result types that come from evidence (`S.R`), and the operators that need them | 5.2, 5.3 |
-| **5.5** | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
+| **5.4** (done) | Derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`; result types that come from evidence (`S.R`); arithmetic and `<>`; definitions of operators | 5.2, 5.3 |
+| **5.5** (done) | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
 | **5.6** | `Pure` | 5.5 |
 | **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |
 
@@ -417,6 +417,15 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **An instance comes last inside its own definition** (`Candidate::body`). `show_int: Showable Int = { show x = "<$(x)>" }` shows `x` with the one that it wraps, and doesn't call itself forever. A recursive type still finds its own, because nothing else fits.
 - **`f := \x => …` is a definition like `f x := …`** for forwarding (`Def::is_lambda`), except that its body doesn't see its name.
 - **The type of a member comes from the signature** also when the literal is an argument, a branch of an `if` or the end of a block (`want`). Without it, `x` in `{ log x := println "$(x)" }` would need a `Showable` that nobody can pass.
+
+**`S.R` is a type variable** with that name (`written_var`), and the module that is chosen decides it: type members are equal in both directions. A forwarded requirement brings its own copy of the variable to each use.
+
+**Arithmetic looks for modules only where a program can have some** (`has_modules`, one answer for each operator): when it names the signature, or declares one with the same member and an `R`. Everything else keeps the numeric variables above, which cost less to check and give shorter types. With modules:
+
+- **The prelude's instances are linked,** and an operator leaves `Add A B` with a fresh `R`. Built-in operands are still `Evidence::Native`.
+- **What can't be forwarded falls back to built-in types** (`combine_as_built_in`): in a function with a written type, `x * x` on an open parameter means numbers, as it does in a program without modules. So naming `Add` in one file breaks no checked function in another.
+- **`(*) a b := …` is a definition with the name `(*)`.** `lift.rs` turns the operators in its scope into calls, before anything looks for modules.
+- **An operator as a value** (`(+)`) is a lambda. Its operands have empty spans, since evidence is found by span and the operator has the only one.
 
 ### Effects
 

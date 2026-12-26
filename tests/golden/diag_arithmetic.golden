@@ -1,0 +1,65 @@
+error[$mixedOperands]: `+` can't combine `Int` and `Float`
+  --> main.milo:2:6
+  |
+2 | x := 1 + 2.0
+  |      ^^^^^^^ `Int` and `Float` meet here
+  |
+  = help: `Int` and `Float` never mix implicitly; convert one side so both have the same type
+
+error[$unresolvedImplicit]: no implicit gives `S: Add Float Int`
+  --> main.milo:4:6
+  |
+3 | plus a := a + 1
+  |           ----- `plus` takes it because `+` needs it here
+4 | y := plus 2.0
+  |      ^^^^ `plus` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `plus.{…}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Add String String`
+  --> main.milo:2:6
+  |
+2 | x := "a" + "b"
+  |      ^^^^^^^^^ `+` needs it
+  |
+  = help: define one with `implicit Add String String = { … }`
+  = note: `<>` joins strings and lists
+
+error[$unresolvedImplicit]: no implicit gives `S: Add ('A -> 'A) Int`
+  --> main.milo:3:6
+  |
+3 | y := (\n => n) + 1
+  |      ^^^^^^^^^^^^^ `+` needs it
+  |
+  = help: define one with `implicit Add ('A -> 'A) Int = { … }`
+
+error[$unresolvedImplicit]: no implicit gives `S: Add (List String) Int`
+  --> main.milo:4:6
+  |
+4 | y := ["a"] + 2
+  |      ^^^^^^^^^ `+` needs it
+  |
+  = help: define one with `implicit Add (List String) Int = { … }`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:3:10
+  |
+3 | x: Int = "a" + 2
+  |    --- expected because of this annotation
+  |          ^^^^^^^ expected `Int`, found `String`
+
+error[$unresolvedImplicit]: no implicit gives `S: Add String 'A`
+  --> main.milo:3:29
+  |
+3 | f (s: String) x -> String = s + x
+  |                             ^^^^^ `+` needs it
+  |
+  = help: list what it needs, which also says the type of the result: `f .{S: Add String 'A} … -> S.R`
+
+error[$notOverloadable]: `|>` can't be defined
+  --> main.milo:2:1
+  |
+2 | (|>) a b := a
+  | ^^^^ this means the same in every program
+  |
+  = note: arithmetic, `<>` and comparisons are the operators that can be defined

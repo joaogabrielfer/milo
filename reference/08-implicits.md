@@ -695,7 +695,98 @@ generic := (in_order nan 1.0, in_order 2.0 1.0)
 
 `a > b` asks `Ord` for `compare b a`, which is what makes that work. `a` is still evaluated first.
 
-**Built-in types cost nothing.** Where the compiler knows that a type is built in, and no instance of yours comes first, `==` and `<` are one instruction.
+**Built-in types cost nothing.** Where the compiler knows that a type is built in, and no instance of yours comes first, `==` and `<` are one instruction. So are the operators below.
+
+## Arithmetic for Your Types
+
+| Expression | What it needs | Member |
+|---|---|---|
+| `a + b`, `a - b`, `a * b`, `a / b`, `a % b` | `Add A B`, `Sub A B`, `Mul A B`, `Div A B`, `Rem A B` | `add`, `sub`, `mul`, `div`, `rem` |
+| `a <> b` | `Concat A B` | `concat` |
+| `-a` | `Neg T` | `neg` |
+
+All but `Neg` say what the result is, with a type `R`. The prelude has them for `Int` and `Float`, and `Concat` for strings and lists.
+
+```milo
+Vec ::= Vec Float Float deriving Showable
+
+implicit Add Vec Vec = {
+    R :: Vec
+    add (Vec x y) (Vec a b) = Vec (x + a) (y + b)
+}
+implicit Mul Vec Float = {
+    R :: Vec
+    mul (Vec x y) k = Vec (x * k) (y * k)
+}
+// The dot product.
+implicit Mul Vec Vec = {
+    R :: Float
+    mul (Vec x y) (Vec a b) = x * a + y * b
+}
+
+@expect = "Vec 3.0 4.0"
+moved := show (Vec 1.0 2.0 + Vec 1.0 1.0 * 2.0)
+
+@expect = 5.0
+length_squared := Vec 1.0 2.0 * Vec 1.0 2.0
+```
+
+**A function works for every type that has the instance.** What it needs is in its type, like with `==`:
+
+```milo
+implicit Add (Option Int) Int = {
+    R :: Option Int
+    add a n = case a of
+        | Some x => Some (x + n)
+        | None => None
+}
+
+@expect_type = .{S: Add 'A Int} -> 'A -> S.R
+next x := x + 1
+
+@expect = (4, 1.5, Some 3)
+used := (next 3, 0.5 + 1.0, next (Some 2))
+
+@expect_type = .{S: Add 'A 'B} -> ('A, 'B) -> S.R
+plus := (+)
+
+@expect_error = $unresolvedImplicit
+mixed := next 1.0
+```
+
+- **`Int` and `Float` still don't mix.** `1 + 2.0` is `$mixedOperands`, unless you write an `Add Int Float`.
+- **A program that never names one of these signatures** has nothing but numbers, strings and lists to combine. Its functions then say so: `next x := x + 1` is `('A & Number) -> 'A | Int`.
+- **A function with a written type** that leaves a parameter open takes numbers there, unless it lists what it needs:
+
+```milo
+implicit Mul String Int = { R :: String; mul s n = if n <= 0 then "" else s <> s * (n - 1) }
+
+square .{S: Mul 'T 'T} (x: 'T) -> S.R = x * x
+
+// `n` is an `Int`, because that is what goes with `x`.
+power (x: Int) n -> Int = if n == 0 then 1 else x * power x (n - 1)
+
+@expect = (9, 8, "ababab")
+used := (square 3, power 2 3, "ab" * 3)
+```
+
+### Defining an Operator
+
+`(*)` is the function that `*` calls. Defining it changes what `*` means in the scope of the definition, whatever the implicits say:
+
+```milo
+ranges := {
+    (-) from to := "$(from) to $(to)"
+    morning := 8 - 12
+}
+
+@expect = ("8 to 12", -4)
+used := (ranges.morning, 8 - 12)
+```
+
+- **Inside its own definition, the operator is already the new one,** because functions see themselves. `(+) a b := a + b` never ends.
+- **Each operator is on its own:** defining `(==)` doesn't change `!=`.
+- **Arithmetic, `<>` and comparisons can be defined.** `and`, `or`, pipes, `>>`, `<<` and `??` mean the same everywhere (`$notOverloadable`).
 
 ## Deriving Instances
 
@@ -920,7 +1011,6 @@ joined := all [1, 2]
 ## Not Yet Implemented
 
 - **The other signatures of the standard library.** `Files`, `Logs`, `Sequence` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
-- **The signatures of the other operators** (`Add`, `Mul`, `Concat`, …). Those operators are still built in.
 - **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Signatures of types that take types** (`Functor 'F`).
 - **`Pure`,** and the files of `Interacts`.

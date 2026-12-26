@@ -3,9 +3,9 @@ error[$typeMismatch]: mismatched types in argument 2 of `map_err`
     |
   1 | x := map_err (Err 1) 2
     |                      ^ expected `Int -> Any`, found `Int`
-    ::: std/prelude.milo:108:30
+    ::: std/prelude.milo:132:30
     |
-108 | map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
+132 | map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
     |                              -------- `Int -> Any` is expected because of this
 
 error[$unboundName]: unbound name `map_er`

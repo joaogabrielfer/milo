@@ -8,6 +8,7 @@
 use super::implicits::{Head, Scope};
 use super::*;
 use crate::Evidence;
+use milo_syntax::{arithmetic_instance, is_derived, ARITHMETIC};
 
 /// How deep `plain` looks into a type.
 const MAX_NESTED: usize = 24;
@@ -92,6 +93,182 @@ impl Checker {
         let _ = self.s.constrain(r, &t);
         let need = self.operator_need(signature, &t, at);
         self.require_native(need, at, what, Some((l.clone(), r.clone())));
+    }
+
+    /// Whether an operator at `at` looks for modules of `signature`. Without any but the prelude's,
+    /// which a program that names none doesn't have, only what the runtime combines fits.
+    pub(super) fn has_modules(&self, signature: &'static str, at: Span) -> bool {
+        !is_prelude(at.file) && !is_derived(at.file) && self.knows_implicit(&arithmetic_instance(signature))
+    }
+
+    /// The type of `l op r`, by the module for them.
+    pub(super) fn ask_to_combine(&mut self, op: BinOp, of: [&Ty; 2], spans: [Span; 2], at: Span) -> Ty {
+        let signature = signature_of(op);
+        if op != BinOp::Concat && self.is_any_number(of) {
+            return self.combine_alike(op, of, spans, at);
+        }
+        let result = self.fresh(at);
+        let known = of.iter().all(|t| !t.has(Has::VAR));
+        if known && self.combines(signature, &of.map(Ty::clone), &self.implicit_scope()) {
+            self.facts.evidence.insert(at, vec![Evidence::Native]);
+            if let TyKind::Prim(p) = of[0].kind {
+                return prim(p, at);
+            }
+            of.iter().for_each(|t| drop(self.s.constrain(t, &result)));
+            return result;
+        }
+        let Some(need) = self.arithmetic_need(signature, &of.map(Ty::clone), Some(&result)) else { return unknown() };
+        self.require_native(need, at, op.symbol(), None);
+        if known {
+            self.decide_last();
+            // What the module says is known right away.
+            if let TyKind::Var(v) = result.kind {
+                if let [t] = &self.s.vars[v.0 as usize].lower[..] {
+                    if !t.has(Has::VAR) {
+                        return t.clone();
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// The type of `-x`, by the module for `x`.
+    pub(super) fn ask_to_negate(&mut self, of: &Ty, at: Span) -> Ty {
+        if self.is_any_number([of, of]) {
+            return self.negate_number(of, at, at);
+        }
+        if !of.has(Has::VAR) && self.combines("Neg", std::slice::from_ref(of), &self.implicit_scope()) {
+            self.facts.evidence.insert(at, vec![Evidence::Native]);
+            return of.clone();
+        }
+        let t = if let TyKind::Var(_) = of.kind { of.clone() } else { self.fresh(at) };
+        let _ = self.s.constrain(of, &t);
+        let Some(mut need) = self.arithmetic_need("Neg", std::slice::from_ref(&t), None) else { return unknown() };
+        need.written = Some(Written { name: Rc::from("Neg"), args: vec![(of.clone(), false)] });
+        self.require_native(need, at, "-", None);
+        t
+    }
+
+    fn arithmetic_need(&mut self, signature: &'static str, of: &[Ty], result: Option<&Ty>) -> Option<Need> {
+        let t = subst(&self.template(signature)?, of);
+        let ty = match (&t.kind, result) {
+            (TyKind::Exists(_, body), Some(result)) => {
+                let known: Vec<(u32, TypeMember)> =
+                    Solver::hidden_members(&t).into_iter().map(|(id, m)| (id, TypeMember { ty: result.clone(), ..m })).collect();
+                self.s.fill(body, &known)
+            }
+            _ => t,
+        };
+        let written = Written { name: Rc::from(signature), args: of.iter().map(|t| (t.clone(), false)).collect() };
+        Some(Need { name: Rc::from("S"), ty, written: Some(written), from: None })
+    }
+
+    /// Whether both are numbers, and one can be of either type. Then the types say that both are
+    /// alike, and no module could be found for them.
+    fn is_any_number(&self, of: [&Ty; 2]) -> bool {
+        let is = |t: &Ty, p: &dyn Fn(Prim) -> bool| matches!(t.kind, TyKind::Prim(q) if p(q));
+        let number = |t: &Ty| is(t, &|p| p == Prim::Number);
+        let bounds = |t: &Ty| if let TyKind::Var(v) = t.kind { self.flows_to(v).1 } else { Vec::new() };
+        of.iter().all(|t| self.s.sources(t).iter().all(|s| is(s, &|p| matches!(p, Prim::Number | Prim::Int | Prim::Float)) || matches!(s.kind, TyKind::Skolem(..) | TyKind::Inter(..))))
+            && of.iter().any(|t| self.s.sources(t).iter().any(|s| number(s) || matches!(&s.kind, TyKind::Inter(xs) if xs.iter().any(number))) || bounds(t).iter().any(number))
+    }
+
+    /// Whether the runtime does for `of` what the prelude's module for them does, and nothing in
+    /// scope comes before that one.
+    pub(super) fn combines(&self, signature: &'static str, of: &[Ty], scope: &Rc<Scope>) -> bool {
+        let mut heads: Vec<Head> = Vec::new();
+        for t in of {
+            if let TyKind::Var(_) | TyKind::Filter(..) = t.kind {
+                if !self.s.has_values(t) {
+                    return self.holds_nothing(t);
+                }
+            }
+            for s in self.s.sources(t).iter().filter(|s| !matches!(s.kind, TyKind::Unknown | TyKind::Void)) {
+                let Some(h) = self.head(s) else { return false };
+                let fits = match &h {
+                    Head::Prim(Prim::Int | Prim::Float) => signature != "Concat",
+                    Head::Prim(Prim::String) => signature == "Concat",
+                    Head::Named(n) => signature == "Concat" && **n == *"List" && self.is_built_in(n),
+                    _ => false,
+                };
+                if !fits || heads.first().is_some_and(|other| *other != h) {
+                    return false;
+                }
+                heads.push(h);
+            }
+        }
+        heads.first().is_none_or(|h| !self.is_combined_elsewhere(signature, h, scope))
+    }
+
+    /// Says what the runtime gives where it combines what `need` is for.
+    pub(super) fn combined(&mut self, need: &Need, scope: &Rc<Scope>) {
+        let Some((signature, of)) = self.operands(&need.ty).filter(|(s, _)| *s != "Neg") else { return };
+        let Some(TyKind::Var(_)) = record(&need.ty).and_then(|r| r.get_type("R")).map(|m| &m.ty.kind) else { return };
+        if self.combines(signature, &of, scope) {
+            let result = record(&need.ty).and_then(|r| r.get_type("R")).expect("just found").ty.clone();
+            of.iter().for_each(|t| drop(self.s.constrain(t, &result)));
+        }
+    }
+
+    /// Combines what `need` is for as the runtime does, if nothing says that it is something else.
+    /// A function that writes its type can't ask for a module, and this is what its operators mean
+    /// in a program that has none.
+    pub(super) fn combine_as_built_in(&mut self, need: &Need, what: &str, at: Span) -> bool {
+        let Some((signature, of)) = self.operands(&need.ty) else { return false };
+        let fits = |t: &Ty| match self.head(t) {
+            Some(Head::Prim(Prim::Int | Prim::Float)) => signature != "Concat",
+            Some(Head::Prim(Prim::String)) => signature == "Concat",
+            Some(Head::Named(n)) => signature == "Concat" && *n == *"List",
+            _ => matches!(t.kind, TyKind::Unknown),
+        };
+        if !of.iter().all(|t| self.s.sources(t).iter().all(fits)) || self.report_mixed_numbers(&of, at, what) {
+            return false;
+        }
+        let saved = self.s.save();
+        let symbol = [("Add", "+"), ("Sub", "-"), ("Mul", "*"), ("Div", "/"), ("Rem", "%"), ("Concat", "<>")];
+        let symbol = symbol.iter().find(|(s, _)| *s == signature).map_or("-", |(_, symbol)| symbol);
+        let (class, bound) = match signature {
+            "Concat" => {
+                let list = mk(TyKind::Sum(Rc::from("List"), vec![mk(TyKind::Any, at)]), at);
+                (OpClass::Concat, mk(TyKind::Union(vec![prim(Prim::String, at), list]), at))
+            }
+            _ => (OpClass::Numeric, prim(Prim::Number, at)),
+        };
+        let all = self.s.op_var(self.s.level, class, symbol, at);
+        let result = record(&need.ty).and_then(|r| r.get_type("R")).map_or_else(|| of[0].clone(), |m| m.ty.clone());
+        let fits = self.s.constrain(&all, &bound).is_ok()
+            && of.iter().all(|t| self.s.constrain(t, &all).is_ok())
+            && self.s.constrain(&all, &result).is_ok();
+        if !fits {
+            self.s.restore(saved);
+        }
+        fits
+    }
+
+    /// The signature of an operator that a module has, and the types that it combines.
+    pub(super) fn operands(&self, module: &Ty) -> Option<(&'static str, Vec<Ty>)> {
+        let r = record(module)?;
+        let (member, signature) = ARITHMETIC.iter().find_map(|(s, n)| Some((r.get(n)?, *s)))?;
+        let TyKind::Fn(params, _) = &member.ty.kind else { return None };
+        let takes = if signature == "Neg" { 1 } else { 2 };
+        (params.len() == takes && (signature == "Neg" || r.get_type("R").is_some())).then(|| (signature, params.to_vec()))
+    }
+
+    /// Reports operands that no module is for, if what is wrong is that both are numbers.
+    pub(super) fn report_mixed_numbers(&mut self, of: &[Ty], at: Span, what: &str) -> bool {
+        let sources: Vec<Vec<Ty>> = of.iter().map(|t| self.s.sources(t)).collect();
+        let all = |p| sources.iter().flatten().any(|s| matches!(s.kind, TyKind::Prim(q) if q == p));
+        let numbers = sources.iter().flatten().all(|s| matches!(s.kind, TyKind::Prim(Prim::Int | Prim::Float)));
+        if !numbers || !all(Prim::Int) || !all(Prim::Float) {
+            return false;
+        }
+        self.push_once(
+            Diagnostic::error("$mixedOperands", format!("`{what}` can't combine `Int` and `Float`"), at)
+                .with_label("`Int` and `Float` meet here")
+                .with_help("`Int` and `Float` never mix implicitly; convert one side so both have the same type"),
+        );
+        true
     }
 
     /// Reports a comparison of two types that have no value in common.

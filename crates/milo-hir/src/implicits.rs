@@ -334,6 +334,11 @@ impl Lowerer {
         Some(self.lower_evidence(&evidence, &[], span))
     }
 
+    /// `a * b`, `-a` and the others, with the module that does it.
+    pub(crate) fn combine_with(&mut self, module: IrExpr, member: &str, args: Vec<IrExpr>, is_tail: bool, span: Span) -> IrExpr {
+        call(member_of(module, member, span), args, is_tail, span)
+    }
+
     /// `a == b`, `a < b` and the others, with the module that compares.
     ///
     /// `a > b` is `b < a`. That is the same for everything with an order. A NaN has none, and

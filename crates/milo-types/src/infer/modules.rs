@@ -170,7 +170,6 @@ impl Checker {
                         groups.push(MemberGroup::Named(Group { id, clauses: vec![(item, def)], declared: None, given: None, taking: None }));
                     }
                     (DefLhs::Pat(p), _) => groups.push(MemberGroup::Pattern(p, item, def)),
-                    (DefLhs::Op(..), _) => {}
                 },
                 _ => {}
             }
@@ -322,7 +321,7 @@ impl Checker {
     }
 
     /// The types that a module literal declares for others to see.
-    fn types_of_literal(&mut self, members: &[ModuleMember]) -> Vec<TypeMember> {
+    pub(super) fn types_of_literal(&mut self, members: &[ModuleMember]) -> Vec<TypeMember> {
         let mut types: Vec<TypeMember> = Vec::new();
         for m in members {
             let ModuleMember::Type { name, global, private: false, .. } = m else { continue };
@@ -473,7 +472,11 @@ impl Checker {
         let wanted = mk(TyKind::Module(Record { fields: vec![wanted], exact: false, declared: false, ..Record::default() }), field.span);
         self.note(field.span, &result);
         match self.s.constrain(&t, &wanted) {
-            Ok(()) => result,
+            // A function that takes implicits is given them here, wherever the module comes from.
+            Ok(()) => match &self.s.sources(&result)[..] {
+                [t] if matches!(t.kind, TyKind::Needs(..)) => t.clone(),
+                _ => result,
+            },
             Err(m) => {
                 let d = match &m.kind {
                     MismatchKind::Types | MismatchKind::Arity { .. } => {
@@ -973,7 +976,6 @@ impl Checker {
             let what = match &def.lhs {
                 DefLhs::Name(id) => format!("`{}`", id.name),
                 DefLhs::Pat(_) => "this".to_string(),
-                DefLhs::Op(..) => continue,
             };
             let ty = declared.or(def.ret.as_ref().or(first.ret.as_ref()).map(|(_, te)| te.span));
             self.check_op(&what, def.op, def.op_span, ty);

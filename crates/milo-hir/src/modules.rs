@@ -223,10 +223,6 @@ impl Lowerer {
                                 self.add_member(&mut members, bound_idents(pat), item.span, is_private(item), kind);
                                 continue;
                             }
-                            DefLhs::Op(..) => {
-                                self.error("$unsupportedM2", "operator definitions are not yet supported", item.span);
-                                continue;
-                            }
                         };
                         if !self.is_fn(def) {
                             (vec![name.clone()], item.span, is_private(item), Kind::Value(&def.body))

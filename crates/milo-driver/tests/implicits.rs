@@ -51,6 +51,7 @@ fn output(src: &str) -> String {
 fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/implicits.milo", 16);
     assert_program_passes("tests/programs/associated_types.milo", 20);
+    assert_program_passes("tests/programs/arithmetic.milo", 31);
     assert_program_passes("tests/programs/effects.milo", 28);
     assert_program_passes("tests/programs/operators.milo", 26);
     assert_program_passes("tests/programs/instances.milo", 14);
@@ -113,6 +114,25 @@ fn golden_prelude_diagnostics() {
         of("f .{S: Showable 'T} (x: 'T) := S.show x\nx := f [\\x => x]\n"),
     ];
     assert_golden("diag_prelude.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_arithmetic_diagnostics() {
+    let of = |src: &str| diagnostics("main.milo", &format!("Named :: Add Int Int\n{src}"));
+    let shown = [
+        // Numbers of two types, directly and through a function.
+        of("x := 1 + 2.0\nplus a := a + 1\ny := plus 2.0\n"),
+        // What nothing combines, with what may be meant instead.
+        of("x := \"a\" + \"b\"\ny := (\\n => n) + 1\nfound (n: Int | None) := n + 1\n"),
+        // A module is there, for other types.
+        of("implicit Add (List Int) Int = { R :: List Int; add xs n = [n, ..xs] }\nx := [1] + 2\ny := [\"a\"] + 2\n"),
+        // Its result is no `Int`.
+        of("implicit Add String Int = { R :: String; add s n = \"$(s)$(n)\" }\nx: Int = \"a\" + 2\n"),
+        // A written type has no place for the module.
+        of("implicit Add String Int = { R :: String; add s n = s }\nf (s: String) x -> String = s + x\n"),
+        of("(|>) a b := a\n(+) (a: String) (b: String) := a <> b\nx := 1 + 2\n"),
+    ];
+    assert_golden("diag_arithmetic.golden", &shown.join("\n"));
 }
 
 #[test]

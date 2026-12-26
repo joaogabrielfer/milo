@@ -796,10 +796,6 @@ impl Lowerer {
                     patterns.push((item, def, pat, self.register_top_pattern(item, pat)));
                     continue;
                 }
-                DefLhs::Op(..) => {
-                    self.error("$unsupportedM2", "operator definitions are not yet supported", item.span);
-                    continue;
-                }
             };
 
             let is_fn = self.is_fn(def);
@@ -1930,6 +1926,11 @@ impl Lowerer {
                     UnaryOp::Not => IrUnaryOp::Not,
                 };
                 let e = self.lower_expr_excluding(inner, exclude_self_global, false);
+                if *op == UnaryOp::Neg {
+                    if let Some(module) = self.operator_module(expr.span) {
+                        return self.combine_with(module, "neg", vec![e], is_tail, expr.span);
+                    }
+                }
                 IrExpr {
                     kind: IrExprKind::Unary {
                         op: u,
@@ -2471,6 +2472,16 @@ impl Lowerer {
                     if let Some(module) = self.operator_module(span) {
                         return self.compare_with(module, ir_op, vec![l, r], span);
                     }
+                } else if let Some(module) = self.operator_module(span) {
+                    let member = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "sub",
+                        BinOp::Mul => "mul",
+                        BinOp::Div => "div",
+                        BinOp::Rem => "rem",
+                        _ => "concat",
+                    };
+                    return self.combine_with(module, member, vec![l, r], is_tail, span);
                 }
                 IrExpr {
                     kind: IrExprKind::Binary {
@@ -2611,16 +2622,18 @@ impl Lowerer {
     fn lower_op_ref(&mut self, op: BinOp, span: Span) -> IrExpr {
         let a = self.fresh_name("a");
         let b = self.fresh_name("b");
+        // What the operator needs is for the whole of it, not for its operands.
+        let of = Span { end: span.start, ..span };
         let body = Expr {
             kind: ExprKind::Binary {
                 op,
                 lhs: Box::new(Expr {
                     kind: ExprKind::Ident(a.clone()),
-                    span,
+                    span: of,
                 }),
                 rhs: Box::new(Expr {
                     kind: ExprKind::Ident(b.clone()),
-                    span,
+                    span: of,
                 }),
             },
             span,
@@ -2983,9 +2996,6 @@ impl Lowerer {
                                             };
                                             break;
                                         }
-                                    }
-                                    DefLhs::Op(_, _) => {
-                                        i += 1;
                                     }
                                 }
                             }

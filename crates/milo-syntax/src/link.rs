@@ -87,7 +87,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     l.diagnostics.extend(cannot);
     l.wanted.operators();
     file.items.splice(0..0, l.wanted.items());
-    file.hides_types = l.hides_types;
+    file.hides_types = l.hides_types || l.wanted.names_arithmetic();
     file.names = l.names;
     let mut diagnostics = l.diagnostics;
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
@@ -101,7 +101,7 @@ pub(crate) fn link_prelude(file: File, derived: FileId) -> Vec<Item> {
     let span = file.span;
     let mut items = l.file(Source { file, stem: "prelude".into(), imports: HashMap::new() }, false, false);
     items.append(&mut l.lifted);
-    assert!(l.diagnostics.is_empty() && !l.hides_types, "the prelude has mistakes: {:?}", l.diagnostics);
+    assert!(l.diagnostics.is_empty(), "the prelude has mistakes: {:?}", l.diagnostics);
     let (_, cannot) = expand(&mut items, &l.derive_in, derived);
     assert!(cannot.is_empty(), "the prelude derives what it can't: {cannot:?}");
     // Nothing can read it as a module.

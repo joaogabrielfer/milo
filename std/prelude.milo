@@ -27,6 +27,30 @@ Eq T :: { eq: (T, T) -> Bool }
 /// that aren't equal.
 Ord T :: { compare: (T, T) -> Ordering }
 
+// The operators: `a * b` is `mul a b` of the module for the types of `a` and `b`, which says what
+// type the result has.
+
+/// `a + b`
+Add A B :: { R: Type; add: (A, B) -> R }
+
+/// `a - b`
+Sub A B :: { R: Type; sub: (A, B) -> R }
+
+/// `a * b`
+Mul A B :: { R: Type; mul: (A, B) -> R }
+
+/// `a / b`
+Div A B :: { R: Type; div: (A, B) -> R }
+
+/// `a % b`
+Rem A B :: { R: Type; rem: (A, B) -> R }
+
+/// `a <> b`
+Concat A B :: { R: Type; concat: (A, B) -> R }
+
+/// `-a`
+Neg T :: { neg: T -> T }
+
 /// Values that are equal by `equality` have the same `hash`.
 Hash T :: { equality: Eq T; hash: T -> Int }
 
@@ -271,6 +295,50 @@ compare_part .{O: Ord 'T} (a: 'T) (b: 'T) -> Ordering = O.compare a b
 
 @private
 compare_places (a: Int) (b: Int) -> Ordering = if a < b then Less else if a == b then Equal else Greater
+
+// ---- Operators -----------------------------------------------------------------
+
+@implicit
+add_int: Add Int Int = { R :: Int; add a b = a + b }
+
+@implicit
+add_float: Add Float Float = { R :: Float; add a b = a + b }
+
+@implicit
+sub_int: Sub Int Int = { R :: Int; sub a b = a - b }
+
+@implicit
+sub_float: Sub Float Float = { R :: Float; sub a b = a - b }
+
+@implicit
+mul_int: Mul Int Int = { R :: Int; mul a b = a * b }
+
+@implicit
+mul_float: Mul Float Float = { R :: Float; mul a b = a * b }
+
+@implicit
+div_int: Div Int Int = { R :: Int; div a b = a / b }
+
+@implicit
+div_float: Div Float Float = { R :: Float; div a b = a / b }
+
+@implicit
+rem_int: Rem Int Int = { R :: Int; rem a b = a % b }
+
+@implicit
+rem_float: Rem Float Float = { R :: Float; rem a b = a % b }
+
+@implicit
+concat_string: Concat String String = { R :: String; concat a b = a <> b }
+
+@implicit
+concat_list: Concat (List 'Item) (List 'Item) = { R :: List 'Item; concat a b = a <> b }
+
+@implicit
+neg_int: Neg Int = { neg a = -a }
+
+@implicit
+neg_float: Neg Float = { neg a = -a }
 
 // ---- `Hash` --------------------------------------------------------------------
 

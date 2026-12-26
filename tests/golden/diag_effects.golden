@@ -67,9 +67,9 @@ error[$missingField]: this module lacks the type `Channel`
    |
  9 | no_channel: Writes $out = { write _ = () }
    |                           ^^^^^^^^^^^^^^^^ missing `Channel`
-   ::: std/prelude.milo:48:5
+   ::: std/prelude.milo:72:5
    |
-48 |     Channel :: C
+72 |     Channel :: C
    |     ------- `Channel` is declared here
    |
    = help: say which type it is, as in `Channel :: …`
@@ -87,9 +87,9 @@ error[$typeMismatch]: mismatched types in the field `panic`
    |
 13 | goes_on: Panics = { panic _ = () }
    |                     ^^^^^ expected `String -> Void`, found `Any -> ()`
-   ::: std/prelude.milo:53:30
+   ::: std/prelude.milo:77:30
    |
-53 | Panics :: { panic: String -> Void }
+77 | Panics :: { panic: String -> Void }
    |                              ---- `Void` is expected because of this
    |
    = note: `()` is not a `Void`
