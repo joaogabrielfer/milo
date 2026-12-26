@@ -138,6 +138,12 @@ impl Def {
     pub fn is_function(&self) -> bool {
         !self.params.is_empty() || !self.implicits.is_empty()
     }
+
+    /// Whether it is a lambda with a name, as in `f := \x => …`. It takes implicits like a
+    /// function, but its body never sees its name.
+    pub fn is_lambda(&self) -> bool {
+        !self.is_function() && matches!(self.body.kind, ExprKind::Lambda { .. } | ExprKind::MultiLambda(_))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

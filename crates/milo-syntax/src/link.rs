@@ -85,6 +85,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     derived.iter().for_each(|d| l.wanted.derived(&d.signature));
     file.derived = derived;
     l.diagnostics.extend(cannot);
+    l.wanted.operators();
     file.items.splice(0..0, l.wanted.items());
     file.hides_types = l.hides_types;
     file.names = l.names;
@@ -1022,7 +1023,9 @@ mod tests {
             let imports = parsed.file.imports.iter().filter_map(|(p, _)| Some((p.clone(), find(p)?))).collect();
             Source { file: parsed.file, stem: stem.to_string(), imports }
         });
-        link(sources.collect())
+        let mut result = link(sources.collect());
+        result.file.items.retain(|i| !crate::is_prelude(i.span.file));
+        result
     }
 
     /// The names at the top of the linked file.

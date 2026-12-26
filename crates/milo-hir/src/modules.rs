@@ -228,7 +228,7 @@ impl Lowerer {
                                 continue;
                             }
                         };
-                        if !def.is_function() {
+                        if !self.is_fn(def) {
                             (vec![name.clone()], item.span, is_private(item), Kind::Value(&def.body))
                         } else {
                             if let Some(Member { names: last, kind: Kind::Fn(clauses), .. }) = members.last_mut() {

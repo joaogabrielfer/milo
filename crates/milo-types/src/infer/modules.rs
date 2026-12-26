@@ -336,8 +336,19 @@ impl Checker {
 
     /// `infer_literal`, for a value whose type is written.
     pub(super) fn infer_literal_as(&mut self, e: &Expr, wanted: Option<&Ty>) -> Ty {
-        self.wanted = wanted.filter(|_| matches!(unwrap_parens(e).kind, ExprKind::Module { .. })).cloned();
+        self.want(e, wanted);
         self.infer_literal(e)
+    }
+
+    /// Says what the modules in `e` are for, which gives their members their types.
+    pub(super) fn want(&mut self, e: &Expr, wanted: Option<&Ty>) {
+        let has_some = |e: &Expr| {
+            matches!(
+                unwrap_parens(e).kind,
+                ExprKind::Module { .. } | ExprKind::Block { .. } | ExprKind::If { .. } | ExprKind::Case { .. } | ExprKind::With { .. } | ExprKind::List { .. }
+            )
+        };
+        self.wanted = wanted.filter(|_| has_some(e)).cloned();
     }
 
     /// The fields and types that `{ ..e }` copies: the ones its type shows. `None` if its type isn't

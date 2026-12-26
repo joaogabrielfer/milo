@@ -193,8 +193,7 @@ error[$unresolvedImplicit]: no implicit gives `E: Eq ((('A & Number) -> 'A | Int
 25 | d := same (\x => x + 1) (\x => x + 1)
    |      ^^^^ `same` needs it
    |
-   = help: define one with `@implicit`, or pass one, as in `same.{…}`
-   = note: this is a union with cases that can't be told apart when the program runs
+   = note: functions can't be compared
 
 error[$cannotDerive]: `Ord` can't be derived for `Opt`
    --> main.milo:28:29
@@ -211,8 +210,8 @@ error[$unresolvedImplicit]: no implicit gives `S: Showable (('A -> 'A) | Int)`
 32 | e := display [1, \x => x]
    |      ^^^^^^^ `display` needs it
    |
-   = help: define one with `@implicit`, or pass one, as in `display.{…}`
-   = note: this is a union, and nothing gives `Showable ('A -> 'A | 'D)` for one of its cases
+   = note: this is a union, and nothing gives `Showable ('A -> 'A | 'B)` for one of its cases
+   = note: functions can't be shown
 
 error[$unresolvedImplicit]: no implicit gives `S: Showable (Address | Int)`
    --> main.milo:33:34

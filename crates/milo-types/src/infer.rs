@@ -5,6 +5,7 @@ mod expect;
 mod failure;
 mod implicits;
 mod modules;
+mod operators;
 mod packages;
 mod recursive;
 
@@ -13,14 +14,14 @@ use crate::narrow::*;
 use crate::solve::*;
 use crate::table::{Local, Noted, Owner};
 use crate::types::*;
-use crate::{ExpectedType, Facts};
+use crate::{interpolated, ExpectedType, Facts};
 use coverage::{has_unknown, Match, Site};
 use failure::{Failing, Loose};
 use implicits::{is_implicit, Implicits, Settling, Unmet};
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
 use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, bound_names, closest_match, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
+use milo_syntax::{bound_idents, bound_names, closest_match, is_prelude, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
 use milo_syntax::hash::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -219,6 +220,8 @@ pub struct Checker {
     /// The type that is written for the module literal about to be inferred.
     wanted: Option<Ty>,
     implicits: Implicits,
+    /// The types of the runtime that the program has its own of.
+    redeclared: HashSet<String>,
 }
 
 /// The types that every file has and that take arguments in `ty_of`, with how many.
@@ -290,6 +293,7 @@ impl Checker {
             hints: Vec::new(),
             wanted: None,
             implicits: Implicits::default(),
+            redeclared: HashSet::default(),
         };
         c.register_prelude();
         c
@@ -841,17 +845,13 @@ impl Checker {
     fn builtin(&mut self, name: &str, span: Span) -> Ty {
         match name {
             "println" | "eprintln" | "print" => {
-                let t = self.fresh(span);
                 let status = mk(
                     TyKind::Union(vec![prim(Prim::Unit, span), mk(TyKind::Ctor(Rc::from("Err"), vec![unknown()]), span)]),
                     span,
                 );
-                mk(TyKind::Fn(vec![t], status), span)
+                self.showing(status, span)
             }
-            "show" => {
-                let t = self.fresh(span);
-                mk(TyKind::Fn(vec![t], prim(Prim::String, span)), span)
-            }
+            "show" => self.showing(prim(Prim::String, span), span),
             "~quoted" => mk(TyKind::Fn(vec![prim(Prim::String, span)], prim(Prim::String, span)), span),
             "~hash_of" => {
                 let takes = [Prim::Int, Prim::Float, Prim::String, Prim::Atom].map(|p| prim(p, span)).to_vec();
@@ -860,6 +860,12 @@ impl Checker {
             "panic" => mk(TyKind::Fn(vec![prim(Prim::String, span)], mk(TyKind::Void, span)), span),
             _ => unknown(),
         }
+    }
+
+    /// Whether `name` is a function of the runtime here that shows something.
+    fn is_builtin(&self, name: &str) -> bool {
+        let is_bound = || self.globals.contains_key(name) || self.scopes.iter().any(|s| s.contains_key(name));
+        matches!(name, "show" | "println" | "eprintln" | "print") && !is_bound()
     }
 
     fn bool_ty(span: Span) -> Ty {
@@ -924,7 +930,6 @@ impl Checker {
             Ctx::Operator(op, class) => {
                 let wants = match class {
                     OpClass::Numeric => "numbers (`Int` or `Float`)",
-                    OpClass::Ordered => "`Int`, `Float` or `String` values",
                     OpClass::Concat => "two `String`s or two lists",
                 };
                 ("$typeMismatch", format!("`{op}` works on {wants}, not `{inner_f}`"), format!("this is `{inner_f}`"))
@@ -1106,14 +1111,15 @@ impl Checker {
             .collect();
 
         self.register_implicits(&file.items, &decls);
-        for scc in self.candidates_first(strongly_connected(&deps), &deps, |i| groups[i].0.as_str()) {
-            self.enter_file(groups[scc[0]].1[0].0.span);
-            match groups[scc[0]].1[..] {
-                [(item, def @ Def { lhs: DefLhs::Pat(p), .. })] => self.infer_top_pattern(p, item, def),
-                _ => self.infer_scc(&scc, &groups, &decls),
-            }
-            self.settle_pending(false);
+        for item in file.items.iter().filter(|i| !is_prelude(i.span.file)) {
+            let (ItemKind::TypeDef { name, .. } | ItemKind::QuickEnum { name, .. } | ItemKind::CtorHead(CtorDecl { name, .. })) = &item.kind else { continue };
+            self.redeclared.insert(name.name.clone());
         }
+        // The prelude has a type for all it defines, so only what is used has to be checked.
+        let mut needed: Vec<bool> = vec![false; groups.len()];
+        need(&mut needed, &deps, (0..groups.len()).filter(|i| !is_prelude(groups[*i].1[0].0.span.file)));
+        let mut waiting = self.candidates_first(strongly_connected(&deps), &deps, |i| groups[i].0.as_str());
+        self.infer_needed(&mut waiting, &needed, &groups, &decls);
         self.settle_pending(true);
         self.check_type_definitions(&file.items);
 
@@ -1132,10 +1138,33 @@ impl Checker {
             }
         }
 
+        loop {
+            need(&mut needed, &deps, self.used_candidates().filter_map(|n| index.get(n).copied()).collect::<Vec<_>>().into_iter());
+            if !self.infer_needed(&mut waiting, &needed, &groups, &decls) {
+                break;
+            }
+        }
+        self.facts.unused = waiting.iter().flatten().map(|i| groups[*i].0.clone()).collect();
+
         self.record_failures();
         self.record_evidence();
         self.check_op_vars();
         self.check_expected_types(file);
+    }
+
+    /// Infers the groups of `waiting` that are `needed`, and says whether there are any.
+    fn infer_needed(&mut self, waiting: &mut Vec<Vec<usize>>, needed: &[bool], groups: &[(String, Vec<(&Item, &Def)>)], decls: &HashMap<String, &TypeExpr>) -> bool {
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(waiting).into_iter().partition(|scc| needed[scc[0]]);
+        *waiting = later;
+        for scc in &now {
+            self.enter_file(groups[scc[0]].1[0].0.span);
+            match groups[scc[0]].1[..] {
+                [(item, def @ Def { lhs: DefLhs::Pat(p), .. })] => self.infer_top_pattern(p, item, def),
+                _ => self.infer_scc(scc, groups, decls),
+            }
+            self.settle_pending(false);
+        }
+        !now.is_empty()
     }
 
     /// Infers `(a, b) := …` at the top of a file. No definition it needs can need it back:
@@ -1242,7 +1271,7 @@ impl Checker {
                 let (name, clauses) = &groups[i];
                 let (item, def) = clauses[0];
                 let root = name == "main" || item.attrs.iter().any(|a| a.is("test"));
-                let forward = def.is_function() && def.ret.is_none() && vars[k].is_some() && !root;
+                let forward = (def.is_function() || def.is_lambda()) && def.ret.is_none() && vars[k].is_some() && !root;
                 let unmet = if forward { Unmet::Forward } else { Unmet::Refuse };
                 Settling { name, span: def_name_span(def).unwrap_or(item.span), unmet, ty: inferred[k].clone() }
             })
@@ -1837,8 +1866,15 @@ impl Checker {
         }
     }
 
+    /// `infer`, for something that goes where a `wanted` is expected.
+    fn infer_wanted(&mut self, e: &Expr, wanted: Option<&Ty>) -> Ty {
+        self.want(e, wanted);
+        self.infer(e)
+    }
+
     fn infer_expr(&mut self, e: &Expr) -> Ty {
         let sp = e.span;
+        let wanted = self.wanted.take();
         match &e.kind {
             ExprKind::Int(_) => prim(Prim::Int, sp),
             ExprKind::Float(_) => prim(Prim::Float, sp),
@@ -1847,22 +1883,24 @@ impl Checker {
             ExprKind::String(parts) => {
                 for p in parts {
                     if let StrPart::Interp(x) = p {
-                        self.infer(x);
+                        let t = self.infer(x);
+                        self.ask_to_show(&t, interpolated(x), "$(…)");
                     }
                 }
                 prim(Prim::String, sp)
             }
             ExprKind::Ident(name) => self.lookup(name, sp),
             ExprKind::UpperIdent(name) => self.ctor_value(name, sp),
-            ExprKind::Paren(inner) => self.infer(inner),
+            ExprKind::Paren(inner) => self.infer_wanted(inner, wanted.as_ref()),
             ExprKind::Tuple(xs) => {
                 let ts = xs.iter().map(|x| self.infer(x)).collect();
                 mk(TyKind::Tuple(ts), sp)
             }
             ExprKind::List { items, rest } => {
                 let elem = self.fresh(sp);
+                let each = wanted.as_ref().and_then(|t| if let TyKind::Sum(n, xs) = &t.kind { (&**n == "List").then(|| xs[0].clone()) } else { None });
                 for it in items {
-                    let t = self.infer(it);
+                    let t = self.infer_wanted(it, each.as_ref());
                     self.check(&t, &elem, it.span, Ctx::ListItem);
                 }
                 let list = mk(TyKind::Sum(Rc::from("List"), vec![elem]), sp);
@@ -1872,7 +1910,7 @@ impl Checker {
                 }
                 list
             }
-            ExprKind::Block { stmts, trailing_semi } => self.infer_block(stmts, *trailing_semi, sp),
+            ExprKind::Block { stmts, trailing_semi } => self.infer_block(stmts, *trailing_semi, wanted.as_ref(), sp),
             ExprKind::Ascribe { expr, kind, ty } => {
                 let t = self.infer(expr);
                 match kind {
@@ -1898,6 +1936,7 @@ impl Checker {
             }
             ExprKind::ImplicitApp { target, args } => self.infer_implicit_app(target, args, sp),
             ExprKind::Module { members } => {
+                self.wanted = wanted;
                 let t = self.infer_module(members, sp);
                 self.check_member_ops(members, &Signature::default());
                 t
@@ -1977,13 +2016,15 @@ impl Checker {
             }
             ExprKind::Case { scrutinee, branches } => {
                 let s = self.infer(scrutinee);
+                self.wanted = wanted;
                 self.infer_branches(&s, branches, scrutinee.span, true)
             }
             ExprKind::With { scrutinee, branches } => {
                 let s = self.infer(scrutinee);
+                self.wanted = wanted;
                 self.infer_branches(&s, branches, scrutinee.span, false)
             }
-            ExprKind::If { cond, then_branch, else_branch } => self.infer_if(cond, then_branch, else_branch.as_deref(), sp),
+            ExprKind::If { cond, then_branch, else_branch } => self.infer_if(cond, then_branch, else_branch.as_deref(), wanted.as_ref(), sp),
             ExprKind::For { pat, source, body } => {
                 let src = self.infer(source);
                 let elem = self.element_type(&src, source.span);
@@ -2036,7 +2077,7 @@ impl Checker {
             if is_lambda(&args[i]) {
                 self.hints = self.s.given_to(&ps[i]);
             }
-            let t = if needs.is_empty() { self.infer_literal(&args[i]) } else { self.infer_receiving(&args[i], &needs) };
+            let t = if needs.is_empty() { self.infer_literal_as(&args[i], Some(&ps[i])) } else { self.infer_receiving(&args[i], &needs) };
             self.hints.clear();
             self.check_literal_ops(&args[i], &ps[i]);
             self.check_value(&args[i], &t, &ps[i], Ctx::Arg(name, i));
@@ -2050,7 +2091,7 @@ impl Checker {
             _ => None,
         };
         let mut callee_ty = None;
-        let first = self.implicits.taken_as_argument || self.s.packages.used && args.iter().any(is_lambda);
+        let first = self.implicits.taken_as_argument || self.s.packages.used && args.iter().any(is_lambda) || args.iter().any(has_open_member);
         if first && !matches!(callee.kind, ExprKind::UpperIdent(_)) {
             let f = self.infer(callee);
             if let TyKind::Fn(ps, r) = &f.kind {
@@ -2198,24 +2239,10 @@ impl Checker {
                 self.check(&fallback, &success, rhs.span, Ctx::Plain);
                 success
             }
-            BinOp::Eq | BinOp::Ne => {
-                self.infer(lhs);
-                self.infer(rhs);
-                Self::bool_ty(sp)
-            }
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let sym = binop_symbol(op);
-                let o = self.s.op_var(self.s.level, OpClass::Ordered, sym, sp);
-                let ordered = mk(
-                    TyKind::Union(vec![prim(Prim::Int, sp), prim(Prim::Float, sp), prim(Prim::String, sp)]),
-                    sp,
-                );
-                let _ = self.s.constrain(&o, &ordered);
-                let mut ok = true;
-                for x in [lhs, rhs] {
-                    let t = self.infer(x);
-                    ok = ok && self.check(&t, &o, x.span, Ctx::Operator(sym, OpClass::Ordered));
-                }
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let (l, r) = (self.infer(lhs), self.infer(rhs));
+                let signature = if matches!(op, BinOp::Eq | BinOp::Ne) { "Eq" } else { "Ord" };
+                self.ask_to_compare(signature, &l, &r, sp, binop_symbol(op));
                 Self::bool_ty(sp)
             }
             BinOp::Concat => {
@@ -2306,6 +2333,7 @@ impl Checker {
     /// Branches of `case`, multi-clause lambdas (`total`) and `with` (not total).
     fn infer_branches(&mut self, s: &Ty, branches: &[Branch], scrut_span: Span, total_match: bool) -> Ty {
         let r = self.fresh(scrut_span);
+        let wanted = self.wanted.take();
         let mut tv = TvCtx::flex(self.s.level);
         let covers_all = branches.iter().any(|b| b.guard.is_none() && b.patterns.iter().any(is_irrefutable));
         // The patterns of a total match say what a scrutinee is when nothing else does.
@@ -2342,7 +2370,7 @@ impl Checker {
             }
             accepts.push(acc.unwrap_or_else(unknown));
             rows.push((pat, br.guard.is_some()));
-            let b = self.infer(&br.body);
+            let b = self.infer_wanted(&br.body, wanted.as_ref());
             self.check(&b, &r, br.body.span, Ctx::Plain);
             self.pop();
         }
@@ -2431,18 +2459,18 @@ impl Checker {
         }
     }
 
-    fn infer_if(&mut self, cond: &Expr, then_b: &Expr, else_b: Option<&Expr>, sp: Span) -> Ty {
+    fn infer_if(&mut self, cond: &Expr, then_b: &Expr, else_b: Option<&Expr>, wanted: Option<&Ty>, sp: Span) -> Ty {
         let names = self.infer_cond(cond);
         let r = self.fresh(sp);
         self.push();
         self.bind_all(names.then);
-        let t = self.infer(then_b);
+        let t = self.infer_wanted(then_b, wanted);
         self.check(&t, &r, then_b.span, Ctx::Plain);
         self.pop();
         self.push();
         self.bind_all(names.else_);
         let e = match else_b {
-            Some(eb) => self.infer(eb),
+            Some(eb) => self.infer_wanted(eb, wanted),
             None => prim(Prim::Unit, sp),
         };
         self.check(&e, &r, else_b.map(|x| x.span).unwrap_or(sp), Ctx::Plain);
@@ -2450,7 +2478,7 @@ impl Checker {
         r
     }
 
-    fn infer_block(&mut self, stmts: &[Stmt], trailing_semi: bool, sp: Span) -> Ty {
+    fn infer_block(&mut self, stmts: &[Stmt], trailing_semi: bool, wanted: Option<&Ty>, sp: Span) -> Ty {
         self.push();
         let exit = self.fresh(sp);
         if let Some(ex) = self.exits.last_mut() {
@@ -2472,7 +2500,7 @@ impl Checker {
             result = prim(Prim::Unit, sp);
             match &stmts[i] {
                 Stmt::Expr(e) => {
-                    result = self.infer(e);
+                    result = self.infer_wanted(e, wanted.filter(|_| i + 1 == stmts.len() && !trailing_semi));
                     i += 1;
                     if i < stmts.len() || trailing_semi {
                         let outcome = self.loose(result.clone(), e.span, Some((exit.clone(), None)));
@@ -2614,7 +2642,7 @@ impl Checker {
             }
             let def = g.clauses[0].1;
             let unmet = match () {
-                _ if !def.is_function() || g.given.is_some() => Unmet::Defer,
+                _ if !(def.is_function() || def.is_lambda()) || g.given.is_some() => Unmet::Defer,
                 _ if def.ret.is_some() || g.declared.is_some() => Unmet::Refuse,
                 _ => Unmet::Forward,
             };
@@ -2650,7 +2678,6 @@ impl Checker {
             let heads = self.s.lower_heads(o.var);
             let kinds: Vec<&str> = match o.class {
                 OpClass::Numeric => vec!["Int", "Float"],
-                OpClass::Ordered => vec!["Int", "Float", "String"],
                 OpClass::Concat => vec!["String", "List"],
             };
             let present: Vec<&(String, Span)> = kinds
@@ -2686,6 +2713,26 @@ impl Checker {
                 d = d.with_help("`Int` and `Float` never mix implicitly; convert one side so both have the same type");
             }
             self.diags.push(d);
+        }
+    }
+}
+
+/// Whether `e` is a module with a function that says nothing about its parameters. What the module
+/// is for does.
+fn has_open_member(e: &Expr) -> bool {
+    let ExprKind::Module { members } = &unwrap_parens(e).kind else { return false };
+    members.iter().any(|m| match m {
+        ModuleMember::Item(Item { kind: ItemKind::Def(def), .. }) => def.is_function() && !def.params.is_empty(),
+        _ => false,
+    })
+}
+
+/// Marks `more`, and all that they depend on.
+fn need(needed: &mut [bool], deps: &[Vec<usize>], more: impl Iterator<Item = usize>) {
+    let mut work: Vec<usize> = more.collect();
+    while let Some(i) = work.pop() {
+        if !std::mem::replace(&mut needed[i], true) {
+            work.extend(&deps[i]);
         }
     }
 }

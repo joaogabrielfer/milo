@@ -607,21 +607,20 @@ small := total { first = 1; last = 3 }
 
 ## Surprising Cases
 
-### Hidden Fields Still Count for `==`
+### Hidden Fields Don't Count for `==`
 
-The type of `short` shows one field, but the value still has two. `==` compares values, and printing shows them. Copy with `..` to leave the rest behind:
+The value of `short` has two fields, but its type shows one. `==` and `show` go by the type:
 
 ```milo
-short: { name: String } = { name = "db"; port := 80 }
-
-@expect = False
-hidden_counts := short == { name := "db" }
+Named :: { name: String } deriving Eq, Showable
+short: Named = { name = "db"; port := 80 }
 
 @expect = True
-copied := { ..short } == { name := "db" }
-```
+same := short == { name := "db" }
 
-This goes away when `==` and `show` come from implicits (M5), which see only the type.
+@expect = "{ name = \"db\" }"
+text := show short
+```
 
 ### A Copy of One of Two Modules Has What Both Have
 

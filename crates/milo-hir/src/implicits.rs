@@ -8,7 +8,7 @@
 //!   one out of a definition where it isn't called.
 
 use crate::{sources, FnCtx, Lowerer};
-use milo_ir::{FnId, IrExpr, IrExprKind, IrFn, IrStmt};
+use milo_ir::{BuiltinId, FnId, IrBinOp, IrExpr, IrExprKind, IrFn, IrStmt, IrUnaryOp, CTOR_GREATER, CTOR_LESS};
 use milo_syntax::ast::*;
 use milo_syntax::{evidence_name, pun_expr, union_module, Span};
 use milo_types::Evidence;
@@ -46,6 +46,10 @@ fn call(callee: IrExpr, args: Vec<IrExpr>, is_tail: bool, span: Span) -> IrExpr 
     IrExprKind::Call { callee: Box::new(callee), args, is_tail }.at(span)
 }
 
+fn member_of(module: IrExpr, name: &str, span: Span) -> IrExpr {
+    IrExprKind::GetField { module: Box::new(module), name: name.into() }.at(span)
+}
+
 impl Lowerer {
     /// `S`, and the name that evidence uses for it.
     fn parameter_names(&self, implicits: &[SigMember]) -> Vec<Vec<String>> {
@@ -61,6 +65,11 @@ impl Lowerer {
     fn forwarded(&self, def: &Def) -> &[String] {
         let DefLhs::Name(id) = &def.lhs else { return &[] };
         self.facts.forwarded.get(&id.span).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `def` is lowered as a function. A lambda with a name is one if it takes implicits.
+    pub(crate) fn is_fn(&self, def: &Def) -> bool {
+        def.is_function() || !self.forwarded(def).is_empty()
     }
 
     /// What a function takes, by its first clause.
@@ -148,6 +157,7 @@ impl Lowerer {
     fn lower_evidence(&mut self, e: &Evidence, given: &[IrExpr], span: Span) -> IrExpr {
         match e {
             Evidence::Given(i) => given[*i].clone(),
+            Evidence::Native | Evidence::Text => unreachable!("only operators have it, and they look for it first"),
             Evidence::Name(key, args) => {
                 let args: Vec<IrExpr> = args.iter().map(|a| self.lower_evidence(a, given, span)).collect();
                 let evidence = Some(args).filter(|a| !a.is_empty());
@@ -187,6 +197,13 @@ impl Lowerer {
                 }
             }
             ExprKind::Ident(name) => {
+                if self.is_native(e.span) {
+                    let value = self.resolve_ident(name, e.span);
+                    return match args {
+                        Some(mut c) if matches!(value.kind, IrExprKind::Builtin(BuiltinId::Show)) => self.lower_shown(c.args.remove(0), e.span),
+                        args => self.apply_value(value, None, args, e.span),
+                    };
+                }
                 let evidence = self.evidence_at(e);
                 self.lower_name(name, evidence, args, e.span)
             }
@@ -197,6 +214,9 @@ impl Lowerer {
     pub(crate) fn lower_name(&mut self, name: &str, evidence: Option<Vec<IrExpr>>, args: Option<Call>, span: Span) -> IrExpr {
         let Some(takes) = self.takes_of(name) else {
             let value = self.resolve_ident(name, span);
+            if let IrExprKind::Builtin(b @ (BuiltinId::Show | BuiltinId::Println | BuiltinId::Eprintln)) = value.kind {
+                return self.lower_showing(b, evidence, args, span);
+            }
             return self.apply_value(value, evidence, args, span);
         };
         let Some(evidence) = evidence else {
@@ -218,7 +238,10 @@ impl Lowerer {
                 let all = evidence.into_iter().chain(c.args).collect();
                 call(self.resolve_ident(name, span), all, c.is_tail, c.span)
             }
-            None if takes.params == 0 => call(self.resolve_ident(name, span), evidence, false, span),
+            args if takes.params == 0 => {
+                let value = call(self.resolve_ident(name, span), evidence, false, span);
+                self.apply_value(value, None, args, span)
+            }
             args => {
                 // The evidence is made once, however often the function is called.
                 let value = self.with_evidence(evidence, span, |l, names| {
@@ -231,6 +254,88 @@ impl Lowerer {
                     Some(c) => call(value, c.args, c.is_tail, c.span),
                     None => value,
                 }
+            }
+        }
+    }
+
+    // ---- Operators -----------------------------------------------------------------------
+
+    /// Whether what is at `span` needs no module: all is like that before types are known. A name
+    /// without evidence later is a value that takes the module when it is used.
+    fn is_native(&self, span: Span) -> bool {
+        match self.facts.evidence.get(&span) {
+            None => self.names_only,
+            Some(e) => matches!(e[..], [Evidence::Native | Evidence::Text]),
+        }
+    }
+
+    /// The text of `value`, for the expression at `span` that shows it.
+    pub(crate) fn lower_shown(&mut self, value: IrExpr, span: Span) -> IrExpr {
+        if let Some([Evidence::Text]) = self.facts.evidence.get(&span).map(Vec::as_slice) {
+            return value;
+        }
+        match self.operator_module(span) {
+            Some(module) => self.show_with(module, value),
+            None => self.wrap_show(value),
+        }
+    }
+
+    /// The module that the operator at `span` uses, if it needs one.
+    pub(crate) fn operator_module(&mut self, span: Span) -> Option<IrExpr> {
+        if self.is_native(span) {
+            return None;
+        }
+        let evidence = self.facts.evidence.get(&span)?[0].clone();
+        Some(self.lower_evidence(&evidence, &[], span))
+    }
+
+    /// `a == b`, `a < b` and the others, with the module that compares.
+    pub(crate) fn compare_with(&self, module: IrExpr, op: IrBinOp, args: Vec<IrExpr>, span: Span) -> IrExpr {
+        let member = if matches!(op, IrBinOp::Eq | IrBinOp::Ne) { "eq" } else { "compare" };
+        let found = call(member_of(module, member, span), args, false, span);
+        let (op, ctor_id) = match op {
+            IrBinOp::Eq => return found,
+            IrBinOp::Ne => return IrExprKind::Unary { op: IrUnaryOp::Not, expr: Box::new(found) }.at(span),
+            IrBinOp::Lt => (IrBinOp::Eq, CTOR_LESS),
+            IrBinOp::Ge => (IrBinOp::Ne, CTOR_LESS),
+            IrBinOp::Gt => (IrBinOp::Eq, CTOR_GREATER),
+            _ => (IrBinOp::Ne, CTOR_GREATER),
+        };
+        let which = IrExprKind::MakeCtor { ctor_id, args: Vec::new() }.at(span);
+        IrExprKind::Binary { op, lhs: Box::new(found), rhs: Box::new(which) }.at(span)
+    }
+
+    /// The text of `value`, by the module that shows it.
+    pub(crate) fn show_with(&self, module: IrExpr, value: IrExpr) -> IrExpr {
+        let span = value.span;
+        call(member_of(module, "show", span), vec![value], false, span)
+    }
+
+    /// `show`, `println` or `eprintln` with a module.
+    fn lower_showing(&mut self, b: BuiltinId, evidence: Option<Vec<IrExpr>>, args: Option<Call>, span: Span) -> IrExpr {
+        let Some(mut evidence) = evidence else {
+            return self.closure(1, span, |l, names| {
+                let module = l.resolve_ident(&names[0], span);
+                l.lower_showing(b, Some(vec![module]), None, span)
+            });
+        };
+        let done = |shown: IrExpr, is_tail: bool, span: Span| match b {
+            BuiltinId::Show => shown,
+            _ => call(IrExprKind::Builtin(b).at(span), vec![shown], is_tail, span),
+        };
+        match args {
+            Some(mut c) if c.args.len() == 1 => {
+                let shown = self.show_with(evidence.remove(0), c.args.remove(0));
+                done(shown, c.is_tail, c.span)
+            }
+            args => {
+                let value = self.with_evidence(evidence, span, |l, names| {
+                    l.closure(1, span, |l, args| {
+                        let (module, x) = (l.resolve_ident(&names[0], span), l.resolve_ident(&args[0], span));
+                        done(l.show_with(module, x), true, span)
+                    })
+                });
+                self.apply_value(value, None, args, span)
             }
         }
     }

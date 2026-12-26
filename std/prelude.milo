@@ -3,7 +3,7 @@
 ///
 /// The compiler has this file inside it, and a program gets the parts that it uses. The types and
 /// functions that aren't here yet are built in: `Bool`, `Option`, `List`, `Range`, `Fallible`,
-/// `Ordering`, …, `show`, `println`, `panic` and `derive`. `later/prelude.milo` has drafts of the
+/// `Ordering`, …, `println`, `panic` and `derive`. `later/prelude.milo` has drafts of the
 /// next ones.
 
 // ---- Signatures ----------------------------------------------------------------
@@ -73,6 +73,12 @@ implicit Showable Bool = derive
 
 implicit Showable Ordering = derive
 
+@implicit
+show_range: Showable Range = {
+    show x = "$(x)"
+    inside x place = in_parentheses place (show x)
+}
+
 implicit .{S: Showable 'T} -> Showable (Option 'T) = derive
 
 implicit .{S: Showable 'T} -> Showable (Ok 'T) = derive
@@ -125,6 +131,9 @@ implicit Eq () = derive
 implicit Eq Bool = derive
 
 implicit Eq Ordering = derive
+
+@implicit
+eq_range: Eq Range = { eq a b = a.first == b.first and a.last == b.last }
 
 implicit .{E: Eq 'T} -> Eq (Option 'T) = derive
 

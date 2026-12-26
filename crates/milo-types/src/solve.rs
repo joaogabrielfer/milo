@@ -29,8 +29,6 @@ pub struct VarState {
 pub enum OpClass {
     /// `+ - * / %` and unary `-`: `Int` or `Float`, never both.
     Numeric,
-    /// `< <= > >=`: `Int`, `Float` or `String`, never two of them.
-    Ordered,
     /// `<>`: `String` or lists, never both.
     Concat,
 }

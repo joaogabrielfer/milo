@@ -171,7 +171,7 @@ through .{S: Storable 'A} (to: 'T -> 'A) (from: 'A -> Result 'T String) -> Stora
 // ---- Versions ----------------------------------------------------------------------------------
 
 /// What a file holds.
-Document :: { version: Int; data: Data }
+Document :: { version: Int; data: Data } deriving Eq
 
 /// Every form that a type has had, the last one being `T`.
 History T :: {

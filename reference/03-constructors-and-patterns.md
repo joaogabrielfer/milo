@@ -13,7 +13,7 @@ Shape ::=
     | Circle (radius: Float)
     | Rect (width: Float) (height: Float)
 
-Point (x: Int) (y: Int)
+Point ::= Point (x: Int) (y: Int) deriving Eq
 
 area s := case s of
     | Circle r => 3.14159 * r * r
@@ -197,7 +197,7 @@ A plain type is a pattern: `| Int =>` means `| (_: Int) =>`, so `case`, `with`, 
 - An unknown name such as `Strng` is an error that suggests the closest constructor or type.
 
 ```milo
-Shape ::= Circle Float | Rect Float Float
+Shape ::= Circle Float | Rect Float Float deriving Showable
 
 describe x := case x of
     | (n: Int) if n > 0 => "positive int $(n)"

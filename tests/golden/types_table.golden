@@ -66,15 +66,15 @@
 9:20 half : Int -> Int | None
 9:25 n : Int
 9:33 0 : Int
-10:1 max : ('A & (Int | Float | String), 'A & (Int | Float | String)) -> 'A
-10:5 a : 'A & (Int | Float | String)
-10:7 b : 'A & (Int | Float | String)
+10:1 max : .{O: Ord 'A} -> ('A, 'A) -> 'A
+10:5 a : 'A
+10:7 b : 'A
 10:12 if a > b then a else b : 'A
 10:15 a > b : Bool
-10:15 a : 'A & (Int | Float | String)
-10:19 b : 'A & (Int | Float | String)
-10:26 a : 'A & (Int | Float | String)
-10:33 b : 'A & (Int | Float | String)
+10:15 a : 'A
+10:19 b : 'A
+10:26 a : 'A
+10:33 b : 'A
 11:1 piped : List String
 11:10 [1, 2] |> map show |> map (\s => s <> "!") : List String
 11:10 [1, 2] |> map show : List String
@@ -82,7 +82,7 @@
 11:11 1 : Int
 11:14 2 : Int
 11:20 map : (List 'A, 'A -> 'B) -> List 'B
-11:24 show : Any -> String
+11:24 show : .{S: Showable ('A | Int)} -> 'A -> String
 11:32 map : (List 'A, 'A -> 'B) -> List 'B
 11:36 (\s => s <> "!") : 'A -> 'A | String
 11:37 \s => s <> "!" : 'A -> 'A | String
@@ -167,6 +167,6 @@
 27:16 n : ?
 27:21 ns : Any
 27:27 println "$(n)" : () | Err ?
-27:27 println : Any -> () | Err ?
+27:27 println : .{S: Showable ('A | String)} -> 'A -> () | Err ?
 27:35 "$(n)" : String
 27:38 n : ?

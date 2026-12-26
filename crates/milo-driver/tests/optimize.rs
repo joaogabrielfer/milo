@@ -33,7 +33,7 @@ fn constants_are_evaluated() {
         ("f () := \"a\" <> \"b\"", "\"ab\""),
         ("f () := not (1 < 2 and \"a\" == \"b\")", "true"),
         ("f x := if 1 > 2 then x else 7", "7"),
-        ("f x := \"a$(1 + 1)b$(show x)\"", "(concat_all [\"a2b\", (call builtin:show [local#0])])"),
+        ("f x := \"a$(1 + 1)b$(show x)\"", "(concat_all [\"a2b\", (call local#0.show [local#1])])"),
         // Values from the top level, and what follows from them.
         ("limit := 60 * 60\nhalf := limit / 2\nf x := x + half", "(local#0 Add 1800)"),
         // These stop the program, but only when they run.

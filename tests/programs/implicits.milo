@@ -45,7 +45,8 @@ given_to_a_producer := display.{showable_list.{alt}} [1, 2]
 @expect = "i1,i2;!"
 derived := display [1, 2]
 
-@expect = "Some i1,!,None,!;!"
+// `$(…)` shows a text with `show_str` too.
+@expect = "Some si1,!,None,!;!"
 derived_twice := display [[Some 1], [None]]
 
 @expect = "sxsx"

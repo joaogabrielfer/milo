@@ -10,7 +10,7 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span};
+use milo_syntax::{is_prelude, bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span};
 use milo_types::{Facts, PathFact, TryRow};
 use std::collections::{HashMap, HashSet};
 
@@ -56,6 +56,7 @@ pub fn lower_checked(file: &File, facts: &Facts) -> LowerResult {
 
 fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
     let mut lowerer = Lowerer::new(facts.cloned().unwrap_or_default(), file.names.clone());
+    lowerer.names_only = facts.is_none();
     lowerer.lower_file(file);
     let (init_order, cycles) = init_order::init_order(&lowerer.globals, &lowerer.functions);
     for diag in cycles {
@@ -240,6 +241,8 @@ struct Lowerer {
     fn_takes: HashMap<FnId, Takes>,
     /// The names that evidence uses.
     evidence_names: HashSet<String>,
+    /// Whether this is the run that looks for names that don't resolve. The prelude has none.
+    names_only: bool,
     names: Names,
 }
 
@@ -319,6 +322,7 @@ impl Lowerer {
             module_lints: HashMap::new(),
             item_lints: HashMap::new(),
             evidence_names: facts.evidence.values().flatten().flat_map(|e| e.names()).map(str::to_string).collect(),
+            names_only: false,
             fn_takes: HashMap::new(),
             facts,
             names,
@@ -768,6 +772,7 @@ impl Lowerer {
                 continue;
             };
             let ident = match &def.lhs {
+                DefLhs::Name(ident) if self.facts.unused.contains(&ident.name) => continue,
                 DefLhs::Name(ident) => ident,
                 DefLhs::Pat(pat) => {
                     patterns.push((item, def, pat, self.register_top_pattern(item, pat)));
@@ -779,7 +784,7 @@ impl Lowerer {
                 }
             };
 
-            let is_fn = def.is_function();
+            let is_fn = self.is_fn(def);
 
             // Check if this is a consecutive clause of the immediately preceding function
             if is_fn {
@@ -871,6 +876,9 @@ impl Lowerer {
         }
         for group in groups {
             let (first_item, first_def) = group.clauses[0];
+            if self.names_only && is_prelude(first_item.span.file) {
+                continue;
+            }
             let item_attrs: Vec<(&[Ident], &Attr)> =
                 first_item.attrs.iter().map(|a| (a.path.as_slice(), a)).collect();
             self.item_lints = self.read_lint_attrs(item_attrs.into_iter());
@@ -2439,6 +2447,11 @@ impl Lowerer {
                 };
                 let l = self.lower_expr_excluding(lhs, exclude, false);
                 let r = self.lower_expr_excluding(rhs, exclude, false);
+                if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                    if let Some(module) = self.operator_module(span) {
+                        return self.compare_with(module, ir_op, vec![l, r], span);
+                    }
+                }
                 IrExpr {
                     kind: IrExprKind::Binary {
                         op: ir_op,
@@ -2624,7 +2637,7 @@ impl Lowerer {
                 }),
                 StrPart::Interp(e) => {
                     let lowered = self.lower_expr(e, false);
-                    ir_parts.push(self.wrap_show(lowered));
+                    ir_parts.push(self.lower_shown(lowered, milo_types::interpolated(e)));
                 }
             }
         }
@@ -2846,7 +2859,7 @@ impl Lowerer {
                             i += 1;
                         }
                         ItemKind::Def(def) => {
-                            if def.is_function() {
+                            if self.is_fn(def) {
                                 // Group consecutive clauses of the same local function name
                                 let name = match &def.lhs {
                                     DefLhs::Name(id) => id.name.clone(),
@@ -2888,7 +2901,7 @@ impl Lowerer {
                                     .fn_stack
                                     .last_mut()
                                     .unwrap()
-                                    .alloc_local(Some(name.clone()));
+                                    .alloc_local(def.is_function().then(|| name.clone()));
                                 let takes = self.takes_of_def(def);
                                 let key = if let DefLhs::Name(id) = &def.lhs { self.evidence_key(id) } else { None };
                                 let ctx = self.fn_stack.last_mut().unwrap();
@@ -2899,8 +2912,12 @@ impl Lowerer {
                                     ctx.bind_existing(key.clone(), slot);
                                 }
                                 let clauses = self.clauses_of(&clauses);
-                                let own = [name.clone()].into_iter().chain(key).collect();
+                                let own = def.is_function().then(|| name.clone()).into_iter().chain(key).collect();
                                 let closure = self.lower_closure_clauses(&name, own, &clauses, item.span);
+                                if !def.is_function() {
+                                    // Its body saw what had this name before.
+                                    self.fn_stack.last_mut().unwrap().bind_existing(name.clone(), slot);
+                                }
                                 ir_stmts.push(IrStmt::StoreLocal {
                                     slot,
                                     value: closure,

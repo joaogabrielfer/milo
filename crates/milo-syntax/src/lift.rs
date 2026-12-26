@@ -1184,7 +1184,9 @@ mod tests {
     fn lifted(src: &str) -> LinkResult {
         let parsed = parse(FileId(0), src);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        link(vec![Source::alone(parsed.file)])
+        let mut result = link(vec![Source::alone(parsed.file)]);
+        result.file.items.retain(|i| !crate::is_prelude(i.span.file));
+        result
     }
 
     /// The types and constructors at the top of the file, once lifted.

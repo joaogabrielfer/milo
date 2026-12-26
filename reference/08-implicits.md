@@ -323,15 +323,16 @@ use "./showing.milo" { display, quoted, loud }
 @expect = "#1"
 from_the_file := display 1
 
-@expect = "<'a'>"
+// `$(…)` finds `show_string` too, so there are two pairs of quotes.
+@expect = "<''a''>"
 inside_the_file := quoted "a"
 
 // This is the one of the prelude.
 @expect = "a"
 private_there := display "a"
 
-// A block is a scope of its own, so this one comes first.
-@expect = "1!"
+// A block is a scope of its own, so this one comes first. It wraps the `show_int` around it.
+@expect = "#1!"
 from_a_module := (
     use loud;
     display 1
@@ -367,9 +368,10 @@ The prelude is a Milo file, [`std/prelude.milo`](../std/prelude.milo), that the 
 
 | Name | What it is |
 |---|---|
-| `Showable T :: { show: T -> String }` | For `Int`, `Float`, `Bool`, `String` and lists |
+| `Showable T :: { show: T -> String; inside?: (T, Place) -> String }` | For every built-in type but functions |
 | `Eq T :: { eq: (T, T) -> Bool }` | For the same types |
-| `Ord T :: Eq T & { compare: (T, T) -> Ordering }` | For `Int`, `Float` and `String` |
+| `Ord T :: { compare: (T, T) -> Ordering }` | For `Int`, `Float`, `String` and lists |
+| `Hash T :: { equality: Eq T; hash: T -> Int }` | For what has an `Eq` |
 | `Error E :: { error: E -> String }` | Nothing has it yet |
 | `map_err x f` | Changes the error in an `Err` |
 | `unreachable why` | Stops the program, for a place that is never reached |
@@ -404,6 +406,94 @@ pretty .{P: Pretty 'T} (x: 'T) := P.show x
 @expect = "42"
 fits := pretty 42
 ```
+
+## Operators and Text
+
+| Expression | What it needs |
+|---|---|
+| `a == b`, `a != b` | `Eq T` |
+| `a < b`, `a <= b`, `a > b`, `a >= b` | `Ord T` |
+| `show x`, `println x`, `eprintln x`, `"$(x)"` | `Showable T` |
+
+They find an implicit like any function that asks for one, so a type of yours needs an instance. [`deriving`](#deriving-instances) writes it:
+
+```milo
+Suit ::= Hearts | Spades deriving Eq, Ord, Showable
+Card ::= Card Suit Int deriving Eq, Ord, Showable
+Plain ::= Plain Int
+
+@expect = True
+same := Card Spades 3 == Card Spades 3
+
+// The first part that differs decides.
+@expect = True
+lower := Card Hearts 12 < Card Spades 2
+
+@expect = "[Card Hearts 12]"
+text := show [Card Hearts 12]
+
+@expect_error = $unresolvedImplicit
+not_comparable := Plain 1 == Plain 1
+
+@expect_error = $unresolvedImplicit
+not_showable := "$(Plain 1)"
+```
+
+**An instance of yours comes first,** also inside a list or a constructor:
+
+```milo
+@implicit
+in_hex: Showable Bool = { show b = if b then "0x1" else "0x0" }
+
+@expect = "0x1, [0x0], Some 0x1"
+text := "$(True), $([False]), $(Some True)"
+```
+
+**A function passes on what it needs,** so one definition works for every type that has an instance. With a type written, nothing is left to pass on:
+
+```milo
+@expect_type = .{O: Ord 'A} -> ('A, 'A) -> 'A
+larger a b := if a > b then a else b
+
+@expect_type = (Int, Int) -> Int
+larger_int (a: Int) (b: Int) := if a > b then a else b
+
+// A lambda with a name does the same.
+@expect_type = .{S: Showable 'A} -> 'A -> String
+shout := \x => "$(x)!"
+
+@expect = ("pear", 7, "[1]!")
+used := (larger "apple" "pear", larger_int 7 3, shout [1])
+```
+
+A function that says its result has to list what it needs, or give its parameters a type:
+
+```milo
+@expect_error = $unresolvedImplicit
+unlisted a b -> Bool = a == b
+
+listed .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = a == b
+```
+
+- **Text inside other values has quotes:** `show "a"` is `a`, and `show ["a"]` is `["a"]`. A negative number after a constructor has parentheses: `Some (-1)`.
+- **Two types with no value in common can't be equal,** so comparing them is an error and not `False`:
+
+```milo
+port := 80
+
+@expect_error = $neverEqual
+as_text := port == "80"
+
+@expect_error = $neverEqual
+atoms := $red == $blue
+
+// These have `None` in common.
+either (a: Option Int) (b: Option String) := a == b
+@expect = True
+both_empty := either None None
+```
+
+**Built-in types cost nothing.** Where the compiler knows that a type is built in, and no instance of yours comes first, `==` and `<` are one instruction.
 
 ## Deriving Instances
 
@@ -578,6 +668,27 @@ decided_already := (implicit loud; stars 1)
 decided_here := (implicit loud; any_stars 1)
 ```
 
+**An instance doesn't find itself for its own type.** Inside its definition it comes last, so it can wrap the one that it replaces:
+
+```milo
+@implicit
+in_euros: Showable Int = { show x = "€$(x)" }
+
+@expect = "€5"
+price := "$(5)"
+```
+
+**A module without a name for its type can be derived too.** Nothing is derived without asking, also not for `{ x := 1 }`:
+
+```milo
+@expect_error = $unresolvedImplicit
+unasked := show { x := 1 }
+
+implicit Showable { y: Int } = derive
+@expect = "{ y = 1 }"
+asked := show { y := 1 }
+```
+
 **A producer that needs more and more never ends,** so it doesn't count as one that fits:
 
 ```milo
@@ -607,6 +718,7 @@ joined := all [1, 2]
 ## Not Yet Implemented
 
 - **The other signatures of the standard library.** `Writes`, `Sequence` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
-- **Operators, `show` and `println`** are still built in, so they don't use implicits.
+- **The signatures of the other operators** (`Add`, `Mul`, `Concat`, …). Those operators are still built in.
+- **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).
 - **`Interacts` and `Pure`.**

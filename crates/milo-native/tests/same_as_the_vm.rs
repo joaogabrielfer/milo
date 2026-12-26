@@ -196,7 +196,7 @@ fn cells() {
     for n in 1..=5 {
         let names = |p: &str| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
         let head = format!("K{n} {}", names("a").join(" "));
-        functions += &format!("T{n} ::= K{n}{}\n", " (List Int)".repeat(n));
+        functions += &format!("T{n} ::= K{n}{} deriving Showable\n", " (List Int)".repeat(n));
         // Changes one part and keeps the others: in place if nobody else has the value.
         let more: Vec<String> = names("a").iter().enumerate().map(|(i, a)| if i == 0 { format!("[1, ..{a}]") } else { a.clone() }).collect();
         functions += &format!(
@@ -220,7 +220,9 @@ fn cells() {
 /// Every kind of constant and of test for a type, which `build` has to save.
 #[test]
 fn saved_constants() {
-    let src = r#"Shape ::= Dot | Circle Float | Rect Int Int | Six Int Int Int Int Int Int
+    let src = r#"Shape ::= Dot | Circle Float | Rect Int Int | Six Int Int Int Int Int Int deriving Showable
+implicit Showable { z: $here } = derive
+implicit Showable { x: Int; y: { z: $here } } = derive
 values := [(1, "a\n", 2.5), (-9223372036854775808, "", -0.0)]
 deep := [[Some [Dot]], [None], []]
 many := (Dot, Circle 1.5, Rect 1 2, Six 1 2 3 4 5 6, True, $here, (), [1, 2, 3])
@@ -250,6 +252,6 @@ main () := (
 "#;
     let program = source(src);
     let vm = run(Backend::Vm, &program);
-    assert!(vm.0.contains("[int 1, atom, two and a half, text, yes, float or bool, x, string, some int, pair, other, other]"), "{}", vm.0);
+    assert!(vm.0.contains(r#"["int 1", "atom", "two and a half", "text", "yes", "float or bool", "x", "string", "some int", "pair", "other", "other"]"#), "{}", vm.0);
     assert_eq!(run_saved(&program), vm);
 }

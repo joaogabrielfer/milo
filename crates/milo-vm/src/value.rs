@@ -450,8 +450,10 @@ impl PartialEq for Value {
 /// What is left to write of a value.
 enum Part<'a> {
     Value(&'a Value),
-    /// In parentheses if it has a payload.
-    Nested(&'a Value),
+    /// Between commas, where strings have quotes.
+    Item(&'a Value),
+    /// After a constructor. The same, and in parentheses if it has more than one part.
+    Argument(&'a Value),
     Name(Name),
     Text(&'static str),
 }
@@ -477,14 +479,24 @@ impl Value {
                     out.push_str(&n.text());
                     continue;
                 }
-                Part::Nested(v) => {
-                    if v.tagged().is_some_and(|(_, f)| !f.is_empty()) && v.as_proper_list().is_none() {
+                Part::Item(Value::String(s)) | Part::Argument(Value::String(s)) => {
+                    write_quoted(s, out);
+                    continue;
+                }
+                Part::Argument(v) => {
+                    let parts = match v {
+                        Value::Int(n) => *n < 0,
+                        Value::Float(x) => *x < 0.0,
+                        Value::Range(_) => true,
+                        _ => v.tagged().is_some_and(|(_, f)| !f.is_empty()) && v.as_proper_list().is_none(),
+                    };
+                    if parts {
                         out.push('(');
                         left.push(Part::Text(")"));
                     }
                     v
                 }
-                Part::Value(v) => v,
+                Part::Value(v) | Part::Item(v) => v,
             };
             let _ = match v {
                 Value::Int(n) => write!(out, "{n}"),
@@ -496,7 +508,7 @@ impl Value {
                 Value::Unit => out.write_str("()"),
                 Value::Tuple2(_) | Value::Tuple3(_) | Value::TupleN(_) => {
                     left.push(Part::Text(")"));
-                    push_all(&mut left, v.as_tuple().unwrap_or(&[]).iter().map(Part::Value), ", ");
+                    push_all(&mut left, v.as_tuple().unwrap_or(&[]).iter().map(Part::Item), ", ");
                     out.write_str("(")
                 }
                 Value::Ctor0(_) | Value::Ctor1(..) | Value::Ctor2(..) | Value::Ctor3(..) | Value::CtorN(..) => {
@@ -504,11 +516,11 @@ impl Value {
                     match v.as_proper_list() {
                         Some(items) => {
                             left.push(Part::Text("]"));
-                            push_all(&mut left, items.into_iter().map(Part::Value), ", ");
+                            push_all(&mut left, items.into_iter().map(Part::Item), ", ");
                             out.write_str("[")
                         }
                         None => {
-                            push_all(&mut left, fields.iter().map(Part::Nested), " ");
+                            push_all(&mut left, fields.iter().map(Part::Argument), " ");
                             if !fields.is_empty() {
                                 left.push(Part::Text(" "));
                             }
@@ -525,7 +537,7 @@ impl Value {
                         if i > 0 {
                             left.push(Part::Text("; "));
                         }
-                        left.push(Part::Value(v));
+                        left.push(Part::Item(v));
                         left.push(Part::Text(" = "));
                         left.push(Part::Name(n));
                     }
@@ -537,6 +549,25 @@ impl Value {
             };
         }
     }
+}
+
+/// Writes `s` as the source does: `"a\"b"`.
+pub(crate) fn write_quoted(s: &str, out: &mut String) {
+    out.push('"');
+    let mut rest = s.chars().peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            // `$(` would start an interpolation.
+            '$' if rest.peek() == Some(&'(') => out.push_str("\\$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Puts `items` on the stack so that the first one comes out first, with `by` in between.

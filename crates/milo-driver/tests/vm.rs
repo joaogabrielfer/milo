@@ -44,7 +44,7 @@ main () := (a := build 300_000 []; b := build 300_000 []; println (show (a == b)
         "True\nFalse\n",
     );
     prints(
-        "Deep ::= End | More Deep
+        "Deep ::= End | More Deep deriving Eq
 build (n: Int) (acc: Deep) -> Deep = if n == 0 then acc else build (n - 1) (More acc)
 main () := (a := build 300_000 End; b := build 300_000 End; println (show (a == b)))
 ",
@@ -148,7 +148,7 @@ fn reuses(src: &str, expected: &str, reused: usize) {
     let _ = reused;
 }
 
-const TREE: &str = "Tree ::= Leaf | Node Tree Int Tree
+const TREE: &str = "Tree ::= Leaf | Node Tree Int Tree deriving Showable
 grow (n: Int) -> Tree = if n == 0 then Leaf else Node (grow (n - 1)) n (grow (n - 1))
 insert (t: Tree) (x: Int) -> Tree = case t of
     | Leaf => Node Leaf x Leaf
@@ -220,7 +220,7 @@ fn nested_patterns_give_all_their_cells() {
 #[test]
 fn a_cell_is_used_once() {
     // Matched twice.
-    let twice = "P ::= P Int Int | Q Int Int
+    let twice = "P ::= P Int Int | Q Int Int deriving Showable
 f (t: P) -> P * P = case t of
     | P a b => (case t of | P c d => (P (a + 1) d, P (b + 1) c) | Q c d => (Q c d, Q d c))
     | Q a b => (P a b, P b a)
@@ -228,7 +228,7 @@ main () := (n := 3; println (show (f (P n (n + 1)))))
 ";
     prints(twice, "(P 4 4, P 5 3)\n");
     // In two places of the same tuple.
-    let both = "P ::= P Int Int | Q Int Int
+    let both = "P ::= P Int Int | Q Int Int deriving Showable
 f (t: P) -> P * P = case (t, t) of
     | (P a b, P c d) => (P (a + 1) d, P (b + 1) c)
     | _ => (t, t)
@@ -236,7 +236,7 @@ main () := (n := 3; println (show (f (P n (n + 1)))))
 ";
     prints(both, "(P 4 4, P 5 3)\n");
     // One value waits in the cell while a branch frees more of them.
-    let waits = "P ::= P Int Int | Q Int Int
+    let waits = "P ::= P Int Int | Q Int Int deriving Showable
 f (s: P) (t: P) (z: Bool) -> P * P = case (s, t) of
     | (P a b, P c d) => (P (a + c) 0, if z then P (b + d) 1 else t)
     | _ => (s, t)
@@ -248,7 +248,7 @@ main () := (n := 3; println (show (f (P n 4) (P n 5) True)); println (show (f (P
 #[test]
 fn patterns_that_fail_leave_the_value_whole() {
     prints(
-        "P ::= P Int Int
+        "P ::= P Int Int deriving Showable
 f (t: P) -> P = case t of
     | P 1 b => P b 1
     | P a b if a > b => P (a * 10) b
@@ -262,18 +262,18 @@ main () := (n := 1; for p in [P n 5, P (n + 6) 3, P (n - 1) 2, P (n + 1) 9] => p
 
 #[test]
 fn an_update_of_a_module_can_be_in_place() {
-    let step = "Point :: { x: Int; y: Int; name: String }
+    let step = "Point :: { x: Int; y: Int; name: String } deriving Showable
 step (p: Point) -> Point = { ..p; x = p.x + 1; y = p.x + p.y }
 ";
     reuses(
         &format!("{step}walk n (p: Point) -> Point = if n == 0 then p else walk (n - 1) (step p)
 main () := println (show (walk 4 {{ x = 0; y = 0; name = \"a\" }}))\n"),
-        "{ x = 4; y = 6; name = a }\n",
+        "{ x = 4; y = 6; name = \"a\" }\n",
         4,
     );
     prints(
         &format!("{step}main () := (n := 2; a: Point = {{ x = n; y = n; name = \"a\" }}; b := step a; println (show a); println (show b))\n"),
-        "{ x = 2; y = 2; name = a }\n{ x = 3; y = 4; name = a }\n",
+        "{ x = 2; y = 2; name = \"a\" }\n{ x = 3; y = 4; name = \"a\" }\n",
     );
 }
 
@@ -295,7 +295,7 @@ main () := (n := 1; println (show (bump [n, {most}, 3])))
 #[test]
 fn loops_and_closures_keep_what_they_have() {
     prints(
-        "P ::= P Int Int
+        "P ::= P Int Int deriving Showable
 main () := (
     n := 1;
     p := P n 2;

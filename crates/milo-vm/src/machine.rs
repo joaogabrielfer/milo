@@ -3,7 +3,7 @@
 use crate::cells::{self, row, set};
 use crate::code::{Chunk, Cmp, FieldUse, ModuleSpec, Op, Src};
 use crate::compile::{compile, function, Program};
-use crate::value::{last, list, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
+use crate::value::{last, list, write_quoted, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
 use crate::{RuntimeError, RuntimeIo};
 use milo_ir::{BuiltinId, FnId, IrExpr, IrProgram};
 use std::cmp::Ordering;
@@ -735,33 +735,14 @@ pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<
         }
         BuiltinId::Quoted => {
             let Value::String(s) = arg else { return fail(format!("`quoted` expects a string, got {arg}")) };
-            return Ok(Value::string(quoted(s)));
+            let mut text = String::with_capacity(s.len() + 2);
+            write_quoted(s, &mut text);
+            return Ok(Value::string(text));
         }
         BuiltinId::HashOf => return hash_of(arg),
         BuiltinId::Panic => return fail(format!("panic: {arg}")),
     }
     Ok(Value::Unit)
-}
-
-/// `s` as the source writes it: `"a\"b"`.
-fn quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    let mut rest = s.chars().peekable();
-    while let Some(c) = rest.next() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            // `$(` would start an interpolation.
-            '$' if rest.peek() == Some(&'(') => out.push_str("\\$"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// The same for the same value in every run.

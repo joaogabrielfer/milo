@@ -1,0 +1,120 @@
+error[$unresolvedImplicit]: no implicit gives `E: Eq Plain`
+  --> main.milo:4:13
+  |
+4 | compared := Plain 1 == Plain 2
+  |             ^^^^^^^^^^^^^^^^^^ `==` needs it
+  |
+  = help: add `deriving Eq` to `Plain`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable (Plain Int)`
+  --> main.milo:5:12
+  |
+5 | shown := "$(Plain 1)"
+  |            ^^^^^^^^^ `$(…)` needs it
+  |
+  = help: add `deriving Showable` to `Plain`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable { x: Int; y: Int }`
+  --> main.milo:6:14
+  |
+6 | in_a_list := show [p]
+  |              ^^^^ `show` needs it
+  |
+  = help: add `deriving Showable` to `Pt`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable { x: Int }`
+  --> main.milo:7:12
+  |
+7 | unnamed := show { x := 1 }
+  |            ^^^^ `show` needs it
+  |
+  = help: add `implicit Showable { x: Int } = derive`, or give the type a name with `deriving Showable`
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq (Any -> String)`
+  --> main.milo:8:14
+  |
+8 | functions := show == show
+  |              ^^^^^^^^^^^^ `==` needs it
+  |
+  = note: functions can't be compared
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable (Int -> Int)`
+  --> main.milo:9:13
+  |
+9 | function := show (\(x: Int) => x)
+  |             ^^^^ `show` needs it
+  |
+  = note: functions can't be shown
+
+error[$neverEqual]: `Int` is never equal to `String`
+   --> main.milo:10:22
+   |
+10 | numbers_and_texts := 1 == "a"
+   |                      ^^^^^^^^ this is always `False`
+
+error[$neverEqual]: `$a` is never equal to `$b`
+   --> main.milo:11:10
+   |
+11 | atoms := $a != $b
+   |          ^^^^^^^^ this is always `True`
+
+error[$neverEqual]: `Some Int` is never equal to `Some String`
+   --> main.milo:12:17
+   |
+12 | constructors := Some 1 == Some "a"
+   |                 ^^^^^^^^^^^^^^^^^^ this is always `False`
+
+error[$neverEqual]: `<` can't compare `Int` with `String`
+   --> main.milo:13:10
+   |
+13 | order := 1 < "a"
+   |          ^^^^^^^ both sides need the same type
+
+error[$unresolvedImplicit]: no implicit gives `O: Ord (Some Int)`
+   --> main.milo:14:21
+   |
+14 | order_of_options := Some 1 < Some 2
+   |                     ^^^^^^^^^^^^^^^ `<` needs it
+   |
+   = note: nothing says which of the prelude's constructors comes first, so they have no order
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq ('A | 'B)`
+   --> main.milo:15:24
+   |
+15 | unlisted a b -> Bool = a == b
+   |                        ^^^^^^ `==` needs it
+   |
+   = help: write the type of the parameter, or list what it needs: `unlisted .{E: Eq ('A | 'B)}`
+
+error[$unresolvedImplicit]: no implicit gives `O: Ord ('A | Int)`
+   --> main.milo:16:21
+   |
+16 | no_type x -> Bool = x < 3
+   |                     ^^^^^ `<` needs it
+   |
+   = help: write the type of the parameter, or list what it needs: `no_type .{O: Ord ('A | Int)}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable 'T`
+   --> main.milo:17:29
+   |
+17 | generic (x: 'T) -> String = show x
+   |                             ^^^^ `show` needs it
+   |
+   = help: define one with `@implicit`, or list it as a parameter: `generic .{S: Showable 'T}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable (geo.Line Int)`
+   --> main.milo:19:18
+   |
+19 | not_activated := show (geo.Line 1)
+   |                  ^^^^ `show` needs it
+   |
+   = help: `geo` derives one, which `use implicit geo` activates
+
+error[$unresolvedImplicit]: no implicit gives `E: Eq ids.Id`
+   --> main.milo:22:13
+   |
+22 | abstract := ids.first == ids.first
+   |             ^^^^^^^^^^^^^^^^^^^^^^ `==` needs it
+   |
+   = help: export one from the module, with an `@implicit` member of the type `Eq …` in its signature, and activate it with `use implicit ids`
+   = note: only the module that hides this type knows what it is

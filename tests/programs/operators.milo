@@ -1,0 +1,172 @@
+// `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable` (docs/03, M5).
+// Where a type is known to be built in, the runtime does what the prelude's instances would.
+// `same`, `before` and `text` never know, so each case is done in both ways.
+
+same a b := a == b
+before a b := a < b
+text x := show x
+
+@expect = "[True, True, True, True, True, True, True]"
+equal_both_ways := "$([
+    (1 == 1) == same 1 1,
+    ("a" == "b") == same "a" "b",
+    ([1, 2] == [1]) == same [1, 2] [1],
+    ([Some 1.5] == [None]) == same [Some 1.5] [None],
+    ((1, "a") == (1, "a")) == same (1, "a") (1, "a"),
+    (() == ()) == same () (),
+    (1..=3 == 1..<4) == same (1..=3) (1..<4),
+])"
+
+@expect = "[True, True, True, True]"
+ordered_both_ways := "$([
+    (1 < 2) == before 1 2,
+    (2.0 < 1.0) == before 2.0 1.0,
+    ("a" < "ab") == before "a" "ab",
+    ("b" < "ab") == before "b" "ab",
+])"
+
+@expect = [True, True, True, True, True, True, True, True, True]
+shown_both_ways := [
+    show (-1) == text (-1),
+    show "a\n\"" == text "a\n\"",
+    show ["a\n\"", "\\"] == text ["a\n\"", "\\"],
+    show (Some (-1)) == text (Some (-1)),
+    show (Some (Some 1.0)) == text (Some (Some 1.0)),
+    show [(1, "a", $b)] == text [(1, "a", $b)],
+    show (Some (1..=3)) == text (Some (1..=3)),
+    show [Ok (), Err Less] == text [Ok (), Err Less],
+    show [None, Some []] == text [None, Some []],
+]
+
+@expect = "Some (-1), [\"a\", \"b\"], (1, \"x\"), Some (1..=3), Some (Some 1), [-1, 2]"
+inside_others := "$(Some (-1)), $(["a", "b"]), $((1, "x")), $(Some (1..=3)), $(Some (Some 1)), $([-1, 2])"
+
+// ---- All the comparisons --------------------------------------------------------------------
+
+Level ::= Low | Mid Int | High deriving Eq, Ord, Showable
+
+@expect = [True, True, False, False, False, True]
+of_levels := (
+    (a, b) := (Mid 1, Mid 2);
+    [a < b, a <= b, a > b, a >= b, a == b, a != b]
+)
+
+@expect = [False, True, False, True, True, False]
+of_equal_ones := (
+    (a, b) := (Mid 2, Mid 2);
+    [a < b, a <= b, a > b, a >= b, a == b, a != b]
+)
+
+@expect = [True, True, False, False]
+of_lists := [[1, 2] < [1, 3], [1] < [1, 0], [2] < [1, 5], [1] < []]
+
+// ---- What a function passes on ----------------------------------------------------------------
+
+@expect_type = .{O: Ord 'A} -> ('A, 'A) -> 'A
+larger a b := if a > b then a else b
+
+@expect = (3, "b", High, [2])
+larger_ones := (larger 3 2, larger "a" "b", larger High (Mid 9), larger [1, 5] [2])
+
+@expect_type = .{E: Eq 'A} -> (List 'A, 'A) -> Bool
+has xs x := case xs of
+    | [] => False
+    | [y, ..rest] => x == y or has rest x
+
+@expect = [True, False, True]
+found := [has [1, 2] 2, has ["a"] "b", has [Low, Mid 2] (Mid 2)]
+
+sort xs := case xs of
+    | [] => []
+    | [x, ..rest] => insert (sort rest) x
+
+insert xs x := case xs of
+    | [y, ..rest] if y < x => [y, ..insert rest x]
+    | _ => [x, ..xs]
+
+@expect = ([1, 2, 3], ["a", "b"], [Low, Mid 1, High])
+sorted := (sort [3, 1, 2], sort ["b", "a"], sort [High, Low, Mid 1])
+
+// A lambda with a name takes them too, and one in a function uses what is around it.
+is_low := \
+    | Low => True
+    | x => x == Low
+
+shout := \x => "$(x)!"
+
+@expect = (False, "1!", "[\"a\"]!")
+named_lambdas := (is_low High, shout 1, shout ["a"])
+
+all_shown xs := map xs (\x => "<$(x)>")
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..map rest f]
+
+@expect = ["<1>", "<2>"]
+in_a_lambda := all_shown [1, 2]
+
+// Its name isn't in scope inside of it.
+twice_shown x := (
+    f := \y => "$(y)";
+    f := \y => "$(f y) $(y)";
+    f x
+)
+
+@expect = "7 7"
+outer_f := twice_shown 7
+
+// ---- Functions as values ------------------------------------------------------------------------
+
+alias := show
+alias_of_ours := text
+
+@expect = ("1", "[None]", "2")
+through_an_alias := (alias 1, alias [None], alias_of_ours 2)
+
+@expect = ["1", "2"]
+show_as_an_argument := map [1, 2] show
+
+// ---- Instances of the file -------------------------------------------------------------------------
+
+ours := {
+    @implicit
+    by_length: Eq String = { eq a b = len a == len b }
+    @implicit
+    loud: Showable String = { show s = "$(s)!" }
+    @implicit
+    downwards: Ord Int = { compare a b = if a < b then Greater else if a > b then Less else Equal }
+}
+
+len (s: String) := (go s 0)
+go (s: String) (n: Int) -> Int = if s == "" then n else if n > 9 then n else go (drop s) (n + 1)
+drop (s: String) -> String = case s of
+    | "ab" => "b"
+    | "cd" => "d"
+    | _ => ""
+
+@expect = (True, False, "a!", "[a!]", False, True, [3, 2, 1])
+they_come_first := (
+    use ours;
+    ("ab" == "cd", "ab" == "x", "$("a")", show ["a"], 1 < 2, [2] < [1], sort [1, 3, 2])
+)
+
+// Fields that the type doesn't show don't count.
+Named :: { name: String } deriving Eq, Showable
+short: Named = { name = "db"; port := 80 }
+
+@expect = (True, "{ name = \"db\" }")
+by_the_type := (short == { name := "db" }, show short)
+
+// A `None` is a value of both.
+either (a: Option Int) (b: Option String) := a == b
+
+@expect = True
+both_empty := either None None
+
+main () := (
+    println (Some "a");
+    println (Mid (-1));
+    println "a";
+    println (larger 1 2);
+    println short
+)

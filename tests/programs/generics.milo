@@ -46,7 +46,7 @@ sum t := case t of
 @expect_type = (Bool, 'A, 'A) -> 'A
 pick c a b := if c then a else b
 
-@expect_type = ('A & (Int | Float | String), 'A & (Int | Float | String)) -> 'A
+@expect_type = .{O: Ord 'A} -> ('A, 'A) -> 'A
 max a b := if a > b then a else b
 
 // An alias is the type it stands for.
@@ -99,7 +99,7 @@ total := fold [1, 2, 3] 0 (\a b => a + b)
 doubled := map [1, 2] (_ * 2)
 
 // These signatures can be declared too, and the definitions fit them.
-largest: ('A & (Int | Float | String), 'A & (Int | Float | String)) -> 'A
+largest: .{O: Ord 'A} -> ('A, 'A) -> 'A
 largest a b = if a > b then a else b
 
 @expect = "b"

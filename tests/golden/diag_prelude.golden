@@ -47,4 +47,4 @@ error[$unresolvedImplicit]: no implicit gives `S: Showable ('A -> 'A)`
 2 | x := f [\x => x]
   |      ^ `f` needs it
   |
-  = help: define one with `@implicit`, or pass one, as in `f.{…}`
+  = note: functions can't be shown

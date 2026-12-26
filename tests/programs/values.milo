@@ -1,7 +1,7 @@
 // Values that move instead of being copied, and the ways to take them apart. Each of these goes
 // wrong if a value is moved out while something still needs it.
 
-Shape ::= Dot | Circle Int | Rect Int Int | Box Int Int Int | Many Int Int Int Int
+Shape ::= Dot | Circle Int | Rect Int Int | Box Int Int Int | Many Int Int Int Int deriving Showable
 
 twice x := (x, x)
 

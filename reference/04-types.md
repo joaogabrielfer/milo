@@ -101,9 +101,9 @@ called_number := 5 3
 | Operators | Operands | Result |
 |---|---|---|
 | `+ - * / %`, unary `-` | two `Int`s or two `Float`s | the same type |
-| `< <= > >=` | two `Int`s, `Float`s or `String`s | `Bool` |
+| `< <= > >=` | two values of a type with an `Ord` | `Bool` |
 | `<>` | two `String`s or two lists | the same type |
-| `== !=` | any two values | `Bool` |
+| `== !=` | two values of a type with an `Eq` | `Bool` |
 | `and or not` | `Bool` | `Bool` |
 
 `Int` and `Float` never mix implicitly. The check follows values through generic functions, so `add 1 2.5` is reported at the call:
@@ -129,7 +129,7 @@ text_plus := "a" + 1
 joined := "a" <> "b"
 ```
 
-These rules stand in for the `Add`, `Ord` and `Concat` implicits until modular implicits arrive (M5).
+The rules for `+ - * / %` and `<>` stand in for the `Add` and `Concat` implicits until those arrive (M5). [Chapter 8](08-implicits.md#operators-and-text) has what `==` and `<` need.
 
 ## Conditions Are `Bool`
 
@@ -506,7 +506,7 @@ two_as_int := area 2
 clear_area (r: Float) := 3.14 * r * r
 ```
 
-Implicits will put the rule in the signature (M5). Until then, annotate `(r: Float)` to show it.
+The rest of M5 will put the rule in the signature. Until then, annotate `(r: Float)` to show it.
 
 ### A Parameter Can Have Two Types
 
@@ -536,13 +536,13 @@ Declare `twice: ('A -> 'A, 'A) -> 'A` when you want the simpler type. It accepts
 either (xs: List Int | List String) := show xs
 mixed (xs: List (Int | String)) := show xs
 
-@expect = "[a, b]"
+@expect = "[\"a\", \"b\"]"
 texts := either ["a", "b"]
 
 @expect_error = $typeMismatch
 some_of_each := either [1, "a"]
 
-@expect = "[1, a]"
+@expect = "[1, \"a\"]"
 both := mixed [1, "a"]
 ```
 
@@ -571,13 +571,13 @@ state busy := if busy then $busy else $idle
 
 ```milo
 // greet : String -> Int | Err ?
-greet name := (
+greet (name: String) := (
     println "hi $(name)";
     1
 )
 
-@expect_type = Any -> Int
-quiet name := (
+@expect_type = String -> Int
+quiet (name: String) := (
     _ := println "hi $(name)";
     1
 )

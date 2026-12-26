@@ -51,6 +51,7 @@ fn output(src: &str) -> String {
 fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/implicits.milo", 16);
     assert_program_passes("tests/programs/effects.milo", 28);
+    assert_program_passes("tests/programs/operators.milo", 20);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
     assert_program_passes("tests/programs/deriving.milo", 12);
@@ -79,8 +80,13 @@ fn a_program_gets_what_it_uses_of_the_prelude() {
     assert_eq!(globals(&[("a.milo", "x := show 1\nmain () := println x\n")]), ["x", "main"]);
     assert_eq!(globals(&[("a.milo", "x := map_err (Err 1) (_ + 1)\n")]), ["map_err", "x"]);
     assert_eq!(globals(&[("a.milo", "map_err x := x\ny := map_err 1\n")]), ["map_err", "y"]);
-    let all = globals(&[("a.milo", "f .{E: Eq 'T} (x: 'T) := E.eq x x\n")]);
-    assert!(all.contains(&"eq_list".to_string()) && !all.contains(&"map_err".to_string()), "{all:?}");
+    // Of the instances, only the ones that a use needs, and what those use.
+    let f = "f .{E: Eq 'T} (x: 'T) := E.eq x x\n";
+    assert_eq!(globals(&[("a.milo", f)]), ["f"]);
+    let all = globals(&[("a.milo", &format!("{f}x := f [1]\n"))]);
+    assert_eq!(all, ["eq_int", "eq_list", "f", "x"]);
+    // What is known to be built in is shown and compared without any.
+    assert_eq!(globals(&[("a.milo", "f (x: List Int) := (show x, x == [1], println (Some 1))\n")]), ["f"]);
 }
 
 #[test]
@@ -344,13 +350,42 @@ no_parameters := log \"a\"
 }
 
 #[test]
+fn golden_operator_diagnostics() {
+    let src = "Plain ::= Plain Int
+Pt :: { x: Int; y: Int }
+p: Pt = { x = 1; y = 2 }
+compared := Plain 1 == Plain 2
+shown := \"$(Plain 1)\"
+in_a_list := show [p]
+unnamed := show { x := 1 }
+functions := show == show
+function := show (\\(x: Int) => x)
+numbers_and_texts := 1 == \"a\"
+atoms := $a != $b
+constructors := Some 1 == Some \"a\"
+order := 1 < \"a\"
+order_of_options := Some 1 < Some 2
+unlisted a b -> Bool = a == b
+no_type x -> Bool = x < 3
+generic (x: 'T) -> String = show x
+geo := { Shape ::= Dot | Line Int deriving Showable; dot := Dot }
+not_activated := show (geo.Line 1)
+Ids :: { Id: Type; first: Id }
+ids :> Ids = { Id :: Int; first = 1 }
+abstract := ids.first == ids.first
+";
+    assert_golden("diag_operators.golden", &diagnostics("main.milo", src));
+}
+
+#[test]
 fn golden_implicit_argument_diagnostics() {
     let src = format!(
         "{SHOWABLE}{}",
         "other: Showable Int = { show _ = \"o\" }
 unknown_name := disp.{T = show_int} 1
 too_many := disp.{show_int, show_int} 1
-takes_none := println.{show_int} 1
+takes_none := plain.{show_int} 1
+plain (x: Int) := x
 not_a_module := disp.{\"a\"} 1
 wrong_type := disp.{S = show_int} \"a\"
 twice := disp.{S = show_int; S = other} 1

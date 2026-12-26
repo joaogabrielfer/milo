@@ -7,6 +7,7 @@ Instr ::=
     | Push Int
     | Add
     | Print
+    deriving Showable
 
 program: List Instr = [Push 1, Push 2, Add, Print]
 

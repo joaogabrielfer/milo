@@ -1,7 +1,7 @@
 //! The prelude, `std/prelude.milo`: a file outside of every file.
 //!
-//! It is parsed and linked once in each thread. A program gets the parts that it uses, so a
-//! program without implicits pays nothing for it. Its types and constructors have plain names,
+//! It is parsed and linked once in each thread. A program gets the parts that it may use, and the
+//! type checker only checks the ones that it does use. Its types and constructors have plain names,
 //! as the built-in ones do. Its values start with `~prelude`.
 
 use crate::ast::{Attr, CtorParam, Def, DefLhs, Item, ItemKind, TypeKind};
@@ -136,6 +136,12 @@ impl Wanted {
     pub fn derived(&mut self, signature: &str) {
         self.implicits = true;
         self.names.extend(parts(signature));
+    }
+
+    /// `==`, `<` and `show` can be for anything. The type checker leaves out what isn't used.
+    pub fn operators(&mut self) {
+        self.implicits = true;
+        self.names.extend(["Eq", "Ord", "Showable"].map(str::to_string));
     }
 
     /// Notes a member of a signature, because one of the prelude's fits any with the same members.

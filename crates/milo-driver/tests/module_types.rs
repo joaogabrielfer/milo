@@ -65,7 +65,7 @@ fn sealing_programs_check_and_run() {
 /// Types leave nothing behind, and constructors print without their module.
 #[test]
 fn types_are_erased_and_constructors_print_their_own_name() {
-    let src = "m := { T :: Int; S ::= A Int | B; x := A 1 }\nmain () := (println (show m.x); println (show [m.B, m.A 2]))\n";
+    let src = "m := { T :: Int; S ::= A Int | B deriving Showable; x := A 1 }\nuse implicit m\nmain () := (println (show m.x); println (show [m.B, m.A 2]))\n";
     assert_eq!(output(src), "A 1\n[B, A 2]\n");
 }
 

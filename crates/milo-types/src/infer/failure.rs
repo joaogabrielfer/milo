@@ -301,6 +301,16 @@ impl Checker {
         }
     }
 
+    /// The variables for what the undecided `?`s give.
+    pub(super) fn undecided_results(&self) -> Vec<VarId> {
+        let result = |f: &Failing| match &f.op {
+            Op::Try { .. } if f.decided => None,
+            Op::Try { result, .. } => if let TyKind::Var(v) = result.kind { Some(v) } else { None },
+            Op::Loose { .. } => None,
+        };
+        self.failing.iter().filter_map(result).collect()
+    }
+
     /// The row if the undecided part adds nothing new.
     fn row_so_far(&self, m: &Members) -> TryRow {
         let open = if m.known.is_empty() { m.open } else { None };

@@ -273,14 +273,14 @@ declared (x: Fallible Int $bad) -> Fallible Int $bad = (x ?) + 1
         &[
             ("map_err", "('A | Err 'B, 'B -> 'C) -> 'A | Err 'C"),
             ("me", "(Int | Err String) -> Int | Err String"),
-            ("safe_div", "('A & Number, 'A & Number) -> 'A | Err $divByZero"),
+            ("safe_div", ".{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Err $divByZero"),
             ("handled", "Int"),
             ("forced", "Option Int -> Int"),
             ("default", "Option Int -> Int | String"),
             ("returned", "(Ok Int | Err String) -> Int | Err String"),
             // The failure isn't a number, so `'A & Number` must not hide it.
-            ("from_generic", "('A & Number, 'A & Number) -> 'A | Err $divByZero"),
-            ("in_operator", "('A & Number, 'A & Number) -> 'A | Int | Err $divByZero"),
+            ("from_generic", ".{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Err $divByZero"),
+            ("in_operator", ".{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Int | Err $divByZero"),
             ("declared", "(Int | Err $bad) -> Int | Err $bad"),
         ],
     );
@@ -556,7 +556,7 @@ fn main_result_sets_the_exit_status() {
     assert_eq!(status("False"), (1, None));
     assert_eq!(status("Err ()"), (1, Some("error".into())));
     assert_eq!(status("Err $timeout"), (1, Some("error: $timeout".into())));
-    assert_eq!(status("Err (NotFound \"a\")"), (1, Some("error: NotFound a".into())));
+    assert_eq!(status("Err (NotFound \"a\")"), (1, Some("error: NotFound \"a\"".into())));
     assert_eq!(status("(Err $stop; println \"never\")"), (1, Some("error: $stop".into())));
 }
 
@@ -1025,13 +1025,14 @@ fn operators_in_local_definitions_see_outer_operands() {
         "f n := (g := n * 2.0; k := g + 1.0; show k)\ny := f 3",
         "f n := (g x := x * n; g 2.0)\ny := f 3",
         "f n := (g x := (h y := y * n * x; h 2.0); g 1.0)\ny := f 3",
-        "f n := (g := 2.0 < n; show g)\ny := f 3",
         "f n := (g := \"a\" <> n; g)\ny := f [1]",
         "f n := (g x := x * n; k m := g m; k 2.0)\nh n := f n\ny := h 3",
     ];
     for src in bad {
         assert_eq!(error_codes(src), ["$mixedOperands"], "{src}");
     }
+    // An order is an implicit, and nothing gives one for both types.
+    assert_eq!(error_codes("f n := (g := 2.0 < n; show g)\ny := f 3"), ["$unresolvedImplicit"]);
     let good = [
         "f n := (g := 2.0 * n; show g)\ny := f 3.0",
         "f n m := (g x := x * n; h x := x + m; (g n, h m, g 1))\ny := f 2 3.0",

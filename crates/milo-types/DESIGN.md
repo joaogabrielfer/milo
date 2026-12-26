@@ -364,7 +364,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 ## Implicits and effects (M5)
 
-`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.3 are done: `infer/implicits.rs` here, and `implicits.rs` in `milo-hir`.
+`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.3 and half of 5.4 are done: `infer/implicits.rs` and `infer/operators.rs` here, and `implicits.rs` in `milo-hir`.
 
 **Evidence is an ordinary argument.** The checker writes down, by position in the source, which modules each use is given (`Facts::evidence`), which parameters inference added to a function (`Facts::forwarded`), and which ones a lambda receives (`Facts::receives`). `milo-hir` turns those into parameters and arguments. The IR, its passes and the VM don't know about implicits, so inlining works on them as on anything else.
 
@@ -387,7 +387,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **Definitions with `@implicit` are inferred first,** with what they need (`implicits_first`), since a search has to know the types of the candidates.
 
-**The prelude is a file around every file** (`std/prelude.milo`, embedded by `milo-syntax/src/prelude.rs`). Linking puts the items that a program uses before its own: the names that no file defines, and every implicit once anything takes one. A program without implicits gets nothing, so it pays nothing. Its values are called `~prelude.x`, and its implicits are the outermost `Scope`.
+**The prelude is a file around every file** (`std/prelude.milo`, embedded by `milo-syntax/src/prelude.rs`). Linking puts the items that a program uses before its own: the names that no file defines, and every implicit, since almost every program shows or compares something. Its values are called `~prelude.x`, and its implicits are the outermost `Scope`. Their types are written, so the search can use them before their bodies are inferred. Only the ones that it chose are inferred, with what they use (`infer_needed`). The others are in `Facts::unused`, and `milo-hir` leaves them out.
 
 **The closest producer shadows, also when something is missing.** If only producers with something missing fit, the ones of the innermost scope that has any count, so a file's `show_list` comes before the prelude's.
 
@@ -402,12 +402,21 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.1** (done) | `.{…}` in definitions, types and calls; `@implicit`, `implicit T = …`, `implicit e`; the search, in one file | |
 | **5.2** (done) | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
 | **5.3** (done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
-| **5.4** (started) | Done: derivation. Next: result types that come from evidence (`S.R`); operators and `show` through signatures | 5.2, 5.3 |
+| **5.4** (started) | Done: derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`. Next: result types that come from evidence (`S.R`), and the operators that need them | 5.2, 5.3 |
 | **5.5** | Effects: `Writes`, the root (`Interacts`), a fake root for `@test`, `Panics` | 5.3 |
 | **5.6** | `Pure` | 5.5 |
 | **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |
 
-**Speed is part of 5.4.** `x + 1` on an `Int` must stay one instruction, so operators on known primitives are decided without a search, and `milo-hir` leaves them as they are.
+### Operators
+
+`a == b` is a use of a function that needs `Eq T`, with both sides going to `T`. So it leaves a requirement like any other, and functions forward it. What differs is `infer/operators.rs`:
+
+- **A built-in type needs no module.** When the search reaches the prelude and `T` is made only of built-in types (`plain`), the answer is `Evidence::Native`: the runtime does what the prelude's instances would, and `milo-hir` leaves the operator as it is. That is only right if no instance of the file fits any part of the type (`is_overridden`). A test compares both ways for every type (`tests/programs/operators.milo`).
+- **Types with no value in common** are `$neverEqual`, once both sides are settled. A union that shares one case is fine.
+- **A parameter that meets an `Int`** in an arithmetic operator is an `Int` for the search (`met_number`), so `go n := if n == 0 then … else go (n - 1)` asks for nothing. Its type stays what it was.
+- **An instance comes last inside its own definition** (`Candidate::body`). `show_int: Showable Int = { show x = "<$(x)>" }` shows `x` with the one that it wraps, and doesn't call itself forever. A recursive type still finds its own, because nothing else fits.
+- **`f := \x => …` is a definition like `f x := …`** for forwarding (`Def::is_lambda`), except that its body doesn't see its name.
+- **The type of a member comes from the signature** also when the literal is an argument, a branch of an `if` or the end of a block (`want`). Without it, `x` in `{ log x := println "$(x)" }` would need a `Showable` that nobody can pass.
 
 ## Recursive types
 

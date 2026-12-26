@@ -7,7 +7,8 @@ use std::process::{Command, Output};
 const MILO: &str = env!("CARGO_BIN_EXE_milo");
 
 fn directory(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    // Each executable is a copy of a large one, which takes seconds on a busy disk.
+    let dir = std::env::temp_dir().join(format!("milo-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

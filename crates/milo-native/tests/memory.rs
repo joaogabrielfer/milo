@@ -64,7 +64,7 @@ fn everything_is_freed() {
         // `for`, which has a value that a program can't see.
         "go n acc := if n == 0 then acc else (for i in 0..<3 => (x := [i]; if x == [7] then println \"no\" else ()); go (n - 1) (acc + 1))\nmain () := println (show (go N 0))\n",
         // Five parts, which are in memory of another kind.
-        "Five ::= Five Int (List Int) Int Int (List Int)\ngo n v := if n == 0 then v else (case v of\n  | Five a xs b c ys => go (n - 1) (Five (a + 1) ys b c (if a % 3 == 0 then [a] else xs)))\nmain () := println (show (go N (Five 0 [] 1 2 [])))\n",
+        "Five ::= Five Int (List Int) Int Int (List Int) deriving Showable\ngo n v := if n == 0 then v else (case v of\n  | Five a xs b c ys => go (n - 1) (Five (a + 1) ys b c (if a % 3 == 0 then [a] else xs)))\nmain () := println (show (go N (Five 0 [] 1 2 [])))\n",
         // Leaves a function early, with values in many places.
         "find xs k := case xs of\n  | [] => Err [k]\n  | [x, ..rest] => if x == k then [x] else find rest k\ngo n acc := if n == 0 then acc else (case find [1, 2, 3] (n % 5) of\n  | Err ks => go (n - 1) (acc + 1)\n  | found => go (n - 1) acc)\nmain () := println (show (go N 0))\n",
     ];
@@ -76,6 +76,7 @@ fn everything_is_freed() {
             left(&src)
         });
         assert_eq!(few, many, "{src}");
-        assert!(many <= 2, "{many} allocations are left by\n{src}");
+        // What is at the top stays as long as the program, like the module that shows a `Five`.
+        assert!(many <= 10, "{many} allocations are left by\n{src}");
     }
 }

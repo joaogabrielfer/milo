@@ -339,7 +339,7 @@ fn m2_patterns_showcase_tests_and_run() {
     assert_eq!(out.value, Value::Unit);
     assert_eq!(
         io.out,
-        "ast = 14, areas = [2.0, 6.0, 10.0]\nclassified = [zero, digit, two-digit, negative(-3), big(100)]\ntick 1\ntick 2\ntick 3\n"
+        "ast = 14, areas = [2.0, 6.0, 10.0]\nclassified = [\"zero\", \"digit\", \"two-digit\", \"negative(-3)\", \"big(100)\"]\ntick 1\ntick 2\ntick 3\n"
     );
 }
 
@@ -523,7 +523,7 @@ fn results_by_name(report: &milo_driver::TestReport) -> Vec<(String, bool)> {
 
 #[test]
 fn warnings_do_not_block_run_or_test() {
-    let src = r#"Shape ::= Circle Float | Square Float
+    let src = r#"Shape ::= Circle Float | Square Float deriving Showable
 
 describe x := case x of
     | Shape as s => "shape $(s)"

@@ -217,13 +217,18 @@ fn comparing_recursive_types_stays_fast() {
 
 #[test]
 fn modules_print_like_literals() {
-    let src = r#"main () := (
+    let src = r#"Inner :: { name: String } deriving Showable
+implicit Showable {} = derive
+implicit Showable { x: Int; inner: Inner; list: List { y: None } } = derive
+implicit Showable { y: None } = derive
+implicit Showable { x: Int; y: Int } = derive
+main () := (
     println {};
     println { x := 1; inner := { name := "a" }; list := [{ y := None }] };
     println { ..{ x := 1; y := 2 }; x := 3 }
 )
 "#;
-    assert_eq!(output(src), "{}\n{ x = 1; inner = { name = a }; list = [{ y = None }] }\n{ x = 3; y = 2 }\n");
+    assert_eq!(output(src), "{}\n{ x = 1; inner = { name = \"a\" }; list = [{ y = None }] }\n{ x = 3; y = 2 }\n");
 }
 
 /// The recursion happens inside a module's functions, so it has to be a real tail call.
