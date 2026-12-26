@@ -13,6 +13,7 @@ use core_lang::Type;
 use milo_driver::{all_types, compile_file, exit_status, has_errors, imported_files, render_diagnostics, InMemoryDb, SourceDb};
 use milo_ir::IrProgram;
 use milo_syntax::FileId;
+use milo_opt::Passes;
 use milo_vm::{BufferedIo, StdIo, Vm};
 use regions::{apply, find, show, Types};
 use std::collections::{HashMap, HashSet};
@@ -120,7 +121,7 @@ fn command() {
             if let Some(mode) = a.options.get("superopt") {
                 improve(&mut program, &types, &Proven::read(&cache), mode != "egg");
             }
-            match Vm::compile(&program).run_main(&mut StdIo) {
+            match Vm::compile(&program).run_main(&mut StdIo::default()) {
                 Ok(v) => {
                     let (code, message) = exit_status(&v);
                     message.iter().for_each(|m| eprintln!("{m}"));
@@ -198,7 +199,7 @@ fn load(path: &str) -> Option<(IrProgram, IrProgram, Types)> {
         return None;
     };
     let raw = program.clone();
-    milo_opt::optimize(&mut program);
+    milo_opt::optimize(&mut program, &Passes::default());
     Some((raw, program, types(&db, &files)))
 }
 
@@ -258,7 +259,7 @@ fn improve(program: &mut IrProgram, types: &Types, proven: &Proven, model: bool)
         all.filter(|(by, _)| model || by == "egg").map(|(_, t)| t.clone()).collect()
     });
     // Folds what it left behind. In a debug build this also checks the new code.
-    milo_opt::optimize(program);
+    milo_opt::optimize(program, &Passes::default());
     report
 }
 
@@ -359,7 +360,7 @@ fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds
         let changed = apply::apply(&mut p, types, rewrites, by, exits);
         versions.push((name, p, changed));
     }
-    versions.iter_mut().for_each(|(_, p, _)| milo_opt::optimize(p));
+    versions.iter_mut().for_each(|(_, p, _)| milo_opt::optimize(p, &Passes::default()));
     let mut times = vec![Vec::new(); versions.len()];
     let mut printed: Vec<String> = vec![String::new(); versions.len()];
     for round in 0..rounds {

@@ -1,0 +1,118 @@
+warning[$uselessTry]: `?` does nothing here
+  --> main.milo:3:16
+  |
+3 | f (n: Int) := (n ?) + 1
+  |                ^^^ this is `Int`, which can't fail
+  |
+  = help: remove the `?`
+  = note: `useless_try` is on by default; turn it off with `@lints.useless_try = $allow`
+
+warning[$uselessTry]: `?` does nothing here
+  --> main.milo:2:27
+  |
+2 | f (v: V Int Int) := (x := v ?; x)
+  |                           ^^^ this is `V Int Int`, which can't fail
+  |
+  = help: remove the `?`
+  = note: `useless_try` is on by default; turn it off with `@lints.useless_try = $allow`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:3:36
+  |
+3 | f (v: V Int String) -> V Int Int = (x := v ?; A x)
+  |                        --------- expected because of this annotation
+  |                                    ^^^^^^^^^^^^^^^ expected `V Int Int`, found `V Int String`
+  |
+  = note: `String` is not an `Int`
+
+error[$typeMismatch]: `<>` works on two `String`s or two lists, not `Int`
+  --> main.milo:3:32
+  |
+3 | f (v: V Int Int) := (x := v ?; x <> "a")
+  |                                ^ this is `Int`
+
+warning[$unusedValue]: the value of this statement is dropped
+  --> main.milo:3:22
+  |
+3 | f (v: V Int Int) := (v; 1)
+  |                      ^ this is `V Int Int`
+  |
+  = help: write `_ := …` to drop it on purpose
+  = note: `unused_value` is on by default; turn it off with `@lints.unused_value = $allow`
+
+error[$unresolvedImplicit]: no implicit gives `T: Try (V Int Int | W)`
+  --> main.milo:4:25
+  |
+4 | f (v: V Int Int | W) := v ?? 1
+  |                         ^^^^^^ `??` needs it
+  |
+  = help: `??` takes one kind of value apart: use `case` first to tell them apart
+
+error[$ambiguousImplicit]: more than one implicit fits `T: Try (V Int Int)`
+  --> main.milo:4:21
+  |
+2 | implicit Try (V 'T 'E) = { Value :: 'T; Failure :: B 'E; split v = case v of | A x => Continue x | B e => Break (B e) }
+  |          ------------- this one fits
+3 | implicit Try (V 'T 'E) = { Value :: 'T; Failure :: B 'E; split v = case v of | A x => Continue x | B e => Break (B e) }
+  |          ------------- this one fits
+4 | f (v: V Int Int) := v ?? 1
+  |                     ^^^^^^ `??` needs one
+  |
+  = help: give one of them a name to choose it with `.{…}`, or register it in a narrower scope
+
+error[$typeMismatch]: mismatched types in the field `split`
+  --> main.milo:2:51
+  |
+2 | implicit Try P = { Value :: String; Failure :: Q; split p = case p of | P n => Continue n | Q => Break Q }
+  |                             ------ `String` is expected because of this
+  |                                                   ^^^^^ expected `Pure (P -> Continue String | Break Q)`, found `P -> Continue Int | Break Q`
+  |
+  = note: `Int` is not a `String`
+
+error[$missingField]: this module lacks the types `Value` and `Failure`
+   --> main.milo:2:18
+   |
+ 2 | implicit Try P = { split p = case p of | P n => Continue n | Q => Break Q }
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `Value` and `Failure`
+   ::: std/prelude.milo:63:5
+   |
+63 |     Value: Type
+   |     ----- `Value` is declared here
+   |
+   = help: say which type it is, as in `Value :: …`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:2:12
+  |
+1 | f: (Option Int * String) -> String
+  |                             ------ `String` is expected because of this
+2 | f (a, b) = a ?? b
+  |            ^ expected `String`, found `Int`
+
+error[$typeMismatch]: `?` can return `None` here, which the declared result type doesn't allow
+  --> main.milo:4:18
+  |
+3 | g: (Option Int * String) -> String
+  |                             ------ `String` is expected because of this
+4 | g (a, b) = (x := a ?; b)
+  |                  ^ this can fail with `None`
+
+error[$typeMismatch]: `?` can return `Err String` here, which the declared result type doesn't allow
+  --> main.milo:6:46
+  |
+5 | h: List (Int | Err String) -> Int
+  |                               --- `Int` is expected because of this
+6 | h xs = case xs of | [] => 0 | [x, ..rest] => x ?
+  |                                              ^ this can fail with `Err String`
+
+error[$nothingToExit]: `?` has no block or function to exit here
+  --> main.milo:3:10
+  |
+3 | x := A 1 ?
+  |          ^ this is part of a top-level value
+  |
+  = help: `?? default` replaces the failure, and without an operator the value keeps it
+  = help: stop the program on a failure
+  |
+3 | x := A 1 !!
+  |          ~~

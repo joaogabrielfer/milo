@@ -51,7 +51,7 @@ show_rest: Value -> String
 show_rest (Con _ "Cons" [x, rest]) = ", " <> show_value x False <> show_rest rest
 show_rest _ = "]"
 
-equal: (Value, Value) -> Bool
+equal: .{P: Panics} -> (Value, Value) -> Bool
 equal (I x) (I y) = x == y
 equal (F x) (F y) = x == y
 equal (S x) (S y) = x == y
@@ -60,44 +60,44 @@ equal U U = True
 equal (Con t _ xs) (Con u _ ys) = t == u and all_equal xs ys
 equal (T xs) (T ys) = all_equal xs ys
 equal a _ = wrong "two values that `==` can compare" a
-all_equal: (List Value, List Value) -> Bool
+all_equal: .{P: Panics} -> (List Value, List Value) -> Bool
 all_equal [x, ..xs] [y, ..ys] = equal x y and all_equal xs ys
 all_equal _ _ = True
 
-less: (Value, Value) -> Bool
+less: .{P: Panics} -> (Value, Value) -> Bool
 less (I x) (I y) = x < y
 less (F x) (F y) = x < y
 less (S x) (S y) = x < y
 less a _ = wrong "two values that `<` can compare" a
 
-add: (Value, Value) -> Value
+add: .{P: Panics} -> (Value, Value) -> Value
 add (I x) (I y) = I (x + y)
 add (F x) (F y) = F (x + y)
 add a _ = wrong "two numbers" a
-subtract: (Value, Value) -> Value
+subtract: .{P: Panics} -> (Value, Value) -> Value
 subtract (I x) (I y) = I (x - y)
 subtract (F x) (F y) = F (x - y)
 subtract a _ = wrong "two numbers" a
-multiply: (Value, Value) -> Value
+multiply: .{P: Panics} -> (Value, Value) -> Value
 multiply (I x) (I y) = I (x * y)
 multiply (F x) (F y) = F (x * y)
 multiply a _ = wrong "two numbers" a
-divide: (Value, Value) -> Value
+divide: .{P: Panics} -> (Value, Value) -> Value
 divide (I x) (I y) = I (x / y)
 divide (F x) (F y) = F (x / y)
 divide a _ = wrong "two numbers" a
-remainder: (Value, Value) -> Value
+remainder: .{P: Panics} -> (Value, Value) -> Value
 remainder (I x) (I y) = I (x % y)
 remainder a _ = wrong "two `Int`s" a
-append: (Value, Value) -> Value
+append: .{P: Panics} -> (Value, Value) -> Value
 append (S x) (S y) = S (x <> y)
 append a _ = wrong "two texts" a
 
-nth: (Env, Int) -> Value
+nth: .{P: Panics} -> (Env, Int) -> Value
 nth [v, ..rest] i = if i == 0 then v else nth rest (i - 1)
 nth [] i = panic "no variable $(i)"
 
-call: (Value, Globals, List Value) -> Value
+call: .{P: Panics} -> (Value, Globals, List Value) -> Value
 call (Fn run) g args = run g args
 call f _ _ = wrong "a function" f
 
@@ -110,7 +110,7 @@ index [x, ..rest] name i = if x == name then Some i else index rest name (i + 1)
 bind (Scope locals globals modules made: Scope) (names: List String) -> Scope =
     Scope (list.fold names locals (\ls n => [n, ..ls])) globals modules made
 
-variable (name: String) (scope: Scope) -> Code = (
+variable .{W: Writes $out; P: Panics} (name: String) (scope: Scope) -> Code = (
     (Scope locals globals _ _) := scope;
     case index locals name 0 of
         | Some 0 => \_ env => (case env of | [v, .._] => v | [] => U)
@@ -122,7 +122,7 @@ variable (name: String) (scope: Scope) -> Code = (
             | None => builtin name)
 )
 
-builtin (name: String) -> Code = case name of
+builtin .{W: Writes $out; P: Panics} (name: String) -> Code = case name of
     | "show" => constant (Fn (\_ args => S (shown args)))
     | "println" => constant (Fn (\_ args => (_ := println (shown args); U)))
     | "panic" => constant (Fn (\_ args => panic (shown args)))
@@ -133,7 +133,7 @@ shown [] = ""
 
 constant (v: Value) -> Code = \_ _ => v
 
-constructor (name: String) (scope: Scope) -> Int * Int = (
+constructor .{P: Panics} (name: String) (scope: Scope) -> Int * Int = (
     (Scope _ _ _ made) := scope;
     case map.get made name of
         | Some found => found
@@ -152,7 +152,7 @@ names_of (ps: List Pat) -> List String = list.reverse (list.fold ps [] (\acc p =
 
 when (ok: Bool) (env: Env) -> Found = if ok then Found env else Missed
 
-matcher (p: Pat) (scope: Scope) -> Matcher = case p of
+matcher .{P: Panics} (p: Pat) (scope: Scope) -> Matcher = case p of
     | Any => \_ env => Found env
     | Name _ => \v env => Found [v, ..env]
     | Number n => \v env => (case v of | I x => when (x == n) env | _ => Missed)
@@ -173,7 +173,7 @@ matcher (p: Pat) (scope: Scope) -> Matcher = case p of
         ms := matchers ps scope;
         \v env => match_any ms v env
     )
-matchers (ps: List Pat) (scope: Scope) -> List Matcher = list.map ps (\p => matcher p scope)
+matchers .{P: Panics} (ps: List Pat) (scope: Scope) -> List Matcher = list.map ps (\p => matcher p scope)
 
 match_all: (List Matcher, List Value, Env) -> Found
 match_all [m, ..ms] [v, ..vs] env = m v env with Found env => match_all ms vs env
@@ -185,7 +185,7 @@ match_any [m, ..ms] v env = m v env with Missed => match_any ms v env
 
 // ---- Expressions
 
-compile (e: Expr) (scope: Scope) -> Code = case e of
+compile .{W: Writes $out; P: Panics} (e: Expr) (scope: Scope) -> Code = case e of
     | Int_ n => constant (I n)
     | Float_ x => constant (F x)
     | Str s => constant (S s)
@@ -256,16 +256,16 @@ compile (e: Expr) (scope: Scope) -> Code = case e of
     )
     | Block stmts last => block stmts last scope
 
-compile_all (es: List Expr) (scope: Scope) -> List Code = list.map es (\e => compile e scope)
+compile_all .{W: Writes $out; P: Panics} (es: List Expr) (scope: Scope) -> List Code = list.map es (\e => compile e scope)
 
 joined: (List Code, Globals, Env, String) -> String
 joined [] _ _ acc = acc
 joined [e, ..es] g env acc = joined es g env (acc <> show_value (e g env) False)
 
-field_code (e: Code) (field: String) -> Code = \g env => (case e g env of
+field_code .{P: Panics} (e: Code) (field: String) -> Code = \g env => (case e g env of
     | Mod fields => find fields field
     | v => wrong "a module with `$(field)`" v)
-find: (List (String * Value), String) -> Value
+find: .{P: Panics} -> (List (String * Value), String) -> Value
 find [] field = panic "no field `$(field)`"
 find [(name, v), ..rest] field = if name == field then v else find rest field
 
@@ -277,13 +277,13 @@ make (es: List Code) (f: List Value -> Value) -> Code = case es of
     | _ => \g env => f (run_all es g env)
 run_all (es: List Code) (g: Globals) (env: Env) -> List Value = es |> list.map (\e => e g env)
 
-call_code (f: Code) (args: List Code) -> Code = case args of
+call_code .{P: Panics} (f: Code) (args: List Code) -> Code = case args of
     | [a] => \g env => call (f g env) g [a g env]
     | [a, b] => \g env => call (f g env) g [a g env, b g env]
     | [a, b, c] => \g env => call (f g env) g [a g env, b g env, c g env]
     | _ => \g env => call (f g env) g (run_all args g env)
 
-operator (name: String) (a: Code) (b: Code) -> Code = case name of
+operator .{P: Panics} (name: String) (a: Code) (b: Code) -> Code = case name of
     | "+" => \g env => add (a g env) (b g env)
     | "-" => \g env => subtract (a g env) (b g env)
     | "*" => \g env => multiply (a g env) (b g env)
@@ -300,13 +300,13 @@ operator (name: String) (a: Code) (b: Code) -> Code = case name of
 
 Way ::= Way Matcher (Option Code) Code
 
-branch (Branch p test e: Branch) (scope: Scope) -> Way = (
+branch .{W: Writes $out; P: Panics} (Branch p test e: Branch) (scope: Scope) -> Way = (
     inner := bind scope (names_of [p]);
     test := case test of | Some t => Some (compile t inner) | None => None;
     Way (matcher p scope) test (compile e inner)
 )
 
-choose (ways: List Way) (v: Value) (g: Globals) (env: Env) -> Value = case ways of
+choose .{P: Panics} (ways: List Way) (v: Value) (g: Globals) (env: Env) -> Value = case ways of
     | [] => panic "no branch for $(show_value v False)"
     | [Way m test e, ..rest] => (case m v env of
         | Missed => choose rest v g env
@@ -317,7 +317,7 @@ choose (ways: List Way) (v: Value) (g: Globals) (env: Env) -> Value = case ways 
 Body :: (Globals, List Value, Env) -> Value
 
 /// The clauses of a function: its arguments go in the environment that it was made in.
-function (clauses: List Clause) (scope: Scope) -> Body = case clauses of
+function .{W: Writes $out; P: Panics} (clauses: List Clause) (scope: Scope) -> Body = case clauses of
     | [Clause ps e] => (
         body := compile e (bind scope (names_of ps));
         if list.all ps (\p => p is Name _) then \g args env => body g (list.reverse_onto args env)
@@ -332,13 +332,13 @@ function (clauses: List Clause) (scope: Scope) -> Body = case clauses of
         ways := list.map clauses (\(Clause ps e) => (matchers ps scope, compile e (bind scope (names_of ps))));
         \g args env => first ways g args env
     )
-first (ways: List (List Matcher * Code)) (g: Globals) (args: List Value) (env: Env) -> Value = case ways of
+first .{P: Panics} (ways: List (List Matcher * Code)) (g: Globals) (args: List Value) (env: Env) -> Value = case ways of
     | [] => panic "no clause for $(show_value (T args) False)"
     | [(ms, body), ..rest] => (case match_all ms args env of
         | Found inner => body g inner
         | Missed => first rest g args env)
 
-block (stmts: List Stmt) (last: Expr) (scope: Scope) -> Code = case stmts of
+block .{W: Writes $out; P: Panics} (stmts: List Stmt) (last: Expr) (scope: Scope) -> Code = case stmts of
     | [] => compile last scope
     | [Do e, ..rest] => (
         e := compile e scope;
@@ -392,11 +392,11 @@ defined (Do _) = []
 
 merge (a: Names) (b: Names) -> Names = map.fold b a (\acc name i => map.insert acc name i)
 
-file_names (files: map.Map String Names) (path: String) -> Names = case map.get files path of
+file_names .{P: Panics} (files: map.Map String Names) (path: String) -> Names = case map.get files path of
     | Some names => names
     | None => panic "no file `$(path)`"
 
-add_file (Program n files made functions steps: Program) (paths: List String) (Source imports types stmts: Source) -> Program = (
+add_file .{W: Writes $out; P: Panics} (Program n files made functions steps: Program) (paths: List String) (Source imports types stmts: Source) -> Program = (
     made := list.fold types made (\made (name, arity) => map.insert made name (map.size made, arity));
     (n, own) := list.fold stmts (n, map.Empty) (\acc s =>
         list.fold (defined s) acc (\(n, own) name => (n + 1, map.insert own name n)));
@@ -419,12 +419,12 @@ add_file (Program n files made functions steps: Program) (paths: List String) (S
     Program n (list.fold paths files (\files path => map.insert files path own)) made functions steps
 )
 
-store (g: Globals) (places: List Int) (values: List Value) -> Globals = case places of
+store .{P: Panics} (g: Globals) (places: List Int) (values: List Value) -> Globals = case places of
     | [] => g
     | [i, ..places] => (case values of | [v, ..values] => store (array.set g i v) places values | [] => g)
 
 /// Runs the values of all files, and then the `main` of the last one.
-run (Program n files _ functions steps: Program) (path: String) -> Value = (
+run .{P: Panics} (Program n files _ functions steps: Program) (path: String) -> Value = (
     g := list.fold functions (array.make (n + 1) U) (\g (i, f) => array.set g i f);
     g := list.fold (list.reverse steps) g (\g (Step places m e) => case m (e g []) [] of
         | Found values => store g places (list.reverse values)

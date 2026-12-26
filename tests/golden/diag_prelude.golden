@@ -1,12 +1,12 @@
 error[$typeMismatch]: mismatched types in argument 2 of `map_err`
-   --> main.milo:1:22
-   |
- 1 | x := map_err (Err 1) 2
-   |                      ^ expected `Int -> Any`, found `Int`
-   ::: std/prelude.milo:36:30
-   |
-36 | map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
-   |                              -------- `Int -> Any` is expected because of this
+    --> main.milo:1:22
+    |
+  1 | x := map_err (Err 1) 2
+    |                      ^ expected `Int -> Any`, found `Int`
+    ::: std/prelude.milo:173:30
+    |
+173 | map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
+    |                              -------- `Int -> Any` is expected because of this
 
 error[$unboundName]: unbound name `map_er`
   --> main.milo:1:6
@@ -24,9 +24,9 @@ error[$missingField]: this module lacks the field `show`
    |
  1 | implicit Showable Int = { shows x = "a" }
    |                         ^^^^^^^^^^^^^^^^^ missing `show`
-   ::: std/prelude.milo:17:11
+   ::: std/prelude.milo:19:11
    |
-17 |     show: T -> String
+19 |     show: T -> String
    |           ----------- `show` is declared here
 
 error[$wrongDefinitionOperator]: the signature doesn't declare `shows`
@@ -47,4 +47,4 @@ error[$unresolvedImplicit]: no implicit gives `S: Showable ('A -> 'A)`
 2 | x := f [\x => x]
   |      ^ `f` needs it
   |
-  = help: define one with `@implicit`, or pass one, as in `f.{…}`
+  = note: functions can't be shown

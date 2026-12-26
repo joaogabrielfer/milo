@@ -1,0 +1,130 @@
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+  --> main.milo:1:12
+  |
+1 | printed := println 1
+  |            ^^^^^^^ `println` needs it
+  |
+  = help: make it a function, or a producer that takes what it needs, as in `f .{W: Writes $out} -> …`
+  = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+  --> main.milo:2:39
+  |
+2 | declared (n: Int) -> Status IoError = println n
+  |                                       ^^^^^^^ `println` needs it
+  |
+  = help: a function with its result type written lists its effects: `declared .{W: Writes $out}`
+
+error[$unresolvedImplicit]: no implicit gives `P: Panics`
+  --> main.milo:3:35
+  |
+3 | forced (o: Option Int) -> Int = o !!
+  |                                   ^^ `!!` needs it
+  |
+  = help: a function with its result type written lists its effects: `forced .{P: Panics}`
+
+error[$unresolvedImplicit]: no implicit gives `P: Panics`
+  --> main.milo:4:41
+  |
+4 | stopped (n: Int) -> Int = if n < 0 then panic "negative" else n
+  |                                         ^^^^^ `panic` needs it
+  |
+  = help: a function with its result type written lists its effects: `stopped .{P: Panics}`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:5:55
+  |
+5 | without_the_error .{W: Writes $out} (n: Int) -> Int = (println n; n)
+  |                                                 --- expected because of this annotation
+  |                                                       ^^^^^^^^^^^^^^ expected `Int`, found `Int | Err IoError`
+  |                                                        --------- `Err IoError` leaves the block here
+  |
+  = help: handle the failure, or add it to the declared result
+  = note: `Err IoError` is not an `Int`
+
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+  --> main.milo:7:12
+  |
+6 | greet name := println name
+  |               ------- `greet` takes it because `println` needs it here
+7 | greeted := greet "ana"
+  |            ^^^^^ `greet` needs it
+  |
+  = help: make it a function, or a producer that takes what it needs, as in `f .{W: Writes $out} -> …`
+  = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+  --> main.milo:8:53
+  |
+8 | loud: Writes $out = { Channel :: $out; write text = println text }
+  |                                                     ^^^^^^^ `println` needs it
+  |
+  = help: make it a function, or a producer that takes what it needs, as in `f .{W: Writes $out} -> …`
+  = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$missingField]: this module lacks the type `Channel`
+    --> main.milo:9:27
+    |
+  9 | no_channel: Writes $out = { write _ = () }
+    |                           ^^^^^^^^^^^^^^^^ missing `Channel`
+    ::: std/prelude.milo:113:5
+    |
+113 |     Channel :: C
+    |     ------- `Channel` is declared here
+    |
+    = help: say which type it is, as in `Channel :: …`
+
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+   --> main.milo:12:57
+   |
+12 | only_err .{W: Writes $err} (n: Int) -> Status IoError = println n
+   |                                                         ^^^^^^^ `println` needs it
+   |
+   = help: a function with its result type written lists its effects: `only_err .{W: Writes $out}`
+
+error[$typeMismatch]: mismatched types in the field `panic`
+    --> main.milo:13:21
+    |
+ 13 | goes_on: Panics = { panic _ = () }
+    |                     ^^^^^ expected `Pure (String -> Void)`, found `Any -> ()`
+    ::: std/prelude.milo:118:35
+    |
+118 | Panics :: Pure { panic: String -> Void }
+    |                                   ---- `Void` is expected because of this
+    |
+    = note: `()` is not a `Void`
+
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+   --> main.milo:15:16
+   |
+15 | in_the_test := println 1
+   |                ^^^^^^^ `println` needs it
+   |
+   = help: make it a function, or a producer that takes what it needs, as in `f .{W: Writes $out} -> …`
+   = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+   --> main.milo:16:53
+   |
+16 | members: { run: () -> Status IoError } = { run () = println 1 }
+   |                                                     ^^^^^^^ `println` needs it
+   |
+   = help: make it a function, or a producer that takes what it needs, as in `f .{W: Writes $out} -> …`
+   = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$unresolvedImplicit]: no implicit gives `R: Reads`
+   --> main.milo:17:14
+   |
+17 | read_once := read_line ()
+   |              ^^^^^^^^^ `read_line` needs it
+   |
+   = help: make it a function, or a producer that takes what it needs, as in `f .{R: Reads} -> …`
+   = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$unresolvedImplicit]: no implicit gives `A: Args`
+   --> main.milo:19:36
+   |
+19 | unlisted (n: Int) -> List String = args ()
+   |                                    ^^^^ `args` needs it
+   |
+   = help: a function with its result type written lists its effects: `unlisted .{A: Args}`

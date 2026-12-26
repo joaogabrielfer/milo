@@ -134,7 +134,7 @@ impl Writer<'_> {
     fn ctor(&self, x: &Json) -> Option<CtorId> {
         let n = x["ctor_id"].as_u64()?;
         // Some and None may be there only in the new version.
-        self.region.numbers.iter().find(|(_, m)| u64::from(**m) == n).map(|(id, _)| CtorId(*id)).or((n <= 10).then_some(CtorId(n as u32)))
+        self.region.numbers.iter().find(|(_, m)| u64::from(**m) == n).map(|(id, _)| CtorId(*id)).or((n <= 12).then_some(CtorId(n as u32)))
     }
 
     /// What the part ends with. Where it can end with a call, `EXIT` is a plain value and what comes

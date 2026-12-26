@@ -50,7 +50,7 @@ escaped 114 = 13
 escaped c = c
 
 /// The parts of a text, from after its first quote to after its last.
-quoted (codes: List Int) (acc: String) (parts: List Part) (line: Int) (column: Int) -> List Part * Int * List Int = case codes of
+quoted .{P: Panics} (codes: List Int) (acc: String) (parts: List Part) (line: Int) (column: Int) -> List Part * Int * List Int = case codes of
     | [34, ..rest] => (list.reverse [Plain acc, ..parts], column + 1, rest)
     | [92, c, ..rest] => quoted rest (acc <> text.char (escaped c)) parts line (column + 2)
     | [36, 40, ..rest] => (
@@ -61,7 +61,7 @@ quoted (codes: List Int) (acc: String) (parts: List Part) (line: Int) (column: I
     | [] => fail "this text doesn't end" line
 
 /// The tokens of `$( … )`, up to its end. `depth` counts the parentheses that are open.
-inside (codes: List Int) (acc: List Token) (depth: Int) (line: Int) (column: Int) -> List Token * Int * List Int = case codes of
+inside .{P: Panics} (codes: List Int) (acc: List Token) (depth: Int) (line: Int) (column: Int) -> List Token * Int * List Int = case codes of
     | [41, ..rest] if depth == 0 => (list.reverse [Token End line column, ..acc], column + 1, rest)
     | [c, ..rest] if c == 32 => inside rest acc depth line (column + 1)
     | _ => (
@@ -93,7 +93,7 @@ symbol (codes: List Int) -> String * Int * List Int = case codes of
     | [] => ("", 0, [])
 
 /// The token at the start of `codes`, which isn't a space or a comment, and its width.
-one (codes: List Int) (line: Int) (column: Int) -> Kind * Int * List Int = case codes of
+one .{P: Panics} (codes: List Int) (line: Int) (column: Int) -> Kind * Int * List Int = case codes of
     | [34, ..rest] => (
         (parts, after, rest) := quoted rest "" [] line (column + 1);
         (Quoted parts, after - column, rest)
@@ -116,7 +116,7 @@ one (codes: List Int) (line: Int) (column: Int) -> Kind * Int * List Int = case 
         (Sym name, n, rest)
     )
 
-tokens (codes: List Int) (line: Int) (column: Int) (acc: List Token) -> List Token = case codes of
+tokens .{P: Panics} (codes: List Int) (line: Int) (column: Int) (acc: List Token) -> List Token = case codes of
     | [] => list.reverse [Token End (line + 1) 1, ..acc]
     | [32, ..rest] => tokens rest line (column + 1) acc
     | [10, ..rest] => tokens rest (line + 1) 1 acc
@@ -126,7 +126,7 @@ tokens (codes: List Int) (line: Int) (column: Int) (acc: List Token) -> List Tok
         tokens rest line (column + width) [Token token line column, ..acc]
     )
 
-lex (codes: List Int) -> List Token = tokens codes 1 1 []
+lex .{P: Panics} (codes: List Int) -> List Token = tokens codes 1 1 []
 
 kinds (all: List Token) -> List Kind = list.map all (\(Token kind _ _) => kind)
 @expect = [Lower "x", Sym ":=", Whole 12, Sym "+", Real 1.5, Upper "Some", End]

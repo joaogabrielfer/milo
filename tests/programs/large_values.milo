@@ -1,0 +1,51 @@
+// Constructors and tuples with four parts or more, which are updated in place when nothing else
+// has them, and copied when something does.
+
+Shape ::=
+    | Four Int (List Int) (List Int) Int
+    | Six Int (List Int) (List Int) (List Int) Int Int
+    deriving Showable, Eq
+
+// Each step makes the other shape, or the same one with its parts in other places.
+step v := case v of
+    | Four a xs _ d => if a % 3 == 0 then Six (a + 1) [d] xs [a] d 1 else Four (a + 1) [a] xs (-d)
+    | Six a xs _ zs d _ => if a % 4 == 0 then Four (a + 1) zs xs d else Six (a + 1) zs [a, d] xs d 2
+
+steps n v := if n == 0 then v else steps (n - 1) (step v)
+
+start := Four 0 [] [] 7
+
+@expect = "Six 1 [7] [] [0] 7 1"
+one := show (steps 1 start)
+
+@expect = "Six 2 [0] [1, 7] [7] 7 2"
+two := show (steps 2 start)
+
+@expect = "Four 5 [7] [0] 7"
+five := show (steps 5 start)
+
+// The shape before a step stays what it was.
+@expect = [True, True, True]
+the_old_one_stays := (
+    before := steps 5 start;
+    after := step before;
+    [before == steps 5 start, after == steps 6 start, start == Four 0 [] [] 7]
+)
+
+rotate n t := if n == 0 then t else (
+    (a, b, c, d, e) := t;
+    rotate (n - 1) (e, a, b, c, d)
+)
+
+@expect = ([4], 5, "a", (2, 3), 1.5)
+rotated := rotate 7 ("a", (2, 3), 1.5, [4], 5)
+
+last t := ((_, _, _, _, xs, k) := t; (k, xs))
+
+@expect = [(6, [5]), (6, [5])]
+parts_of_one_that_stays := (t := (1, "b", [3], 4, [5], 6); [last t, last t])
+
+negate x := -x
+
+@expect = [-3, 0, 9223372036854775807]
+negated := [negate 3, negate 0, negate (-9223372036854775807)]

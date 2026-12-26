@@ -33,7 +33,7 @@ The input is the VM's bytecode (`milo_vm::code::Chunk`). `compile.rs` there has 
 
 ## What isn't machine code
 
-Integers, floats, comparisons, patterns, calls, fields, and freeing or copying values are. The rest calls `runtime.rs`, which uses the VM's own functions: allocation, strings, `show`, comparing structures, `for`, builtins, and every error message.
+Integers, floats, comparisons, patterns, calls, fields, and freeing or copying values are. So are taking a constructor or tuple apart and filling its cell again, up to 8 parts (`MOST_INLINE`); with more, the code for each part costs more than it gives. The rest calls `runtime.rs`, which uses the VM's own functions: allocation, strings, `show`, comparing structures, `for`, builtins, and every error message.
 
 ## Compile time
 

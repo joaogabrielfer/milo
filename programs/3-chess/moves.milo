@@ -23,13 +23,13 @@ queen_directions := diagonal_directions <> orthogonal_directions
 absolute (value: Int) -> Int = if value < 0 then -value else value
 
 @private
-has_piece (position: Position) (file: Int) (rank: Int) (side: Side) (kind: Kind) -> Bool =
+has_piece .{P: Panics} (position: Position) (file: Int) (rank: Int) (side: Side) (kind: Kind) -> Bool =
     on_board file rank and case piece_at position (make_square file rank) of
         | Piece found_side found_kind => found_side == side and found_kind == kind
         | Empty => False
 
 @private
-ray_attacks (position: Position) (file: Int) (rank: Int) (delta_file: Int) (delta_rank: Int)
+ray_attacks .{P: Panics} (position: Position) (file: Int) (rank: Int) (delta_file: Int) (delta_rank: Int)
     (attacker: Side) (slider: Kind) -> Bool = (
     next_file := file + delta_file;
     next_rank := rank + delta_rank;
@@ -41,7 +41,7 @@ ray_attacks (position: Position) (file: Int) (rank: Int) (delta_file: Int) (delt
 
 /// True if `square` is attacked by any piece of `attacker`.
 @private
-is_attacked (position: Position) (square: Int) (attacker: Side) -> Bool = (
+is_attacked .{P: Panics} (position: Position) (square: Int) (attacker: Side) -> Bool = (
     file := square_file square;
     rank := square_rank square;
     pawn_rank := case attacker of
@@ -62,7 +62,7 @@ is_attacked (position: Position) (square: Int) (attacker: Side) -> Bool = (
 )
 
 /// True if the side to move is in check.
-in_check (position: Position) -> Bool =
+in_check .{P: Panics} (position: Position) -> Bool =
     is_attacked position (king_square position position.side) (opponent position.side)
 
 @private
@@ -81,7 +81,7 @@ update_position (position: Position) (board: Board) (next_side: Side)
 }
 
 @private
-apply_castle (position: Position) (side: Side) (king_from: Int) (king_to: Int)
+apply_castle .{P: Panics} (position: Position) (side: Side) (king_from: Int) (king_to: Int)
     (rook_from: Int) (rook_to: Int) -> Position = (
     board := position.board
         |> set_square king_from Empty
@@ -110,7 +110,7 @@ apply_castle (position: Position) (side: Side) (king_from: Int) (king_to: Int)
 )
 
 /// Apply `move` to `position` and return the resulting position.
-make_move (position: Position) (move: Move) -> Position = (
+make_move .{P: Panics} (position: Position) (move: Move) -> Position = (
     side := position.side;
     next_side := opponent side;
     case move of
@@ -150,12 +150,12 @@ make_move (position: Position) (move: Move) -> Position = (
 )
 
 /// True if `moved_side` did not leave its own king in check in `next`.
-is_legal_after (moved_side: Side) (next: Position) -> Bool =
+is_legal_after .{P: Panics} (moved_side: Side) (next: Position) -> Bool =
     not (is_attacked next (king_square next moved_side) (opponent moved_side))
 
 /// True if playing `move` from `position` leaves the moving side's king safe.
 @private
-is_legal (position: Position) (move: Move) -> Bool =
+is_legal .{P: Panics} (position: Position) (move: Move) -> Bool =
     is_legal_after position.side (make_move position move)
 
 @private
@@ -169,7 +169,7 @@ add_promotions (from: Int) (to: Int) (captured: Option Kind) (acc: List Move) ->
     ]
 
 @private
-pawn_capture (position: Position) (from: Int) (to: Int) (rank: Int) (promotion_rank: Int)
+pawn_capture .{P: Panics} (position: Position) (from: Int) (to: Int) (rank: Int) (promotion_rank: Int)
     (acc: List Move) -> List Move =
     case piece_at position to of
         | Piece target_side captured if target_side != position.side =>
@@ -181,7 +181,7 @@ pawn_capture (position: Position) (from: Int) (to: Int) (rank: Int) (promotion_r
         | _ => acc
 
 @private
-generate_pawn (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move = (
+generate_pawn .{P: Panics} (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move = (
     file := square_file square;
     rank := square_rank square;
     { step; start_rank; promotion_rank } := case position.side of
@@ -208,7 +208,7 @@ generate_pawn (position: Position) (square: Int) (captures_only: Bool) (acc: Lis
 )
 
 @private
-try_step (position: Position) (from: Int) (file: Int) (rank: Int) (piece: Kind)
+try_step .{P: Panics} (position: Position) (from: Int) (file: Int) (rank: Int) (piece: Kind)
     (captures_only: Bool) (acc: List Move) -> List Move =
     if not (on_board file rank) then acc
     else (
@@ -221,7 +221,7 @@ try_step (position: Position) (from: Int) (file: Int) (rank: Int) (piece: Kind)
     )
 
 @private
-generate_knight (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move = (
+generate_knight .{P: Panics} (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move = (
     file := square_file square;
     rank := square_rank square;
     knight_offsets |> list.fold acc (\moves (df, dr) =>
@@ -229,7 +229,7 @@ generate_knight (position: Position) (square: Int) (captures_only: Bool) (acc: L
 )
 
 @private
-generate_ray (position: Position) (from: Int) (file: Int) (rank: Int) (delta_file: Int) (delta_rank: Int)
+generate_ray .{P: Panics} (position: Position) (from: Int) (file: Int) (rank: Int) (delta_file: Int) (delta_rank: Int)
     (piece: Kind) (captures_only: Bool) (acc: List Move) -> List Move = (
     next_file := file + delta_file;
     next_rank := rank + delta_rank;
@@ -249,7 +249,7 @@ generate_ray (position: Position) (from: Int) (file: Int) (rank: Int) (delta_fil
 )
 
 @private
-generate_slider (position: Position) (square: Int) (piece: Kind) (directions: List (Int * Int))
+generate_slider .{P: Panics} (position: Position) (square: Int) (piece: Kind) (directions: List (Int * Int))
     (captures_only: Bool) (acc: List Move) -> List Move = (
     file := square_file square;
     rank := square_rank square;
@@ -258,7 +258,7 @@ generate_slider (position: Position) (square: Int) (piece: Kind) (directions: Li
 )
 
 @private
-can_castle (position: Position) (allowed: Bool) (empty_squares: List Int) (safe_squares: List Int) -> Bool = (
+can_castle .{P: Panics} (position: Position) (allowed: Bool) (empty_squares: List Int) (safe_squares: List Int) -> Bool = (
     enemy := opponent position.side;
     allowed
         and (empty_squares |> list.all (\sq => piece_at position sq is Empty))
@@ -266,7 +266,7 @@ can_castle (position: Position) (allowed: Bool) (empty_squares: List Int) (safe_
 )
 
 @private
-generate_castling (position: Position) (acc: List Move) -> List Move = case position.side of
+generate_castling .{P: Panics} (position: Position) (acc: List Move) -> List Move = case position.side of
     | White => (
         after_kingside := if can_castle position position.white_kingside [5, 6] [4, 5, 6]
             then [Castle White Kingside, ..acc] else acc;
@@ -281,7 +281,7 @@ generate_castling (position: Position) (acc: List Move) -> List Move = case posi
     )
 
 @private
-generate_king (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move = (
+generate_king .{P: Panics} (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move = (
     file := square_file square;
     rank := square_rank square;
     after_steps := king_offsets |> list.fold acc (\moves (df, dr) =>
@@ -290,7 +290,7 @@ generate_king (position: Position) (square: Int) (captures_only: Bool) (acc: Lis
 )
 
 @private
-generate_piece_moves: (Kind, Position, Int, Bool, List Move) -> List Move
+generate_piece_moves: .{P: Panics} -> (Kind, Position, Int, Bool, List Move) -> List Move
 generate_piece_moves Pawn position square captures_only acc =
     generate_pawn position square captures_only acc
 generate_piece_moves Knight position square captures_only acc =
@@ -305,30 +305,30 @@ generate_piece_moves King position square captures_only acc =
     generate_king position square captures_only acc
 
 @private
-generate_square (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move =
+generate_square .{P: Panics} (position: Position) (square: Int) (captures_only: Bool) (acc: List Move) -> List Move =
     case piece_at position square of
         | Piece side kind if side == position.side =>
             generate_piece_moves kind position square captures_only acc
         | _ => acc
 
 /// Generate all pseudo-legal moves (or only captures and promotions when `captures_only` is `True`).
-pseudo_moves (position: Position) (captures_only: Bool) -> List Move = (
-    go (square: Int) (acc: List Move) -> List Move =
+pseudo_moves .{P: Panics} (position: Position) (captures_only: Bool) -> List Move = (
+    go .{P: Panics} (square: Int) (acc: List Move) -> List Move =
         if square < 0 then acc
         else go (square - 1) (generate_square position square captures_only acc);
     go 63 []
 )
 
 /// Generate all legal moves from `position`.
-legal_moves (position: Position) -> List Move =
+legal_moves .{P: Panics} (position: Position) -> List Move =
     pseudo_moves position False |> list.filter (is_legal position _)
 
 /// Count leaf nodes at `depth` plies from `position`.
-perft: (Position, Int) -> Int
+perft: .{P: Panics} -> (Position, Int) -> Int
 perft _ 0 = 1
 perft position 1 = legal_moves position |> list.length
 perft position depth = (
-    loop (remaining: List Move) (total: Int) -> Int = case remaining of
+    loop .{P: Panics} (remaining: List Move) (total: Int) -> Int = case remaining of
         | [] => total
         | [move, ..rest] => (
             next := make_move position move;

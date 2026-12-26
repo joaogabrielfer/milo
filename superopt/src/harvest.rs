@@ -32,10 +32,8 @@ struct Watcher {
 /// Starts the lines of `watch`, so that they aren't taken for the program's own.
 pub const MARK: char = '\u{1}';
 
-impl RuntimeIo for Watcher {
-    fn write_out(&mut self, _: &str) {}
-
-    fn write_err(&mut self, text: &str) {
+impl Watcher {
+    fn note(&mut self, text: &str) {
         let Some(line) = text.strip_prefix(MARK) else { return };
         let mut parts = line.trim_end_matches('\n').split(MARK);
         let id: usize = parts.next().and_then(|n| n.parse().ok()).expect("written by `watch`");
@@ -60,6 +58,33 @@ impl RuntimeIo for Watcher {
         if self.random >> 54 == 0 && Instant::now() > self.until {
             resume_unwind(Box::new(()));
         }
+    }
+}
+
+impl RuntimeIo for Watcher {
+    fn write_out(&mut self, _: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn write_err(&mut self, text: &str) -> std::io::Result<()> {
+        self.note(text);
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn args(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn now(&self) -> i64 {
+        0
+    }
+
+    fn entropy(&mut self) -> i64 {
+        0
     }
 }
 

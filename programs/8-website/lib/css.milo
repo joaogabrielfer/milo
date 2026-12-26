@@ -29,23 +29,23 @@ variant: Variant -> String
 variant $hover = "hover"
 variant $dark = "dark"
 
-class_name (u: Utility) -> String =
+class_name .{P: Panics} (u: Utility) -> String =
     (u.prefixes |> list.map (\p => variant p <> ":") |> text.join "") <> (info u.base).name
 
 /// The last one that sets a property counts, for the same variants.
-normalize (styles: List Style) -> List Utility =
+normalize .{P: Panics} (styles: List Style) -> List Utility =
     styles |> list.flat_map utilities |> list.reverse |> list.dedupe_by conflict_key |> list.reverse
 
 @private
-conflict_key (u: Utility) -> String =
+conflict_key .{P: Panics} (u: Utility) -> String =
     (u.prefixes |> list.map variant |> text.join ":") <> "/" <> (info u.base).property
 
 /// One rule for each utility.
-sheet (styles: List Style) -> String =
+sheet .{P: Panics} (styles: List Style) -> String =
     styles |> list.flat_map utilities |> list.dedupe_by class_name |> list.map rule |> text.join "\n"
 
 @private
-rule (u: Utility) -> String = (
+rule .{P: Panics} (u: Utility) -> String = (
     { name; property; value } := info u.base;
     escaped := u.prefixes |> list.map (\p => variant p <> "\\:") |> text.join "";
     pseudo := if list.any u.prefixes (_ == $hover) then ":hover" else "";
@@ -61,7 +61,7 @@ utility (name: String) (property: String) (value: String) -> Info =
     { =name; =property; =value }
 
 @private
-info: Style -> Info
+info: .{P: Panics} -> Style -> Info
 info Block = utility "block" "display" "block"
 info (PadX n) = utility "px-$(n)" "padding-inline" (spacing n)
 info (PadY n) = utility "py-$(n)" "padding-block" (spacing n)

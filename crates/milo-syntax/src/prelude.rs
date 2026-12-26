@@ -1,7 +1,7 @@
 //! The prelude, `std/prelude.milo`: a file outside of every file.
 //!
-//! It is parsed and linked once in each thread. A program gets the parts that it uses, so a
-//! program without implicits pays nothing for it. Its types and constructors have plain names,
+//! It is parsed and linked once in each thread. A program gets the parts that it may use, and the
+//! type checker only checks the ones that it does use. Its types and constructors have plain names,
 //! as the built-in ones do. Its values start with `~prelude`.
 
 use crate::ast::{Attr, CtorParam, Def, DefLhs, Item, ItemKind, TypeKind};
@@ -23,7 +23,26 @@ pub const PRELUDE_PATH: &str = "std/prelude.milo";
 pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
 
 /// The signatures that it has implicits of, each with a member that only it has.
-const SIGNATURES: &[(&str, &str)] = &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error")];
+const SIGNATURES: &[(&str, &str)] =
+    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write"), ("Sequence", "uncons"), ("Try", "split")];
+
+/// The signatures of the operators that give a result of another type, each with its member. The
+/// operators only look for modules of the ones that a program names: without another module, only
+/// numbers, strings and lists fit.
+pub const ARITHMETIC: &[(&str, &str)] =
+    &[("Add", "add"), ("Sub", "sub"), ("Mul", "mul"), ("Div", "div"), ("Rem", "rem"), ("Concat", "concat"), ("Neg", "neg")];
+
+/// The implicit of the prelude that a program has if it names `signature`, one of `ARITHMETIC`.
+pub fn arithmetic_instance(signature: &str) -> String {
+    let of = if signature == "Concat" { "string" } else { "int" };
+    format!("{PRELUDE}.{}_{of}", signature.to_lowercase())
+}
+
+/// What the root gives, which the type checker looks for by this name.
+pub const ROOT: &str = "~prelude.root";
+/// The effects that it gives by itself, each with its member.
+const BASE: &[(&str, &str)] =
+    &[("Terminal", "print"), ("Reads", "read_line"), ("Args", "args"), ("Clock", "now"), ("Entropy", "entropy"), ("Panics", "panic")];
 
 /// The functions that what is derived for `signature` uses, by their names in a program.
 fn parts(signature: &str) -> impl Iterator<Item = String> {
@@ -31,7 +50,7 @@ fn parts(signature: &str) -> impl Iterator<Item = String> {
 }
 
 /// Functions of the runtime that only the prelude uses.
-pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted"];
+pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted", "first_piece", "print_out", "print_err", "stop", "next_line", "given_args", "time_now", "random_bits"];
 
 struct Prelude {
     items: Vec<Item>,
@@ -41,6 +60,9 @@ struct Prelude {
     reads: Vec<Vec<String>>,
     /// The implicits of each signature.
     implicits: HashMap<String, Vec<usize>>,
+    /// The implicits for a type that the prelude declares, and that type. A program that doesn't use
+    /// the type has no use for them.
+    about: HashMap<usize, String>,
     /// Whether an item takes implicit arguments.
     takes: Vec<bool>,
     /// The names that programs can't use, because they are `@private`.
@@ -73,15 +95,21 @@ impl Prelude {
         let is_implicit = |i: &&usize| items[**i].attrs.iter().any(|a: &Attr| a.is("implicit"));
         let all: Vec<usize> = (0..items.len()).collect();
         let mut implicits: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut about = HashMap::new();
         for i in all.iter().filter(is_implicit) {
             let ItemKind::Def(Def { ret: Some((_, ty)), .. }) = &items[*i].kind else { panic!("an implicit without a type") };
-            let TypeKind::Named { path, .. } = &ty.kind else { panic!("an implicit for no signature") };
+            let TypeKind::Named { path, args } = &ty.kind else { panic!("an implicit for no signature") };
+            if let Some(TypeKind::Named { path, .. }) = args.first().map(|a| &a.kind) {
+                if by_name.contains_key(&path[0].name) {
+                    about.insert(*i, path[0].name.clone());
+                }
+            }
             implicits.entry(path[0].name.clone()).or_default().push(*i);
         }
         let takes = items.iter().map(|i| matches!(&i.kind, ItemKind::Def(d) if !d.implicits.is_empty())).collect();
         let reads = items.iter().map(reads_of_item).collect();
         let private = by_name.iter().filter(|(_, of)| of.iter().any(|i| is_private(&items[*i]))).map(|(n, _)| n.clone()).collect();
-        Self { private, items, by_name, reads, implicits, takes }
+        Self { private, items, by_name, reads, implicits, about, takes }
     }
 }
 
@@ -121,8 +149,12 @@ pub(crate) struct Wanted {
     pub is_prelude: bool,
     /// The names that no file defines.
     pub names: HashSet<String>,
+    /// The ones that only the types of `@expect_type` have.
+    pub mentioned: HashSet<String>,
     /// Something takes implicit arguments, so any implicit may be what fits.
     pub implicits: bool,
+    /// A `for` may be over something with a `Sequence`.
+    walks: bool,
     /// The sizes of its tuples, as bits.
     tuples: u128,
 }
@@ -138,25 +170,83 @@ impl Wanted {
         self.names.extend(parts(signature));
     }
 
+    /// `println` and `panic` ask for `signature`, and the root may give it.
+    pub fn effect(&mut self, signature: &str) {
+        self.implicits = true;
+        self.names.extend([signature.to_string(), ROOT.to_string()]);
+    }
+
+    /// `!!`, `main` and tests show the errors that end them.
+    pub fn shows_errors(&mut self) {
+        self.implicits = true;
+        self.names.insert("Error".to_string());
+    }
+
+    /// `==`, `<` and `show` can be for anything. The type checker leaves out what isn't used.
+    pub fn operators(&mut self) {
+        self.implicits = true;
+        self.names.extend(["Eq", "Ord", "Showable"].map(str::to_string));
+    }
+
+    /// `for` can be over any type that has a `Sequence`.
+    pub fn sequence(&mut self) {
+        if !self.is_prelude {
+            self.walks = true;
+        }
+    }
+
     /// Notes a member of a signature, because one of the prelude's fits any with the same members.
     pub fn member(&mut self, name: &str) {
-        if let Some((signature, _)) = SIGNATURES.iter().find(|(_, member)| *member == name) {
+        // `split` is a name that much else has: see `arithmetic`.
+        if let Some((signature, _)) = SIGNATURES.iter().find(|(s, member)| *member == name && *s != "Try") {
             self.names.insert(signature.to_string());
         }
+        if BASE.iter().any(|(_, member)| *member == name) {
+            self.names.insert(ROOT.to_string());
+        }
+    }
+
+    /// Notes the members of a signature that is for an operator, as `Mul` and `Try` in the prelude are.
+    pub fn arithmetic(&mut self, members: &[&str]) {
+        if ["split", "Value", "Failure"].iter().all(|m| members.contains(m)) {
+            self.names.insert("Try".to_string());
+        }
+        for (signature, member) in ARITHMETIC {
+            if members.contains(member) && (*signature == "Neg" || members.contains(&"R")) {
+                self.names.insert(signature.to_string());
+            }
+        }
+    }
+
+    /// Whether the program names `Sequence` or has a module like it.
+    pub fn names_sequence(&self) -> bool {
+        self.names.contains("Sequence")
+    }
+
+    /// The same for `Try`.
+    pub fn names_try(&self) -> bool {
+        self.names.contains("Try")
+    }
+
+    /// Whether the program has signatures of the prelude whose modules say a type. One that only
+    /// has loops has no use for what the type checker does for those.
+    pub fn names_types(&self) -> bool {
+        self.names_sequence() || self.names_try() || ARITHMETIC.iter().any(|(s, _)| self.names.contains(*s))
     }
 
     /// The items to put before the ones of the program.
     pub fn items(&self) -> Vec<Item> {
-        if self.names.is_empty() && !self.implicits {
+        if self.names.is_empty() && self.mentioned.is_empty() && !self.implicits && !self.walks {
             return Vec::new();
         }
         let p = prelude();
         let mut needed = vec![false; p.items.len()];
         let of = |name: &str| p.by_name.get(name).into_iter().flatten().copied();
-        let mut waiting: Vec<usize> = self.names.iter().flat_map(|n| of(n)).collect();
-        let mut implicits = self.implicits;
+        let mut waiting: Vec<usize> = self.names.iter().chain(&self.mentioned).map(String::as_str).chain(self.walks.then_some("Sequence")).flat_map(of).collect();
+        let mut implicits = self.implicits || self.walks || self.names_types();
         // Only what mentions a signature can need a module of it.
         let mut signatures: Vec<&str> = Vec::new();
+        let mut about: Vec<usize> = Vec::new();
         loop {
             while let Some(i) = waiting.pop() {
                 if !std::mem::replace(&mut needed[i], true) {
@@ -164,15 +254,29 @@ impl Wanted {
                     implicits |= p.takes[i];
                 }
             }
-            for (name, _) in SIGNATURES {
+            for (name, _) in SIGNATURES.iter().chain(ARITHMETIC) {
                 if implicits && !signatures.contains(name) && of(name).any(|i| needed[i]) {
                     signatures.push(name);
-                    waiting.extend(p.implicits.get(*name).into_iter().flatten());
+                    let of_all = p.implicits.get(*name).into_iter().flatten();
+                    let (later, now): (Vec<usize>, Vec<usize>) = of_all.partition(|i| p.about.contains_key(i));
+                    waiting.extend(now);
+                    about.extend(later);
                     if self.tuples != 0 && DERIVABLE.contains(name) {
                         waiting.extend(parts(name).flat_map(|n| of(&n).collect::<Vec<_>>()));
                     }
                 }
             }
+            // A function that asks for one gets it from the root in the end.
+            if BASE.iter().any(|(name, _)| of(name).any(|i| needed[i])) {
+                waiting.extend(of(ROOT).filter(|i| !needed[*i]));
+            }
+            about.retain(|i| {
+                let is_used = of(&p.about[i]).any(|t| needed[t]);
+                if is_used {
+                    waiting.push(*i);
+                }
+                !is_used
+            });
             if waiting.is_empty() {
                 break;
             }

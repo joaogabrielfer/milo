@@ -12,58 +12,58 @@ error[$unknownImplicit]: `disp` takes 1 implicit argument
    |
    = note: it takes `S: Showable 'A`
 
-error[$unknownImplicit]: `println` takes no implicit arguments
+error[$unknownImplicit]: `plain` takes no implicit arguments
    --> implicits.milo:12:15
    |
-12 | takes_none := println.{show_int} 1
-   |               ^^^^^^^^^^^^^^^^^^ this is `Any -> () | Err ?`
+12 | takes_none := plain.{show_int} 1
+   |               ^^^^^^^^^^^^^^^^ this is `Int -> Int`
 
 error[$typeMismatch]: `S` takes a module
-   --> implicits.milo:13:23
+   --> implicits.milo:14:23
    |
-13 | not_a_module := disp.{"a"} 1
+14 | not_a_module := disp.{"a"} 1
    |                       ^^^ expected `Showable 'A`, found `String`
 
 error[$typeMismatch]: mismatched types in argument 1
-   --> implicits.milo:14:35
+   --> implicits.milo:15:35
    |
  4 | show_int: Showable Int = { show x = "$(x)" }
    |                    --- `Int` is expected because of this
 ...
-14 | wrong_type := disp.{S = show_int} "a"
+15 | wrong_type := disp.{S = show_int} "a"
    |                                   ^^^ expected `Int`, found `String`
 
 error[$unknownImplicit]: `S` is given twice
-   --> implicits.milo:15:30
+   --> implicits.milo:16:30
    |
-15 | twice := disp.{S = show_int; S = other} 1
+16 | twice := disp.{S = show_int; S = other} 1
    |                              ^ given again here
 
 error[$ambiguousImplicit]: more than one implicit fits `S: Showable Int`
-   --> implicits.milo:20:5
+   --> implicits.milo:21:5
    |
-18 |     a: Showable Int = { show _ = "a" };
+19 |     a: Showable Int = { show _ = "a" };
    |     - this one fits
-19 |     implicit other;
+20 |     implicit other;
    |              ----- this one fits
-20 |     disp 1
+21 |     disp 1
    |     ^^^^ `disp` needs one
    |
    = help: choose one, as in `disp.{a}`, or register one of them in a narrower scope
 
 error[$unresolvedImplicit]: no implicit gives `L: Loop Int`
-   --> implicits.milo:25:12
+   --> implicits.milo:26:12
    |
-25 | endless := run 1
+26 | endless := run 1
    |            ^^^ `run` needs it
    |
    = help: define one with `@implicit`, or pass one, as in `run.{…}`
    = note: a candidate that fits needs the same thing again, or something larger, without an end
 
 error[$arityMismatch]: every clause has the same implicit parameters, and the first has 1 parameter
-   --> implicits.milo:27:11
+   --> implicits.milo:28:11
    |
-27 | clauses .{A: Showable 'T; B: Showable Int} x := "b"
+28 | clauses .{A: Showable 'T; B: Showable Int} x := "b"
    |           ^^^^^^^^^^^^^^ this clause has 2
    |
    = help: write them once, in the first clause

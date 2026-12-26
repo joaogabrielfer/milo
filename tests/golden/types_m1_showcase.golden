@@ -22,4 +22,4 @@ shadowed : Int
 summary : String
 tail_call_gcd : () -> Bool
 short_circuit_boolean : () -> Bool
-main : () -> () | Err ?
+main : () -> () | Err IoError

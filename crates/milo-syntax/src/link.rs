@@ -71,9 +71,13 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     let Some(root) = sources.last() else { panic!("a program has a file") };
     let (module_attrs, span, several) = (Vec::new(), root.file.span, sources.len() > 1);
     let last = sources.len() - 1;
-    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
+    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, names_sequence: false, names_try: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
     for (i, source) in sources.into_iter().enumerate() {
         file.module_attrs.extend(source.file.module_attrs.iter().cloned());
+        let ends = |i: &Item| i.attrs.iter().any(|a| a.is("test")) || matches!(&i.kind, ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) if id.name == "main");
+        if i == last && source.file.items.iter().any(ends) {
+            l.wanted.shows_errors();
+        }
         let items = l.file(source, i == last, several);
         file.items.extend(items);
     }
@@ -85,8 +89,11 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     derived.iter().for_each(|d| l.wanted.derived(&d.signature));
     file.derived = derived;
     l.diagnostics.extend(cannot);
+    l.wanted.operators();
     file.items.splice(0..0, l.wanted.items());
-    file.hides_types = l.hides_types;
+    file.hides_types = l.hides_types || l.wanted.names_types();
+    file.names_sequence = l.wanted.names_sequence();
+    file.names_try = l.wanted.names_try();
     file.names = l.names;
     let mut diagnostics = l.diagnostics;
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
@@ -100,7 +107,7 @@ pub(crate) fn link_prelude(file: File, derived: FileId) -> Vec<Item> {
     let span = file.span;
     let mut items = l.file(Source { file, stem: "prelude".into(), imports: HashMap::new() }, false, false);
     items.append(&mut l.lifted);
-    assert!(l.diagnostics.is_empty() && !l.hides_types, "the prelude has mistakes: {:?}", l.diagnostics);
+    assert!(l.diagnostics.is_empty(), "the prelude has mistakes: {:?}", l.diagnostics);
     let (_, cannot) = expand(&mut items, &l.derive_in, derived);
     assert!(cannot.is_empty(), "the prelude derives what it can't: {cannot:?}");
     // Nothing can read it as a module.
@@ -1023,7 +1030,9 @@ mod tests {
             let imports = parsed.file.imports.iter().filter_map(|(p, _)| Some((p.clone(), find(p)?))).collect();
             Source { file: parsed.file, stem: stem.to_string(), imports }
         });
-        link(sources.collect())
+        let mut result = link(sources.collect());
+        result.file.items.retain(|i| !crate::is_prelude(i.span.file));
+        result
     }
 
     /// The names at the top of the linked file.

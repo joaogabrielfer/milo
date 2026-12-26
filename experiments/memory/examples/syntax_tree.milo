@@ -62,7 +62,7 @@ new_nodes () :> Nodes = {
     )
     read h p = case drop h.nodes (mem.index p) of
         | [x, .._] => (h, x)
-        | [] => panic "a pointer always fits its own heap"
+        | [] => unreachable "a pointer always fits its own heap"
     string h t = (
         at := mem.text_at t;
         (h, join (take (drop h.text at.start) at.count))

@@ -438,6 +438,24 @@ impl<'a> Ranges<'a> {
                 self.write(Place::Part(CTOR_CONS.0, 1), Any);
                 Any
             }
+            // It goes around with anything, and only ends by leaving a block around it.
+            IrExprKind::Loop { slot, init, body } => {
+                self.expr(init, vis);
+                self.set(*slot, Any);
+                self.expr(body, vis);
+                Never
+            }
+            // What the machine makes itself is in no `MakeCtor`.
+            IrExprKind::Builtin(b) => {
+                let made: &[(u32, u16)] = match b {
+                    BuiltinId::FirstPiece | BuiltinId::Args => &[(CTOR_CONS.0, 0), (CTOR_CONS.0, 1)],
+                    BuiltinId::ReadLine => &[(milo_ir::CTOR_SOME.0, 0), (milo_ir::CTOR_OTHER.0, 0)],
+                    BuiltinId::PrintOut | BuiltinId::PrintErr => &[(milo_ir::CTOR_OTHER.0, 0)],
+                    _ => &[],
+                };
+                made.iter().for_each(|(c, i)| self.write(Place::Part(*c, *i), Any));
+                Any
+            }
             IrExprKind::EarlyReturn { target, value } => {
                 let v = self.expr(value, vis);
                 match (target, self.me) {

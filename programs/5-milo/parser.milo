@@ -17,7 +17,7 @@ wrong (expected: String) (ts: Tokens) := case ts of
     | [] => panic "expected $(expected)"
 
 /// What comes after the symbol or keyword `name`, which has to be there.
-expect (ts: Tokens) (name: String) -> Tokens = case ts of
+expect .{P: Panics} (ts: Tokens) (name: String) -> Tokens = case ts of
     | [Token (Sym found | Lower found) _ _, ..rest] if found == name => rest
     | _ => wrong "`$(name)`" ts
 
@@ -46,12 +46,12 @@ skip_type (ts: Tokens) (ends: String -> Bool) (depth: Int) -> Tokens = case ts o
 
 // ---- Patterns
 
-patterns (ts: Tokens) (acc: List Pat) -> List Pat * Tokens = (
+patterns .{P: Panics} (ts: Tokens) (acc: List Pat) -> List Pat * Tokens = (
     (p, ts) := pattern ts;
     if at ts "," then patterns (expect ts ",") [p, ..acc] else (list.reverse [p, ..acc], ts)
 )
 
-list_pattern (ts: Tokens) -> Pat * Tokens =
+list_pattern .{P: Panics} (ts: Tokens) -> Pat * Tokens =
     if at ts "]" then (Made "Nil" [], expect ts "]")
     else if at ts ".." then (
         (p, ts) := pattern (expect ts "..");
@@ -70,7 +70,7 @@ starts_pattern (ts: Tokens) -> Bool = case ts of
     | _ => True
 
 /// A pattern that is an argument.
-small_pattern (ts: Tokens) -> Pat * Tokens = case ts of
+small_pattern .{P: Panics} (ts: Tokens) -> Pat * Tokens = case ts of
     | [Token (Lower "_") _ _, ..rest] => (Any, rest)
     | [Token (Lower name) _ _, ..rest] => (Name name, rest)
     | [Token (Upper "True") _ _, ..rest] => (Flag True, rest)
@@ -89,13 +89,13 @@ small_pattern (ts: Tokens) -> Pat * Tokens = case ts of
     )
     | _ => wrong "a pattern" ts
 
-arguments (ts: Tokens) (acc: List Pat) -> List Pat * Tokens =
+arguments .{P: Panics} (ts: Tokens) (acc: List Pat) -> List Pat * Tokens =
     if starts_pattern ts then (
         (p, ts) := small_pattern ts;
         arguments ts [p, ..acc]
     ) else (list.reverse acc, ts)
 
-one_pattern (ts: Tokens) -> Pat * Tokens = case ts of
+one_pattern .{P: Panics} (ts: Tokens) -> Pat * Tokens = case ts of
     | [Token (Upper name) _ _, ..rest] if name != "True" and name != "False" => (
         (ps, ts) := arguments rest [];
         (Made name ps, ts)
@@ -103,8 +103,8 @@ one_pattern (ts: Tokens) -> Pat * Tokens = case ts of
     | _ => small_pattern ts
 
 /// `p | q | …`. The branches of a `case` use this too: a `|` after a pattern is never a new branch.
-pattern (ts: Tokens) -> Pat * Tokens = (
-    go (ts: Tokens) (acc: List Pat) -> List Pat * Tokens = (
+pattern .{P: Panics} (ts: Tokens) -> Pat * Tokens = (
+    go .{P: Panics} (ts: Tokens) (acc: List Pat) -> List Pat * Tokens = (
         (p, ts) := one_pattern ts;
         if at ts "|" then go (expect ts "|") [p, ..acc] else (list.reverse [p, ..acc], ts)
     );
@@ -134,7 +134,7 @@ starts_argument (ts: Tokens) -> Bool = case ts of
     | [Token (Lower name) _ _, .._] => not (is_keyword name)
     | _ => True
 
-expr (ts: Tokens) -> Expr * Tokens = case ts of
+expr .{P: Panics} (ts: Tokens) -> Expr * Tokens = case ts of
     | [Token (Lower "if") _ _, ..rest] => (
         (c, ts) := expr rest;
         (a, ts) := expr (expect ts "then");
@@ -161,7 +161,7 @@ expr (ts: Tokens) -> Expr * Tokens = case ts of
         ) else (e, ts)
     )
 
-branches (ts: Tokens) (acc: List Branch) -> List Branch * Tokens =
+branches .{P: Panics} (ts: Tokens) (acc: List Branch) -> List Branch * Tokens =
     if at ts "|" and not (at_item ts) then (
         (p, ts) := pattern (expect ts "|");
         (test, ts) := if at ts "if" then (
@@ -172,12 +172,12 @@ branches (ts: Tokens) (acc: List Branch) -> List Branch * Tokens =
         branches ts [Branch p test e, ..acc]
     ) else (list.reverse acc, ts)
 
-binary (ts: Tokens) (least: Int) -> Expr * Tokens = (
+binary .{P: Panics} (ts: Tokens) (least: Int) -> Expr * Tokens = (
     (left, ts) := prefix ts;
     more left ts least
 )
 
-more (left: Expr) (ts: Tokens) (least: Int) -> Expr * Tokens = case ts of
+more .{P: Panics} (left: Expr) (ts: Tokens) (least: Int) -> Expr * Tokens = case ts of
     | [Token _ _ 1, .._] => (left, ts)
     | [Token (Lower "is") _ _, ..rest] if least <= 4 => (
         (p, ts) := pattern rest;
@@ -211,7 +211,7 @@ with_holes (es: List Expr) (make: List Expr -> Expr) -> Expr = (
         | (params, es) => Lambda (list.reverse params) (make (list.reverse es))
 )
 
-prefix (ts: Tokens) -> Expr * Tokens = case ts of
+prefix .{P: Panics} (ts: Tokens) -> Expr * Tokens = case ts of
     | [Token (Lower "not") _ _, ..rest] => (
         (e, ts) := prefix rest;
         (Not_ e, ts)
@@ -228,13 +228,13 @@ prefix (ts: Tokens) -> Expr * Tokens = case ts of
         ) else (f, ts)
     )
 
-operands (ts: Tokens) (acc: List Expr) -> List Expr * Tokens =
+operands .{P: Panics} (ts: Tokens) (acc: List Expr) -> List Expr * Tokens =
     if starts_argument ts then (
         (e, ts) := primary ts;
         operands ts [e, ..acc]
     ) else (list.reverse acc, ts)
 
-primary (ts: Tokens) -> Expr * Tokens = (
+primary .{P: Panics} (ts: Tokens) -> Expr * Tokens = (
     (e, ts) := atom ts;
     fields e ts
 )
@@ -244,14 +244,14 @@ fields (e: Expr) (ts: Tokens) -> Expr * Tokens = case ts of
     | [Token (Sym ".") _ _, Token (Upper name) _ _, ..rest] => (Ctor name, rest)
     | _ => (e, ts)
 
-part_of_text (part: Part) -> Expr = case part of
+part_of_text .{P: Panics} (part: Part) -> Expr = case part of
     | Plain text => Str text
     | Code tokens => (
         (e, _) := expr tokens;
         Call (Var "show") [e]
     )
 
-atom (ts: Tokens) -> Expr * Tokens = case ts of
+atom .{P: Panics} (ts: Tokens) -> Expr * Tokens = case ts of
     | [Token (Lower name) _ _, ..rest] => (Var name, rest)
     | [Token (Whole n) _ _, ..rest] => (Int_ n, rest)
     | [Token (Real x) _ _, ..rest] => (Float_ x, rest)
@@ -269,8 +269,8 @@ cons (acc: List Expr) (rest: Expr) -> Expr = case acc of
     | [] => rest
     | [e, ..acc] => cons acc (Call (Ctor "Cons") [e, rest])
 
-items (ts: Tokens) -> Expr * Tokens = (
-    go (ts: Tokens) (acc: List Expr) -> Expr * Tokens =
+items .{P: Panics} (ts: Tokens) -> Expr * Tokens = (
+    go .{P: Panics} (ts: Tokens) (acc: List Expr) -> Expr * Tokens =
         if at ts "]" then (cons acc (Ctor "Nil"), expect ts "]")
         else if at ts ".." then (
             (e, ts) := expr (expect ts "..");
@@ -283,7 +283,7 @@ items (ts: Tokens) -> Expr * Tokens = (
     go ts []
 )
 
-members (ts: Tokens) (from: List Expr) (acc: List (String * Expr)) -> Expr * Tokens = case ts of
+members .{P: Panics} (ts: Tokens) (from: List Expr) (acc: List (String * Expr)) -> Expr * Tokens = case ts of
     | [Token (Sym "}") _ _, ..rest] => (Module (list.reverse from) (list.reverse acc), rest)
     | [Token (Sym ";") _ _, ..rest] => members rest from acc
     | [Token (Sym "..") _ _, ..rest] => (
@@ -299,7 +299,7 @@ members (ts: Tokens) (from: List Expr) (acc: List (String * Expr)) -> Expr * Tok
     | _ => wrong "a field" ts
 
 /// `(e)`, a tuple or a block, from after its `(`.
-parens (ts: Tokens) -> Expr * Tokens =
+parens .{P: Panics} (ts: Tokens) -> Expr * Tokens =
     if defines ts 0 then block ts []
     else (
         (e, ts) := expr ts;
@@ -308,7 +308,7 @@ parens (ts: Tokens) -> Expr * Tokens =
         else (e, expect (if at ts ":" then skip_type ts (\name => name == ")") 0 else ts) ")")
     )
 
-tuple (ts: Tokens) (acc: List Expr) -> Expr * Tokens = (
+tuple .{P: Panics} (ts: Tokens) (acc: List Expr) -> Expr * Tokens = (
     (e, ts) := expr ts;
     if at ts "," then tuple (expect ts ",") [e, ..acc] else (Pair (list.reverse [e, ..acc]), expect ts ")")
 )
@@ -327,7 +327,7 @@ defines (ts: Tokens) (depth: Int) -> Bool = case ts of
     | [_, ..rest] => defines rest depth
     | [] => False
 
-block (ts: Tokens) (acc: List Stmt) -> Expr * Tokens =
+block .{P: Panics} (ts: Tokens) (acc: List Stmt) -> Expr * Tokens =
     if at ts ")" then (
         case acc of
             | [Do last, ..before] => (Block (grouped before []) last, expect ts ")")
@@ -358,7 +358,7 @@ grouped (last_first: List Stmt) (acc: List Stmt) -> List Stmt = case last_first 
     | [] => acc
 
 /// `f a b := e`, `f a -> T = e`, `x := e` or `(a, b) := e`.
-definition (ts: Tokens) -> Stmt * Tokens = case ts of
+definition .{P: Panics} (ts: Tokens) -> Stmt * Tokens = case ts of
     | [Token (Lower name) _ _, ..rest] if name != "_" => (
         (ps, ts) := arguments rest [];
         ts := if at ts "->" or at ts ":" then skip_type ts (\name => name == "=" or name == ":=") 0 else ts;
@@ -373,7 +373,7 @@ definition (ts: Tokens) -> Stmt * Tokens = case ts of
         (Let p e, ts)
     )
 
-assigned (ts: Tokens) -> Tokens = if at ts "=" then expect ts "=" else expect ts ":="
+assigned .{P: Panics} (ts: Tokens) -> Tokens = if at ts "=" then expect ts "=" else expect ts ":="
 
 // ---- Files
 
@@ -386,7 +386,7 @@ count_parts (ts: Tokens) (n: Int) -> Int * Tokens = case ts of
     | [_, ..rest] => count_parts rest (n + 1)
     | [] => (n, [])
 
-constructors (ts: Tokens) (acc: List (String * Int)) -> List (String * Int) * Tokens =
+constructors .{P: Panics} (ts: Tokens) (acc: List (String * Int)) -> List (String * Int) * Tokens =
     if at_item ts then (acc, ts)
     else case ts of
         | [Token (Sym "|") _ _, ..rest] => constructors rest acc
@@ -404,13 +404,13 @@ declares [Token (Lower _) _ _, Token (Sym ":") _ _, ..rest] = at_item (skip_type
 declares _ = False
 
 /// The name of a file without its directory, which is all that this compiler looks at.
-file (ts: Tokens) -> String * Tokens = case ts of
+file .{P: Panics} (ts: Tokens) -> String * Tokens = case ts of
     | [Token (Quoted [Plain path]) _ _, ..rest] => (path, rest)
     | _ => wrong "a path" ts
 
-parse (ts: Tokens) -> Source = go ts [] [] []
+parse .{P: Panics} (ts: Tokens) -> Source = go ts [] [] []
 
-go (ts: Tokens) (imports: List Import) (made: List (String * Int)) (acc: List Stmt) -> Source = case ts of
+go .{P: Panics} (ts: Tokens) (imports: List Import) (made: List (String * Int)) (acc: List Stmt) -> Source = case ts of
     | [Token End _ _, .._] => Source imports made (grouped acc [])
     // Metadata is for `milo test`: the definition after an `@expect` is like any other.
     | [Token (Sym "@") _ _, _, ..rest] => go (skip_item rest) imports made acc

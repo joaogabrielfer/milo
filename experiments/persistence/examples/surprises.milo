@@ -1,0 +1,72 @@
+/// (Persistence experiment: see experiments/persistence/README.md.)
+/// Values that hold functions, and what to save instead. Runs today: `milo test`.
+use "../std/storable.milo" { self, Data, Items, Case, Text, Whole, Storable, LoadError, Expected, fail }
+
+// ---- A set holds its ordering, which is a function -------------------------------------------------
+
+/// As in docs/03, "Store the Evidence".
+SortedSet T :: { ord: Ord T; items: List T }
+
+from_list .{O: Ord 'T} (xs: List 'T) -> SortedSet 'T = { ord = O; items = sorted O xs [] }
+
+sorted (ord: Ord 'T) (xs: List 'T) (done: List 'T) -> List 'T = case xs of
+    | [] => done
+    | [x, ..rest] => sorted ord rest (insert ord done x)
+
+insert (ord: Ord 'T) (xs: List 'T) (x: 'T) -> List 'T = case xs of
+    | [] => [x]
+    | [y, ..rest] => case ord.compare x y of
+        | Less => [x, ..xs]
+        | Equal => xs
+        | Greater => [y, ..insert ord rest x]
+
+/// Only the items are saved. Whoever loads them gives the ordering, so they are sorted again:
+/// trusting the saved order would break the set when the two differ.
+implicit .{S: Storable 'T; O: Ord 'T} -> Storable (SortedSet 'T) = {
+    save set = storable.save set.items
+    load data = case storable.load data of
+        | Ok (items: List 'T) => Ok (from_list items)
+        | Err e => Err e
+}
+
+backwards: Ord Int = {
+    compare a b = if a > b then Less else if a < b then Greater else Equal
+}
+
+saved_backwards := storable.save (from_list.{backwards} [1, 3, 2])
+
+@expect = Items [Whole 3, Whole 2, Whole 1]
+as_it_was := saved_backwards
+
+/// This file's `Ord Int` is the prelude's.
+@expect = Ok [1, 2, 3]
+sorted_again := case (storable.load saved_backwards : Result (SortedSet Int) LoadError) of
+    | Ok set => Ok set.items
+    | Err e => Err e
+
+// ---- Save what to do, and not the function that does it -----------------------------------------------
+
+/// Not `{ next: Int -> Int }`: a constructor says which function, and that can be saved.
+Repeat ::= Every Int | Doubling
+
+next (repeat: Repeat) (now: Int) -> Int = case repeat of
+    | Every n => now + n
+    | Doubling => now * 2
+
+/// `deriving Storable` would write this.
+implicit Storable Repeat = {
+    save r = case r of
+        | Every n => Case "Every" [storable.save n]
+        | Doubling => Case "Doubling" []
+    load data = case data of
+        | Case "Every" [n] => (case storable.load n of
+            | Ok n => Ok (Every n)
+            | Err e => Err e)
+        | Case "Doubling" [] => Ok Doubling
+        | _ => fail (Expected "`Every` or `Doubling`")
+}
+
+@expect = Ok 15
+after_loading := case (storable.load (Case "Every" [Whole 5]) : Result Repeat LoadError) of
+    | Ok repeat => Ok (next repeat 10)
+    | Err e => Err e

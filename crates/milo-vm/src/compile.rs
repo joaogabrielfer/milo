@@ -49,6 +49,12 @@ pub fn function(id: FnId) -> Value {
 
 /// Compiles the body of a function, or a top-level value if `arity` is 0.
 pub fn compile(program: &Program, name: &str, arity: u16, body: &IrExpr) -> Chunk {
+    compile_with(program, name, arity, body, false)
+}
+
+/// `compile`, which also makes the function say when it is called and what it gives, if it is
+/// `watched`.
+pub fn compile_with(program: &Program, name: &str, arity: u16, body: &IrExpr, watched: bool) -> Chunk {
     let locals = count_locals(body).max(arity as u32);
     let uses = Uses::find(body, locals);
     let mut regs = vec![None; uses.locals as usize];
@@ -73,7 +79,11 @@ pub fn compile(program: &Program, name: &str, arity: u16, body: &IrExpr) -> Chun
         top: arity as u32,
         exits: Vec::new(),
         cells: Cells::default(),
+        watched,
     };
+    if watched {
+        c.emit(Op::Enter);
+    }
     c.expr(body, Out::Return);
     c.chunk.regs = c.chunk.regs.max(c.top);
     follow_jumps(&mut c.chunk);
@@ -138,6 +148,7 @@ struct Compiler<'p> {
     /// The open blocks, and the jumps to the end of each.
     exits: Vec<(BlockId, Out, Jumps)>,
     cells: Cells,
+    watched: bool,
 }
 
 /// The cells of constructors and tuples that later ones may be built in. This only says where to
@@ -197,6 +208,9 @@ impl Compiler<'_> {
     // ---- Registers and code --------------------------------------------------------------------
 
     fn emit(&mut self, op: Op) -> usize {
+        if let (true, Op::Return { value }) = (self.watched, op) {
+            self.chunk.code.push(Op::Leave { value });
+        }
         self.chunk.code.push(op);
         self.chunk.code.len() - 1
     }
@@ -395,7 +409,7 @@ impl Compiler<'_> {
     }
 
     fn unpack(&mut self, Unpack { of, first, mask, size }: Unpack) {
-        self.emit(Op::Unpack { of, first, mask });
+        self.emit(Op::Unpack { of, first, mask, size: size.try_into().unwrap_or(u8::MAX) });
         self.cells.add_empty(of, size);
     }
 
@@ -545,6 +559,18 @@ impl Compiler<'_> {
                 self.emit(Op::Range { to, start, end, inclusive: *inclusive });
             }
             IrExprKind::For { pat, source, body } => self.for_loop(e, pat, source, body, to),
+            IrExprKind::Loop { slot, init, body } => {
+                let state = self.slot(*slot);
+                self.expr(init, Out::Into(state));
+                // A round doesn't know which cells the one before it has used.
+                self.cells = Cells::default();
+                let start = self.here();
+                let mark = self.mark();
+                self.expr(body, Out::Into(state));
+                self.release(mark);
+                self.emit(Op::Jump { at: start });
+                self.cells = Cells::default();
+            }
             IrExprKind::TupleGet { tuple, index } => {
                 let tuple = self.operand(tuple);
                 self.emit(Op::TupleGet { to, tuple, index: *index as u32 });
@@ -637,6 +663,9 @@ impl Compiler<'_> {
         } else {
             let callee = self.operand(callee);
             let first = self.in_row(args);
+            // What isn't a function of the program wouldn't say what it gives.
+            let is_tail = is_tail && !self.watched;
+            returned = is_tail;
             self.emit(if is_tail { Op::TailCall { callee, first, count } } else { Op::Call { to, callee, first, count } });
         }
         if matches!(out, Out::Return) && !returned {
@@ -974,10 +1003,7 @@ impl Compiler<'_> {
                 return self.inside(args, value, defaults, fails);
             }
             IrPat::TypeTest { pat, tag } => {
-                if *tag != IrTypeTag::Any {
-                    let test = self.test(tag);
-                    fails.push(self.emit(Op::JumpNotType { value, test, at: 0 }));
-                }
+                self.type_test(tag, value, fails);
                 return self.tests(pat, value, defaults, fails);
             }
             IrPat::Range { inclusive, start, end } => {
@@ -1015,11 +1041,22 @@ impl Compiler<'_> {
         }
     }
 
+    fn type_test(&mut self, tag: &IrTypeTag, value: Reg, fails: &mut Jumps) {
+        if *tag != IrTypeTag::Any {
+            let test = self.test(tag);
+            fails.push(self.emit(Op::JumpNotType { value, test, at: 0 }));
+        }
+    }
+
     /// Tests a value that nobody reads later. Its parts move out once everything has matched,
     /// because the next branch needs them if something doesn't.
     fn take_apart(&mut self, p: &IrPat, value: Reg, unpack: &mut Vec<Unpack>, fails: &mut Jumps) {
         let (test, parts) = match p {
             IrPat::Wild | IrPat::Bind(_) => return,
+            IrPat::TypeTest { pat, tag } => {
+                self.type_test(tag, value, fails);
+                return self.take_apart(pat, value, unpack, fails);
+            }
             IrPat::Tuple(ps) => (Op::JumpNotTuple { value, len: ps.len() as u32, at: 0 }, ps),
             IrPat::Ctor { ctor_id, args } => (Op::JumpNotCtor { value, tag: self.program.tag(*ctor_id), at: 0 }, args),
             _ => return self.tests(p, value, &mut Vec::new(), fails),
@@ -1032,12 +1069,13 @@ impl Compiler<'_> {
         let mut mask = 0;
         for (i, p) in parts.iter().enumerate() {
             let at = self.temp();
-            if let IrPat::Bind(s) = p {
-                let local = self.uses.home(*s);
+            let binder = binder(p);
+            if let Some(s) = binder {
+                let local = self.uses.home(s);
                 self.regs[local as usize] = Some(at);
                 self.defined.push(local);
             }
-            if matches!(p, IrPat::Bind(_)) || parts_of(p) > 0 {
+            if binder.is_some() || parts_of(p) > 0 {
                 mask |= 1 << i;
             }
         }
@@ -1098,7 +1136,7 @@ fn columns(p: &IrPat, split: bool) -> Vec<&IrPat> {
 fn parts_of(p: &IrPat) -> usize {
     match p {
         IrPat::Tuple(ps) | IrPat::Ctor { args: ps, .. } => ps.len(),
-        IrPat::As { pat, .. } => parts_of(pat),
+        IrPat::As { pat, .. } | IrPat::TypeTest { pat, .. } => parts_of(pat),
         _ => 0,
     }
 }
@@ -1110,7 +1148,8 @@ fn can_take_apart(p: &IrPat) -> bool {
         // `Op::Unpack` has a bit for each part.
         Tuple(ps) | Ctor { args: ps, .. } => ps.len() <= 32 && ps.iter().all(can_take_apart),
         Wild | Bind(_) | Int(_) | Float(_) | Bool(_) | String(_) | Atom(_) | Unit => true,
-        As { .. } | TypeTest { .. } | Range { .. } | Module(_) | Or(_) => false,
+        TypeTest { pat, .. } => can_take_apart(pat),
+        As { .. } | Range { .. } | Module(_) | Or(_) => false,
     }
 }
 

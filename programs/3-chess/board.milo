@@ -5,9 +5,9 @@ array := import "../std/array.milo"
 @private
 text := import "../std/text.milo"
 
-Side ::= White | Black
+Side ::= White | Black deriving Eq
 
-Kind ::= Pawn | Knight | Bishop | Rook | Queen | King
+Kind ::= Pawn | Knight | Bishop | Rook | Queen | King deriving Eq
 
 Square ::= Empty | Piece Side Kind
 
@@ -53,10 +53,10 @@ make_square (file: Int) (rank: Int) -> Int = rank * 8 + file
 on_board (file: Int) (rank: Int) -> Bool = file >= 0 and file <= 7 and rank >= 0 and rank <= 7
 
 /// Contents of `square` on `position`'s board.
-piece_at (position: Position) (square: Int) -> Square = array.get position.board square
+piece_at .{P: Panics} (position: Position) (square: Int) -> Square = array.get position.board square
 
 /// Board with `piece` placed on `square`.
-set_square (board: Board) (square: Int) (piece: Square) -> Board =
+set_square .{P: Panics} (board: Board) (square: Int) (piece: Square) -> Board =
     array.set board square piece
 
 /// Cached king square for `side`.
@@ -115,7 +115,7 @@ skip_spaces [32, ..rest] = skip_spaces rest
 skip_spaces codes = codes
 
 @private
-parse_board: (List Int, Int, Int, Position) -> (Position * List Int)
+parse_board: .{P: Panics} -> (List Int, Int, Int, Position) -> (Position * List Int)
 parse_board [] _ _ position = (position, [])
 parse_board [32, ..rest] _ _ position = (position, rest)
 parse_board [47, ..rest] _ rank position = parse_board rest 0 (rank - 1) position
@@ -157,7 +157,7 @@ parse_en_passant (codes: List Int) -> (Option Int * List Int) = case skip_spaces
     | rest => (None, rest)
 
 /// Parse a position from a FEN string given as ASCII codes.
-parse_fen (codes: List Int) -> Position = (
+parse_fen .{P: Panics} (codes: List Int) -> Position = (
     blank: Position = {
         board = array.make 64 Empty
         side = White

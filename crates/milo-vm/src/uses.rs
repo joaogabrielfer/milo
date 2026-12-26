@@ -88,6 +88,7 @@ fn each_local(e: &IrExpr, f: &mut dyn FnMut(u16, bool)) {
             }
         }
         IrExprKind::For { pat, .. } => in_pat(pat, f),
+        IrExprKind::Loop { slot, .. } => f(*slot, true),
         IrExprKind::Case { branches, .. } => branches.iter().for_each(|b| in_pat(&b.pat, f)),
         _ => {}
     }
@@ -307,18 +308,7 @@ impl Walk {
                 let element = self.uses.new_local();
                 self.uses.scrutinees.insert(e, vec![element]);
                 self.name_parts(pat, &[element], false);
-                // The next round reads what this one does, except for what each round defines.
-                let mut again = Locals::default();
-                let mut own = Locals::default();
-                own.add(element);
-                each_local(e, &mut |s, defines| {
-                    let s = self.uses.home(s);
-                    if defines { own.add(s) } else { again.add(s) }
-                });
-                for (a, o) in again.0.iter_mut().zip(&own.0) {
-                    *a &= !o;
-                }
-                live.add_all(&again);
+                live.add_all(&self.read_again(e, element));
                 let after = live.clone();
                 self.expr(body, live);
                 live.add(element);
@@ -327,9 +317,34 @@ impl Walk {
                 live.add_all(&after);
                 self.expr(source, live);
             }
+            IrExprKind::Loop { slot, init, body } => {
+                // As for `for`. Nothing is read after it, except where it leaves a block.
+                let again = self.read_again(body, *slot as u32);
+                *live = again.clone();
+                self.expr(body, live);
+                live.remove(*slot as u32);
+                live.add_all(&again);
+                self.expr(init, live);
+            }
             // At most one child.
             _ => e.for_each_child(&mut |x| self.expr(x, live)),
         }
+    }
+
+    /// What the next round of a loop reads that this one does too, except for what each round
+    /// defines. `own` is a local that does.
+    fn read_again(&self, round: &IrExpr, own: u32) -> Locals {
+        let mut again = Locals::default();
+        let mut defined = Locals::default();
+        defined.add(own);
+        each_local(round, &mut |s, defines| {
+            let s = self.uses.home(s);
+            if defines { defined.add(s) } else { again.add(s) }
+        });
+        for (a, o) in again.0.iter_mut().zip(&defined.0) {
+            *a &= !o;
+        }
+        again
     }
 
     fn starts(&mut self, branch: &IrExpr, live: &Locals) {

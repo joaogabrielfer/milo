@@ -1,0 +1,23 @@
+error[$ambiguousImplicit]: more than one implicit fits `E: Error Bad`
+  --> main.milo:4:1
+  |
+2 | implicit Error Bad = { error _ = "a" }
+  |          --------- this one fits
+3 | implicit Error Bad = { error _ = "b" }
+  |          --------- this one fits
+4 | main () := Err Bad
+  | ^^^^ `main` needs one
+  |
+  = help: give one of them a name to choose it with `.{…}`, or register it in a narrower scope
+
+error[$ambiguousImplicit]: more than one implicit fits `E: Error Bad`
+  --> main.milo:4:20
+  |
+2 | implicit Error Bad = { error _ = "a" }
+  |          --------- this one fits
+3 | implicit Error Bad = { error _ = "b" }
+  |          --------- this one fits
+4 | f () := (Err Bad) !!
+  |                    ^ `!!` needs one
+  |
+  = help: give one of them a name to choose it with `.{…}`, or register it in a narrower scope

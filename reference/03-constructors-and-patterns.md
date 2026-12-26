@@ -13,7 +13,7 @@ Shape ::=
     | Circle (radius: Float)
     | Rect (width: Float) (height: Float)
 
-Point (x: Int) (y: Int)
+Point ::= Point (x: Int) (y: Int) deriving Eq
 
 area s := case s of
     | Circle r => 3.14159 * r * r
@@ -197,7 +197,7 @@ A plain type is a pattern: `| Int =>` means `| (_: Int) =>`, so `case`, `with`, 
 - An unknown name such as `Strng` is an error that suggests the closest constructor or type.
 
 ```milo
-Shape ::= Circle Float | Rect Float Float
+Shape ::= Circle Float | Rect Float Float deriving Showable
 
 describe x := case x of
     | (n: Int) if n > 0 => "positive int $(n)"
@@ -301,7 +301,7 @@ Four operators separate a value's success from its failure:
 - **`expr ?`** — **block-scoped** propagation: gives the success, or exits the nearest enclosing `( … )` block with the failure.
 - **`expr ?!`** — **function-scoped** propagation: exits the entire enclosing function, even from inside nested blocks.
 - **`expr ?? default`** — gives the success, or evaluates `default` on a failure.
-- **`expr !!`** — gives the success, or panics on a failure.
+- **`expr !!`** — gives the success, or panics on a failure. It needs [`Panics`](./08-implicits.md#printing-and-panics), so a function with a written type lists it.
 
 ```milo
 safe_div a b := if b == 0 then Err $divByZero else a / b
@@ -443,7 +443,7 @@ Ranges come in two forms:
 - `a..=b` — inclusive (`a` through `b`)
 - `a..<b` — half-open (`a` up to, not including, `b`)
 
-`for pat in source => body` iterates over `Range`, `List`, or `String` (yielding each UTF-8 character as a 1-character `String`), binds `pat` on every element, and evaluates `body` for its effects. The body is a loose statement: an `Err` stops the loop and becomes its value. Otherwise the loop evaluates to `()`.
+`for pat in source => body` iterates over `Range`, `List`, `String` (each item is a `String` with one grapheme, which is what a reader sees as one character: `👍🏽` is one, though it has two code points), or [a type of yours](./08-implicits.md#looping-over-your-types), binds `pat` on every element, and evaluates `body` for its effects. The body is a loose statement: an `Err` stops the loop and becomes its value. Otherwise the loop evaluates to `()`.
 
 ```milo
 @test

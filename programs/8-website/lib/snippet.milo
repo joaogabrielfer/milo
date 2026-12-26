@@ -7,7 +7,7 @@ text := import "../../std/text.milo"
 
 Meta :: { source: List Int; ty: List Int; error: List Int; expect: List Int }
 
-snippet (m: Meta) { types: Bool = False } -> Html = (
+snippet .{P: Panics} (m: Meta) { types: Bool = False } -> Html = (
     block := pre { class = "snippet" } (code {} (m.source |> pieces |> list.map coloured));
     note := if types and not (m.ty is []) then [li { class = "factType" } ["type: ", code {} (escape m.ty)]] else [];
     message := if m.error is [] then [] else [li { class = "error" } (escape m.error)];
@@ -15,7 +15,7 @@ snippet (m: Meta) { types: Bool = False } -> Html = (
     if notes is [] then block else div { class = "annotated" } [block, ul { class = "notes" } notes]
 )
 
-exercise (start: Meta) (solution: Meta) -> Html =
+exercise .{P: Panics} (start: Meta) (solution: Meta) -> Html =
     div { class = "exercise" } [
         p { class = "exerciseLabel" } "Exercise",
         snippet start,
@@ -30,8 +30,8 @@ coloured (Piece class codes) := if class == "" then Raw (escape codes) else span
 
 /// Cuts code where its colour changes, with the lexer of the compiler that is written in Milo.
 @private
-pieces (codes: List Int) -> List Piece = (
-    go (codes: List Int) (acc: List Piece) -> List Piece = case codes of
+pieces .{P: Panics} (codes: List Int) -> List Piece = (
+    go .{P: Panics} (codes: List Int) (acc: List Piece) -> List Piece = case codes of
         | [] => list.reverse acc
         | [47, 47, .._] => (
             rest := skip_line codes;

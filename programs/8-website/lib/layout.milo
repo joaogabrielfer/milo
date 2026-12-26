@@ -6,7 +6,7 @@ list := import "../../std/list.milo"
 Page :: { slug: String; title: String; body: List Html }
 
 /// `root` is the way back to the first page, so that the site also works from a directory.
-layout (page: Page) (all: List Page) (root: String) -> Html =
+layout .{P: Panics} (page: Page) (all: List Page) (root: String) -> Html =
     document "$(page.title) · Milo" [Raw "<link rel=\"stylesheet\" href=\"$(root)style.css\">"] [
         nav { class = "sidebar" } [
             a { href = "$(root)index.html"; class = "brand" } "Milo",

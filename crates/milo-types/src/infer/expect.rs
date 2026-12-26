@@ -182,27 +182,13 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
             path_text(p) == path_text(q) && all(xs, ys)
         }
         (TypeKind::Fn { implicits: i, params: xs, ret: r }, TypeKind::Fn { implicits: j, params: ys, ret: s }) => {
-            i.is_empty() && j.is_empty() && all(xs, ys) && same_text(r, s, names)
+            same_members(i, j, names) && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_text(x, y, names)) && same_text(r, s, names)
         }
         (TypeKind::Tuple(xs), TypeKind::Tuple(ys))
         | (TypeKind::Union(xs), TypeKind::Union(ys))
         | (TypeKind::Inter(xs), TypeKind::Inter(ys)) => all(xs, ys),
         (TypeKind::Diff(x, p), TypeKind::Diff(y, q)) => same_text(x, y, names) && same_text(p, q, names),
-        (TypeKind::Sig(xs), TypeKind::Sig(ys)) => {
-            xs.len() == ys.len()
-                && xs.iter().all(|x| {
-                    ys.iter().any(|y| match (&x.kind, &y.kind) {
-                        (SigMemberKind::Value { name, optional, ty }, SigMemberKind::Value { name: n, optional: o, ty: t }) => {
-                            n.name == name.name && o == optional && same_text(ty, t, names)
-                        }
-                        (SigMemberKind::TypeMember { name, params: p, ty }, SigMemberKind::TypeMember { name: n, params: q, ty: t }) => {
-                            let same = p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p.name.name == q.name.name);
-                            n.name == name.name && same && same_text(ty, t, names)
-                        }
-                        _ => false,
-                    })
-                })
-        }
+        (TypeKind::Sig(xs), TypeKind::Sig(ys)) => same_members(xs, ys, names),
         (TypeKind::Atom(x), TypeKind::Atom(y)) => x == y,
         (TypeKind::IntLit(x), TypeKind::IntLit(y)) => x == y,
         (TypeKind::FloatLit(x), TypeKind::FloatLit(y)) => x == y,
@@ -210,4 +196,20 @@ fn same_text<'a>(a: &'a TypeExpr, b: &'a TypeExpr, names: &mut Vec<(&'a str, &'a
         (TypeKind::Unit, TypeKind::Unit) => true,
         _ => false,
     }
+}
+
+fn same_members<'a>(xs: &'a [SigMember], ys: &'a [SigMember], names: &mut Vec<(&'a str, &'a str)>) -> bool {
+    xs.len() == ys.len()
+        && xs.iter().all(|x| {
+            ys.iter().any(|y| match (&x.kind, &y.kind) {
+                (SigMemberKind::Value { name, optional, ty }, SigMemberKind::Value { name: n, optional: o, ty: t }) => {
+                    n.name == name.name && o == optional && same_text(ty, t, names)
+                }
+                (SigMemberKind::TypeMember { name, params: p, ty }, SigMemberKind::TypeMember { name: n, params: q, ty: t }) => {
+                    let same = p.len() == q.len() && p.iter().zip(q).all(|(p, q)| p.name.name == q.name.name);
+                    n.name == name.name && same && same_text(ty, t, names)
+                }
+                _ => false,
+            })
+        })
 }

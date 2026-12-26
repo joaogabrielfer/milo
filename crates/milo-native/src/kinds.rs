@@ -31,6 +31,8 @@ pub const ANY: Kinds = (1 << INTERNAL) - 1 | FULL;
 const ALL: Kinds = ANY | 1 << INTERNAL;
 pub const CTORS: Kinds = only(CTOR0) | only(CTOR1) | only(CTOR2) | only(CTOR3) | only(CTOR_N);
 pub const TUPLES: Kinds = only(TUPLE2) | only(TUPLE3) | only(TUPLE_N);
+/// Those that have their parts in a place of their own.
+pub const MANYS: Kinds = only(CTOR_N) | only(TUPLE_N);
 pub const PAIRS: Kinds = only(CTOR2) | only(TUPLE2);
 pub const TRIPLES: Kinds = only(CTOR3) | only(TUPLE3);
 const LISTS: Kinds = only(CTOR0) | only(CTOR2);
@@ -449,7 +451,7 @@ impl Facts {
                 set!(to, ANY);
             }
             Op::Part { to, .. } => set!(to, ANY),
-            Op::Unpack { of, first, mask } => {
+            Op::Unpack { of, first, mask, .. } => {
                 regs[of as usize] = regs[of as usize] & (CTORS | TUPLES) & SHARED | only(UNIT);
                 for i in (0..32).filter(|i| mask >> i & 1 == 1) {
                     regs[(first + i) as usize] = ANY;
@@ -504,6 +506,7 @@ impl Facts {
             }
             Op::ConcatAll { to, .. } => set!(to, only(STRING)),
             Op::MatchFail | Op::Todo | Op::TodoText { .. } => return false,
+            Op::Enter | Op::Leave { .. } => unreachable!("only the VM watches functions"),
             Op::Neg { to, a } => {
                 let k = see!(a) & NUMBERS;
                 refine!(a, NUMBERS);
@@ -565,8 +568,12 @@ impl Facts {
             Op::CallBuiltin { to, builtin, .. } => {
                 let k = match builtin {
                     BuiltinId::Show | BuiltinId::Quoted => only(STRING),
-                    BuiltinId::HashOf => only(INT),
-                    BuiltinId::Println | BuiltinId::Eprintln | BuiltinId::Panic => only(UNIT),
+                    BuiltinId::FirstPiece => LISTS,
+                    BuiltinId::HashOf | BuiltinId::Now | BuiltinId::Entropy => only(INT),
+                    BuiltinId::Println | BuiltinId::Eprintln | BuiltinId::PrintOut | BuiltinId::PrintErr => only(UNIT) | only(CTOR1),
+                    BuiltinId::Panic => only(UNIT),
+                    BuiltinId::ReadLine => only(CTOR0) | only(CTOR1),
+                    BuiltinId::Args => LISTS,
                 };
                 set!(to, k);
             }

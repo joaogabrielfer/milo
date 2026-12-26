@@ -2,7 +2,7 @@
 
 Showable T :: { show: T -> String }
 Functor (F: Type -> Type) :: { map: (F 'A, 'A -> 'B) -> F 'B }
-Named :: { name: String }
+Named :: { name: String } deriving Eq
 Aged :: { age: Int }
 Person :: Named & Aged
 
@@ -54,7 +54,8 @@ Named2 T :: { name: String; get: T }
 @expect_type = Named2 Int
 s10: Named2 Int = { name = "a"; get = 5 }
 hidden: Named = { name = "a"; port := 1 }
-@expect = False
+// `Named` has only a name, so two are equal by it.
+@expect = True
 s11 := hidden == { name := "a" }
 @expect = 7
 s12 := ((\m => m.f 7) { f x := x })
@@ -78,7 +79,7 @@ counter := {
 }
 @expect = { count := 0 }
 c1 := counter.new (-3)
-@expect_type = { new: ('A & (Int | Float | String)) -> { count: 'A | Int } }
+@expect_type = { new: .{O: Ord ('A | Int)} -> 'A -> { count: 'A | Int } }
 c2 := counter
 @expect = { new := 1 }
 c3 := {

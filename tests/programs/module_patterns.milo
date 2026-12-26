@@ -72,12 +72,12 @@ Opts :: { port?: Int; host?: String }
 trace x := (_ := println "default $(x)"; x)
 late { a := trace 1 } (Some n) := a + n
 late { a := trace 10 } None := a
-@expect = 5
-l1 := late {} (Some 4)
-@expect = 10
-l2 := late {} None
-@expect = 7
-l3 := late { a = 3 } (Some 4)
+@test
+l1 () := late {} (Some 4) == 5
+@test
+l2 () := late {} None == 10
+@test
+l3 () := late { a = 3 } (Some 4) == 7
 
 @expect = [1, 9, 3]
 in_list := [f {}, f { x = 9 }, (\{ x := 3 } => x) {}]
@@ -157,7 +157,8 @@ total xs := (
 @expect = 6
 tt := total [1, 2, 3]
 
-looped := (for { k; v := k } in [{ k := 1 }, { k := 2 }] => println "$(k) $(v)")
+@test
+looped () := (for { k; v := k } in [{ k := 1 }, { k := 2 }] => println "$(k) $(v)")
 
 range { first; last } := last - first
 @expect = 4
@@ -170,8 +171,8 @@ a1 := as_test {}
 if_test (v: Int | { w: Int }) := if v is { w } then w else 0
 @expect = 7
 i1 := if_test { w = 7 }
-_ := println "discarded"
-() := println "unit"
+_ := (1, "discarded")
+() := if False then panic "no" else ()
 (one, _) as pair := (1, 2)
 @expect = (1, (1, 2))
 p1 := (one, pair)

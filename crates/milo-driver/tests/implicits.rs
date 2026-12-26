@@ -1,6 +1,6 @@
 //! Implicits: declaring, finding, giving and forwarding them (M5, slices 5.1 to 5.3).
 
-use milo_driver::{compile_file, render_diagnostics, run_file, test_file, InMemoryDb};
+use milo_driver::{compile_file, exit_status, render_diagnostics, run_file, test_file, InMemoryDb};
 use milo_vm::BufferedIo;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -50,10 +50,19 @@ fn output(src: &str) -> String {
 #[test]
 fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/implicits.milo", 16);
+    assert_program_passes("tests/programs/associated_types.milo", 20);
+    assert_program_passes("tests/programs/arithmetic.milo", 31);
     assert_program_passes("tests/programs/effects.milo", 28);
+    assert_program_passes("tests/programs/pure.milo", 36);
+    assert_program_passes("tests/programs/loops.milo", 20);
+    assert_program_passes("tests/programs/sequences.milo", 14);
+    assert_program_passes("tests/programs/try.milo", 24);
+    assert_program_passes("tests/programs/operators.milo", 26);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
     assert_program_passes("tests/programs/deriving.milo", 12);
+    assert_program_passes("tests/programs/writes.milo", 25);
+    assert_program_passes("tests/programs/interacts.milo", 16);
 }
 
 /// The definitions in the IR, by the names that a file writes.
@@ -76,11 +85,16 @@ fn all_of_the_prelude_is_correct() {
 
 #[test]
 fn a_program_gets_what_it_uses_of_the_prelude() {
-    assert_eq!(globals(&[("a.milo", "x := show 1\nmain () := println x\n")]), ["x", "main"]);
+    assert_eq!(globals(&[("a.milo", "x := show 1\nmain () := println x\n")]), ["io_error", "x", "main"]);
     assert_eq!(globals(&[("a.milo", "x := map_err (Err 1) (_ + 1)\n")]), ["map_err", "x"]);
     assert_eq!(globals(&[("a.milo", "map_err x := x\ny := map_err 1\n")]), ["map_err", "y"]);
-    let all = globals(&[("a.milo", "f .{E: Eq 'T} (x: 'T) := E.eq x x\n")]);
-    assert!(all.contains(&"eq_list".to_string()) && !all.contains(&"map_err".to_string()), "{all:?}");
+    // Of the instances, only the ones that a use needs, and what those use.
+    let f = "f .{E: Eq 'T} (x: 'T) := E.eq x x\n";
+    assert_eq!(globals(&[("a.milo", f)]), ["f"]);
+    let all = globals(&[("a.milo", &format!("{f}x := f [1]\n"))]);
+    assert_eq!(all, ["eq_int", "eq_list", "f", "x"]);
+    // What is known to be built in is shown and compared without any.
+    assert_eq!(globals(&[("a.milo", "f (x: List Int) := (show x, x == [1], println (Some 1))\n")]), ["f"]);
 }
 
 #[test]
@@ -104,6 +118,178 @@ fn golden_prelude_diagnostics() {
         of("f .{S: Showable 'T} (x: 'T) := S.show x\nx := f [\\x => x]\n"),
     ];
     assert_golden("diag_prelude.golden", &shown.join("\n"));
+}
+
+/// `Cons` with something else than a list after the first item.
+#[test]
+fn golden_sequence_diagnostics() {
+    let of = |src: &str| {
+        let bag = "Bag T ::= Bag (List T)\nnext: Bag 'T -> Nil | Cons 'T (Bag 'T)\nnext b = case b of\n    | Bag [] => Nil\n    | Bag [x, ..rest] => Cons x (Bag rest)\n";
+        diagnostics("main.milo", &format!("{bag}{src}"))
+    };
+    let shown = [
+        of("xs: List Int = Cons 1 5\n"),
+        of("xs: List Int = next (Bag [1])\n"),
+        of("x := case next (Bag [1]) of\n    | Cons x _ => x\n"),
+        of("x := case next (Bag [1]) of\n    | [x, _] => x\n    | _ => 0\n"),
+        of("f b := case next b of\n    | Nil => 0\n    | Cons _ rest => rest + 1\n"),
+    ];
+    assert_golden("diag_sequences.golden", &shown.join("\n"));
+}
+
+/// `for` over something that has no `Sequence`.
+#[test]
+fn golden_loop_diagnostics() {
+    let of = |src: &str| diagnostics("main.milo", &format!("P ::= P Int\n{src}"));
+    let shown = [
+        of("f () := for x in P 1 => println x\n"),
+        of("f (x: List Int | None) := for y in x => println y\n"),
+        of("f (x: List Int | P) := for y in x => ()\n"),
+        of("f (g: Int -> Int) := for y in g => ()\n"),
+        of("f (x: 'T) -> () = for y in x => ()\n"),
+        of("each xs f := for x in xs => f x\ny := each 5 println\n"),
+        // With an instance around, for something else.
+        of("implicit Sequence P = { Item :: Int; uncons p = Nil }\ny := for x in $a => ()\nz: () = for x in P 1 => x\n"),
+        // The items are what the instance says.
+        of("implicit Sequence P = { Item :: Int; uncons p = Nil }\ny := for x in P 1 => (_ := x <> \"a\"; ())\n"),
+        of("implicit Sequence P = { Item :: Int; uncons (P n) = Cons \"a\" (P n) }\n"),
+        // Two for one type.
+        of("implicit Sequence P = { Item :: Int; uncons p = Nil }\nimplicit Sequence P = { Item :: Int; uncons p = Cons 1 p }\ny := for x in P 1 => ()\n"),
+    ];
+    assert_golden("diag_loops.golden", &shown.join("\n"));
+}
+
+/// How `main` ends: its exit code, and its message.
+fn ends(src: &str) -> (i32, Option<String>) {
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("main.milo", src);
+    match run_file(&db, id, &mut BufferedIo::default()) {
+        Ok(ran) => exit_status(&ran.value),
+        Err(e) => (1, Some(format!("{e:?}"))),
+    }
+}
+
+#[test]
+fn errors_have_messages() {
+    let of = |src: &str| {
+        ends(&format!(
+            "Bad ::= Bad Int | Worse\nimplicit Error Bad = {{ error e = case e of | Bad n => \"bad: $(n)\" | Worse => \"worse\" }}\n\
+             f (n: Int) := if n > 0 then n else if n == 0 then Err (Bad n) else Err $odd\nyes: Bool = True\n{src}"
+        ))
+    };
+    let failed = |why: &str| (1, Some(format!("error: {why}")));
+    assert_eq!(of("main () := Err (Bad 1)\n"), failed("bad: 1"));
+    // What isn't an error stays, and so does the one that says nothing.
+    assert_eq!(of("main () := if yes then () else Err Worse\n"), (0, None));
+    assert_eq!(of("main () := if yes then False else Err Worse\n"), (1, None));
+    assert_eq!(of("main () := if yes then Err () else Err Worse\n"), (1, Some("error".into())));
+    // Each case of a union has its own, and the ones without are shown as they are.
+    assert_eq!(of("main () := (_ := f 0 ?; ())\n"), failed("bad: 0"));
+    assert_eq!(of("main () := (_ := f (-1) ?; ())\n"), failed("$odd"));
+    assert_eq!(of("main () := (println 1; Err (NotFound \"a\"))\n"), failed("not found: a"));
+    // Without any, or where the type is anyone's.
+    assert_eq!(of("main () := Err (1, \"a\")\n"), failed("(1, \"a\")"));
+    assert_eq!(of("Named T ::= Named T\nmain () := Err (Named 1)\n"), failed("Named 1"));
+    // The closest one, and one that is made from another.
+    assert_eq!(of("implicit Error Int = { error n = \"code $(n)\" }\nmain () := Err 3\n"), failed("code 3"));
+    let listed = "@implicit\nall .{E: Error 'E} -> Error (List 'E) = { error es = case es of | [] => \"\" | [e, ..r] => E.error e <> \";\" <> error r }\n";
+    assert_eq!(of(&format!("{listed}main () := Err [Bad 1, Worse]\n")), failed("bad: 1;worse;"));
+    assert_eq!(of(&format!("{listed}main () := Err [1]\n")), failed("[1]"));
+    // `main` itself gives what it always did.
+    let mut db = InMemoryDb::new();
+    let src = "Bad ::= Worse\nimplicit Error Bad = { error _ = \"worse\" }\nmain () := Err Worse\n@expect = Worse\nkept := case main () of | Err e => e\n";
+    let id = db.add_file("main.milo", src);
+    assert!(test_file(&db, id).all_passed());
+
+    let stopped = |src: &str| of(src).1.expect("it stops");
+    assert!(stopped("main () := (_ := (f 0) !!; ())\n").contains("unwrap `!!` failed: bad: 0"));
+    assert!(stopped("main () := (_ := (f (-1)) !!; ())\n").contains("unwrap `!!` failed: $odd"));
+    assert!(stopped("main () := (_ := None !!; ())\n").contains("unwrap `!!` failed on None"));
+    assert!(stopped("main () := (_ := (Err 5) !!; ())\n").contains("unwrap `!!` failed on Err 5"));
+    // Generic code doesn't ask its callers.
+    assert!(stopped("get x := x !!\nmain () := (_ := get (f 0); ())\n").contains("unwrap `!!` failed on Err (Bad 0)"));
+
+    // Two for one type are still a mistake.
+    let two = "Bad ::= Bad\nimplicit Error Bad = { error _ = \"a\" }\nimplicit Error Bad = { error _ = \"b\" }\n";
+    let shown = [diagnostics("main.milo", &format!("{two}main () := Err Bad\n")), diagnostics("main.milo", &format!("{two}f () := (Err Bad) !!\n"))];
+    assert_golden("diag_errors.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_try_diagnostics() {
+    let of = |src: &str| {
+        let module = "{ Value :: 'T; Failure :: B 'E; split v = case v of | A x => Continue x | B e => Break (B e) }";
+        diagnostics("main.milo", &format!("V T E ::= A T | B E\nimplicit Try (V 'T 'E) = {module}\n{}", src.replace("AGAIN", module)))
+    };
+    let shown = [
+        // What still can't fail.
+        of("f (n: Int) := (n ?) + 1\n"),
+        diagnostics("main.milo", "V T E ::= A T | B E\nf (v: V Int Int) := (x := v ?; x)\n"),
+        // The failure doesn't fit what is written, and the success isn't what is used.
+        of("f (v: V Int String) -> V Int Int = (x := v ?; A x)\n"),
+        of("f (v: V Int Int) := (x := v ?; x <> \"a\")\n"),
+        // Loose statements don't use it.
+        of("f (v: V Int Int) := (v; 1)\n"),
+        // One of two types has one, and one type has two.
+        of("W ::= C Int | D\nf (v: V Int Int | W) := v ?? 1\n"),
+        of("implicit Try (V 'T 'E) = AGAIN\nf (v: V Int Int) := v ?? 1\n"),
+        // Instances with mistakes.
+        diagnostics("main.milo", "P ::= P Int | Q\nimplicit Try P = { Value :: String; Failure :: Q; split p = case p of | P n => Continue n | Q => Break Q }\n"),
+        diagnostics("main.milo", "P ::= P Int | Q\nimplicit Try P = { split p = case p of | P n => Continue n | Q => Break Q }\n"),
+        // Known only once the function is checked against its declaration.
+        diagnostics("main.milo", "f: (Option Int * String) -> String\nf (a, b) = a ?? b\ng: (Option Int * String) -> String\ng (a, b) = (x := a ?; b)\nh: List (Int | Err String) -> Int\nh xs = case xs of | [] => 0 | [x, ..rest] => x ?\n"),
+        // A top-level value has nothing to leave.
+        of("x := A 1 ?\n"),
+    ];
+    assert_golden("diag_try.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_purity_diagnostics() {
+    let of = |src: &str| {
+        let sure = "sure: Pure 'T -> 'T\nsure x = x\nneed: Pure ('A -> 'B) -> ()\nneed f = ()\n";
+        diagnostics("main.milo", &format!("{sure}{src}"))
+    };
+    let shown = [
+        // A parameter, one of its fields, and what is in a list.
+        of("f (log: () -> ()) := need (\\x => (log (); x + 1))\n"),
+        of("f (job: { run: () -> () }) := need (\\x => (job.run (); x + 1))\n"),
+        of("f (jobs: List (() -> ())) := need (\\() => jobs)\ng (jobs: List (() -> ())) := sure jobs\n"),
+        // Through other functions, and through a sealed module.
+        of("f (log: () -> ()) := (\n    one () := log ();\n    two () := one ();\n    need two\n)\n"),
+        of("C :: { go: () -> () }\nf (log: () -> ()) := (\n    c :> C = { go () = log () };\n    need (\\() => c.go ())\n)\n"),
+        // A function that another one made.
+        of("compose f g := \\x => g (f x)\nf (g: Int -> Int) := sure (compose g g)\n"),
+        // Effects, directly and through a function that forwards them.
+        of("f () := need (\\x => println \"$(x + 1)\")\n"),
+        of("Logs :: { log: String -> () }\ninfo .{L: Logs} (s: String) := L.log s\nf () := need info\ng () := need (\\() => info \"a\")\n"),
+        // What was promised.
+        of("f (g: Int -> Int) := (\n    h: Pure (Int -> Int);\n    h x = g x;\n    h 1\n)\n"),
+        of("f (g: Int -> Int) -> Pure { a: Int -> Int } = { a = g }\n"),
+        // Types that say nothing.
+        of("f (x: Any) := sure x\nM :: { T: Type; t: T }\ng (m: M) := sure m.t\n"),
+        of("f (x: Any) := x is Pure (Int -> Int)\ng: Pure Int Int\ng = 1\n"),
+    ];
+    assert_golden("diag_purity.golden", &shown.join("\n"));
+}
+
+#[test]
+fn golden_arithmetic_diagnostics() {
+    let of = |src: &str| diagnostics("main.milo", &format!("Named :: Add Int Int\n{src}"));
+    let shown = [
+        // Numbers of two types, directly and through a function.
+        of("x := 1 + 2.0\nplus a := a + 1\ny := plus 2.0\n"),
+        // What nothing combines, with what may be meant instead.
+        of("x := \"a\" + \"b\"\ny := (\\n => n) + 1\nfound (n: Int | None) := n + 1\n"),
+        // A module is there, for other types.
+        of("implicit Add (List Int) Int = { R :: List Int; add xs n = [n, ..xs] }\nx := [1] + 2\ny := [\"a\"] + 2\n"),
+        // Its result is no `Int`.
+        of("implicit Add String Int = { R :: String; add s n = \"$(s)$(n)\" }\nx: Int = \"a\" + 2\n"),
+        // A written type has no place for the module.
+        of("implicit Add String Int = { R :: String; add s n = s }\nf (s: String) x -> String = s + x\n"),
+        of("(|>) a b := a\n(+) (a: String) (b: String) := a <> b\nx := 1 + 2\n"),
+    ];
+    assert_golden("diag_arithmetic.golden", &shown.join("\n"));
 }
 
 #[test]
@@ -228,8 +414,8 @@ fn requirements_stay_apart_in_files_with_type_members() {
 fn handlers_run_in_order() {
     let src = "Logs :: { log: String -> () }
 log .{L: Logs} (s: String) := L.log s
-loud: Logs = { log s = println s !! }
-tagged .{L: Logs} (tag: String) -> Logs = (
+loud .{W: Writes $out; P: Panics} -> Logs = { log s = println s !! }
+tagged .{L: Logs; W: Writes $out; P: Panics} (tag: String) -> Logs = (
     println \"making $(tag)\" !!;
     { log s := L.log \"$(tag): $(s)\" }
 )
@@ -344,13 +530,105 @@ no_parameters := log \"a\"
 }
 
 #[test]
+fn golden_operator_diagnostics() {
+    let src = "Plain ::= Plain Int
+Pt :: { x: Int; y: Int }
+p: Pt = { x = 1; y = 2 }
+compared := Plain 1 == Plain 2
+shown := \"$(Plain 1)\"
+in_a_list := show [p]
+unnamed := show { x := 1 }
+functions := show == show
+function := show (\\(x: Int) => x)
+numbers_and_texts := 1 == \"a\"
+atoms := $a != $b
+constructors := Some 1 == Some \"a\"
+order := 1 < \"a\"
+order_of_options := Some 1 < Some 2
+unlisted a b -> Bool = a == b
+no_type x -> Bool = x < 3
+generic (x: 'T) -> String = show x
+geo := { Shape ::= Dot | Line Int deriving Showable; dot := Dot }
+not_activated := show (geo.Line 1)
+Ids :: { Id: Type; first: Id }
+ids :> Ids = { Id :: Int; first = 1 }
+abstract := ids.first == ids.first
+";
+    assert_golden("diag_operators.golden", &diagnostics("main.milo", src));
+}
+
+#[test]
+fn golden_effect_diagnostics() {
+    let src = "printed := println 1
+declared (n: Int) -> Status IoError = println n
+forced (o: Option Int) -> Int = o !!
+stopped (n: Int) -> Int = if n < 0 then panic \"negative\" else n
+without_the_error .{W: Writes $out} (n: Int) -> Int = (println n; n)
+greet name := println name
+greeted := greet \"ana\"
+loud: Writes $out = { Channel :: $out; write text = println text }
+no_channel: Writes $out = { write _ = () }
+wrong_channel () := (implicit to_err; println 1)
+to_err: Writes $err = { Channel :: $err; write _ = () }
+only_err .{W: Writes $err} (n: Int) -> Status IoError = println n
+goes_on: Panics = { panic _ = () }
+@expect = Err 1
+in_the_test := println 1
+members: { run: () -> Status IoError } = { run () = println 1 }
+read_once := read_line ()
+started .{C: Clock} := C.now ()
+unlisted (n: Int) -> List String = args ()
+";
+    assert_golden("diag_effects.golden", &diagnostics("main.milo", src));
+}
+
+/// The defaults end at the root, and a handler in between gets everything.
+#[test]
+fn effects_reach_the_root() {
+    let src = "noisy .{W: Writes $out} -> Writes $out = { Channel :: $out; write text = W.write \"> $(text)\" }
+to_err: Terminal = { print _ text = eprintln_raw text }
+eprintln_raw text := ()
+both n := (println n; eprintln \"e$(n)\")
+main () := (
+    both 1;
+    (implicit noisy; both 2);
+    (implicit to_err; both 3);
+    say := println;
+    say 4;
+    if [Some 5] == [None] then panic \"never\" else ()
+)
+";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", src);
+    let mut io = BufferedIo::default();
+    run_file(&db, id, &mut io).unwrap();
+    assert_eq!((io.out.as_str(), io.err.as_str()), ("1\n> 2\n4\n", "e1\ne2\n"));
+}
+
+#[test]
+fn a_panic_goes_through_its_handlers() {
+    let src = "tagged .{P: Panics} -> Panics = { panic why = P.panic \"[$(why)]\" }
+get x := x !!
+main () := (
+    implicit tagged;
+    get (Err \"no\")
+)
+";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", src);
+    let error = format!("{:?}", run_file(&db, id, &mut BufferedIo::default()).unwrap_err());
+    assert!(error.contains("panic: [unwrap `!!` failed on Err \\\"no\\\"]"), "{error}");
+}
+
+#[test]
 fn golden_implicit_argument_diagnostics() {
     let src = format!(
         "{SHOWABLE}{}",
         "other: Showable Int = { show _ = \"o\" }
 unknown_name := disp.{T = show_int} 1
 too_many := disp.{show_int, show_int} 1
-takes_none := println.{show_int} 1
+takes_none := plain.{show_int} 1
+plain (x: Int) := x
 not_a_module := disp.{\"a\"} 1
 wrong_type := disp.{S = show_int} \"a\"
 twice := disp.{S = show_int; S = other} 1
@@ -374,10 +652,22 @@ clauses .{A: Showable 'T; B: Showable Int} x := \"b\"
 /// A signature that the prelude will have, and doesn't yet, only matters to code that uses it.
 #[test]
 fn golden_planned_signatures() {
-    let src = "unused .{W: Writes $out} x := x + 1
-used .{W: Writes $out} x := W.write x
+    let src = "unused .{F: Files} x := x + 1
+used .{F: Files} x := F.read x
 @test
 fine := unused 1 == 2
 ";
     assert_golden("diag_planned_signatures.golden", &diagnostics("implicits.milo", src));
+}
+
+/// A program can use the names of `IoError` and of the functions that read for something else.
+#[test]
+fn names_of_the_effects_can_be_hidden() {
+    let src = "Door ::= Closed | Ajar Int deriving Showable
+Other ::= Other Int Int deriving Showable
+print x := \"mine $(x)\"
+args := [1]
+main () := (println (Closed, Ajar 1, Other 1 2); println (print args))
+";
+    assert_eq!(output(src), "(Closed, Ajar 1, Other 1 2)\nmine [1]\n");
 }

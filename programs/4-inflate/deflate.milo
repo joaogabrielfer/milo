@@ -62,14 +62,14 @@ LzResult :: {
 
 // Hot LZ77 match loops stay hand-written; `-1` marks an empty hash slot to avoid boxing in the 32K arrays.
 @private
-match_length (source: array.Array Int) (first: Int) (second: Int) (limit: Int) (acc: Int) -> Int =
+match_length .{P: Panics} (source: array.Array Int) (first: Int) (second: Int) (limit: Int) (acc: Int) -> Int =
     if acc == limit then acc
     else if array.get source (first + acc) == array.get source (second + acc) then
         match_length source first second limit (acc + 1)
     else acc
 
 @private
-find_best_match: (array.Array Int, array.Array Int, Int, Int, Int, Int, Int, Int) -> Int * Int
+find_best_match: .{P: Panics} -> (array.Array Int, array.Array Int, Int, Int, Int, Int, Int, Int) -> Int * Int
 find_best_match source previous position max_length candidate steps best_length best_distance =
     if candidate < 0 or steps == 0 or position - candidate >= 32768 then (best_length, best_distance)
     else (
@@ -95,7 +95,7 @@ find_best_match source previous position max_length candidate steps best_length 
     )
 
 @private
-insert_position: (array.Array Int, array.Array Int, array.Array Int, Int) -> array.Array Int * array.Array Int
+insert_position: .{P: Panics} -> (array.Array Int, array.Array Int, array.Array Int, Int) -> array.Array Int * array.Array Int
 insert_position source head previous position = (
     b0 := array.get source position;
     b1 := array.get source (position + 1);
@@ -106,7 +106,7 @@ insert_position source head previous position = (
 )
 
 @private
-insert_range: (array.Array Int, array.Array Int, array.Array Int, Int, Int, Int) -> array.Array Int * array.Array Int
+insert_range: .{P: Panics} -> (array.Array Int, array.Array Int, array.Array Int, Int, Int, Int) -> array.Array Int * array.Array Int
 insert_range source head previous position stop size =
     if position >= stop or position + 2 >= size then (head, previous)
     else (
@@ -119,8 +119,8 @@ increment counts index := array.set counts index (array.get counts index + 1)
 
 // Unpacks the four arrays as separate parameters so each stays uniquely owned and updates in place.
 @private
-lz77_compress (source: array.Array Int) (size: Int) -> LzResult = (
-    go: (Int, array.Array Int, array.Array Int, array.Array Int, array.Array Int, List Token) -> LzResult;
+lz77_compress .{P: Panics} (source: array.Array Int) (size: Int) -> LzResult = (
+    go: .{P: Panics} -> (Int, array.Array Int, array.Array Int, array.Array Int, array.Array Int, List Token) -> LzResult;
     go position head previous literal_freqs distance_freqs tokens =
         if position >= size then { tokens := list.reverse tokens; =literal_freqs; =distance_freqs }
         else if position + 2 >= size then (
@@ -163,15 +163,15 @@ RunLength ::=
     | ZeroLong Int
 
 @private
-last_nonzero (values: array.Array Int) (index: Int) (minimum: Int) -> Int =
+last_nonzero .{P: Panics} (values: array.Array Int) (index: Int) (minimum: Int) -> Int =
     if index < minimum then minimum
     else if array.get values index > 0 then index + 1
     else last_nonzero values (index - 1) minimum
 
 @private
-concat_arrays: (array.Array Int, Int, array.Array Int, Int) -> array.Array Int
+concat_arrays: .{P: Panics} -> (array.Array Int, Int, array.Array Int, Int) -> array.Array Int
 concat_arrays first first_len second second_len = (
-    copy: (array.Array Int, array.Array Int, Int, Int, Int) -> array.Array Int;
+    copy: .{P: Panics} -> (array.Array Int, array.Array Int, Int, Int, Int) -> array.Array Int;
     copy dest source count offset index =
         if index == count then dest
         else copy (array.set dest (offset + index) (array.get source index)) source count offset (index + 1);
@@ -181,11 +181,11 @@ concat_arrays first first_len second second_len = (
 )
 
 @private
-rle_encode (lengths: array.Array Int) (total: Int) -> List RunLength * array.Array Int = (
-    count_run (index: Int) (value: Int) (acc: Int) -> Int =
+rle_encode .{P: Panics} (lengths: array.Array Int) (total: Int) -> List RunLength * array.Array Int = (
+    count_run .{P: Panics} (index: Int) (value: Int) (acc: Int) -> Int =
         if index == total or array.get lengths index != value then acc
         else count_run (index + 1) value (acc + 1);
-    emit_zeros (run: Int) (items: List RunLength) (freqs: array.Array Int) -> List RunLength * array.Array Int =
+    emit_zeros .{P: Panics} (run: Int) (items: List RunLength) (freqs: array.Array Int) -> List RunLength * array.Array Int =
         if run == 0 then (items, freqs)
         else if run >= 11 then (
             take := if run > 138 then 138 else run;
@@ -194,7 +194,7 @@ rle_encode (lengths: array.Array Int) (total: Int) -> List RunLength * array.Arr
             ([ZeroShort (run - 3), ..items], increment freqs 17)
         else
             emit_zeros (run - 1) [Direct 0, ..items] (increment freqs 0);
-    emit_repeats: (Int, Int, List RunLength, array.Array Int) -> List RunLength * array.Array Int;
+    emit_repeats: .{P: Panics} -> (Int, Int, List RunLength, array.Array Int) -> List RunLength * array.Array Int;
     emit_repeats value run items freqs =
         if run == 0 then (items, freqs)
         else if run >= 3 then (
@@ -202,7 +202,7 @@ rle_encode (lengths: array.Array Int) (total: Int) -> List RunLength * array.Arr
             emit_repeats value (run - take) [RepeatPrevious (take - 3), ..items] (increment freqs 16)
         ) else
             emit_repeats value (run - 1) [Direct value, ..items] (increment freqs value);
-    go (index: Int) (items: List RunLength) (freqs: array.Array Int) -> List RunLength * array.Array Int =
+    go .{P: Panics} (index: Int) (items: List RunLength) (freqs: array.Array Int) -> List RunLength * array.Array Int =
         if index == total then (list.reverse items, freqs)
         else (
             value := array.get lengths index;
@@ -215,13 +215,13 @@ rle_encode (lengths: array.Array Int) (total: Int) -> List RunLength * array.Arr
 )
 
 @private
-write_code (writer: BitWriter) (codes: array.Array Int) (symbol: Int) -> BitWriter = (
+write_code .{P: Panics} (writer: BitWriter) (codes: array.Array Int) (symbol: Int) -> BitWriter = (
     code := array.get codes symbol;
     write_bits writer (code_bits code) (code_length code)
 )
 
 @private
-write_code_length_header (writer: BitWriter) (lengths: array.Array Int) (index: Int) (count: Int) -> BitWriter =
+write_code_length_header .{P: Panics} (writer: BitWriter) (lengths: array.Array Int) (index: Int) (count: Int) -> BitWriter =
     if index == count then writer
     else
         writer
@@ -229,7 +229,7 @@ write_code_length_header (writer: BitWriter) (lengths: array.Array Int) (index: 
         |> write_code_length_header lengths (index + 1) count
 
 @private
-write_run_lengths: (BitWriter, List RunLength, array.Array Int) -> BitWriter
+write_run_lengths: .{P: Panics} -> (BitWriter, List RunLength, array.Array Int) -> BitWriter
 write_run_lengths writer [] _ = writer
 write_run_lengths writer [Direct value, ..rest] codes =
     writer |> write_code codes value |> write_run_lengths rest codes
@@ -241,7 +241,7 @@ write_run_lengths writer [ZeroLong extra, ..rest] codes =
     writer |> write_code codes 18 |> write_bits extra 7 |> write_run_lengths rest codes
 
 @private
-write_tokens: (BitWriter, List Token, array.Array Int, array.Array Int) -> BitWriter
+write_tokens: .{P: Panics} -> (BitWriter, List Token, array.Array Int, array.Array Int) -> BitWriter
 write_tokens writer [] literal_codes _ = write_code writer literal_codes 256
 write_tokens writer [Literal byte, ..rest] literal_codes distance_codes =
     writer |> write_code literal_codes byte |> write_tokens rest literal_codes distance_codes
@@ -273,18 +273,18 @@ write_gzip_header (writer: BitWriter) -> BitWriter =
     |> write_byte 3
 
 @private
-find_code_length_count (lengths: array.Array Int) (index: Int) -> Int =
+find_code_length_count .{P: Panics} (lengths: array.Array Int) (index: Int) -> Int =
     if index < 4 then 4
     else if array.get lengths (array.get code_length_order index) > 0 then index + 1
     else find_code_length_count lengths (index - 1)
 
 @private
-has_nonzero (values: array.Array Int) (index: Int) (count: Int) -> Bool =
+has_nonzero .{P: Panics} (values: array.Array Int) (index: Int) (count: Int) -> Bool =
     if index == count then False
     else array.get values index > 0 or has_nonzero values (index + 1) count
 
 /// Compress `input` bytes into a valid RFC 1952 gzip stream.
-gzip_compress (input: List Int) -> List Int = (
+gzip_compress .{P: Panics} (input: List Int) -> List Int = (
     source := array.from_list input 0;
     size := array.size source;
     checksum := crc.of_array source size;

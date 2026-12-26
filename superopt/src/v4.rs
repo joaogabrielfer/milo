@@ -68,6 +68,7 @@ fn is_leaf(e: &IrExpr, size: &mut usize) -> bool {
                 | IrExprKind::MakeClosure { .. }
                 | IrExprKind::EarlyReturn { .. }
                 | IrExprKind::For { .. }
+                | IrExprKind::Loop { .. }
                 | IrExprKind::Todo(_)
                 | IrExprKind::Builtin(_)
                 | IrExprKind::ConcatAll(_)
@@ -904,10 +905,8 @@ struct Watcher {
     random: u64,
 }
 
-impl RuntimeIo for Watcher {
-    fn write_out(&mut self, _: &str) {}
-
-    fn write_err(&mut self, text: &str) {
+impl Watcher {
+    fn note(&mut self, text: &str) {
         let mut parts = text.trim_end_matches('\n').splitn(3, MARK);
         let (Some(""), Some(id), Some(values)) = (parts.next(), parts.next(), parts.next()) else { return };
         let s = &mut self.seen[id.parse::<usize>().expect("written by `watch`")];
@@ -944,6 +943,33 @@ impl RuntimeIo for Watcher {
                 s.open = true;
             }
         }
+    }
+}
+
+impl RuntimeIo for Watcher {
+    fn write_out(&mut self, _: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn write_err(&mut self, text: &str) -> std::io::Result<()> {
+        self.note(text);
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn args(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn now(&self) -> i64 {
+        0
+    }
+
+    fn entropy(&mut self) -> i64 {
+        0
     }
 }
 

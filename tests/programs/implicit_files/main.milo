@@ -71,8 +71,10 @@ exported_again := (
     more.pair 1 ()
 )
 
-// A module shows only what has a name in the source.
-@expect = "{ x = 1 }"
+// An unnamed implicit isn't a field: this module is a `{ x: Int }`.
+implicit Showable { x: Int } = { show m = "x is $(m.x)" }
+
+@expect = "x is 1"
 unnamed_ones_are_hidden := (
     with_unit := {
         x := 1

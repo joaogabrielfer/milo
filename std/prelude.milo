@@ -3,32 +3,169 @@
 ///
 /// The compiler has this file inside it, and a program gets the parts that it uses. The types and
 /// functions that aren't here yet are built in: `Bool`, `Option`, `List`, `Range`, `Fallible`,
-/// `Ordering`, …, `show`, `println`, `panic` and `derive`. `later/prelude.milo` has drafts of the
+/// `Ordering`, …, `println`, `eprintln`, `panic` and `derive`. `later/prelude.milo` has drafts of the
 /// next ones.
 
 // ---- Signatures ----------------------------------------------------------------
+
+// The ones that say something about a type are `Pure`, so a function that uses one can still be.
 
 /// Where a value is inside another: between commas, or after a constructor.
 Place :: $item | $argument
 
 /// How a value looks as text. `inside` is for when it looks different inside another value:
 /// strings get quotes there. Most don't need it.
-Showable T :: {
+Showable T :: Pure {
     show: T -> String
     inside?: (T, Place) -> String
 }
 
 /// The message of an error.
-Error E :: { error: E -> String }
+Error E :: Pure { error: E -> String }
 
-Eq T :: { eq: (T, T) -> Bool }
+Eq T :: Pure { eq: (T, T) -> Bool }
 
 /// Which of two values comes first. `Equal` means that neither does, which can be true of values
 /// that aren't equal.
-Ord T :: { compare: (T, T) -> Ordering }
+Ord T :: Pure { compare: (T, T) -> Ordering }
+
+// The operators: `a * b` is `mul a b` of the module for the types of `a` and `b`, which says what
+// type the result has.
+
+/// `a + b`
+Add A B :: Pure { R: Type; add: (A, B) -> R }
+
+/// `a - b`
+Sub A B :: Pure { R: Type; sub: (A, B) -> R }
+
+/// `a * b`
+Mul A B :: Pure { R: Type; mul: (A, B) -> R }
+
+/// `a / b`
+Div A B :: Pure { R: Type; div: (A, B) -> R }
+
+/// `a % b`
+Rem A B :: Pure { R: Type; rem: (A, B) -> R }
+
+/// `a <> b`
+Concat A B :: Pure { R: Type; concat: (A, B) -> R }
+
+/// `-a`
+Neg T :: Pure { neg: T -> T }
 
 /// Values that are equal by `equality` have the same `hash`.
-Hash T :: { equality: Eq T; hash: T -> Int }
+Hash T :: Pure { equality: Eq T; hash: T -> Int }
+
+/// What `?`, `?!`, `!!` and `??` do with a type of your own: whether a value is a success, which
+/// goes on as a `Value`, or a failure, which leaves as it is. The compiler knows by itself how
+/// `Fallible`, `Result`, `Option` and `Nullable` fail.
+Try T :: Pure {
+    Value: Type
+    Failure: Type
+    split: T -> Continue Value | Break Failure
+}
+
+Continue (value: 'V)
+Break (failure: 'F)
+
+/// What `for x in s` loops over. `uncons` gives the first item and the others.
+Sequence S :: {
+    Item: Type
+    uncons: S -> Nil | Cons Item S
+}
+
+@implicit
+list_sequence: Sequence (List 'T) = {
+    Item :: 'T
+    uncons xs = xs
+}
+
+@implicit
+range_sequence: Sequence Range = {
+    Item :: Int
+    // There may be no `Int` after the last one.
+    uncons r = if r.first < r.last then Cons r.first ((r.first + 1)..=r.last) else (
+        if r.first == r.last then Cons r.first (1..=0) else Nil
+    )
+}
+
+@implicit
+string_sequence: Sequence String = {
+    Item :: String
+    uncons s = first_piece s
+}
+
+// ---- Effects -------------------------------------------------------------------
+
+/// Why reading or writing failed. Most say which path it was about.
+IoError ::=
+    | NotFound String
+    | AlreadyExists String
+    | PermissionDenied String
+    | IsDirectory String
+    | NotEmpty String
+    | BrokenPipe
+    | Closed String
+    | Other String
+
+/// Writing text somewhere. `Channel` keeps `Writes $out` and `Writes $err` apart.
+Writes C :: {
+    Channel :: C
+    write: String -> Status IoError
+}
+
+/// Stopping the program with a message. A pure function can do it too.
+Panics :: Pure { panic: String -> Void }
+
+/// The raw terminal.
+Terminal :: { print: ($out | $err, String) -> Status IoError }
+
+/// Lines of text from the input. After the last one, there is `None`.
+Reads :: { read_line: () -> Fallible (Option String) IoError }
+
+/// What was written after the name of the program when it started.
+Args :: { args: () -> List String }
+
+/// The time, in milliseconds since the start of 1970 (UTC).
+Clock :: { now: () -> Int }
+
+/// A number that can't be guessed. It is never negative.
+Entropy :: { entropy: () -> Int }
+
+/// What the world outside gives a program. Only `main` and tests get one.
+Interacts :: Terminal & Reads & Args & Clock & Entropy & Panics
+
+@private
+root: Interacts = {
+    print channel text = case channel of
+        | $out => print_out text
+        | $err => print_err text
+    read_line () = next_line ()
+    args () = given_args ()
+    now () = time_now ()
+    entropy () = random_bits ()
+    panic message = stop message
+}
+
+/// Prints without a new line at the end.
+print .{S: Showable 'T; W: Writes $out} (x: 'T) -> Status IoError = W.write (S.show x)
+
+/// The next line of the input, without its end.
+read_line .{R: Reads} () -> Fallible (Option String) IoError = R.read_line ()
+
+args .{A: Args} () -> List String = A.args ()
+
+@implicit
+terminal_out .{T: Terminal} -> Writes $out = {
+    Channel :: $out
+    write text = T.print $out text
+}
+
+@implicit
+terminal_err .{T: Terminal} -> Writes $err = {
+    Channel :: $err
+    write text = T.print $err text
+}
 
 // ---- Errors --------------------------------------------------------------------
 
@@ -37,7 +174,20 @@ map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
     x with Err e => Err (f e)
 
 /// Marks a place that is never reached, and says why.
-unreachable (why: String) -> Void = panic "this was reached: $(why)"
+unreachable (why: String) -> Void = stop "this was reached: $(why)"
+
+@implicit
+io_error: Error IoError = {
+    error e = case e of
+        | NotFound path => "not found: $(path)"
+        | AlreadyExists path => "already exists: $(path)"
+        | PermissionDenied path => "permission denied: $(path)"
+        | IsDirectory path => "is a directory: $(path)"
+        | NotEmpty path => "directory not empty: $(path)"
+        | BrokenPipe => "broken pipe"
+        | Closed path => "already closed: $(path)"
+        | Other why => why
+}
 
 // ---- Implicits -----------------------------------------------------------------
 
@@ -72,6 +222,14 @@ implicit Showable () = derive
 implicit Showable Bool = derive
 
 implicit Showable Ordering = derive
+
+@implicit
+show_range: Showable Range = {
+    show x = "$(x)"
+    inside x place = in_parentheses place (show x)
+}
+
+implicit Showable IoError = derive
 
 implicit .{S: Showable 'T} -> Showable (Option 'T) = derive
 
@@ -126,6 +284,11 @@ implicit Eq Bool = derive
 
 implicit Eq Ordering = derive
 
+@implicit
+eq_range: Eq Range = { eq a b = a.first == b.first and a.last == b.last }
+
+implicit Eq IoError = derive
+
 implicit .{E: Eq 'T} -> Eq (Option 'T) = derive
 
 implicit .{E: Eq 'T} -> Eq (Ok 'T) = derive
@@ -174,6 +337,50 @@ compare_part .{O: Ord 'T} (a: 'T) (b: 'T) -> Ordering = O.compare a b
 @private
 compare_places (a: Int) (b: Int) -> Ordering = if a < b then Less else if a == b then Equal else Greater
 
+// ---- Operators -----------------------------------------------------------------
+
+@implicit
+add_int: Add Int Int = { R :: Int; add a b = a + b }
+
+@implicit
+add_float: Add Float Float = { R :: Float; add a b = a + b }
+
+@implicit
+sub_int: Sub Int Int = { R :: Int; sub a b = a - b }
+
+@implicit
+sub_float: Sub Float Float = { R :: Float; sub a b = a - b }
+
+@implicit
+mul_int: Mul Int Int = { R :: Int; mul a b = a * b }
+
+@implicit
+mul_float: Mul Float Float = { R :: Float; mul a b = a * b }
+
+@implicit
+div_int: Div Int Int = { R :: Int; div a b = a / b }
+
+@implicit
+div_float: Div Float Float = { R :: Float; div a b = a / b }
+
+@implicit
+rem_int: Rem Int Int = { R :: Int; rem a b = a % b }
+
+@implicit
+rem_float: Rem Float Float = { R :: Float; rem a b = a % b }
+
+@implicit
+concat_string: Concat String String = { R :: String; concat a b = a <> b }
+
+@implicit
+concat_list: Concat (List 'Item) (List 'Item) = { R :: List 'Item; concat a b = a <> b }
+
+@implicit
+neg_int: Neg Int = { neg a = -a }
+
+@implicit
+neg_float: Neg Float = { neg a = -a }
+
 // ---- `Hash` --------------------------------------------------------------------
 
 @implicit
@@ -193,6 +400,8 @@ implicit Hash () = derive
 implicit Hash Bool = derive
 
 implicit Hash Ordering = derive
+
+implicit Hash IoError = derive
 
 implicit .{H: Hash 'T} -> Hash (Option 'T) = derive
 
@@ -216,3 +425,44 @@ hash_part .{H: Hash 'T} (x: 'T) -> Int = H.hash x
 @private
 mix (before: Int) (hash: Int) -> Int =
     (before % 2_147_483_647 * 1_000_003 + hash % 2_147_483_647) % 2_147_483_647
+
+// ---- Success and failure -------------------------------------------------------
+
+// For functions that ask for a `Try`. More than one of these can fit, so the compiler chooses by
+// what the type can be: only `Ok` and `Err`, else an `Err`, else only `Some` and `None`, else a `None`.
+
+@implicit
+try_fallible: Try (Fallible 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split x = case x of
+        | Err e => Break (Err e)
+        | v => Continue v
+}
+
+@implicit
+try_result: Try (Result 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split x = case x of
+        | Ok v => Continue v
+        | Err e => Break (Err e)
+}
+
+@implicit
+try_option: Try (Option 'T) = {
+    Value :: 'T
+    Failure :: None
+    split x = case x of
+        | Some v => Continue v
+        | None => Break None
+}
+
+@implicit
+try_nullable: Try (Nullable 'T) = {
+    Value :: 'T
+    Failure :: None
+    split x = case x of
+        | None => Break None
+        | v => Continue v
+}

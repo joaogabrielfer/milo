@@ -9,7 +9,7 @@ global #7 only = <value>
 global #8 m = fn#4
 
 fn#0 connect (arity=2, locals=6):
-  (case (local#0, local#1) [((local#2: String), { port = local#3: Int else 80; user? = local#4: String; tag = local#5 }) => (local#2, local#3, local#4, local#5)])
+  (case (local#0, local#1) [(local#2, { port = local#3: Int else 80; user? = local#4: String; tag = local#5 }) => (local#2, local#3, local#4, local#5)])
 
 fn#1 retry (arity=2, locals=4):
   (case (local#0, local#1) [(local#2, { times = local#3 else 3 }) => (tail_call local#2 [local#3])])

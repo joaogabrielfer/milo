@@ -1,0 +1,102 @@
+// Types that the module for an implicit parameter says: `S.R` in the type of a function.
+
+Times A B :: {
+    R: Type
+    times: (A, B) -> R
+}
+
+@expect_type = .{S: Times 'A 'B} -> ('A, 'B) -> S.R
+times .{S: Times 'A 'B} (a: 'A) (b: 'B) -> S.R = S.times a b
+
+implicit Times Int Int = { R :: Int; times a b = a * b }
+
+Vec ::= Vec Float Float deriving Eq
+implicit Times Vec Float = { R :: Vec; times v k = (Vec x y := v; Vec (x * k) (y * k)) }
+implicit Times Vec Vec = { R :: Float; times v w = (Vec x y := v; Vec a b := w; x * a + y * b) }
+
+// A producer says its type with that of what it needs.
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..map rest f]
+
+implicit .{S: Times 'A 'B} -> Times (List 'A) 'B = {
+    R :: List S.R
+    times xs n = map xs (\x => S.times x n)
+}
+
+@expect = True
+exact := times 2 3 == 6
+
+@expect = [[2, 4], [6]]
+nested := times [[1, 2], [3]] 2
+
+@expect = [5.0, 0.0]
+dots := times [Vec 1.0 2.0, Vec 0.0 0.0] (Vec 1.0 2.0)
+
+// ---- Inferred functions ------------------------------------------------------------------
+
+@expect_type = .{S: Times 'A Int} -> 'A -> S.R
+twice x := times x 2
+
+@expect = [6]
+twice_a_list := twice [3]
+
+// What one use gives, another may take.
+@expect_type = .{S: Times 'A 'A; S2: Times S.R 'A} -> 'A -> S2.R
+cube x := times (times x x) x
+
+@expect = 27
+cube_of_int := cube 3
+
+// `Vec * Vec` is a `Float`, which nothing multiplies with a `Vec` until there is this one.
+implicit Times Float Vec = { R :: Vec; times k v = (Vec x y := v; Vec (x * k) (y * k)) }
+
+@expect = True
+cube_of_vec := cube (Vec 1.0 2.0) == Vec 5.0 10.0
+
+// Known types need no parameter.
+@expect_type = Int -> Int
+square_plus (x: Int) := times x x + 1
+
+@expect_type = Int -> Int
+square_inside (x: Int) := (square y := times y y; square x)
+
+@expect = 16
+through_a_local := square_inside 4
+
+// Each step gives what the next one takes.
+@expect_type = (Int, Int) -> Int
+power (x: Int) (n: Int) := if n == 0 then 1 else times (power x (n - 1)) x
+
+@expect = 1024
+ten := power 2 10
+
+// ---- Written types -----------------------------------------------------------------------
+
+both : .{S: Times 'A 'B} -> ('A, 'B) -> S.R * S.R
+both a b = (first := times a b; (first, times a b))
+
+@expect = (6, 6)
+both_ints := both 2 3
+
+apply .{S: Times 'A 'A} (f: ('A, 'A) -> S.R) (a: 'A) -> S.R = f a a
+
+@expect = 9
+applied := apply times 3
+
+// Two functions in one type can call theirs the same.
+two (f: .{S: Times Int Int} -> Int -> S.R) (g: .{S: Times Vec Vec} -> Vec -> S.R) := (f 3, g (Vec 1.0 1.0))
+
+@expect = (9, 2.0)
+two_functions := two (\x => times x x) (\v => times v v)
+
+// `S.R` is a type in the function too.
+@expect_type = .{S: Times 'A 'A} -> 'A -> List S.R
+listed .{S: Times 'A 'A} (a: 'A) := (one: S.R = S.times a a; [one, one])
+
+@expect = [25, 25]
+listed_int := listed 5
+
+// A local value of such a type.
+@expect = 12
+local_module := (f: .{S: Times 'A 'B} -> ('A, 'B) -> S.R = \a b => times a b; f 3 4)

@@ -812,7 +812,7 @@ class Writer:
             text = LIBRARY.get(name, (None,))[0]
             args = [self.unsigned(a, t) for a, t in zip(args, types)]
         if text is None:
-            v = V(f'panic "no {name[1:]}"', CALL, reads=True, bool=ty == 1)
+            v = V(f'unreachable "no {name[1:]}"', CALL, reads=True, bool=ty == 1)
         else:
             v = V(" ".join([text, *(["mem"] if reads else []), *[a.at(ATOM) for a in args]]) + ("" if reads or args else " ()"), CALL, reads=reads, bool=ty == 1)
         if ty != "void" and to and self.count.get(to):
@@ -831,7 +831,7 @@ class Writer:
         if op == "expect":
             return args[0]
         if op in ("trap", "ubsantrap", "debugtrap"):
-            return V('panic "trap"', CALL, reads=True)
+            return V('unreachable "trap"', CALL, reads=True)
         n = bits(ty)
         if op in ("smax", "smin", "umax", "umin"):
             a, b = (self.signed(v, ty) if op[0] == "s" or n == 64 else self.unsigned(v, ty) for v in args)
@@ -969,7 +969,7 @@ class Writer:
                     values.insert(0, "mem")
             return [*out, "()" if not values else values[0] if len(values) == 1 else f"({', '.join(values)})"]
         if term[0] == "trap":
-            return [*out, f'panic "{term[1]}"']
+            return [*out, f'unreachable "{term[1]}"']
         if term[0] == "jump":
             return [*out, *self.jump(name, b.next[0], goal, known, functions)]
         met = self.meeting(name, goal, "branch")
@@ -1204,7 +1204,7 @@ def translate(text, words="../translated", export=None):
                     if not effects.writes[n]:
                         body = "mem" if ty == "void" else f"(mem, {body})"
                     lines.append(f"    | {m.numbers[n]} => {body}")
-            lines.append('    | _ => panic "no function $(target)"')
+            lines.append('    | _ => unreachable "no function $(target)"')
             result = "Memory" if ty == "void" else f"Memory * {typed(ty)}"
             out += ["@private", *Writer.definition(indirect_name(key), ["(mem: Memory)", "(target: Int)", *params], result, lines), ""]
     head = ["// Translated from C by llvm2milo.py. Don't edit.", f'use "{words}/memory.milo".*', f'use "{words}/c.milo".*', f'word := import "{words}/word.milo"', ""]

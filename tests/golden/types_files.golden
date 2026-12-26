@@ -1,4 +1,4 @@
-geometry : { Point :: { x: Float; y: Float }; Shape :: Shape; pi: Float; area: Shape -> Float; unit: geometry.Unit Float; origin: { x: Float; y: Float }; width: Int; height: Int; solids: { Solid :: Body; volume: Body -> Float }; not_tested: Int; never_run: () -> Void }
+geometry : { Point :: { x: Float; y: Float }; Shape :: Shape; pi: Float; area: Shape -> Float; unit: geometry.Unit Float; origin: { x: Float; y: Float }; width: Int; height: Int; solids: { Solid :: Body; volume: Body -> Float }; not_tested: Int; never_run: .{P: Panics} -> () -> Void }
 volume : Body -> Float
 sized : Shape -> Float
 round : Float
@@ -38,4 +38,4 @@ measure : { pi: Float; area: Shape -> Float } -> Float
 passed : Float
 imported_in_place : Float
 read_in_place : Float
-main : () -> () | Err ?
+main : () -> () | Err IoError

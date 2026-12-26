@@ -1,3 +1,5 @@
+pub mod json;
+
 use milo_syntax::Span;
 use std::fmt;
 
@@ -21,6 +23,9 @@ pub const CTOR_BREAK: CtorId = CtorId(7);
 pub const CTOR_LESS: CtorId = CtorId(8);
 pub const CTOR_EQUAL: CtorId = CtorId(9);
 pub const CTOR_GREATER: CtorId = CtorId(10);
+/// The cases of `IoError` that the runtime gives.
+pub const CTOR_BROKEN_PIPE: CtorId = CtorId(11);
+pub const CTOR_OTHER: CtorId = CtorId(12);
 
 #[derive(Debug, Clone)]
 pub struct IrCtor {
@@ -30,7 +35,7 @@ pub struct IrCtor {
     pub is_prelude: bool,
 }
 
-/// Returns the fixed table of prelude constructors (`CtorId(0..=10)`).
+/// Returns the fixed table of prelude constructors (`CtorId(0..=12)`).
 pub fn prelude_ctors() -> Vec<IrCtor> {
     vec![
         IrCtor { id: CTOR_NIL, name: "Nil".into(), arity: 0, is_prelude: true },
@@ -44,6 +49,8 @@ pub fn prelude_ctors() -> Vec<IrCtor> {
         IrCtor { id: CTOR_LESS, name: "Less".into(), arity: 0, is_prelude: true },
         IrCtor { id: CTOR_EQUAL, name: "Equal".into(), arity: 0, is_prelude: true },
         IrCtor { id: CTOR_GREATER, name: "Greater".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_BROKEN_PIPE, name: "BrokenPipe".into(), arity: 0, is_prelude: true },
+        IrCtor { id: CTOR_OTHER, name: "Other".into(), arity: 1, is_prelude: true },
     ]
 }
 
@@ -58,15 +65,37 @@ pub enum BuiltinId {
     Eprintln,
     Panic,
     Show,
+    /// Writes a string to the output, without a new line.
+    PrintOut,
+    PrintErr,
     /// A string as the source writes it, with its quotes.
     Quoted,
+    /// The first character of a string and what is after it, as `Nil | Cons String String`.
+    FirstPiece,
     /// A number for an `Int`, `Float`, `String` or atom. Equal ones have the same.
     HashOf,
+    ReadLine,
+    Args,
+    Now,
+    Entropy,
 }
 
 impl BuiltinId {
-    pub const ALL: [BuiltinId; 6] =
-        [BuiltinId::Println, BuiltinId::Eprintln, BuiltinId::Panic, BuiltinId::Show, BuiltinId::Quoted, BuiltinId::HashOf];
+    pub const ALL: [BuiltinId; 13] = [
+        BuiltinId::Println,
+        BuiltinId::Eprintln,
+        BuiltinId::Panic,
+        BuiltinId::Show,
+        BuiltinId::PrintOut,
+        BuiltinId::PrintErr,
+        BuiltinId::Quoted,
+        BuiltinId::FirstPiece,
+        BuiltinId::HashOf,
+        BuiltinId::ReadLine,
+        BuiltinId::Args,
+        BuiltinId::Now,
+        BuiltinId::Entropy,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -74,8 +103,15 @@ impl BuiltinId {
             BuiltinId::Eprintln => "eprintln",
             BuiltinId::Panic => "panic",
             BuiltinId::Show => "show",
+            BuiltinId::PrintOut => "print_out",
+            BuiltinId::PrintErr => "print_err",
             BuiltinId::Quoted => "quoted",
+            BuiltinId::FirstPiece => "first_piece",
             BuiltinId::HashOf => "hash_of",
+            BuiltinId::ReadLine => "next_line",
+            BuiltinId::Args => "given_args",
+            BuiltinId::Now => "time_now",
+            BuiltinId::Entropy => "random_bits",
         }
     }
 }
@@ -254,7 +290,31 @@ pub struct IrGlobal {
     pub is_fn: bool,
     pub init: Option<IrExpr>,
     pub fn_id: Option<FnId>,
+    /// The members of this module, or of the one that this function makes from modules like it,
+    /// do what the runtime does.
+    pub native: Option<Native>,
     pub span: Span,
+}
+
+/// What a module of the prelude is the same as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Native {
+    /// `show` is `BuiltinId::Show`.
+    Show,
+    /// `eq` is `IrBinOp::Eq`.
+    Eq,
+    /// `compare` gives `Less` if `IrBinOp::Lt` holds, and so on.
+    Order,
+    /// The same for `Less`, but it also gives `Greater` for a NaN, which nothing is greater than.
+    FloatOrder,
+    /// `write` is `BuiltinId::PrintOut`, if it was made from the root.
+    Out,
+    /// `write` is `BuiltinId::PrintErr`, if it was made from the root.
+    Err,
+    /// `panic` is `BuiltinId::Panic`.
+    Root,
+    /// `uncons`, again and again, gives what `IrExprKind::For` does.
+    Walk,
 }
 
 #[derive(Debug, Clone)]
@@ -291,10 +351,27 @@ pub enum IrStmt {
     Expr(IrExpr),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct IrExpr {
     pub kind: IrExprKind,
     pub span: Span,
+}
+
+/// A long list is as deep as it is long, so copying it must not take stack for each item.
+impl Clone for IrExpr {
+    fn clone(&self) -> IrExpr {
+        let mut cells = Vec::new();
+        let mut e = self;
+        while let IrExprKind::MakeCtor { ctor_id: CTOR_CONS, args } = &e.kind {
+            let [head, tail] = &args[..] else { break };
+            cells.push((head.clone(), e.span));
+            e = tail;
+        }
+        let end = IrExpr { kind: e.kind.clone(), span: e.span };
+        cells.into_iter().rev().fold(end, |tail, (head, span)| {
+            IrExprKind::MakeCtor { ctor_id: CTOR_CONS, args: vec![head, tail] }.at(span)
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -330,6 +407,13 @@ pub enum IrExprKind {
     For {
         pat: IrPat,
         source: Box<IrExpr>,
+        body: Box<IrExpr>,
+    },
+    /// `body` again and again, with what it gave the last time in `slot`, and `init` at first. It
+    /// only ends by leaving a block around it, so it gives nothing itself.
+    Loop {
+        slot: u16,
+        init: Box<IrExpr>,
         body: Box<IrExpr>,
     },
     Case {
@@ -398,7 +482,7 @@ impl IrExprKind {
 impl IrExpr {
     /// Visit the direct subexpressions, including the bounds of range patterns and guards.
     /// The body of a closure is not one: it belongs to its `IrFn`.
-    pub fn for_each_child(&self, f: &mut dyn FnMut(&IrExpr)) {
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a IrExpr)) {
         match &self.kind {
             IrExprKind::Int(_)
             | IrExprKind::Float(_)
@@ -416,7 +500,7 @@ impl IrExpr {
             IrExprKind::MakeCtor { args: es, .. }
             | IrExprKind::ConcatAll(es)
             | IrExprKind::Tuple(es) => es.iter().for_each(f),
-            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } => {
+            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } | IrExprKind::Loop { init: a, body: b, .. } => {
                 f(a);
                 f(b);
             }
@@ -484,7 +568,7 @@ impl IrExpr {
             IrExprKind::MakeCtor { args: es, .. }
             | IrExprKind::ConcatAll(es)
             | IrExprKind::Tuple(es) => es.iter_mut().for_each(f),
-            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } => {
+            IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } | IrExprKind::Loop { init: a, body: b, .. } => {
                 f(a);
                 f(b);
             }
@@ -551,7 +635,7 @@ impl IrPat {
     }
 
     /// Visit the expressions a pattern evaluates: range bounds and defaults.
-    pub fn for_each_expr(&self, f: &mut dyn FnMut(&IrExpr)) {
+    pub fn for_each_expr<'a>(&'a self, f: &mut dyn FnMut(&'a IrExpr)) {
         match self {
             IrPat::Range { start, end, .. } => {
                 f(start);
@@ -615,6 +699,11 @@ impl IrPat {
 
 impl IrProgram {
     pub fn dump(&self) -> String {
+        self.dump_with(&|_| String::new())
+    }
+
+    /// `dump`, with what `note` says about each function after its name.
+    pub fn dump_with(&self, note: &dyn Fn(FnId) -> String) -> String {
         let mut out = String::new();
         for c in &self.constructors {
             if !c.is_prelude {
@@ -630,11 +719,12 @@ impl IrProgram {
         }
         for f in &self.functions {
             out.push_str(&format!(
-                "\nfn#{} {} (arity={}, locals={}):\n  {}\n",
+                "\nfn#{} {} (arity={}, locals={}){}:\n  {}\n",
                 f.id.0,
                 f.name,
                 f.arity,
                 f.num_locals,
+                note(f.id),
                 fmt_expr(&f.body, &self.constructors)
             ));
         }
@@ -755,6 +845,7 @@ fn fmt_expr(e: &IrExpr, ctors: &[IrCtor]) -> String {
                 fmt_expr(body, ctors)
             )
         }
+        IrExprKind::Loop { slot, init, body } => format!("(loop %{slot} = {} => {})", fmt_expr(init, ctors), fmt_expr(body, ctors)),
         IrExprKind::Case {
             scrutinee,
             branches,

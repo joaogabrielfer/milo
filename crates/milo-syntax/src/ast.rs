@@ -14,6 +14,10 @@ pub struct File {
     /// Whether a signature anywhere in it has a type that it doesn't say (`T: Type`). Known
     /// once `link` has walked the file.
     pub hides_types: bool,
+    /// The program says how to loop over a type, or may: it names `Sequence`.
+    pub names_sequence: bool,
+    /// The program says how a type of its own fails, or may: it names `Try`.
+    pub names_try: bool,
     /// The files that it imports, with `import` or `use`, and where.
     pub imports: Vec<(String, Span)>,
     /// What each file calls the names of the program.
@@ -138,12 +142,30 @@ impl Def {
     pub fn is_function(&self) -> bool {
         !self.params.is_empty() || !self.implicits.is_empty()
     }
+
+    /// Whether it is a lambda with a name, as in `f := \x => …`. It takes implicits like a
+    /// function, but its body never sees its name.
+    pub fn is_lambda(&self) -> bool {
+        fn makes_one(e: &Expr) -> bool {
+            let is_hole = |e: &Expr| matches!(e.kind, ExprKind::Hole);
+            match &e.kind {
+                ExprKind::Lambda { .. } | ExprKind::MultiLambda(_) | ExprKind::OpRef(_) => true,
+                // `(_ * 2)`
+                ExprKind::Paren(e) => makes_one(e),
+                ExprKind::App { args, .. } => args.iter().any(is_hole),
+                ExprKind::Binary { op: BinOp::ComposeRight | BinOp::ComposeLeft, .. } => true,
+                ExprKind::Binary { op: BinOp::PipeRight | BinOp::PipeLeft, .. } => false,
+                ExprKind::Binary { lhs, rhs, .. } => is_hole(lhs) || is_hole(rhs),
+                _ => false,
+            }
+        }
+        !self.is_function() && makes_one(&self.body)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum DefLhs {
     Name(Ident),
-    Op(BinOp, Span),
     Pat(Pat),
 }
 
@@ -193,6 +215,44 @@ pub enum ModuleMember {
     Type { name: Ident, global: String, ctor: bool, private: bool },
 }
 
+impl BinOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Concat => "<>",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            BinOp::PipeRight => "|>",
+            BinOp::PipeLeft => "<|",
+            BinOp::ComposeRight => ">>",
+            BinOp::ComposeLeft => "<<",
+            BinOp::Coalesce => "??",
+        }
+    }
+
+    /// The name of the function that the operator is: `(*)`.
+    pub fn function_name(self) -> String {
+        format!("({})", self.symbol())
+    }
+
+    /// Whether a program can define it. The others only move values around, or don't always
+    /// evaluate both sides.
+    pub fn is_overloadable(self) -> bool {
+        use BinOp::*;
+        matches!(self, Add | Sub | Mul | Div | Rem | Concat | Eq | Ne | Lt | Le | Gt | Ge)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImplicitArg {
     Positional(Expr),
@@ -234,6 +294,16 @@ pub enum PostfixOp {
     TryBlock, // ?
     TryFn,    // ?!
     Unwrap,   // !!
+}
+
+/// The `!!` of the expression at `span`, for the module that it needs to stop the program.
+pub fn unwrap_span(span: Span) -> Span {
+    Span { start: span.end - 2, ..span }
+}
+
+/// The end of the same `!!`, for the module that says what its error means.
+pub fn error_span(span: Span) -> Span {
+    Span { start: span.end - 1, ..span }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -463,6 +533,17 @@ pub enum TypeKind {
 }
 
 impl TypeExpr {
+    /// `T` for `Pure T`, which has the same values.
+    pub fn behind_pure(&self) -> &TypeExpr {
+        match &self.kind {
+            TypeKind::Named { path, args } => match (&path[..], &args[..]) {
+                ([id], [t]) if id.name == "Pure" => t.behind_pure(),
+                _ => self,
+            },
+            _ => self,
+        }
+    }
+
     /// The types that it is written with.
     pub fn children(&self) -> Vec<&TypeExpr> {
         match &self.kind {

@@ -2,12 +2,14 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 
 const MILO: &str = env!("CARGO_BIN_EXE_milo");
 
 fn directory(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    // Each executable is a copy of a large one, which takes seconds on a busy disk.
+    let dir = std::env::temp_dir().join(format!("milo-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -76,4 +78,61 @@ fn times() {
         let names: Vec<&str> = err.lines().map(|l| l.split("  ").next().unwrap()).collect();
         assert_eq!(names, ["parse", "load", "link", "names", "types", "lower", "optimize", code, "= compile", "= run"], "{err}");
     }
+}
+
+/// What the root gives comes from the process: its arguments, its input, and outputs that can fail.
+#[test]
+fn the_root_is_the_process() {
+    let dir = directory("root");
+    let src = "main () := (println (args ()); print \"name? \"; println (read_line () ?); println (read_line () ?))\n";
+    fs::write(dir.join("ask.milo"), src).unwrap();
+    assert_eq!(all(&milo(&dir, &["build", "ask.milo"])).0, Some(0));
+    let ask = dir.join("ask");
+    let ways: [(&Path, &[&str]); 3] = [
+        (Path::new(MILO), &["run", "ask.milo", "a", "--time", ""]),
+        (Path::new(MILO), &["run", "--native", "ask.milo", "a", "--time", ""]),
+        (&ask, &["a", "--time", ""]),
+    ];
+    for (program, args) in ways {
+        let command = || {
+            let mut c = Command::new(program);
+            c.current_dir(&dir).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            c
+        };
+        let mut child = command().spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"ana\r\n").unwrap();
+        let out = all(&child.wait_with_output().unwrap());
+        let expected = "[\"a\", \"--time\", \"\"]\nname? Some \"ana\"\nNone\n";
+        assert_eq!(out, (Some(0), expected.into(), String::new()), "{args:?}");
+
+        // Bytes that aren't text are an error, which `?` gives to `main`.
+        let mut child = command().spawn().unwrap();
+        child.stdin.take().unwrap().write_all(b"\xff\n").unwrap();
+        let (code, _, err) = all(&child.wait_with_output().unwrap());
+        assert_eq!(code, Some(1));
+        assert_eq!(err, "error: stream did not contain valid UTF-8\n");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A program whose reader leaves gets an error, and stops with it if nothing takes it.
+#[test]
+fn writing_to_nobody() {
+    let dir = directory("nobody");
+    fs::write(dir.join("loop.milo"), "main () := for n in 1..=1_000_000 => println n\n").unwrap();
+    fs::write(dir.join("part.milo"), "main () := print \"no new line\"\n").unwrap();
+    for native in [false, true] {
+        let run = |file: &str| {
+            let flags: &[&str] = if native { &["run", "--native"] } else { &["run"] };
+            let mut child = Command::new(MILO).current_dir(&dir).args(flags).arg(file).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            drop(child.stdout.take());
+            let (code, _, err) = all(&child.wait_with_output().unwrap());
+            (code, err)
+        };
+        assert_eq!(run("loop.milo"), (Some(1), "error: broken pipe\n".into()));
+        let (code, err) = run("part.milo");
+        assert_eq!(code, Some(1));
+        assert!(err.starts_with("error: the output could not be written: "), "{err}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

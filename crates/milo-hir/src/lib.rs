@@ -2,7 +2,7 @@ mod implicits;
 mod init_order;
 mod modules;
 
-use implicits::{Call, Clause, Takes};
+use implicits::{native_of, Call, Clause, Takes};
 use milo_ir::{
     prelude_ctors, BlockId, BuiltinId, CaptureSource, CtorId, FnId, IrBinOp, IrBranch, IrCtor,
     IrExpect, IrExpr, IrExprKind, IrFn, IrGlobal, IrPat, IrPatField, IrPatFieldKind, IrProgram,
@@ -10,7 +10,7 @@ use milo_ir::{
     CTOR_LESS, CTOR_NIL, CTOR_NONE, CTOR_OK, CTOR_SOME,
 };
 use milo_syntax::ast::*;
-use milo_syntax::{bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span};
+use milo_syntax::{is_prelude, bound_idents, closest_match, declared_name, path_span, shown_name, unbound_note, Diagnostic, FileId, Names, Severity, Span};
 use milo_types::{Facts, PathFact, TryRow};
 use std::collections::{HashMap, HashSet};
 
@@ -56,6 +56,7 @@ pub fn lower_checked(file: &File, facts: &Facts) -> LowerResult {
 
 fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
     let mut lowerer = Lowerer::new(facts.cloned().unwrap_or_default(), file.names.clone());
+    lowerer.names_only = facts.is_none();
     lowerer.lower_file(file);
     let (init_order, cycles) = init_order::init_order(&lowerer.globals, &lowerer.functions);
     for diag in cycles {
@@ -240,7 +241,27 @@ struct Lowerer {
     fn_takes: HashMap<FnId, Takes>,
     /// The names that evidence uses.
     evidence_names: HashSet<String>,
+    /// Whether this is the run that looks for names that don't resolve. The prelude has none.
+    names_only: bool,
     names: Names,
+}
+
+/// `x` for `(x: Int)`.
+fn without_type(mut p: &Pat) -> &Pat {
+    while let PatKind::Typed { pat, .. } = &p.kind {
+        p = pat;
+    }
+    p
+}
+
+/// Whether everything made with the constructor `id` passes the test `tag`.
+fn allows(tag: &IrTypeTag, id: CtorId) -> bool {
+    match tag {
+        IrTypeTag::Any => true,
+        IrTypeTag::Ctor(c) => *c == id,
+        IrTypeTag::Union(tags) => tags.iter().any(|t| allows(t, id)),
+        _ => false,
+    }
 }
 
 impl Lowerer {
@@ -319,6 +340,7 @@ impl Lowerer {
             module_lints: HashMap::new(),
             item_lints: HashMap::new(),
             evidence_names: facts.evidence.values().flatten().flat_map(|e| e.names()).map(str::to_string).collect(),
+            names_only: false,
             fn_takes: HashMap::new(),
             facts,
             names,
@@ -768,18 +790,15 @@ impl Lowerer {
                 continue;
             };
             let ident = match &def.lhs {
+                DefLhs::Name(ident) if self.facts.unused.contains(&ident.name) => continue,
                 DefLhs::Name(ident) => ident,
                 DefLhs::Pat(pat) => {
                     patterns.push((item, def, pat, self.register_top_pattern(item, pat)));
                     continue;
                 }
-                DefLhs::Op(..) => {
-                    self.error("$unsupportedM2", "operator definitions are not yet supported", item.span);
-                    continue;
-                }
             };
 
-            let is_fn = def.is_function();
+            let is_fn = self.is_fn(def);
 
             // Check if this is a consecutive clause of the immediately preceding function
             if is_fn {
@@ -855,6 +874,7 @@ impl Lowerer {
                 is_fn,
                 init: None,
                 fn_id,
+                native: native_of(item, def),
                 span: item.span,
             });
             groups.push(TopGroup {
@@ -871,6 +891,9 @@ impl Lowerer {
         }
         for group in groups {
             let (first_item, first_def) = group.clauses[0];
+            if self.names_only && is_prelude(first_item.span.file) {
+                continue;
+            }
             let item_attrs: Vec<(&[Ident], &Attr)> =
                 first_item.attrs.iter().map(|a| (a.path.as_slice(), a)).collect();
             self.item_lints = self.read_lint_attrs(item_attrs.into_iter());
@@ -891,6 +914,8 @@ impl Lowerer {
                 let (num_locals, body, _) = self.lower_fn_clauses(Vec::new(), Vec::new(), &clauses);
                 self.functions[fn_id.0 as usize].num_locals = num_locals;
                 self.functions[fn_id.0 as usize].body = body;
+                let ends = group.name == "main" || is_test;
+                let fn_id = if ends { self.with_message(fn_id, group.slot, &group.name, first_def) } else { fn_id };
 
                 if group.name == "main" {
                     self.main_fn = Some(fn_id);
@@ -943,7 +968,7 @@ impl Lowerer {
 
     fn add_value_global(&mut self, name: String, span: Span) -> u16 {
         let slot = self.globals.len() as u16;
-        self.globals.push(IrGlobal { slot, name, is_fn: false, init: None, fn_id: None, span });
+        self.globals.push(IrGlobal { slot, name, is_fn: false, init: None, fn_id: None, native: None, span });
         slot
     }
 
@@ -1123,6 +1148,10 @@ impl Lowerer {
             }
             TypeKind::Fn { .. } => IrTypeTag::Fn,
             TypeKind::Named { path, args } => {
+                let inner = ty.behind_pure();
+                if !std::ptr::eq(inner, ty) {
+                    return self.type_tag(inner, env, visiting);
+                }
                 let name = path.last().map(|i| i.name.as_str()).unwrap_or("");
                 if path.len() > 1 {
                     // `counter.Counter`: the type checker knows what it is.
@@ -1442,9 +1471,10 @@ impl Lowerer {
             PatKind::Typed { pat: inner, ty } => {
                 let ir_inner = self.lower_pat(inner, or_reuse);
                 let tag = self.lower_type_tag(ty);
-                IrPat::TypeTest {
-                    pat: Box::new(ir_inner),
-                    tag,
+                match &ir_inner {
+                    // The constructor says it already.
+                    IrPat::Ctor { ctor_id, .. } if allows(&tag, *ctor_id) => ir_inner,
+                    _ => IrPat::TypeTest { pat: Box::new(ir_inner), tag },
                 }
             }
             PatKind::Range {
@@ -1845,6 +1875,9 @@ impl Lowerer {
                 let id = self.fresh_block();
                 let ir_body = self.lower_loose(ir_body, id, body.span);
                 self.fn_stack.last_mut().unwrap().scopes.pop();
+                if let Some(module) = self.operator_module(expr.span) {
+                    return self.loop_with(module, ir_source, ir_pat, ir_body, id, source.span, expr.span);
+                }
                 let looped = IrExprKind::For {
                     pat: ir_pat,
                     source: Box::new(ir_source),
@@ -1902,6 +1935,11 @@ impl Lowerer {
                     UnaryOp::Not => IrUnaryOp::Not,
                 };
                 let e = self.lower_expr_excluding(inner, exclude_self_global, false);
+                if *op == UnaryOp::Neg {
+                    if let Some(module) = self.operator_module(expr.span) {
+                        return self.combine_with(module, "neg", vec![e], is_tail, expr.span);
+                    }
+                }
                 IrExpr {
                     kind: IrExprKind::Unary {
                         op: u,
@@ -2439,6 +2477,21 @@ impl Lowerer {
                 };
                 let l = self.lower_expr_excluding(lhs, exclude, false);
                 let r = self.lower_expr_excluding(rhs, exclude, false);
+                if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+                    if let Some(module) = self.operator_module(span) {
+                        return self.compare_with(module, ir_op, vec![l, r], span);
+                    }
+                } else if let Some(module) = self.operator_module(span) {
+                    let member = match op {
+                        BinOp::Add => "add",
+                        BinOp::Sub => "sub",
+                        BinOp::Mul => "mul",
+                        BinOp::Div => "div",
+                        BinOp::Rem => "rem",
+                        _ => "concat",
+                    };
+                    return self.combine_with(module, member, vec![l, r], is_tail, span);
+                }
                 IrExpr {
                     kind: IrExprKind::Binary {
                         op: ir_op,
@@ -2578,16 +2631,18 @@ impl Lowerer {
     fn lower_op_ref(&mut self, op: BinOp, span: Span) -> IrExpr {
         let a = self.fresh_name("a");
         let b = self.fresh_name("b");
+        // What the operator needs is for the whole of it, not for its operands.
+        let of = Span { end: span.start, ..span };
         let body = Expr {
             kind: ExprKind::Binary {
                 op,
                 lhs: Box::new(Expr {
                     kind: ExprKind::Ident(a.clone()),
-                    span,
+                    span: of,
                 }),
                 rhs: Box::new(Expr {
                     kind: ExprKind::Ident(b.clone()),
-                    span,
+                    span: of,
                 }),
             },
             span,
@@ -2624,7 +2679,7 @@ impl Lowerer {
                 }),
                 StrPart::Interp(e) => {
                     let lowered = self.lower_expr(e, false);
-                    ir_parts.push(self.wrap_show(lowered));
+                    ir_parts.push(self.lower_shown(lowered, milo_types::interpolated(e)));
                 }
             }
         }
@@ -2701,14 +2756,12 @@ impl Lowerer {
             if op != PostfixOp::Unwrap {
                 return IrExprKind::EarlyReturn { target, value: Box::new(failure) }.at(span);
             }
-            let shown = this.wrap_show(failure);
-            let msg = IrExprKind::ConcatAll(vec![IrExprKind::String("unwrap `!!` failed on ".into()).at(span), shown]).at(span);
-            IrExprKind::Call {
-                callee: Box::new(IrExprKind::Builtin(BuiltinId::Panic).at(span)),
-                args: vec![msg],
-                is_tail: false,
-            }
-            .at(span)
+            let (why, shown) = match this.operator_module(error_span(span)) {
+                Some(module) => ("unwrap `!!` failed: ", this.message_of(module, failure, span)),
+                None => ("unwrap `!!` failed on ", this.wrap_show(failure)),
+            };
+            let msg = IrExprKind::ConcatAll(vec![IrExprKind::String(why.into()).at(span), shown]).at(span);
+            this.lower_panic(msg, unwrap_span(span), span)
         };
         self.split_try(scrutinee, row, on_failure, span)
     }
@@ -2735,7 +2788,21 @@ impl Lowerer {
     ) -> IrExpr {
         let failing = self.fn_stack.last_mut().unwrap().alloc_local(None);
         let unwrapped = self.fn_stack.last_mut().unwrap().alloc_local(None);
+        let branch = |pat: IrPat, body: IrExpr| IrBranch { pat, guard: None, body, span };
         let (failure, wrapper) = match row {
+            TryRow::Module => {
+                let split = match self.operator_module(span) {
+                    Some(module) => self.combine_with(module, "split", vec![operand], false, span),
+                    None => operand,
+                };
+                let failed = on_failure(self, IrExprKind::Local(failing).at(span));
+                let of = |ctor: &str, slot| IrPat::Ctor { ctor_id: self.ctor_names[ctor], args: vec![IrPat::Bind(slot)] };
+                let branches = vec![
+                    branch(of("Break", failing), failed),
+                    branch(of("Continue", unwrapped), IrExprKind::Local(unwrapped).at(span)),
+                ];
+                return IrExprKind::Case { scrutinee: Box::new(split), branches, pass_through: false }.at(span);
+            }
             TryRow::Fallible => (IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Wild] }, None),
             TryRow::Result => (IrPat::Ctor { ctor_id: CTOR_ERR, args: vec![IrPat::Wild] }, Some(CTOR_OK)),
             TryRow::Option => (IrPat::Ctor { ctor_id: CTOR_NONE, args: Vec::new() }, Some(CTOR_SOME)),
@@ -2746,7 +2813,6 @@ impl Lowerer {
             Some(ctor_id) => IrPat::Ctor { ctor_id, args: vec![IrPat::Bind(unwrapped)] },
             None => IrPat::Bind(unwrapped),
         };
-        let branch = |pat: IrPat, body: IrExpr| IrBranch { pat, guard: None, body, span };
         let branches = vec![
             branch(IrPat::As { pat: Box::new(failure), slot: failing }, failed),
             branch(success, IrExprKind::Local(unwrapped).at(span)),
@@ -2846,7 +2912,7 @@ impl Lowerer {
                             i += 1;
                         }
                         ItemKind::Def(def) => {
-                            if def.is_function() {
+                            if self.is_fn(def) {
                                 // Group consecutive clauses of the same local function name
                                 let name = match &def.lhs {
                                     DefLhs::Name(id) => id.name.clone(),
@@ -2888,7 +2954,7 @@ impl Lowerer {
                                     .fn_stack
                                     .last_mut()
                                     .unwrap()
-                                    .alloc_local(Some(name.clone()));
+                                    .alloc_local(def.is_function().then(|| name.clone()));
                                 let takes = self.takes_of_def(def);
                                 let key = if let DefLhs::Name(id) = &def.lhs { self.evidence_key(id) } else { None };
                                 let ctx = self.fn_stack.last_mut().unwrap();
@@ -2899,8 +2965,12 @@ impl Lowerer {
                                     ctx.bind_existing(key.clone(), slot);
                                 }
                                 let clauses = self.clauses_of(&clauses);
-                                let own = [name.clone()].into_iter().chain(key).collect();
+                                let own = def.is_function().then(|| name.clone()).into_iter().chain(key).collect();
                                 let closure = self.lower_closure_clauses(&name, own, &clauses, item.span);
+                                if !def.is_function() {
+                                    // Its body saw what had this name before.
+                                    self.fn_stack.last_mut().unwrap().bind_existing(name.clone(), slot);
+                                }
                                 ir_stmts.push(IrStmt::StoreLocal {
                                     slot,
                                     value: closure,
@@ -2951,9 +3021,6 @@ impl Lowerer {
                                             };
                                             break;
                                         }
-                                    }
-                                    DefLhs::Op(_, _) => {
-                                        i += 1;
                                     }
                                 }
                             }
@@ -3098,10 +3165,7 @@ impl Lowerer {
             // The arguments arrive in the first slots, so what is taken out of them comes after.
             let mut tuples = Vec::new();
             for pat in clauses[0].params {
-                let mut inner = pat;
-                while let PatKind::Typed { pat, .. } = &inner.kind {
-                    inner = pat;
-                }
+                let inner = without_type(pat);
                 let name = if let PatKind::Bind(n) = &inner.kind { Some(n.clone()) } else { None };
                 let slot = self.fn_stack.last_mut().unwrap().alloc_local(name);
                 if let PatKind::Tuple(elems) = &inner.kind {
@@ -3166,10 +3230,13 @@ impl Lowerer {
             for (names, slot) in implicits.iter().zip(&implicit) {
                 names.iter().for_each(|n| ctx.bind_existing(n.clone(), *slot));
             }
+            // With one clause, the type of a parameter is the type of the argument. The checker has
+            // seen to that, as it does for a parameter that is only a name.
+            let parameter = |p| if clauses.len() == 1 { without_type(p) } else { p };
             let pat = if arity == 1 {
-                self.lower_pat(&params[0], None)
+                self.lower_pat(parameter(&params[0]), None)
             } else {
-                IrPat::Tuple(params.iter().map(|p| self.lower_pat(p, None)).collect())
+                IrPat::Tuple(params.iter().map(|p| self.lower_pat(parameter(p), None)).collect())
             };
             let ir_body = self.lower_expr(body, true);
             self.fn_stack.last_mut().unwrap().scopes.pop();
@@ -3238,7 +3305,15 @@ impl Lowerer {
             "panic" => Some(BuiltinId::Panic),
             "show" => Some(BuiltinId::Show),
             "~quoted" => Some(BuiltinId::Quoted),
+            "~first_piece" => Some(BuiltinId::FirstPiece),
             "~hash_of" => Some(BuiltinId::HashOf),
+            "~print_out" => Some(BuiltinId::PrintOut),
+            "~print_err" => Some(BuiltinId::PrintErr),
+            "~stop" => Some(BuiltinId::Panic),
+            "~next_line" => Some(BuiltinId::ReadLine),
+            "~given_args" => Some(BuiltinId::Args),
+            "~time_now" => Some(BuiltinId::Now),
+            "~random_bits" => Some(BuiltinId::Entropy),
             _ => None,
         } {
             return IrExpr {

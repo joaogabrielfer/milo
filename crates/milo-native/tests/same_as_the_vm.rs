@@ -1,7 +1,7 @@
 //! Machine code has to do what the VM does. Both run the same programs here, and everything that a
 //! program can show is compared: what it prints, its result, and the error that stops it.
 
-use milo_driver::{build_program, compile_file, run_built, run_program_with, test_file_with, Backend, InMemoryDb, RunFailure};
+use milo_driver::{build_program, compile_file, run_built, run_program_with, test_file_with, Backend, InMemoryDb, Passes, RunFailure};
 use milo_ir::{BitOp, IrBinOp, IrExpr, IrExprKind, IrProgram};
 use milo_syntax::FileId;
 use milo_vm::BufferedIo;
@@ -35,7 +35,7 @@ fn run(backend: Backend, program: &IrProgram) -> (String, Result<String, String>
 
 /// The same for what `milo build` saves, which another process loads.
 fn run_saved(program: &IrProgram) -> (String, Result<String, String>) {
-    let saved = build_program(program.clone());
+    let saved = build_program(program.clone(), &Passes::default());
     let run = move || {
         let mut io = BufferedIo::default();
         let result = run_built(&saved, &mut io);
@@ -52,7 +52,7 @@ fn same(name: &str, db: &InMemoryDb, file: FileId) -> usize {
     assert_eq!(run(Backend::Native, &program), vm, "{name}");
     assert_eq!(run_saved(&program), vm, "{name}, saved");
     let [native, vm] = [Backend::Native, Backend::Vm].map(|b| {
-        let report = test_file_with(b, db, file);
+        let report = test_file_with(&b.into(), db, file);
         report.results.into_iter().map(|r| (r.name, r.passed, r.detail)).collect::<Vec<_>>()
     });
     assert_eq!(native, vm, "the tests of {name}");
@@ -196,7 +196,7 @@ fn cells() {
     for n in 1..=5 {
         let names = |p: &str| (0..n).map(|i| format!("{p}{i}")).collect::<Vec<_>>();
         let head = format!("K{n} {}", names("a").join(" "));
-        functions += &format!("T{n} ::= K{n}{}\n", " (List Int)".repeat(n));
+        functions += &format!("T{n} ::= K{n}{} deriving Showable\n", " (List Int)".repeat(n));
         // Changes one part and keeps the others: in place if nobody else has the value.
         let more: Vec<String> = names("a").iter().enumerate().map(|(i, a)| if i == 0 { format!("[1, ..{a}]") } else { a.clone() }).collect();
         functions += &format!(
@@ -220,7 +220,9 @@ fn cells() {
 /// Every kind of constant and of test for a type, which `build` has to save.
 #[test]
 fn saved_constants() {
-    let src = r#"Shape ::= Dot | Circle Float | Rect Int Int | Six Int Int Int Int Int Int
+    let src = r#"Shape ::= Dot | Circle Float | Rect Int Int | Six Int Int Int Int Int Int deriving Showable
+implicit Showable { z: $here } = derive
+implicit Showable { x: Int; y: { z: $here } } = derive
 values := [(1, "a\n", 2.5), (-9223372036854775808, "", -0.0)]
 deep := [[Some [Dot]], [None], []]
 many := (Dot, Circle 1.5, Rect 1 2, Six 1 2 3 4 5 6, True, $here, (), [1, 2, 3])
@@ -250,7 +252,7 @@ main () := (
 "#;
     let program = source(src);
     let vm = run(Backend::Vm, &program);
-    assert!(vm.0.contains("[int 1, atom, two and a half, text, yes, float or bool, x, string, some int, pair, other, other]"), "{}", vm.0);
+    assert!(vm.0.contains(r#"["int 1", "atom", "two and a half", "text", "yes", "float or bool", "x", "string", "some int", "pair", "other", "other"]"#), "{}", vm.0);
     assert_eq!(run_saved(&program), vm);
 }
 

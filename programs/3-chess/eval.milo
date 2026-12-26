@@ -178,14 +178,14 @@ bishop_pair_middlegame (count: Int) -> Int = if count >= 2 then 30 else 0
 bishop_pair_endgame (count: Int) -> Int = if count >= 2 then 50 else 0
 
 @private
-is_pawn_of (position: Position) (square: Int) (side: Side) -> Bool =
+is_pawn_of .{P: Panics} (position: Position) (square: Int) (side: Side) -> Bool =
     case piece_at position square of
         | Piece found Pawn => found == side
         | _ => False
 
 @private
-has_pawn_in_file (position: Position) (file: Int) (side: Side) (skip_rank: Int) -> Bool = (
-    go (rank: Int) -> Bool =
+has_pawn_in_file .{P: Panics} (position: Position) (file: Int) (side: Side) (skip_rank: Int) -> Bool = (
+    go .{P: Panics} (rank: Int) -> Bool =
         if rank > 6 then False
         else if rank != skip_rank and is_pawn_of position (make_square file rank) side then True
         else go (rank + 1);
@@ -193,12 +193,12 @@ has_pawn_in_file (position: Position) (file: Int) (side: Side) (skip_rank: Int) 
 )
 
 @private
-has_enemy_pawn_ahead (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool = (
+has_enemy_pawn_ahead .{P: Panics} (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool = (
     enemy := opponent side;
     step := case side of
         | White => 1
         | Black => -1;
-    go (current_rank: Int) -> Bool =
+    go .{P: Panics} (current_rank: Int) -> Bool =
         if current_rank < 1 or current_rank > 6 then False
         else if is_pawn_of position (make_square file current_rank) enemy then True
         else go (current_rank + step);
@@ -206,22 +206,22 @@ has_enemy_pawn_ahead (position: Position) (file: Int) (rank: Int) (side: Side) -
 )
 
 @private
-is_passed_pawn (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool =
+is_passed_pawn .{P: Panics} (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool =
     not (has_enemy_pawn_ahead position file rank side
         or has_enemy_pawn_ahead position (file - 1) rank side
         or has_enemy_pawn_ahead position (file + 1) rank side)
 
 @private
-is_isolated_pawn (position: Position) (file: Int) (side: Side) -> Bool =
+is_isolated_pawn .{P: Panics} (position: Position) (file: Int) (side: Side) -> Bool =
     not (has_pawn_in_file position (file - 1) side (-1)
         or has_pawn_in_file position (file + 1) side (-1))
 
 @private
-is_doubled_pawn (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool =
+is_doubled_pawn .{P: Panics} (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool =
     has_pawn_in_file position file side rank
 
 @private
-is_defended_pawn (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool = (
+is_defended_pawn .{P: Panics} (position: Position) (file: Int) (rank: Int) (side: Side) -> Bool = (
     behind_rank := case side of
         | White => rank - 1
         | Black => rank + 1;
@@ -232,8 +232,8 @@ is_defended_pawn (position: Position) (file: Int) (rank: Int) (side: Side) -> Bo
 )
 
 /// Static evaluation of `position` from the side to move's perspective, in centipawns.
-evaluate (position: Position) -> Int = (
-    go (square: Int) (middlegame: Int) (endgame: Int) (phase: Int)
+evaluate .{P: Panics} (position: Position) -> Int = (
+    go .{P: Panics} (square: Int) (middlegame: Int) (endgame: Int) (phase: Int)
         (white_bishops: Int) (black_bishops: Int) -> Int =
         if square >= 64 then (
             final_middlegame :=

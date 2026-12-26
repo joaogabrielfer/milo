@@ -42,7 +42,7 @@ Sums are nominal *shortcuts*, not separate types: `Option Int` and `Some Int | N
 
 ## Operators before implicits
 
-The docs type `add x y := x + y` as `.{S: Add 'A 'B} -> ('A, 'B) -> S.R`. That needs implicits (M5). Until then:
+The docs type `add x y := x + y` as `.{S: Add 'A 'B} -> ('A, 'B) -> S.R`. That is what a program gets when it names one of the signatures (see [Operators](#operators)). A program that doesn't has only built-in types to combine, and is checked without modules:
 
 - **Arithmetic** (`+ - * / %`, unary `-`) puts both operands and the result in one *numeric variable*, bounded by `Number`.
 - **Comparison** (`< <= > >=`) puts both operands in one *ordered variable*, bounded by `Int | Float | String`. The result is `Bool`.
@@ -50,7 +50,7 @@ The docs type `add x y := x + y` as `.{S: Add 'A 'B} -> ('A, 'B) -> S.R`. That n
 - **`==` / `!=`** take any two values.
 - **After solving,** each such variable (including the copies made at each call of a generic function) must have one kind of value flowing in. `1 + 2.0` is `$mixedOperands`, the same mistake the VM would hit at run time.
 
-M5 replaces these variables with real `Add`, `Ord` and `Concat` implicits, and keeps the same results on concrete types.
+Both ways give the same results on concrete types.
 
 ## Unknown, for staged delivery
 
@@ -180,6 +180,14 @@ A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the tes
 1. `decide_failures(level)` runs at the end of each local definition and each group of recursive bindings, before generalizing. It picks the row from what has reached the operand so far.
 2. `record_failures` runs when everything is solved, and works the row out again. If it changed, that is `$unclearFailure`, since the types were computed with the first one. Then it fills `Facts`.
 
+**Types of the program** (`TryRow::Module`). A type in no row, all of whose parts are known, can have a `Try` (`split_by_module`):
+- It is only looked for in a program that names `Try` (`File::names_try`), and where a module in scope may be for one of the parts (`may_split`). Otherwise the operator is useless, as before.
+- The module is evidence at the operator, and `milo-hir` calls its `split`. The success is its `Value`, and its `Failure` goes where failures go.
+- The requirement is never forwarded: how a type fails is known where the operator is written.
+- The prelude has a module for each other row, for functions that ask for a `Try 'M`. They overlap, so `standard_try` picks one by the row of the type. An operator never uses them.
+
+**Parameters that only a declaration types** (`get: (Option 'T, 'T) -> 'T`) have what the declaration says (`said`) as their parts.
+
 **Loose statements.** `foo;` exits the enclosing block with the `Err` members of its static type:
 - A generic type never exits, so generic code does the same at every instantiation.
 - If the statement is always an error (or `Void`), the rest of the block adds nothing to the block's type.
@@ -194,7 +202,6 @@ A typed binder (`(f: Int -> Int)`) may name a part that can't be tested: the tes
 **Display.** Unions put type variables first and failures last (`'A | Int | Err $e`). Next to an `Err`, `'A \ Err Any` prints as `'A`.
 
 **Limits:**
-- A library can't define its own `Try` until implicits arrive (M5).
 - `println` has the type `… -> () | Err ?`. Its error is unknown until `std` exists, so a block with a loose `println` shows `Err ?`.
 
 ## The type table (slice 3.5)
@@ -238,7 +245,7 @@ If only the first holds, the result is `Narrower` ("fits it but says more"). If 
 
 ## Names in types
 
-A name that doesn't resolve in a type is `$unknownType`, and a wrong number of type arguments is `$arityMismatch`. Before slice 3.5 both silently became `?`, so a typo in an annotation turned checking off. One group still becomes `?` without an error: names of the prelude signature that aren't implemented yet (`PLANNED_TYPES`, such as `IoError`).
+A name that doesn't resolve in a type is `$unknownType`, and a wrong number of type arguments is `$arityMismatch`. Before slice 3.5 both silently became `?`, so a typo in an annotation turned checking off. One group still becomes `?` without an error: names of the prelude signature that aren't implemented yet (`PLANNED_TYPES`, such as `Files`).
 
 ## Modules (slice 4.1)
 
@@ -364,7 +371,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 ## Implicits and effects (M5)
 
-`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.3 are done: `infer/implicits.rs` here, and `implicits.rs` in `milo-hir`.
+`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.5 are done: `infer/implicits.rs` and `infer/operators.rs` here, and `implicits.rs` in `milo-hir`.
 
 **Evidence is an ordinary argument.** The checker writes down, by position in the source, which modules each use is given (`Facts::evidence`), which parameters inference added to a function (`Facts::forwarded`), and which ones a lambda receives (`Facts::receives`). `milo-hir` turns those into parameters and arguments. The IR, its passes and the VM don't know about implicits, so inlining works on them as on anything else.
 
@@ -387,7 +394,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **Definitions with `@implicit` are inferred first,** with what they need (`implicits_first`), since a search has to know the types of the candidates.
 
-**The prelude is a file around every file** (`std/prelude.milo`, embedded by `milo-syntax/src/prelude.rs`). Linking puts the items that a program uses before its own: the names that no file defines, and every implicit once anything takes one. A program without implicits gets nothing, so it pays nothing. Its values are called `~prelude.x`, and its implicits are the outermost `Scope`.
+**The prelude is a file around every file** (`std/prelude.milo`, embedded by `milo-syntax/src/prelude.rs`). Linking puts the items that a program uses before its own: the names that no file defines, and every implicit, since almost every program shows or compares something. Its values are called `~prelude.x`, and its implicits are the outermost `Scope`. Their types are written, so the search can use them before their bodies are inferred. Only the ones that it chose are inferred, with what they use (`infer_needed`). The others are in `Facts::unused`, and `milo-hir` leaves them out.
 
 **The closest producer shadows, also when something is missing.** If only producers with something missing fit, the ones of the innermost scope that has any count, so a file's `show_list` comes before the prelude's.
 
@@ -395,19 +402,87 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **A requirement whose type is settled skips the stand-ins** (`is_settled`): nothing that a caller chooses reaches it. Without this, a derived enum took cubic time.
 
-**Signatures that the prelude doesn't have yet** (`Writes`) are listed in `Facts::planned`. Nothing is passed for them, and reading from one is an error.
+**Signatures that the prelude doesn't have yet** (`Files`) are listed in `Facts::planned`. Nothing is passed for them, and reading from one is an error.
 
 | Slice | What | Needs |
 |---|---|---|
 | **5.1** (done) | `.{…}` in definitions, types and calls; `@implicit`, `implicit T = …`, `implicit e`; the search, in one file | |
 | **5.2** (done) | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
 | **5.3** (done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
-| **5.4** (started) | Done: derivation. Next: result types that come from evidence (`S.R`); operators and `show` through signatures | 5.2, 5.3 |
-| **5.5** | Effects: `Writes`, the root (`Interacts`), a fake root for `@test`, `Panics` | 5.3 |
-| **5.6** | `Pure` | 5.5 |
-| **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |
+| **5.4** (done) | Derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`; result types that come from evidence (`S.R`); arithmetic and `<>`; definitions of operators | 5.2, 5.3 |
+| **5.5** (done) | `Writes`, and the root with `Terminal`, `Reads`, `Args`, `Clock`, `Entropy` and `Panics`. `Files` needs linear types, and `Logs` belongs to `std` | 5.3 |
+| **5.6** (done) | `Pure` | 5.5 |
+| **5.7** (done) | `Sequence` in `for`, `Try` in `?`, and `Error` in `!!` and `main` | 5.4 |
 
-**Speed is part of 5.4.** `x + 1` on an `Int` must stay one instruction, so operators on known primitives are decided without a search, and `milo-hir` leaves them as they are.
+### Operators
+
+`a == b` is a use of a function that needs `Eq T`, with both sides going to `T`. So it leaves a requirement like any other, and functions forward it. What differs is `infer/operators.rs`:
+
+- **A built-in type needs no module.** When the search reaches the prelude and `T` is made only of built-in types (`plain`), the answer is `Evidence::Native`: the runtime does what the prelude's instances would, and `milo-hir` leaves the operator as it is. That is only right if no instance of the file fits any part of the type (`is_overridden`). A test compares both ways for every type (`tests/programs/operators.milo`).
+- **Types with no value in common** are `$neverEqual`, once both sides are settled. A union that shares one case is fine.
+- **A parameter that meets an `Int`** in an arithmetic operator is an `Int` for the search (`met_number`), so `go n := if n == 0 then … else go (n - 1)` asks for nothing. Its type stays what it was.
+- **An instance comes last inside its own definition** (`Candidate::body`). `show_int: Showable Int = { show x = "<$(x)>" }` shows `x` with the one that it wraps, and doesn't call itself forever. A recursive type still finds its own, because nothing else fits.
+- **`f := \x => …` is a definition like `f x := …`** for forwarding (`Def::is_lambda`), except that its body doesn't see its name.
+- **The type of a member comes from the signature** also when the literal is an argument, a branch of an `if` or the end of a block (`want`). Without it, `x` in `{ log x := println "$(x)" }` would need a `Showable` that nobody can pass.
+
+**`S.R` is a type variable** with that name (`written_var`), and the module that is chosen decides it: type members are equal in both directions. A forwarded requirement brings its own copy of the variable to each use.
+
+**Arithmetic looks for modules only where a program can have some** (`has_modules`, one answer for each operator): when it names the signature, or declares one with the same member and an `R`. Everything else keeps the numeric variables above, which cost less to check and give shorter types. With modules:
+
+- **The prelude's instances are linked,** and an operator leaves `Add A B` with a fresh `R`. Built-in operands are still `Evidence::Native`.
+- **What can't be forwarded falls back to built-in types** (`combine_as_built_in`): in a function with a written type, `x * x` on an open parameter means numbers, as it does in a program without modules. So naming `Add` in one file breaks no checked function in another.
+- **`(*) a b := …` is a definition with the name `(*)`.** `lift.rs` turns the operators in its scope into calls, before anything looks for modules.
+- **An operator as a value** (`(+)`) is a lambda. Its operands have empty spans, since evidence is found by span and the operator has the only one.
+
+### Loops
+
+`for x in s` needs a `Sequence S` whose `Item` is a variable, the type of `x` (`ask_to_walk`).
+
+- **Lists, ranges and strings are walked by the runtime** (`walks`), like the built-in types of operators. When nothing else is around, no requirement is made.
+- **A known source is decided at once** (`decide_last`), so the body knows its items. An unknown one waits, and `x` counts as an input until then: `x ?` can fail.
+- **What a module says is waited for.** An `Eq 'A` whose `'A` comes from the `Item` of a module that isn't chosen yet is decided after it (`awaited`, `said_vars`).
+- **A program that never names `Sequence`** can only loop over what the prelude has. It isn't checked as one whose signatures hide types (`File::names_sequence`), which costs more, and its mistakes are reported at the loop.
+- **In the IR**, a loop with a module is a `Loop` with a state. `milo-opt` turns it into a `For` where the module is the prelude's, so a generic loop costs the same as one over a list.
+
+### Messages of errors
+
+`main`, tests and `!!` ask for the `Error` of what is in their `Err`s (`ask_for_message`). This is the one requirement that is **optional**: when nothing fits, or the type is generic, the evidence is native, which means that the runtime shows the value. It is never forwarded, and two that fit are still an error.
+
+- In a union, a case without an `Error` gets `Evidence::Shown`, a module that shows the value, so the other cases keep their messages.
+- `milo-hir` puts a function around `main` and each test (`with_message`), which turns an `Err e` into an `Err` of the text. The driver prints that. `main` itself stays, for whoever calls it.
+- `milo-syntax` links the prelude's `Error` into programs with a `main`, a test or a `!!`.
+
+### Effects
+
+`println` needs a `Writes $out` next to its `Showable`, and `panic` and `!!` need a `Panics`. They are requirements like the others.
+
+- **The root is a candidate that only some definitions see.** `~prelude.root` is a module of `Interacts` in the prelude, and it isn't in any scope. The search looks at it last, for `main` and tests (`Root::Everything`), and for `Panics` in values outside of functions (`Root::Stops`).
+- **The prelude's writers wait for it** (`waits_for_the_root`). `terminal_out .{T: Terminal} -> Writes $out` fits anywhere, with its `Terminal` missing. A function would then forward `Terminal`, and no handler of `Writes $out` could get in between. So away from the root it doesn't fit, and the function forwards `Writes $out`. A producer that a file activates is used at once, and what it needs is forwarded.
+- **At the root, the runtime does it** (`Evidence::Native`), unless something in scope could be another `Terminal`. Then the prelude's writers are used with that one.
+- **`Reads`, `Args`, `Clock` and `Entropy` have no writers in between,** so a requirement for one is simply what the root is a module of. `milo-syntax` links the root into every program that names one of these signatures, or has a signature with a member of the same name.
+- **The runtime gives `IoError` values itself** (`failed` in the VM), so `BrokenPipe` and `Other` have fixed numbers (`CTOR_BROKEN_PIPE`), like `Some`.
+- **A function that was given the root's modules** gets the same instructions back when it is copied for them (`Native::Out`, `Native::Root` in `milo-opt`).
+
+### Purity
+
+`Pure T` is `T & Pure Any`, and `Pure Any` (`TyKind::Pure`) is a bound like any other. What is special is what a function captured, which no part of its type says. So each type has a second field next to where it comes from, `holds`:
+
+| `Holds` | Meaning | For |
+|---|---|---|
+| `Unsaid` | Only its type is known, so it may carry effects | A parameter `f: A -> B` |
+| `Promised` | It was written as `Pure` | `f: Pure (A -> B)` |
+| `Only(captures)` | It is as pure as these: a name, where it is used, and its type | A definition or a lambda |
+
+- **Captures are types,** so generalizing and instantiating copies them (`map_parts`, `extrude`, `freshen`, `compact`). That is all that `compose f g := \x => g (f x)` needs. They aren't in `parts`, which the walks over what a type means use. A capture that can't carry anything isn't recorded, so most functions have none.
+- **`constrain_purity` runs before the rest of `constrain`.** `T <: Pure Any` follows the captures, and a variable keeps the bound. The names that it went through become the trail of `MismatchKind::Impure`.
+- **Two bits of each node** (`Has`) answer for most types that they are plain, without a walk. A type with a declaration asks `Solver::contents`: whether its values have a function in them, and which of its parameters.
+- **`Frame` collects what a function uses** (`infer/purity.rs`), one for each function around the name. `geo.area` replaces `geo`. A function doesn't capture itself, and another one of its group is a variable until the group is done (`Together`).
+- **An effect is a capture too.** A requirement gets a variable for each function around it (`Requirement::carried`). When the search decides where the module comes from, the functions inside that place get its type. The others take it as a parameter, or have it themselves.
+- **An annotation doesn't erase what is known** (`Solver::keeping`): the declared type gets the `holds` of the inferred one. For sealed types it is `Packages::behind`.
+- **`Pure 'T` that flows into a variable** isn't an upper bound of `'T`, since only the pure ones flow. `Solver::pure_into` has it, for the walks that ask what callers choose.
+- **An error is where the value is used.** What it captures can be in another function, and that place gets the second label.
+
+It costs 2–6% of the time to check a program.
 
 ## Recursive types
 
@@ -435,7 +510,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | `$errorInSuccess` | The success part of a `Fallible` can be an `Err`. |
 | `$unclearFailure` | What `?` (or `?!`, `??`, `!!`) treats as a failure was decided before the type was known, and turned out different. |
 | `$unusedValue` | Lint `unused_value`, reported by `milo-hir` from `Facts`: a statement drops a value other than `()`. |
-| `$uselessTry` | Lint `useless_try`, likewise: the operand can't fail. |
+| `$uselessTry` | Lint `useless_try`, likewise: the operand can't fail, and the program has no `Try` for it. |
 | `$missingField` | A module lacks a field that is read, or a field or type that its signature needs. |
 | `$optionalField` | A field that may be absent is used as if it were there. |
 | `$hiddenField` | A module's type doesn't mention an optional field, so it could have one of another type. |

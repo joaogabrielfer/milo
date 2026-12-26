@@ -1,0 +1,169 @@
+// Operators through the signatures `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Concat` and `Neg`, and
+// operators that a file defines.
+
+map xs f := case xs of
+    | [] => []
+    | [x, ..rest] => [f x, ..map rest f]
+
+fold xs acc f := case xs of
+    | [] => acc
+    | [x, ..rest] => fold rest (f acc x) f
+
+// ---- Instances ---------------------------------------------------------------------------
+
+@implicit
+int_list_scaling: Mul (List Int) Int = {
+    R :: List Int
+    mul xs n = map xs (\x => x * n)
+}
+
+@expect = [2, 4, 6]
+scaled := [1, 2, 3] * 2
+
+// The built-in types stay as they are.
+@expect = (6, 3.0, 2, 3, "ab", [1, 2])
+built_in := (2 * 3, 2.0 * 1.5, 17 / 7, 7 - 4, "a" <> "b", [1] <> [2])
+
+Vec ::= Vec Float Float deriving Showable, Eq
+
+implicit Add Vec Vec = { R :: Vec; add v w = (Vec x y := v; Vec a b := w; Vec (x + a) (y + b)) }
+implicit Sub Vec Vec = { R :: Vec; sub v w = v + -w }
+implicit Mul Vec Float = { R :: Vec; mul v k = (Vec x y := v; Vec (x * k) (y * k)) }
+implicit Mul Vec Vec = { R :: Float; mul v w = (Vec x y := v; Vec a b := w; x * a + y * b) }
+implicit Neg Vec = { neg v = (Vec x y := v; Vec (-x) (-y)) }
+
+@expect = Vec 5.0 8.0
+in_order := Vec 1.0 2.0 + Vec 1.0 1.0 * 2.0 + Vec 2.0 4.0
+
+@expect = Vec (-1.0) 2.0
+negated := -(Vec 1.0 (-2.0))
+
+@expect = (Vec 1.0 1.0, 5.0)
+others := (Vec 2.0 3.0 - Vec 1.0 2.0, Vec 1.0 2.0 * Vec 1.0 2.0)
+
+// ---- Functions that work for all of them -------------------------------------------------
+
+@expect_type = .{S: Mul 'A 'B} -> ('A, 'B) -> S.R
+mul x y := x * y
+
+@expect = (6, [6], Vec 2.0 4.0)
+three := (mul 2 3, mul [3] 2, mul (Vec 1.0 2.0) 2.0)
+
+@expect_type = .{S: Add 'A 'B; S2: Mul S.R 'A} -> ('A, 'B) -> S2.R
+two_steps a b := (a + b) * a
+
+@expect = (15, 5.0)
+stepped := (two_steps 3 2, two_steps (Vec 1.0 1.0) (Vec 1.0 2.0))
+
+sum xs acc := case xs of
+    | [] => acc
+    | [x, ..rest] => sum rest (acc + x)
+
+@expect = (6, 1.5, Vec 3.0 3.0)
+sums := (sum [1, 2, 3] 0, sum [1.0, 0.5] 0.0, sum [Vec 1.0 1.0, Vec 2.0 2.0] (Vec 0.0 0.0))
+
+@expect_type = .{S: Neg 'A} -> 'A -> 'A
+opposite x := -x
+
+@expect = (-3, 3.0, Vec (-1.0) 0.0)
+opposites := (opposite 3, opposite (-3.0), opposite (Vec 1.0 (-0.0)))
+
+@expect_type = .{S: Concat 'A 'B} -> ('A, 'B) -> S.R
+join a b := a <> b
+
+@expect = ("ab", [1, 2])
+joined := (join "a" "b", join [1] [2])
+
+// A producer combines what its items can.
+implicit .{S: Add 'A 'B} -> Add (Option 'A) (Option 'B) = {
+    R :: Option S.R
+    add a b = case (a, b) of
+        | (Some x, Some y) => Some (S.add x y)
+        | _ => None
+}
+
+@expect = (Some 3, None)
+options := (Some 1 + Some 2, Some 1 + (None : Option Int))
+
+// ---- Operators as values -----------------------------------------------------------------
+
+@expect = (24, 10, Vec 3.0 3.0)
+folded := (fold [1, 2, 3, 4] 1 (*), fold [1, 2, 3, 4] 0 (+), fold [Vec 1.0 1.0, Vec 2.0 2.0] (Vec 0.0 0.0) (+))
+
+@expect_type = .{S: Mul 'A Int} -> 'A -> S.R
+double := _ * 2
+
+@expect = (8, [2])
+doubled := (double 4, double [1])
+
+@expect_type = .{S: Mul 'A Int; S2: Mul S.R Int} -> 'A -> S2.R
+four_times := double >> double
+
+@expect = [12]
+composed := four_times [3]
+
+// ---- Functions with a written type -------------------------------------------------------
+
+square .{S: Mul 'T 'T} (x: 'T) -> S.R = x * x
+
+@expect = (9, 2.0)
+squares := (square 3, square (Vec 1.0 1.0))
+
+// Nothing says that `n` is something else than a number.
+power (x: Int) n -> Int = if n == 0 then 1 else x * power x (n - 1)
+
+@expect = 243
+powers := power 3 5
+
+// Nothing gets to the items of `[]`.
+@expect = []
+nothing := map [] (\x => x * 2 + 1)
+
+@expect = -9223372036854775807
+largest := opposite 9223372036854775807
+
+// ---- Members -----------------------------------------------------------------------------
+
+counter n := { next k := n + k }
+
+@expect = 13
+from_a_call := (counter 3).next 10
+
+closure { add := \n => n + 1 } := add 1
+
+@expect = 2
+given_a_lambda := closure { add = \n => n * 2 }
+
+// ---- Definitions of operators ------------------------------------------------------------
+
+inside x := (
+    (-) a b := "$(a) to $(b)";
+    x - 2
+)
+
+@expect = "5 to 2"
+only_inside := inside 5
+
+@expect = 3
+not_outside := 5 - 2
+
+ranges := {
+    (/) a b := [a, b]
+    pair := 1 / 2
+    apply f := f 3 4
+    pairs := apply (/)
+}
+
+@expect = ([1, 2], [3, 4])
+in_a_module := (ranges.pair, ranges.pairs)
+
+Money ::= Money Int deriving Eq
+(%) .{S: Div 'A 'B} (a: 'A) (b: 'B) -> S.R = S.div a b
+
+@expect = 4
+as_the_prelude_does := 9 % 2
+
+(<) (Money a) (Money b) := a <= b
+
+@expect = True
+compared := Money 1 < Money 1

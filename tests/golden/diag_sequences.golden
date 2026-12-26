@@ -1,0 +1,42 @@
+error[$typeMismatch]: mismatched types
+  --> main.milo:6:16
+  |
+6 | xs: List Int = Cons 1 5
+  |     -------- expected because of this annotation
+  |                ^^^^^^^^ expected `List Int`, found `Cons Int Int`
+  |
+  = note: `Int` is not a `List Int`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:6:16
+  |
+6 | xs: List Int = next (Bag [1])
+  |     -------- expected because of this annotation
+  |                ^^^^^^^^^^^^^^ expected `List Int`, found `Nil | Cons Int (Bag Int)`
+  |
+  = note: `Bag (List Int)` is not a `List Int`
+
+error[$nonExhaustiveMatch]: this `case` doesn't cover `[]`
+  --> main.milo:6:11
+  |
+6 | x := case next (Bag [1]) of
+  |           ^^^^^^^^^^^^^^ no branch for `[]`
+  |
+  = help: add a branch for it, or a final `_ => …`
+
+error[$unreachableBranch]: this branch can never match
+  --> main.milo:7:7
+  |
+7 |     | [x, _] => x
+  |       ^^^^^^ the value here is `Nil | Cons Int (Bag Int)`
+
+error[$typeMismatch]: mismatched types
+  --> main.milo:6:13
+  |
+6 | f b := case next b of
+  |             ^^^^^^ expected `Nil | Cons Any Number`, found `Nil | Cons Void (Bag Void)`
+7 |     | Nil => 0
+8 |     | Cons _ rest => rest + 1
+  |                      -------- `Number` is expected because of this
+  |
+  = note: `Bag (List Void)` is not a `Number`

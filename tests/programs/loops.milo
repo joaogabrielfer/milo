@@ -1,0 +1,141 @@
+// `for` over any type that has a `Sequence`.
+
+Up ::= Up Int Int
+
+implicit Sequence Up = {
+    Item :: Int
+    uncons (Up a b) = if a > b then Nil else Cons a (Up (a + 1) b)
+}
+
+// ---- Leaving a loop ----
+
+below (limit: Int) x := if x < limit then () else Err ($over, x)
+
+@expect = [(), Err ($over, 3)]
+own := [
+    (for x in Up 1 2 => below 3 x),
+    (for x in Up 1 9 => below 3 x),
+]
+
+// Without its type, a function asks its caller.
+all_below limit xs := for x in xs => below limit x
+
+@expect = [Err ($over, 3), Err ($over, 3), Err ($over, 3), ()]
+any_kind := [all_below 3 (Up 1 9), all_below 3 [1, 2, 3, 4], all_below 3 (1..=9), all_below 3 (Up 2 1)]
+
+@expect = Err ($over, "c")
+of_text := (
+    less x := if x == "c" then Err ($over, x) else ();
+    for x in "abcd" => less x
+)
+
+first_over (limit: Int) xs := (
+    for x in xs => (if x > limit then Err x else ()) ?!;
+    0
+)
+
+@expect = [Err 4, Err 4, 0]
+from_functions := [first_over 3 (Up 1 9), first_over 3 [4, 5], first_over 3 (Up 1 3)]
+
+// ---- What is given ----
+
+to_list .{Q: Sequence 'S} (s: 'S) -> List Q.Item = case Q.uncons s of
+    | Nil => []
+    | Cons x rest => [x, ..to_list rest]
+
+@expect = [1, 2, 3]
+from_up := to_list (Up 1 3)
+
+@expect = ["h", "é", "y"]
+@expect_type = List String
+from_text := to_list "héy"
+
+// One item is what a reader sees as one character, however many code points it has.
+@expect = ["é", "🇧🇷", "👩‍👩‍👧", "👍🏽", "\r\n", "a", "\n"]
+graphemes := to_list "é🇧🇷👩‍👩‍👧👍🏽\r\na\n"
+
+@expect = Err "👩‍👩‍👧"
+second_one := (
+    seen := "🇧🇷";
+    for c in "🇧🇷👩‍👩‍👧" => (if c == seen then () else Err c)
+)
+
+@expect = [3, 4]
+@expect_type = List Int
+from_range := to_list (3..<5)
+
+@expect = [[], [7]]
+short_ranges := [to_list (3..=2), to_list (7..=7)]
+
+// There is no `Int` after the last one.
+@expect = [9223372036854775806, 9223372036854775807]
+last_range := to_list (9223372036854775806..=9223372036854775807)
+
+// ---- An instance that is made from another ----
+
+Evens S ::= Evens S
+
+@implicit
+sequence_evens .{Q: Sequence 'S & { Item :: Int }} -> Sequence (Evens 'S) = {
+    Item :: Int
+    uncons (Evens s) = case Q.uncons s of
+        | Nil => Nil
+        | Cons x rest => if x % 2 == 0 then Cons x (Evens rest) else uncons (Evens rest)
+}
+
+@expect = [[2, 4], [6], [2]]
+evens := [to_list (Evens (1..=5)), to_list (Evens [5, 6]), to_list (Evens (Up 1 3))]
+
+@expect = Err ($over, 4)
+over_evens := for x in Evens (Up 1 9) => below 4 x
+
+// ---- An instance that comes before the prelude's ----
+
+@expect = [Err 3, Err 1]
+backwards := (
+    end := (
+        implicit Sequence (List Int) = {
+            Item :: Int
+            uncons xs = case xs of
+                | [] => Nil
+                | [x] => Cons x []
+                | [x, ..rest] => (last rest x)
+        };
+        for x in [1, 2, 3] => Err x
+    );
+    [end, (for x in [1, 2, 3] => Err x)]
+)
+
+last xs before := case xs of
+    | [x] => Cons x [before]
+    | [x, ..rest] => last rest x
+    | [] => Nil
+
+// ---- Loops in loops, and functions that keep an item ----
+
+@expect = Err [2, 3]
+nested := for a in Up 1 3 => for b in Up a 3 => (if a + b == 5 then Err [a, b] else ())
+
+@expect = Err 15
+kept := for x in Up 5 9 => (
+    later := \() => x * 3;
+    if later () == 15 then Err (later ()) else ()
+)
+
+// Patterns take items apart.
+Pairs ::= Pairs Int
+
+implicit Sequence Pairs = {
+    Item :: Int * String
+    uncons (Pairs n) = if n == 0 then Nil else Cons (n, "$(n)!") (Pairs (n - 1))
+}
+
+@expect = Err "2!"
+with_pattern := for (n, text) in Pairs 4 => (if n == 2 then Err text else ())
+
+// ---- Many items ----
+
+count .{Q: Sequence 'S & { Item :: Int }} (s: 'S) (end: Int) -> () | Err Int = for x in s => (if x == end then Err x else ())
+
+@expect = [Err 300000, Err 300000]
+many := [count (Up 1 9999999) 300000, count (1..=9999999) 300000]

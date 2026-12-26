@@ -7,10 +7,15 @@
 
 mod check;
 mod constants;
+mod effects;
 mod fold;
 mod inline;
+mod pieces;
+mod specialize;
 
 pub use check::check;
+pub use effects::{EffectsOf, Effects};
+pub use pieces::split;
 
 use milo_ir::{IrExpr, IrExprKind, IrProgram, CTOR_CONS};
 
@@ -22,20 +27,57 @@ pub struct Pass {
 /// The passes in order.
 pub const PASSES: &[Pass] = &[
     Pass { name: "constants", run: constants::run },
+    Pass { name: "specialize", run: specialize::run },
     Pass { name: "inline", run: inline::run },
     // Arguments that were constants are in the middle of expressions now.
     Pass { name: "fold", run: fold::run },
 ];
 
-pub fn optimize(program: &mut IrProgram) {
+/// Which passes run. All of them, unless some are left out to measure what they give.
+#[derive(Debug, Clone, Default)]
+pub struct Passes {
+    without: Vec<&'static str>,
+}
+
+impl Passes {
+    /// All but the ones in `names`, which has commas between them. `all` leaves out every one.
+    pub fn without(names: &str) -> Result<Self, String> {
+        let known = || PASSES.iter().map(|p| p.name);
+        let mut without = Vec::new();
+        for name in names.split(',') {
+            match known().find(|n| *n == name) {
+                Some(n) => without.push(n),
+                None if name == "all" => without.extend(known()),
+                None => return Err(format!("there is no pass `{name}`; they are {} and `all`", known().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "))),
+            }
+        }
+        Ok(Self { without })
+    }
+
+    fn chosen(&self) -> impl Iterator<Item = &'static Pass> {
+        PASSES.iter().filter(|p| !self.without.contains(&p.name))
+    }
+}
+
+pub fn optimize(program: &mut IrProgram, passes: &Passes) {
     if cfg!(debug_assertions) {
         verify(program, "lowering");
     }
-    for pass in PASSES {
+    for pass in passes.chosen() {
         (pass.run)(program);
         if cfg!(debug_assertions) {
             verify(program, pass.name);
         }
+    }
+}
+
+/// `optimize`, which shows `seen` the program after each pass. Two that follow each other do the
+/// same, so each function that a pass changed is a pair of versions of one function.
+pub fn optimize_and_see(program: &mut IrProgram, passes: &Passes, seen: &mut dyn FnMut(&'static str, &IrProgram)) {
+    seen("lowering", program);
+    for pass in passes.chosen() {
+        (pass.run)(program);
+        seen(pass.name, program);
     }
 }
 

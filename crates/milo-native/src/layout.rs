@@ -120,6 +120,8 @@ pub fn kind_of(v: &Value) -> u32 {
 pub const OWNED: i32 = 16;
 /// From an `Rc<ManyFields>` to the pointer to its values.
 pub const MANY: i32 = OWNED;
+/// How many there are.
+pub const MANY_COUNT: i32 = OWNED + 8;
 
 pub const MODULE_SHAPE: i32 = OWNED + offset_of!(ModuleObj, shape) as i32;
 /// The pointer to its values.
@@ -144,7 +146,7 @@ pub fn check() {
 
         let many = Rc::new(ManyFields(vec![Value::Int(7), Value::Unit].into()));
         let at = Rc::as_ptr(&many).cast::<usize>();
-        same("Box<[T]>", *at == many.0.as_ptr() as usize);
+        same("Box<[T]>", *at == many.0.as_ptr() as usize && *at.add(1) == many.0.len());
 
         same("Option<Rc>", transmute::<Option<Rc<ManyFields>>, usize>(None) == 0);
         same("Value", kind_of(&Value::Closure(Rc::new(ClosureObj { fn_id: milo_ir::FnId(0), captures: None }))) == CLOSURE);

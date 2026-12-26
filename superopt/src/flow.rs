@@ -292,6 +292,12 @@ impl Flow<'_> {
                 self.expr(body, f);
                 Anything
             }
+            IrExprKind::Loop { slot, init, body } => {
+                self.expr(init, f);
+                self.store(f, *slot, Anything);
+                self.expr(body, f);
+                Nothing
+            }
             IrExprKind::EarlyReturn { value, target } => {
                 let t = self.expr(value, f);
                 if let (None, Some(f)) = (target, f) {

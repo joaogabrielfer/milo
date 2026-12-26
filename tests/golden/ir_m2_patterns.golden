@@ -1,5 +1,5 @@
-ctor #11 Circle (arity=1)
-ctor #12 Rect (arity=2)
+ctor #13 Circle (arity=1)
+ctor #14 Rect (arity=2)
 global #0 area = fn#0
 global #1 recover = fn#1
 

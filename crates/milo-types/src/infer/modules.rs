@@ -148,6 +148,7 @@ impl Checker {
     /// The type of `{ … }`. Its members see each other in any order, so they are inferred in
     /// groups, like the definitions of a file.
     pub(super) fn infer_module(&mut self, members: &[ModuleMember], sp: Span) -> Ty {
+        self.let_mention(members);
         let wanted = self.wanted.take().and_then(|t| self.declared_module(&t, &mut Vec::new()));
         let puns: Vec<Option<Item>> = members.iter().map(pun_item).collect();
         let mut groups: Vec<MemberGroup<'_>> = Vec::new();
@@ -170,7 +171,6 @@ impl Checker {
                         groups.push(MemberGroup::Named(Group { id, clauses: vec![(item, def)], declared: None, given: None, taking: None }));
                     }
                     (DefLhs::Pat(p), _) => groups.push(MemberGroup::Pattern(p, item, def)),
-                    (DefLhs::Op(..), _) => {}
                 },
                 _ => {}
             }
@@ -321,8 +321,20 @@ impl Checker {
         mk(TyKind::Module(Record { fields, types, exact: true, declared: false }), sp)
     }
 
+    /// The types of a literal can mention the type variables of the definitions around it.
+    pub(super) fn let_mention(&mut self, members: &[ModuleMember]) {
+        if !self.type_vars.is_empty() {
+            let vars = Rc::new(self.type_vars.clone());
+            for m in members {
+                if let ModuleMember::Type { global, .. } = m {
+                    self.mentions.insert(global.clone(), vars.clone());
+                }
+            }
+        }
+    }
+
     /// The types that a module literal declares for others to see.
-    fn types_of_literal(&mut self, members: &[ModuleMember]) -> Vec<TypeMember> {
+    pub(super) fn types_of_literal(&mut self, members: &[ModuleMember]) -> Vec<TypeMember> {
         let mut types: Vec<TypeMember> = Vec::new();
         for m in members {
             let ModuleMember::Type { name, global, private: false, .. } = m else { continue };
@@ -336,8 +348,19 @@ impl Checker {
 
     /// `infer_literal`, for a value whose type is written.
     pub(super) fn infer_literal_as(&mut self, e: &Expr, wanted: Option<&Ty>) -> Ty {
-        self.wanted = wanted.filter(|_| matches!(unwrap_parens(e).kind, ExprKind::Module { .. })).cloned();
+        self.want(e, wanted);
         self.infer_literal(e)
+    }
+
+    /// Says what the modules in `e` are for, which gives their members their types.
+    pub(super) fn want(&mut self, e: &Expr, wanted: Option<&Ty>) {
+        let has_some = |e: &Expr| {
+            matches!(
+                unwrap_parens(e).kind,
+                ExprKind::Module { .. } | ExprKind::Block { .. } | ExprKind::If { .. } | ExprKind::Case { .. } | ExprKind::With { .. } | ExprKind::List { .. }
+            )
+        };
+        self.wanted = wanted.filter(|_| has_some(e)).cloned();
     }
 
     /// The fields and types that `{ ..e }` copies: the ones its type shows. `None` if its type isn't
@@ -446,7 +469,7 @@ impl Checker {
 
     // ---- Fields --------------------------------------------------------------------------
 
-    pub(super) fn infer_field(&mut self, target: &Expr, field: &Ident) -> Ty {
+    pub(super) fn read_field(&mut self, target: &Expr, field: &Ident) -> Ty {
         let t = self.infer(target);
         let t = self.opened(&t);
         if let TyKind::Module(r) = &self.s.unfold(&t).as_ref().unwrap_or(&t).kind {
@@ -462,7 +485,11 @@ impl Checker {
         let wanted = mk(TyKind::Module(Record { fields: vec![wanted], exact: false, declared: false, ..Record::default() }), field.span);
         self.note(field.span, &result);
         match self.s.constrain(&t, &wanted) {
-            Ok(()) => result,
+            // A function that takes implicits is given them here, wherever the module comes from.
+            Ok(()) => match &self.s.sources(&result)[..] {
+                [t] if matches!(t.kind, TyKind::Needs(..)) => t.clone(),
+                _ => result,
+            },
             Err(m) => {
                 let d = match &m.kind {
                     MismatchKind::Types | MismatchKind::Arity { .. } => {
@@ -573,6 +600,7 @@ impl Checker {
         let at = |name: &str| m.path.iter().map(|p| &**p).chain([name]).collect::<Vec<_>>().join(".");
         let several = Some(self.modules_in(whole)).filter(|ms| m.path.is_empty() && ms.len() > 1);
         let mut d = match &m.kind {
+            MismatchKind::Impure(_) => unreachable!("`report` says what isn't pure"),
             MismatchKind::OptionalField(name) => {
                 let mut d = Diagnostic::error("$optionalField", format!("the field `{}` may be absent", at(name)), span);
                 d = if needed(name) == span {
@@ -962,7 +990,6 @@ impl Checker {
             let what = match &def.lhs {
                 DefLhs::Name(id) => format!("`{}`", id.name),
                 DefLhs::Pat(_) => "this".to_string(),
-                DefLhs::Op(..) => continue,
             };
             let ty = declared.or(def.ret.as_ref().or(first.ret.as_ref()).map(|(_, te)| te.span));
             self.check_op(&what, def.op, def.op_span, ty);

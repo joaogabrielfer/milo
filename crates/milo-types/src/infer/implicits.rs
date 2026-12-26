@@ -6,8 +6,10 @@
 
 use super::packages::{expr_path, applied_alias};
 use super::*;
+use super::modules::unwrap_parens;
+use super::purity::Carried;
 use crate::{Cases, Evidence};
-use milo_syntax::{evidence_name, is_derived, shown_name, Derived, DerivedPart, FileId, DERIVABLE, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, PRELUDE_FILE, TUPLES_FILE};
+use milo_syntax::{evidence_name, ARITHMETIC, is_derived, shown_name, Derived, DerivedPart, FileId, DERIVABLE, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, PRELUDE_FILE, ROOT, TUPLES_FILE};
 use std::cell::{Cell, OnceCell, RefCell};
 
 /// How deep producers can need each other (`Showable (List (List …))`).
@@ -22,8 +24,12 @@ pub(super) struct Candidate {
     /// Which module it is. The same one registered twice is no choice to make.
     id: Rc<str>,
     span: Span,
+    /// Its definition, where it only counts if nothing else fits.
+    body: Span,
     /// Whether it only counts after its definition (`implicit e`).
     after: bool,
+    /// How many scopes are open where it is.
+    depth: usize,
     /// Its type. `None` until it is known.
     scheme: RefCell<Option<Scheme>>,
     /// A value doesn't see itself.
@@ -43,7 +49,7 @@ pub(super) struct Scope {
 
 /// What a type is at first sight.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Head {
+pub(super) enum Head {
     /// A sum, for its constructors too, or a constructor of none.
     Named(Rc<str>),
     Prim(Prim),
@@ -62,20 +68,29 @@ struct Index {
 }
 
 pub(super) struct Requirement {
-    need: Need,
-    at: Span,
+    pub(super) need: Need,
+    pub(super) at: Span,
     /// What takes it, for messages.
-    what: Rc<str>,
+    pub(super) what: Rc<str>,
+    /// What the functions around it get to know about the module.
+    pub(super) carried: Carried,
     scope: Rc<Scope>,
     slot: usize,
     /// Which of the definitions inferred together it is in.
     owner: usize,
     /// The candidates that need it for the same thing that they give.
     without: Vec<Rc<Candidate>>,
+    /// Whether an operator needs it, which the runtime may do itself.
+    native: bool,
+    /// Whether it can do without: a message for an error.
+    optional: bool,
+    /// What is compared, if it is for a comparison.
+    compared: Option<(Ty, Ty)>,
 }
 
 /// A question that the search is answering, and the candidate that it is trying.
 struct Step {
+    /// Empty until something is searched for that may be the same.
     goal: String,
     trying: Option<Rc<Candidate>>,
 }
@@ -92,6 +107,7 @@ enum Slot {
     Given(usize),
     Name(Rc<str>, Vec<usize>),
     Cases(Rc<Cases>, Vec<usize>),
+    Native(Evidence),
 }
 
 /// How a definition treats what it can't find.
@@ -101,6 +117,10 @@ pub(super) enum Unmet {
     Forward,
     /// It is an error.
     Refuse,
+    /// The same, for a value outside of functions. The root still lets it stop the program.
+    Value,
+    /// The root gives all effects: `main` and tests.
+    Root,
     /// The function around it decides.
     Defer,
 }
@@ -123,6 +143,7 @@ struct OwnUse {
     owner: usize,
     /// The definition that is used.
     of: usize,
+    carried: Carried,
 }
 
 /// Functions being inferred together: their types while they are, and their uses.
@@ -151,6 +172,10 @@ pub(super) struct Implicits {
     /// The type variables that callers choose: parameters without a type, and `'T`.
     pub(super) generic: Vec<VarId>,
     /// How the source calls them.
+    /// The types that modules which aren't chosen yet will say.
+    awaited: Vec<VarId>,
+    /// Where the source of each `for` that asks for a `Sequence` is.
+    pub(super) walked: HashMap<Span, Span>,
     pub(super) written_vars: HashMap<VarId, Rc<str>>,
     /// Parameters that may get their type from what is around their function.
     pub(super) given: Vec<VarId>,
@@ -171,18 +196,53 @@ pub(super) struct Implicits {
     /// How many stand-ins got a name.
     stand_ins: u32,
     input_params: HashMap<String, Rc<[bool]>>,
+    /// The signatures that were asked for.
+    templates: HashMap<String, Ty>,
     /// A derived module that would fit, but for a type with other fields.
     inexact: Option<Span>,
     /// A union with cases that no test tells apart.
     mixed: bool,
     /// What a case of a union has no module for.
     lacking: Option<String>,
+    /// How much of the root the search can use.
+    root: Root,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Root {
+    #[default]
+    Nothing,
+    /// Only `Panics`.
+    Stops,
+    Everything,
+}
+
+/// The effect that a signature of the prelude is, by its member.
+fn effect(module: &Ty) -> Option<Effect> {
+    let r = record(module)?;
+    let is = |n| r.get(n).is_some();
+    match r.fields.len() {
+        1 if is("write") => Some(Effect::Writes),
+        1 if is("panic") => Some(Effect::Panics),
+        1 if ["print", "read_line", "args", "now", "entropy"].into_iter().any(is) => Some(Effect::Base),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Writes,
+    Panics,
+    /// Another part of the root.
+    Base,
 }
 
 /// Which modules to use for a requirement.
 #[derive(Clone)]
 enum Choice {
     Use(Rc<Candidate>, Vec<Choice>),
+    /// The runtime does what the module would.
+    Native(Evidence),
     /// A module that is made from those of the cases of a union.
     Cases(Rc<Cases>, Rc<[Need]>, Vec<Choice>),
     /// Nothing gives it yet, apart from these, which are what needs it.
@@ -195,6 +255,55 @@ enum Found {
     Partly(Choice),
     Several(Vec<Rc<Candidate>>),
     Nothing,
+}
+
+/// The variables that are types of the module `t`: a use decides them with the module.
+fn member_vars(t: &Ty) -> Vec<(VarId, Rc<str>)> {
+    let of = |m: &TypeMember| if let TyKind::Var(v) = m.ty.kind { Some((v, m.name.clone())) } else { None };
+    record(t).map_or_else(Vec::new, |r| r.types.iter().filter_map(of).collect())
+}
+
+/// The variables that a module for `need` says: its types, and what its functions only give.
+/// Without types, a module is found by all that its functions mention.
+fn said_vars(need: &Ty) -> Vec<VarId> {
+    let Some(r) = record(need).filter(|r| !r.types.is_empty()) else { return Vec::new() };
+    let mut taken = Vec::new();
+    for f in &r.fields {
+        match &f.ty.kind {
+            TyKind::Fn(params, _) => params.iter().for_each(|p| vars_in(p, &mut taken)),
+            _ => vars_in(&f.ty, &mut taken),
+        }
+    }
+    let mut all = Vec::new();
+    vars_in(need, &mut all);
+    let own: Vec<VarId> = member_vars(need).into_iter().map(|(v, _)| v).collect();
+    all.retain(|v| own.contains(v) || !taken.contains(v));
+    all
+}
+
+/// What `S.R` is where a type is read that `S` is an implicit parameter of.
+pub(super) fn needed_type(path: &[Ident], args: &[TypeExpr], cx: &TvCtx) -> Option<Ty> {
+    let ([module, member], []) = (path, args) else { return None };
+    let name = format!("{}.{}", module.name, member.name);
+    let key = if let TvMode::Template = cx.mode { format!("var:{name}") } else { name };
+    cx.vars.get(&key).cloned()
+}
+
+/// Takes the types of `needs` out of scope. `cx` keeps the variables under names that nothing has.
+pub(super) fn leave_needs(needs: &[Need], cx: &mut TvCtx) {
+    for n in needs {
+        let start = format!("{}{}.", if let TvMode::Template = cx.mode { "var:" } else { "" }, n.name);
+        let own: Vec<String> = cx.vars.keys().filter(|k| k.starts_with(&start)).cloned().collect();
+        for k in own {
+            let t = cx.vars.remove(&k).expect("it is there");
+            cx.vars.insert(format!("{k}~{}", cx.vars.len()), t);
+        }
+    }
+}
+
+/// Whether `signature` is one of an operator that gives a result of any type.
+fn is_arithmetic(signature: &str) -> bool {
+    ARITHMETIC.iter().any(|(s, _)| *s == signature)
 }
 
 /// Whether a definition is marked `@implicit`.
@@ -217,6 +326,13 @@ pub(super) fn implicits_first(sccs: Vec<Vec<usize>>, deps: &[Vec<usize>], is_can
     before
 }
 
+impl Candidate {
+    /// Whether `at` is in its definition. A derived one is written to use itself.
+    fn is_around(&self, at: Span) -> bool {
+        !self.derived && self.body.file == at.file && self.body.start <= at.start && at.end <= self.body.end
+    }
+}
+
 impl Checker {
     // ---- Parameters ----------------------------------------------------------------------
 
@@ -230,10 +346,29 @@ impl Checker {
                 self.facts.planned.insert(te.span);
                 continue;
             }
+            let ty = self.with_types_named(&name.name, &ty, cx);
             let written = self.written_need(te, cx);
             needs.push(Need { name: Rc::from(name.name.as_str()), ty, written, from: None });
         }
         needs
+    }
+
+    /// The types that only the module `name` says are type variables, called `S.R`: what the
+    /// callers give decides them, like the other types.
+    fn with_types_named(&mut self, name: &str, t: &Ty, cx: &mut TvCtx) -> Ty {
+        let hidden = Solver::hidden_members(t);
+        if hidden.is_empty() {
+            return t.clone();
+        }
+        let TyKind::Exists(ids, body) = &t.kind else { unreachable!("it hides types") };
+        let known: Vec<(u32, TypeMember)> = hidden
+            .into_iter()
+            .filter(|(_, m)| m.params.is_empty())
+            .map(|(id, m)| (id, TypeMember { ty: self.written_var(&format!("{name}.{}", m.name), cx, t.prov), ..m }))
+            .collect();
+        let left: Vec<u32> = ids.iter().filter(|id| !known.iter().any(|(k, _)| k == *id)).copied().collect();
+        let body = self.s.fill(body, &known);
+        if left.is_empty() { body } else { mk(TyKind::Exists(left.into(), body), t.prov) }
     }
 
     /// Reports a use of an implicit parameter whose signature the prelude doesn't have yet.
@@ -319,20 +454,20 @@ impl Checker {
             let t = self.opened_as(&name.name, &need.ty);
             self.note(name.span, &t);
             self.bind(&name.name, Scheme::Mono(t.clone()));
-            own.push(candidate(evidence_name(&name.name, name.span), name.span, Some(Scheme::Mono(t))));
+            own.push(candidate(evidence_name(&name.name, name.span), name.span, Some(Scheme::Mono(t)), self.scopes.len()));
         }
         self.enter_scope(own);
     }
 
     /// Makes `needs` candidates without a name in the source. Returns the names that the evidence
-    /// has.
-    pub(super) fn receive(&mut self, needs: &[Need], at: Span) -> Vec<String> {
+    /// has. `depth` is how many scopes are open where they are.
+    pub(super) fn receive(&mut self, needs: &[Need], at: Span, depth: usize) -> Vec<String> {
         let mut own = Vec::new();
         let mut keys = Vec::new();
         for need in needs {
             let key = self.new_key("got");
             let t = self.opened(&need.ty);
-            own.push(candidate(key.clone(), at, Some(Scheme::Mono(t))));
+            own.push(candidate(key.clone(), at, Some(Scheme::Mono(t)), depth));
             keys.push(key);
         }
         self.enter_scope(own);
@@ -369,7 +504,7 @@ impl Checker {
         let same = self.implicits.globals.get(&named).map_or_else(|| Rc::from(named), |c| c.id.clone());
         let key = Rc::from(evidence_name(&id.name, id.span));
         let scheme = scheme.filter(|s| !matches!(s, Scheme::Mono(t) | Scheme::Poly { ty: t, .. } if matches!(t.kind, TyKind::Unknown)));
-        Rc::new(Candidate { key, id: same, span: id.span, after: from, scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: is_derived(body.span.file) })
+        Rc::new(Candidate { key, id: same, span: id.span, after: from, depth: self.scopes.len(), scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: is_derived(body.span.file), body: body.span })
     }
 
     /// Adds a definition of a block to the scope of the block, which started when `outer` was the
@@ -394,12 +529,24 @@ impl Checker {
         let mut tv = TvCtx::flex(self.s.level);
         let needs = self.needs_of(&def.implicits, &mut tv);
         let t = self.ty_of(te, &mut tv);
+        // One that takes implicits can name their types, which aren't known here.
+        let t = if def.implicits.is_empty() { self.with_written_types(&t, &def.body, &tv) } else { t };
         self.s.level -= 1;
         self.diags.truncate(errors);
         if matches!(t.kind, TyKind::Unknown) {
             return None;
         }
         Some(Scheme::declared(self.s.level, needing(t, needs)))
+    }
+
+    /// `t` with the types that the module literal `body` writes for the ones that `t` leaves open.
+    fn with_written_types(&mut self, t: &Ty, body: &Expr, tv: &TvCtx) -> Ty {
+        let (TyKind::Exists(..), ExprKind::Module { members }) = (&t.kind, &unwrap_parens(body).kind) else { return t.clone() };
+        let around = std::mem::replace(&mut self.type_vars, tv.vars.clone());
+        self.let_mention(members);
+        self.type_vars = around;
+        let known = Record { types: self.types_of_literal(members), ..Record::default() };
+        self.s.instantiate_hidden(t, &known).unwrap_or_else(|_| t.clone())
     }
 
     /// Finds the candidates at the top of each file.
@@ -413,12 +560,15 @@ impl Checker {
         for item in items {
             let ItemKind::Def(def) = &item.kind else { continue };
             let DefLhs::Name(id) = &def.lhs else { continue };
-            if !is_implicit(item) && !marked.contains(id.name.as_str()) || self.implicits.globals.contains_key(&id.name) {
+            if !is_implicit(item) && !marked.contains(id.name.as_str()) && id.name != ROOT || self.implicits.globals.contains_key(&id.name) {
                 continue;
             }
             let scheme = self.written_scheme(def, decls.get(&id.name).copied());
             let c = self.definition(id, &def.body, scheme);
             self.implicits.globals.insert(id.name.clone(), c.clone());
+            if id.name == ROOT {
+                continue;
+            }
             files.entry(id.span.file).or_default().push(c);
         }
         // The prelude is outside of every file.
@@ -491,19 +641,146 @@ impl Checker {
     pub(super) fn meet(&mut self, e: &Expr, t: Ty) -> Ty {
         let TyKind::Needs(needs, rest) = &t.kind else { return t };
         let what = what_takes(e);
+        if matches!(&unwrap_parens(e).kind, ExprKind::Ident(n) if self.is_builtin(n)) {
+            let slots = needs.iter().map(|n| self.native_slot(n.clone(), e.span, &what, None)).collect();
+            let rest = self.given_with(rest, needs.len());
+            self.implicits.uses.insert(e.span, slots);
+            return rest;
+        }
         let slots = needs.iter().map(|n| self.require(n.clone(), e.span, &what)).collect();
+        let rest = self.given_with(rest, needs.len());
         self.implicits.uses.insert(e.span, slots);
-        rest.clone()
+        rest
+    }
+
+    /// `t`, a function that carries the modules of the last `n` requirements.
+    fn given_with(&mut self, t: &Ty, n: usize) -> Ty {
+        if !matches!(t.kind, TyKind::Fn(..)) {
+            return t.clone();
+        }
+        let mut more = Vec::new();
+        for i in self.implicits.requirements.len() - n..self.implicits.requirements.len() {
+            let r = &self.implicits.requirements[i];
+            if self.s.may_carry(&r.need.ty) {
+                let (name, at, effect) = (r.what.clone(), r.at, Some(Rc::from(self.s.display_need(&r.need))));
+                let ty = self.fresh(at);
+                self.implicits.requirements[i].carried.push((usize::MAX, ty.clone()));
+                more.push(Capture { name, at, ty, effect });
+            }
+        }
+        match &t.holds {
+            Holds::Only(cs) if !more.is_empty() => holding(t, Holds::Only(cs.iter().cloned().chain(more).collect())),
+            _ => t.clone(),
+        }
     }
 
     fn require(&mut self, need: Need, at: Span, what: &Rc<str>) -> usize {
         let scope = self.implicits.scope.clone();
-        self.require_in(need, at, what, scope, self.implicits.owner, Vec::new())
+        let carried = self.carry(&need, what, at);
+        self.require_in(need, at, what, scope, self.implicits.owner, Vec::new(), carried)
     }
 
-    fn require_in(&mut self, need: Need, at: Span, what: &Rc<str>, scope: Rc<Scope>, owner: usize, without: Vec<Rc<Candidate>>) -> usize {
+    /// Whether the program has the implicit `name`, at the top of a file or of the prelude.
+    pub(super) fn knows_implicit(&self, name: &str) -> bool {
+        self.implicits.globals.contains_key(name)
+    }
+
+    /// Which of the definitions inferred together is being inferred.
+    pub(super) fn owner(&self) -> usize {
+        self.implicits.owner
+    }
+
+    /// Whether a `Try` of the program may be for one of `parts`, for a use at `at`.
+    pub(super) fn may_split(&self, parts: &[Ty], scope: &Rc<Scope>, at: Span) -> bool {
+        let is_hidden = |t: &Ty| matches!(t.kind, TyKind::Abstract(..));
+        let is_for = |t: &Ty| {
+            let head = self.head(t);
+            match t.kind {
+                TyKind::Var(_) => true,
+                _ if is_hidden(t) => parts.iter().any(is_hidden),
+                _ => head.is_some() && parts.iter().any(|p| self.head(p) == head),
+            }
+        };
+        let mut scope = Some(scope);
+        while let Some(s) = scope.filter(|s| !Rc::ptr_eq(s, &self.implicits.prelude)) {
+            let fits = |c: &Rc<Candidate>| match &*c.scheme.borrow() {
+                Some(Scheme::Mono(t) | Scheme::Poly { ty: t, .. }) => {
+                    matches!(self.subject(split_needs(t).1), Some(("Try", of)) if self.s.sources(&of).iter().any(is_for))
+                }
+                None => false,
+            };
+            if s.own.iter().any(|c| !c.is_around(at) && fits(c)) {
+                return true;
+            }
+            scope = s.outer.as_ref();
+        }
+        false
+    }
+
+    /// Asks for the module that splits a value of the type `t`, which `of` is without what else
+    /// gets to `t`. It says the types in `gives`: of a success and of a failure.
+    pub(super) fn ask_to_split(&mut self, of: &Ty, t: &Ty, gives: [&Ty; 2], sym: &str, at: Span, (scope, owner): (Rc<Scope>, usize)) {
+        let whole = subst(&self.template("Try").expect("the program names it"), std::slice::from_ref(t));
+        let TyKind::Exists(_, body) = &whole.kind else { return };
+        let given = |m: &TypeMember| gives[usize::from(&*m.name == "Failure")].clone();
+        let known: Vec<(u32, TypeMember)> =
+            Solver::hidden_members(&whole).into_iter().map(|(id, m)| (id, TypeMember { ty: given(&m), ..m })).collect();
+        let ty = self.s.fill(body, &known);
+        let need = Need { name: Rc::from("T"), ty, written: Some(Written { name: Rc::from("Try"), args: vec![(of.clone(), false)] }), from: None };
+        // It is `Pure`, so nothing around it carries effects because of it.
+        let slot = self.require_in(need, at, &Rc::from(sym), scope, owner, Vec::new(), Vec::new());
+        self.implicits.requirements.last_mut().expect("just added").native = true;
+        self.implicits.uses.insert(at, vec![slot]);
+        self.decide_last();
+    }
+
+    /// Asks for the `Error` of what is in the `Err`s of `of`, for the expression or the definition at
+    /// `at`. Without one, the runtime shows the error as it shows any value.
+    pub(super) fn ask_for_message(&mut self, of: &Ty, what: &str, at: Span, (scope, owner): (Rc<Scope>, usize)) {
+        let Some(signature) = self.template("Error") else { return };
+        let error = self.fresh(at);
+        let failure = |of: Ty| mk(TyKind::Ctor(Rc::from("Err"), vec![of]), at);
+        let bound = self.s.when(&failure(error.clone()), &[self.s.op(&failure(mk(TyKind::Any, at)), true)]);
+        if self.s.constrain(of, &bound).is_err() {
+            return;
+        }
+        let ty = subst(&signature, std::slice::from_ref(&error));
+        let need = Need { name: Rc::from("E"), ty, written: Some(Written { name: Rc::from("Error"), args: vec![(error, false)] }), from: None };
+        // It is `Pure`, like a `Try`.
+        let slot = self.require_in(need, at, &Rc::from(what), scope, owner, Vec::new(), Vec::new());
+        let r = self.implicits.requirements.last_mut().expect("just added");
+        (r.native, r.optional) = (true, true);
+        self.implicits.uses.insert(at, vec![slot]);
+    }
+
+    /// Decides what was asked for last, if its types say enough. Otherwise it waits.
+    pub(super) fn decide_last(&mut self) {
+        let r = self.implicits.requirements.pop().expect("just asked for");
+        let around = Settling { name: "", span: r.at, unmet: Unmet::Defer, ty: unknown() };
+        let more = self.implicits.requirements.len();
+        self.implicits.reached = None;
+        if !self.decide(&r, &[around], false) {
+            self.implicits.requirements.insert(more, r);
+        }
+    }
+
+    /// `require`, for an operator.
+    pub(super) fn require_native(&mut self, need: Need, at: Span, what: &str, compared: Option<(Ty, Ty)>) {
+        let slot = self.native_slot(need, at, what, compared);
+        self.implicits.uses.insert(at, vec![slot]);
+    }
+
+    fn native_slot(&mut self, need: Need, at: Span, what: &str, compared: Option<(Ty, Ty)>) -> usize {
+        let slot = self.require(need, at, &Rc::from(what));
+        let r = self.implicits.requirements.last_mut().expect("just added");
+        (r.native, r.compared) = (true, compared);
+        slot
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn require_in(&mut self, need: Need, at: Span, what: &Rc<str>, scope: Rc<Scope>, owner: usize, without: Vec<Rc<Candidate>>, carried: Carried) -> usize {
         let slot = self.new_slot(Slot::Open);
-        self.implicits.requirements.push(Requirement { need, at, what: what.clone(), scope, slot, owner, without });
+        self.implicits.requirements.push(Requirement { need, at, what: what.clone(), carried, scope, slot, owner, without, native: false, optional: false, compared: None });
         slot
     }
 
@@ -625,11 +902,15 @@ impl Checker {
             return t;
         }
         let outer = self.implicit_scope();
-        let keys = self.receive(needs, e.span);
+        self.enter_function(false);
+        self.push();
+        let keys = self.receive(needs, e.span, self.scopes.len());
         let t = self.infer_literal(e);
+        self.pop();
+        let holds = self.leave_function();
         self.leave_scope(outer);
         self.facts.receives.insert(e.span, keys);
-        needing(t, needs.to_vec())
+        holding(&needing(t, needs.to_vec()), holds)
     }
 
     // ---- Functions inside their own definition -------------------------------------------
@@ -641,14 +922,18 @@ impl Checker {
     }
 
     /// Notes that a name with the type `t` is used at `at`, if it is being defined.
-    pub(super) fn note_own_use(&mut self, t: &Ty, at: Span) {
+    pub(super) fn note_own_use(&mut self, t: &Ty, name: &str, at: Span, depth: usize) {
         let at = self.implicits.explicit.unwrap_or(at);
         let innermost = self.implicits.recursive.len();
+        if !self.implicits.recursive.iter().any(|r| r.types.iter().any(|x| Rc::ptr_eq(x, t))) {
+            return;
+        }
+        let carried = self.carry_own(name, at, depth);
         for (i, r) in self.implicits.recursive.iter_mut().enumerate().rev() {
             if let Some(of) = r.types.iter().position(|x| Rc::ptr_eq(x, t)) {
                 // From inside a local function, the use belongs to the definition around it.
                 let owner = if i + 1 == innermost { self.implicits.owner } else { usize::MAX };
-                r.uses.push(OwnUse { at, scope: self.implicits.scope.clone(), owner, of });
+                r.uses.push(OwnUse { at, scope: self.implicits.scope.clone(), owner, of, carried });
                 return;
             }
         }
@@ -657,9 +942,11 @@ impl Checker {
     /// Runs `f` for the definition `owner` of the ones being inferred together.
     pub(super) fn owned<T>(&mut self, owner: usize, f: impl FnOnce(&mut Self) -> T) -> T {
         let outer = std::mem::replace(&mut self.implicits.owner, owner);
+        let defining = std::mem::replace(&mut self.defining, owner);
         let explicit = self.implicits.explicit.take();
         let r = f(self);
         self.implicits.owner = outer;
+        self.defining = defining;
         self.implicits.explicit = explicit;
         r
     }
@@ -677,14 +964,30 @@ impl Checker {
             return;
         }
         loop {
-            let waiting = self.implicits.requirements.split_off(from);
+            let mut waiting = self.implicits.requirements.split_off(from);
+            // An operator that can't ask for a module may be what says that something is a number.
+            let asks = |r: &Requirement| matches!(groups.get(r.owner).unwrap_or(&groups[0]).unmet, Unmet::Forward | Unmet::Defer);
+            waiting.sort_by_key(|r| !(r.native && !asks(r) && self.operands(&r.need.ty).is_some()));
             let mut progress = false;
+            // What modules that aren't chosen yet will say gets to these.
+            let mut awaited: Vec<(usize, Vec<VarId>)> = Vec::new();
+            if waiting.len() > 1 {
+                for r in &waiting {
+                    let gets = said_vars(&r.need.ty).into_iter().flat_map(|v| self.flows_to(v).0).collect::<Vec<_>>();
+                    awaited.extend((!gets.is_empty()).then_some((r.slot, gets)));
+                }
+            }
             for r in waiting {
+                self.implicits.awaited = awaited.iter().filter(|(slot, _)| *slot != r.slot).flat_map(|(_, vs)| vs.iter().copied()).collect();
                 match self.decide(&r, groups, false) {
-                    true => progress = true,
+                    true => {
+                        progress = true;
+                        awaited.retain(|(slot, _)| *slot != r.slot);
+                    }
                     false => self.implicits.requirements.push(r),
                 }
             }
+            self.implicits.awaited.clear();
             if !progress {
                 return;
             }
@@ -709,7 +1012,7 @@ impl Checker {
             for u in recursive.uses.iter().filter(|u| groups[u.of].unmet == Unmet::Forward) {
                 let owner = if u.owner == usize::MAX { 0 } else { u.owner };
                 let what = Rc::from(shown_name(groups[u.of].name));
-                let slot = self.require_in(need.clone(), u.at, &what, u.scope.clone(), owner, Vec::new());
+                let slot = self.require_in(need.clone(), u.at, &what, u.scope.clone(), owner, Vec::new(), u.carried.clone());
                 self.implicits.uses.entry(u.at).or_default().push(slot);
             }
             self.settle_all(from, groups, &mut deferred);
@@ -735,26 +1038,11 @@ impl Checker {
             let r = self.implicits.requirements.remove(from + next);
             if !self.decide(&r, groups, true) {
                 // It can't be generic: the function around it has one module for all uses.
-                self.lower_level(&r.need.ty, self.s.level - 1);
+                self.s.lower_level(&r.need.ty, self.s.level - 1);
+                r.carried.iter().for_each(|(_, t)| self.s.lower_level(t, self.s.level - 1));
                 deferred.push(r);
             }
             self.settle_more(from, groups);
-        }
-    }
-
-    /// Moves the variables of `t` out to `level`, so they aren't generalized.
-    fn lower_level(&mut self, t: &Ty, level: u32) {
-        let mut work = vec![t.clone()];
-        while let Some(t) = work.pop() {
-            if let TyKind::Var(v) = t.kind {
-                let state = &mut self.s.vars[v.0 as usize];
-                if state.level > level {
-                    state.level = level;
-                    work.extend(state.lower.iter().chain(&state.upper).cloned());
-                }
-            } else {
-                work.extend(parts(&t).into_iter().map(|(x, _)| x.clone()));
-            }
         }
     }
 
@@ -762,6 +1050,15 @@ impl Checker {
     /// the function around it.
     fn decide(&mut self, r: &Requirement, groups: &[Settling<'_>], force: bool) -> bool {
         let g = groups.get(r.owner).unwrap_or(&groups[0]);
+        let is_try = r.native && matches!(self.subject(&r.need.ty), Some(("Try", _)));
+        if let Some((a, b)) = &r.compared {
+            let mut vars = Vec::new();
+            vars_in(a, &mut vars);
+            vars_in(b, &mut vars);
+            if !self.waits_for_failures(&vars) && vars.into_iter().all(|v| self.is_settled(v)) && self.never_equal(a, b, r.at, &r.what) {
+                return true;
+            }
+        }
         let saved = self.s.save();
         let determined = self.assume_generic(&r.need.ty, g);
         let found = match determined || force && g.unmet != Unmet::Defer {
@@ -771,7 +1068,12 @@ impl Checker {
                 self.implicits.inexact = None;
                 self.implicits.mixed = false;
                 self.implicits.lacking = None;
-                let goal = self.s.display_need(&r.need);
+                self.implicits.root = match g.unmet {
+                    Unmet::Root => Root::Everything,
+                    Unmet::Value => Root::Stops,
+                    _ => Root::Nothing,
+                };
+                let goal = if r.without.is_empty() { String::new() } else { self.s.display_need(&r.need) };
                 let mut path = r.without.iter().map(|c| Step { goal: goal.clone(), trying: Some(c.clone()) }).collect();
                 Some(self.search(&r.need, r, &mut path))
             }
@@ -779,6 +1081,16 @@ impl Checker {
         };
         let endless = self.implicits.endless || self.implicits.trials > MAX_TRIALS;
         self.s.restore(saved);
+        if r.optional && (found.is_some() || force) {
+            let found = found.unwrap_or(Found::Nothing);
+            match found {
+                Found::One(choice) => self.use_choice(&choice, r),
+                Found::Several(cs) => self.report_ambiguous(r, &cs, determined),
+                _ if g.unmet == Unmet::Defer && !force => return false,
+                _ => self.implicits.slots[r.slot] = Slot::Native(Evidence::Native),
+            }
+            return true;
+        }
         let Some(found) = found else { return false };
         match found {
             Found::One(choice) => self.use_choice(&choice, r),
@@ -786,8 +1098,14 @@ impl Checker {
             // What is missing is decided on its own.
             Found::Partly(choice) if !endless => self.use_choice(&choice, r),
             _ => match g.unmet {
+                // How a type fails is known where the operator is written.
+                Unmet::Forward if is_try => self.report_unresolved(r, g, endless || !r.without.is_empty()),
                 Unmet::Forward => self.forward(r, g),
-                Unmet::Refuse => self.report_unresolved(r, g, endless || !r.without.is_empty()),
+                Unmet::Refuse | Unmet::Value | Unmet::Root if r.native && self.combine_as_built_in(&r.need, &r.what, r.at) => {
+                    let slot = self.new_slot(Slot::Native(Evidence::Native));
+                    self.implicits.slots[r.slot] = self.implicits.slots[slot].clone();
+                }
+                Unmet::Refuse | Unmet::Value | Unmet::Root => self.report_unresolved(r, g, endless || !r.without.is_empty()),
                 Unmet::Defer => return false,
             },
         }
@@ -804,7 +1122,19 @@ impl Checker {
                 self.push_once(diag);
             }
         }
+        if let Choice::Native(_) = choice {
+            self.combined(&r.need, &r.scope);
+        }
         let slot = self.use_module(choice, &r.need, r);
+        if !r.carried.is_empty() {
+            match choice {
+                Choice::Use(c, _) => {
+                    let t = self.instance(c, r.at).expect("it was tried");
+                    self.carries(r, split_needs(&t).1, c.depth);
+                }
+                _ => self.carries(r, &r.need.ty, 0),
+            }
+        }
         self.implicits.slots[r.slot] = self.implicits.slots[slot].clone();
     }
 
@@ -818,9 +1148,20 @@ impl Checker {
             name = Rc::from(format!("{}{n}", r.need.name));
             n += 1;
         }
+        let mut need = r.need.clone();
+        if r.native {
+            need.ty = self.whole_signature(&need);
+        }
+        // Callers choose its types too.
+        for (v, member) in member_vars(&need.ty) {
+            self.implicits.generic.push(v);
+            self.implicits.written_vars.insert(v, Rc::from(format!("{name}.{member}")));
+        }
         let from = Forwarded { by: Rc::from(shown_name(g.name)), at: r.at, what: r.what.clone(), from: r.need.from.clone() };
-        let need = Need { name, from: Some(Rc::new(from)), ..r.need.clone() };
-        let c = candidate(key.clone(), r.at, Some(Scheme::Mono(need.ty.clone())));
+        let need = Need { name, from: Some(Rc::new(from)), ..need };
+        let depth = self.scopes.len() + 1;
+        let c = candidate(key.clone(), r.at, Some(Scheme::Mono(need.ty.clone())), depth);
+        self.carries(r, &need.ty, depth);
         self.implicits.slots[r.slot] = Slot::Name(Rc::from(key), Vec::new());
         self.implicits.added.push((need, c));
     }
@@ -832,11 +1173,24 @@ impl Checker {
     fn assume_generic(&mut self, need: &Ty, g: &Settling<'_>) -> bool {
         let mut own = Vec::new();
         vars_in(need, &mut own);
+        // The module says what its types are.
+        let says = said_vars(need);
+        own.retain(|v| !says.contains(v));
+        if self.waits_for_failures(&own) {
+            return false;
+        }
         if own.iter().all(|v| self.is_settled(*v)) {
             return true;
         }
         self.implicits.reached = None;
+        // A function that is returned can be given anything too.
+        let given = self.implicits.given.len();
+        if g.unmet != Unmet::Defer && own.iter().any(|v| !self.s.has_values(&mk(TyKind::Var(*v), DUMMY))) {
+            let inputs = self.s.input_vars(&g.ty);
+            self.implicits.given.extend(inputs);
+        }
         self.assume_callers();
+        self.implicits.given.truncate(given);
         // What only the result says is up to the caller too.
         let mut results = Vec::new();
         if g.unmet == Unmet::Forward {
@@ -848,11 +1202,14 @@ impl Checker {
         while i < all.len() {
             let v = all[i];
             i += 1;
+            if self.implicits.awaited.contains(&v) {
+                return false;
+            }
             let state = &self.s.vars[v.0 as usize];
             let mut more = Vec::new();
             state.lower.iter().for_each(|l| vars_in(l, &mut more));
             for w in more {
-                if !all.contains(&w) {
+                if !all.contains(&w) && !says.contains(&w) {
                     all.push(w);
                 }
             }
@@ -862,6 +1219,10 @@ impl Checker {
             }
             let (reached, bounds) = self.flows_to(v);
             if !bounds.is_empty() {
+                // Nothing gets here, or not yet. What does can only be one of these.
+                if let Some(t) = self.known_bound(&bounds) {
+                    self.s.assume(v, &t, true);
+                }
                 continue;
             }
             if reached.iter().any(|w| results.contains(w)) {
@@ -874,11 +1235,29 @@ impl Checker {
         known
     }
 
+    /// Whether something that a `?` gives may get to `vars`, and that `?` isn't decided yet.
+    fn waits_for_failures(&self, vars: &[VarId]) -> bool {
+        let undecided = self.undecided_results();
+        if undecided.is_empty() {
+            return false;
+        }
+        let mut from = vars.to_vec();
+        let mut i = 0;
+        while i < from.len() {
+            let mut more = Vec::new();
+            self.s.vars[from[i].0 as usize].lower.iter().for_each(|l| vars_in(l, &mut more));
+            more.retain(|w| !from.contains(w));
+            from.extend(more);
+            i += 1;
+        }
+        undecided.into_iter().any(|v| self.flows_to(v).0.iter().any(|w| from.contains(w)))
+    }
+
     /// Whether nothing that is still open can change what `v` is.
     fn is_settled(&mut self, v: VarId) -> bool {
         let (mut seen, mut known, mut i) = (vec![v], false, 0);
         while i < seen.len() {
-            if self.implicits.generic.contains(&seen[i]) || self.implicits.given.contains(&seen[i]) {
+            if self.implicits.awaited.contains(&seen[i]) || self.implicits.generic.contains(&seen[i]) || self.implicits.given.contains(&seen[i]) {
                 return false;
             }
             for l in &self.s.vars[seen[i].0 as usize].lower {
@@ -919,6 +1298,7 @@ impl Checker {
             if by_callers {
                 chosen.insert(v);
             }
+            work.extend(self.s.as_pure(v).map(|w| (w, by_callers)));
             for u in &self.s.vars[v.0 as usize].upper {
                 let mut u = u;
                 while let TyKind::When(b, _) | TyKind::Filter(b, _) = &u.kind {
@@ -926,6 +1306,8 @@ impl Checker {
                 }
                 if let TyKind::Var(w) = u.kind {
                     work.push((w, by_callers));
+                } else if let TyKind::Union(ms) = &u.kind {
+                    work.extend(ms.iter().filter_map(|m| if let TyKind::Var(w) = m.kind { Some((w, by_callers)) } else { None }));
                 } else {
                     let mut inside = Vec::new();
                     outputs_in(u, &mut inside);
@@ -953,7 +1335,8 @@ impl Checker {
                 continue;
             }
             let var = mk(TyKind::Var(v), DUMMY);
-            let (reached, bounds) = self.flows_to(v);
+            let (reached, mut bounds) = self.flows_to(v);
+            bounds.extend(self.met_number(&reached));
             if always || !self.s.has_values(&var) {
                 let t = match self.known_bound(&bounds) {
                     Some(t) => t,
@@ -1019,10 +1402,15 @@ impl Checker {
 
     /// The variables that values of `v` go to as they are, `v` first, and the types that they have
     /// to fit.
-    fn flows_to(&self, v: VarId) -> (Vec<VarId>, Vec<Ty>) {
+    pub(super) fn flows_to(&self, v: VarId) -> (Vec<VarId>, Vec<Ty>) {
         let (mut reached, mut bounds) = (vec![v], Vec::new());
         let mut i = 0;
         while i < reached.len() {
+            for w in self.s.as_pure(reached[i]) {
+                if !reached.contains(&w) {
+                    reached.push(w);
+                }
+            }
             let mut work: Vec<&Ty> = self.s.vars[reached[i].0 as usize].upper.iter().collect();
             while let Some(u) = work.pop() {
                 match &u.kind {
@@ -1032,7 +1420,11 @@ impl Checker {
                         }
                     }
                     TyKind::When(b, _) | TyKind::Filter(b, _) => work.push(b),
-                    TyKind::Unknown | TyKind::Any => {}
+                    TyKind::Union(ms) => {
+                        work.extend(ms.iter().filter(|m| matches!(m.kind, TyKind::Var(_))));
+                        bounds.push(u.clone());
+                    }
+                    TyKind::Unknown | TyKind::Any | TyKind::Pure => {}
                     _ => bounds.push(u.clone()),
                 }
             }
@@ -1057,16 +1449,35 @@ impl Checker {
             return Found::Nothing;
         }
         if self.is_for_nothing(need) {
+            if r.native && path.is_empty() {
+                return Found::One(Choice::Native(Evidence::Native));
+            }
             let signature = self.subject(&need.ty).expect("it is for a type").0;
             return Found::One(Choice::Cases(Rc::new(Cases { signature, tests: Vec::new() }), Rc::from([]), Vec::new()));
         }
-        path.push(Step { goal: self.s.display_need(need), trying: None });
+        let goal = if path.is_empty() { String::new() } else { self.s.display_need(need) };
+        path.push(Step { goal, trying: None });
         // The ones of the innermost scope that has any, because they shadow the others.
         let mut partly = Vec::new();
         let mut scope = Some(r.scope.clone());
         let mut found = None;
         while let Some(s) = scope {
             let mut here = Vec::new();
+            if r.native && path.len() == 1 && partly.is_empty() && Rc::ptr_eq(&s, &self.implicits.prelude) {
+                let native = match self.subject(&need.ty) {
+                    Some((signature, _)) if is_arithmetic(signature) => {
+                        let (_, of) = self.operands(&need.ty).expect("it is for an operator");
+                        self.combines(signature, &of, &r.scope).then_some(Evidence::Native)
+                    }
+                    Some(("Sequence", of)) => self.walks(&of, &r.scope).then_some(Evidence::Native),
+                    Some((signature, of)) => self.native(signature, &of, &r.scope),
+                    None => self.is_the_roots(need, &r.scope).then_some(Evidence::Native),
+                };
+                if let Some(native) = native {
+                    path.pop();
+                    return Found::One(Choice::Native(native));
+                }
+            }
             found = self.search_in(&s, need, r, path, &mut here);
             if partly.is_empty() {
                 partly = here;
@@ -1075,6 +1486,9 @@ impl Checker {
                 break;
             }
             scope = s.outer.clone();
+        }
+        if found.is_none() && partly.is_empty() {
+            found = self.search_root(need, r, path);
         }
         if found.is_none() {
             let added: Vec<Rc<Candidate>> = self.implicits.added.iter().map(|(_, c)| c.clone()).collect();
@@ -1089,6 +1503,9 @@ impl Checker {
         if found.is_none() && partly.is_empty() {
             found = self.search_cases(need, r, path);
         }
+        if found.is_none() && partly.is_empty() {
+            found = self.search_around(need, r, path);
+        }
         path.pop();
         found.unwrap_or_else(|| match partly.len() {
             1 => Found::Partly(partly.remove(0)),
@@ -1096,26 +1513,158 @@ impl Checker {
         })
     }
 
+    /// The root, if what is being decided can use it for `need`.
+    fn search_root(&mut self, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Option<Found> {
+        match self.implicits.root {
+            Root::Nothing => return None,
+            Root::Stops if effect(&need.ty) != Some(Effect::Panics) => return None,
+            _ => {}
+        }
+        let root = self.implicits.globals.get(ROOT)?.clone();
+        match self.try_candidate(&root, need, r, path) {
+            Some((choice, true)) => Some(Found::One(choice)),
+            _ => None,
+        }
+    }
+
+    /// Whether an effect ends at the root, with nothing in `scope` in between. No candidate of
+    /// `scope` gives it.
+    fn is_the_roots(&self, need: &Need, scope: &Rc<Scope>) -> bool {
+        match effect(&need.ty) {
+            Some(Effect::Panics) => self.implicits.root != Root::Nothing,
+            Some(Effect::Writes) => self.implicits.root == Root::Everything && !self.has_terminal(scope),
+            Some(Effect::Base) | None => false,
+        }
+    }
+
+    /// Whether something in scope may be a `Terminal`, which the prelude's writers use.
+    fn has_terminal(&self, scope: &Rc<Scope>) -> bool {
+        let mut scope = Some(scope);
+        while let Some(s) = scope.filter(|s| !Rc::ptr_eq(s, &self.implicits.prelude)) {
+            let may_be = |c: &Rc<Candidate>| match &*c.scheme.borrow() {
+                Some(Scheme::Mono(t) | Scheme::Poly { ty: t, .. }) => record(split_needs(t).1).is_none_or(|r| r.get("print").is_some()),
+                None => true,
+            };
+            if s.own.iter().any(may_be) {
+                return true;
+            }
+            scope = s.outer.as_ref();
+        }
+        false
+    }
+
+    /// Whether `c` is how the prelude does an effect with the root, and the root isn't here. Then the
+    /// function asks for the effect, not for what this one way of doing it needs.
+    fn waits_for_the_root(&self, c: &Candidate, need: &Need) -> bool {
+        self.implicits.root != Root::Everything && c.span.file == PRELUDE_FILE && need.written.as_ref().is_some_and(|w| w.args.is_empty())
+    }
+
+    /// The candidates that `r` is in the definition of. What is outside comes before them, so
+    /// `show_int: Showable Int = { show x = "<$(x)>" }` uses the one that it replaces.
+    fn search_around(&mut self, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Option<Found> {
+        let mut scope = Some(r.scope.clone());
+        while let Some(s) = scope {
+            for c in s.own.iter().filter(|c| c.is_around(r.at) && !c.hidden.get()) {
+                if let Some((choice, true)) = self.try_candidate(c, need, r, path) {
+                    return Some(Found::One(choice));
+                }
+            }
+            scope = s.outer.clone();
+        }
+        None
+    }
+
+    /// Whether something else in scope may come before the prelude's modules for a type made of
+    /// `heads`.
+    pub(super) fn is_overridden(&self, signature: &'static str, heads: &[Head], scope: &Rc<Scope>) -> bool {
+        let mut scope = Some(scope);
+        while let Some(s) = scope.filter(|s| !Rc::ptr_eq(s, &self.implicits.prelude)) {
+            for c in s.own.iter().filter(|c| !c.derived) {
+                let known = c.scheme.borrow();
+                let Some(Scheme::Mono(t) | Scheme::Poly { ty: t, .. }) = &*known else { return true };
+                let module = split_needs(t).1;
+                match self.subject(module) {
+                    Some((of, _)) if of != signature => {}
+                    Some((_, t)) => match self.head(&t) {
+                        Some(h) if !heads.contains(&h) => {}
+                        _ => return true,
+                    },
+                    None if record(module).is_some() => {}
+                    None => return true,
+                }
+            }
+            scope = s.outer.as_ref();
+        }
+        false
+    }
+
+    /// `is_overridden`, for an operator with operands that are all of the kind `of`.
+    pub(super) fn is_combined_elsewhere(&self, signature: &'static str, of: &Head, scope: &Rc<Scope>) -> bool {
+        let mut scope = Some(scope);
+        while let Some(s) = scope.filter(|s| !Rc::ptr_eq(s, &self.implicits.prelude)) {
+            for c in s.own.iter().filter(|c| !c.derived) {
+                let known = c.scheme.borrow();
+                let Some(Scheme::Mono(t) | Scheme::Poly { ty: t, .. }) = &*known else { return true };
+                let module = split_needs(t).1;
+                match self.operands(module) {
+                    Some((s, types)) if s == signature && types.iter().all(|t| self.head(t).is_none_or(|h| h == *of)) => return true,
+                    None if record(module).is_none() => return true,
+                    _ => {}
+                }
+            }
+            scope = s.outer.as_ref();
+        }
+        false
+    }
+
     /// Whether `need` is for a type that no value has, like that of the items of `[]`.
     fn is_for_nothing(&self, need: &Need) -> bool {
-        let Some((_, t)) = self.subject(&need.ty) else { return false };
-        match t.kind {
-            TyKind::Void => true,
-            TyKind::Var(v) => !self.s.has_values(&t) && self.flows_to(v).1.is_empty(),
-            _ => false,
+        let nothing = |t: &Ty| matches!(t.kind, TyKind::Void) || self.holds_nothing(t);
+        match self.operands(&need.ty) {
+            Some((_, of)) => of.iter().any(nothing),
+            None => self.subject(&need.ty).is_some_and(|(_, t)| nothing(&t)),
         }
+    }
+
+    /// Whether no value gets to the variable `t`, and nothing says what it is.
+    pub(super) fn holds_nothing(&self, t: &Ty) -> bool {
+        let of = if let TyKind::Filter(b, _) = &t.kind { b } else { t };
+        matches!(of.kind, TyKind::Var(v) if !self.s.has_values(t) && self.flows_to(v).1.is_empty())
+    }
+
+    /// The signature that an operator needs one member of.
+    fn whole_signature(&mut self, need: &Need) -> Ty {
+        let Some(Written { name, args }) = &need.written else { return need.ty.clone() };
+        if effect(&need.ty).is_some() || is_arithmetic(name) || **name == *"Sequence" {
+            return need.ty.clone();
+        }
+        match self.template(name) {
+            Some(t) => subst(&t, &[args[0].0.clone()]),
+            None => need.ty.clone(),
+        }
+    }
+
+    /// The signature `name`, for its parameters.
+    pub(super) fn template(&mut self, name: &str) -> Option<Ty> {
+        if let Some(t) = self.implicits.templates.get(name) {
+            return Some(t.clone());
+        }
+        let (params, body) = self.aliases.get(name).cloned()?;
+        let t = applied_alias(self, name, &params, &body);
+        self.implicits.templates.insert(name.to_string(), t.clone());
+        Some(t)
     }
 
     /// Makes a module for a union out of those of its cases.
     fn search_cases(&mut self, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Option<Found> {
         let (signature, of) = self.subject(&need.ty)?;
-        if signature == "Ord" {
+        if matches!(signature, "Ord" | "Sequence" | "Try") || is_arithmetic(signature) {
             return None;
         }
         let cases = self.cases(&of)?;
         let name = need.written.as_ref().map_or_else(|| Rc::from(signature), |w| w.name.clone());
-        let (params, body) = self.aliases.get(&*name).filter(|(params, _)| params.len() == 1).cloned()?;
-        let template = applied_alias(self, &name, &params, &body);
+        let template = self.template(&name).filter(|_| need.written.as_ref().is_none_or(|w| w.args.len() == 1))?;
+        let may_lack = r.optional && path.len() == 1;
         let mut tests = Vec::new();
         let mut needs = Vec::new();
         for (test, t) in cases {
@@ -1130,11 +1679,16 @@ impl Checker {
                     self.use_module(&choice, n, r);
                     args.push(choice);
                 }
+                // The others still have their messages.
+                _ if may_lack => args.push(Choice::Native(Evidence::Shown)),
                 _ => {
                     self.implicits.lacking = Some(self.s.display_need(n));
                     return None;
                 }
             }
+        }
+        if may_lack && args.iter().all(|a| matches!(a, Choice::Native(_))) {
+            return None;
         }
         Some(Found::One(Choice::Cases(Rc::new(Cases { signature, tests }), Rc::from(needs), args)))
     }
@@ -1215,6 +1769,8 @@ impl Checker {
             Some(r) => r.fields.iter().map(|f| Head::Module(f.name.clone())).collect(),
             None => match self.head(first) {
                 Some(h) => vec![h],
+                // Only what is for more than one type can be for a type that callers choose.
+                None if matches!(first.kind, TyKind::Skolem(..)) => Vec::new(),
                 None => return all(),
             },
         };
@@ -1242,7 +1798,7 @@ impl Checker {
     }
 
     /// `None` for a type that others can be part of.
-    fn head(&self, t: &Ty) -> Option<Head> {
+    pub(super) fn head(&self, t: &Ty) -> Option<Head> {
         Some(match &t.kind {
             TyKind::Prim(Prim::Atom) | TyKind::AtomLit(_) => Head::Atom,
             TyKind::Prim(Prim::Number) => return None,
@@ -1265,9 +1821,14 @@ impl Checker {
         let mut fits: Vec<(Rc<Candidate>, Choice)> = Vec::new();
         let tried = tried_for(path, &path[path.len() - 1].goal);
         let own = &scope.own;
+        let row = match self.standard_try(need).filter(|_| std::ptr::eq(scope, &*self.implicits.prelude)) {
+            // An operator only asks for what is in none of the prelude's rows.
+            Some(_) if r.native && path.len() == 1 => Some(""),
+            row => row,
+        };
         // The same module registered twice in a scope is one candidate.
-        let again = |c: &Rc<Candidate>| tried.iter().any(|t| Rc::ptr_eq(t, c) || t.id == c.id && own.iter().any(|o| Rc::ptr_eq(o, t)));
-        for c in self.likely(scope, need).into_iter().filter(|c| !again(c)) {
+        let again = |c: &Rc<Candidate>| tried.iter().any(|t| Rc::ptr_eq(t, c) || t.id == c.id && own.iter().any(|o| Rc::ptr_eq(o, t))) || c.is_around(r.at);
+        for c in self.likely(scope, need).into_iter().filter(|c| !again(c) && row.is_none_or(|row| *c.id == *row)) {
             if c.hidden.get() || c.after && c.span.file == r.at.file && r.at.start < c.span.end || fits.iter().any(|(f, _)| f.id == c.id) {
                 continue;
             }
@@ -1302,6 +1863,9 @@ impl Checker {
             vars_in(&t, &mut vars);
             self.s.frozen.extend(vars.into_iter().filter(|v| v.0 < existing));
             let (needs, module) = split_needs(&t);
+            if !needs.is_empty() && path[step].goal.is_empty() {
+                path[step].goal = self.s.display_need(need);
+            }
             if !self.fits(module, &need.ty) {
                 return None;
             }
@@ -1320,6 +1884,7 @@ impl Checker {
             for n in needs {
                 let choice = match self.search(n, r, path) {
                     Found::One(choice) => choice,
+                    _ if self.waits_for_the_root(c, n) => return None,
                     _ => {
                         complete = false;
                         Choice::Missing(tried_for(path, &self.s.display_need(n)))
@@ -1372,16 +1937,27 @@ impl Checker {
                 let slots = needs.iter().zip(args).map(|(n, a)| self.use_module(a, n, r)).collect();
                 return self.new_slot(Slot::Cases(cases.clone(), slots));
             }
-            Choice::Missing(without) => return self.require_in(need.clone(), r.at, &r.what, r.scope.clone(), r.owner, without.clone()),
+            Choice::Native(e) => return self.new_slot(Slot::Native(e.clone())),
+            Choice::Missing(without) => return self.require_in(need.clone(), r.at, &r.what, r.scope.clone(), r.owner, without.clone(), r.carried.clone()),
         };
         let t = self.instance(c, r.at).expect("it was tried");
         let (needs, module) = split_needs(&t);
-        self.fits(module, &need.ty);
+        // A parameter that two uses share takes all that callers give to both, or it wouldn't have
+        // fit. For a module that only takes values, saying so again only makes its type larger.
+        if !(self.subject(&need.ty).is_some_and(|(s, _)| !is_arithmetic(s)) && self.implicits.added.iter().any(|(_, a)| Rc::ptr_eq(a, c))) {
+            self.fits(module, &need.ty);
+        }
         let slots = needs.iter().zip(args).map(|(n, a)| self.use_module(a, n, r)).collect();
         self.new_slot(Slot::Name(c.key.clone(), slots))
     }
 
     // ---- Results -------------------------------------------------------------------------
+
+    /// The definitions that are used as evidence.
+    pub(super) fn used_candidates(&self) -> impl Iterator<Item = &str> {
+        let used: HashSet<&str> = self.implicits.slots.iter().filter_map(|s| if let Slot::Name(key, _) = s { Some(&**key) } else { None }).collect();
+        self.implicits.globals.iter().filter(move |(_, c)| used.contains(&*c.key)).map(|(n, _)| n.as_str())
+    }
 
     /// Hands the evidence to `milo-hir`.
     pub(super) fn record_evidence(&mut self) {
@@ -1389,6 +1965,7 @@ impl Checker {
             match &slots[i] {
                 Slot::Open => None,
                 Slot::Given(i) => Some(Evidence::Given(*i)),
+                Slot::Native(e) => Some(e.clone()),
                 Slot::Name(key, args) => {
                     let args = args.iter().map(|a| evidence(slots, *a)).collect::<Option<_>>()?;
                     Some(Evidence::Name(key.to_string(), args))
@@ -1452,12 +2029,41 @@ impl Checker {
         if self.is_broken(r) {
             return;
         }
-        let shown = self.shown_need(&r.need);
+        if let Some((_, of)) = self.operands(&r.need.ty).filter(|_| r.native) {
+            if self.report_mixed_numbers(&of, r.at, &r.what) {
+                return;
+            }
+        }
+        let operands = self.operands(&r.need.ty).filter(|_| r.native);
+        let shown = match &operands {
+            // What the operator gives may go to the same place, which says nothing about them.
+            Some((signature, of)) if of.iter().any(|t| self.written_name(t).is_some()) => {
+                let of: Vec<String> = of.iter().map(|t| self.written_name(t).unwrap_or_else(|| self.s.display(t, true))).collect();
+                format!("{signature} {}", of.join(" "))
+            }
+            _ => match self.subject(&r.need.ty) {
+                // Not what else could go there.
+                Some(("Sequence", of)) if self.written_name(&of).is_some() => format!("Sequence {}", self.written_name(&of).expect("just found")),
+                Some(("Sequence", of)) if self.s.has_values(&of) => {
+                    let of = self.s.display(&of, true);
+                    if of.contains(' ') && !of.starts_with('{') { format!("Sequence ({of})") } else { format!("Sequence {of}") }
+                }
+                _ => self.shown_need(&r.need),
+            },
+        };
         if let Some((d, part)) = self.derived_part(r.at) {
             return self.report_underived(r, &d, &part, &shown);
         }
         let mut d = Diagnostic::error("$unresolvedImplicit", format!("no implicit gives `{}: {shown}`", r.need.name), r.at)
             .with_label(format!("`{}` needs it", r.what));
+        if let Some(from) = self.implicits.walked.get(&r.at).copied() {
+            let of = self.subject(&r.need.ty).expect("it is a `Sequence`").1;
+            let sources = self.s.sources(&of);
+            if !sources.is_empty() && !sources.iter().any(|t| matches!(t.kind, TyKind::Unknown | TyKind::Skolem(..) | TyKind::Inter(_) | TyKind::Filter(..))) {
+                return self.report_not_walked(&of, &sources, from);
+            }
+            d.span = from;
+        }
         d = self.with_chain(d, r);
         if endless {
             d = d.with_note("a candidate that fits needs the same thing again, or something larger, without an end");
@@ -1473,25 +2079,124 @@ impl Checker {
         if let Some(case) = self.implicits.lacking.take() {
             d = d.with_note(format!("this is a union, and nothing gives `{case}` for one of its cases"));
         }
-        if self.implicits.mixed {
+        if let Some((signature, of)) = operands {
+            let sources: Vec<Ty> = of.iter().flat_map(|t| self.s.sources(t)).collect();
+            if of.iter().any(is_failure) || sources.iter().any(is_err) {
+                self.push_once(d.with_help("unwrap it first: `?` passes the failure on, and `?? default` replaces it"));
+                return;
+            }
+            let joins = |t: &Ty| matches!(self.head(t), Some(Head::Prim(Prim::String))) || matches!(self.head(t), Some(Head::Named(n)) if *n == *"List");
+            if signature == "Add" && !sources.is_empty() && sources.iter().all(joins) {
+                d = d.with_note("`<>` joins strings and lists");
+            }
+            if shown.contains('\'') && signature != "Neg" && g.unmet == Unmet::Refuse {
+                let name = shown_name(g.name);
+                self.push_once(d.with_help(format!("list what it needs, which also says the type of the result: `{name} .{{S: {shown}}} … -> S.R`")));
+                return;
+            }
+        }
+        if let Some(("Try", of)) = self.subject(&r.need.ty).filter(|_| r.native) {
+            let sources = self.s.sources(&of);
+            let first = sources.first().and_then(|t| self.head(t));
+            if sources.iter().any(|t| self.head(t) != first) {
+                self.push_once(d.with_help(format!("`{}` takes one kind of value apart: use `case` first to tell them apart", r.what)));
+                return;
+            }
+        }
+        let (how, why) = (self.how_to_get(r), self.why_not(r));
+        if self.implicits.mixed && why.is_none() && !(r.native && shown.contains('\'')) {
             d = d.with_note("this is a union with cases that can't be told apart when the program runs");
         }
-        match self.how_to_get(r) {
-            Some(help) => d = d.with_help(help),
-            None => d = self.or_define_one(d, r, g, &shown),
+        match (how, why) {
+            (Some(help), _) => d = d.with_help(help),
+            (None, Some(why)) => d = why(d),
+            (None, None) => d = self.or_define_one(d, r, g, &shown),
         }
         self.push_once(d);
     }
 
+    /// Reports a `for` over something that has no `Sequence`.
+    pub(super) fn report_not_walked(&mut self, of: &Ty, sources: &[Ty], from: Span) {
+        let shown = self.s.display(of, true);
+        let d = Diagnostic::error("$typeMismatch", format!("`for` can't loop over `{shown}`"), from).with_label(format!("this is `{shown}`"));
+        let walks = "`for` walks a list, a range (`1..=10`), a `String`, or a type with a `Sequence`";
+        let own = |t: &Ty| matches!(t.kind, TyKind::Sum(..) | TyKind::Ctor(..) | TyKind::Module(_) | TyKind::Abstract(..));
+        self.push_once(match sources {
+            _ if sources.iter().any(is_failure) => d.with_help("unwrap it first: `?` passes the failure on, and `?? default` replaces it"),
+            [t] if own(t) => {
+                // `P 1` is a `P`.
+                let sum = if let TyKind::Ctor(c, _) = &t.kind { self.s.sum_of(c).filter(|s| self.s.sums[s].n_params == 0) } else { None };
+                let of = sum.map_or_else(|| self.s.display(t, true), |s| s.to_string());
+                let of = if of.contains(' ') && !of.starts_with('{') { format!("({of})") } else { of };
+                d.with_help(format!("{walks}: `implicit Sequence {of} = {{ … }}`"))
+            }
+            [_, _, ..] => d.with_help("a loop goes over one kind of sequence: use `case` first to tell them apart"),
+            _ => d.with_help(walks),
+        });
+    }
+
+    /// What to say about a type that can't have a module of the signature, or not a derived one.
+    fn why_not(&mut self, r: &Requirement) -> Option<Box<dyn FnOnce(Diagnostic) -> Diagnostic>> {
+        let (signature, of) = self.subject(&r.need.ty)?;
+        if is_arithmetic(signature) {
+            return None;
+        }
+        let sources = self.s.sources(&of);
+        let is = |kind: &dyn Fn(&TyKind) -> bool| sources.iter().any(|t| kind(&t.kind));
+        if is(&|k| matches!(k, TyKind::Fn(..) | TyKind::Needs(..))) {
+            let verb = if signature == "Showable" { "shown" } else { "compared" };
+            return Some(Box::new(move |d| d.with_note(format!("functions can't be {verb}"))));
+        }
+        if is(&|k| matches!(k, TyKind::Any)) {
+            return Some(Box::new(|d| d.with_note("it can be anything, so nothing is known about it").with_help("say what it is first, with a pattern or a type")));
+        }
+        if signature == "Ord" && !sources.is_empty() && sources.iter().all(|t| matches!(&t.kind, TyKind::Ctor(..)) && self.declaring_name(t).is_none()) {
+            return Some(Box::new(|d| d.with_note("nothing says which of the prelude's constructors comes first, so they have no order")));
+        }
+        if signature == "Ord" && sources.len() > 1 && !is(&|k| matches!(k, TyKind::Skolem(..) | TyKind::Unknown)) {
+            return Some(Box::new(|d| d.with_note("only values of one type have an order")));
+        }
+        if let Some(TyKind::Abstract(..)) = sources.first().map(|t| &t.kind) {
+            let name = self.s.display(&sources[0], true);
+            let activate = name.rsplit_once('.').map_or_else(String::new, |(module, _)| format!(", and activate it with `use implicit {module}`"));
+            return Some(Box::new(move |d| {
+                d.with_note("only the module that hides this type knows what it is")
+                    .with_help(format!("export one from the module, with an `@implicit` member of the type `{signature} …` in its signature{activate}"))
+            }));
+        }
+        let [t] = &sources[..] else { return None };
+        if self.implicits.inexact.is_some() || !DERIVABLE.contains(&signature) || record(t).is_none() {
+            return None;
+        }
+        let shown = self.s.display(t, true);
+        Some(Box::new(move |d| match shown.len() < 60 {
+            true => d.with_help(format!("add `implicit {signature} {shown} = derive`, or give the type a name with `deriving {signature}`")),
+            false => d.with_help(format!("give the type a name, and add `deriving {signature}` to it")),
+        }))
+    }
+
+    /// What the source calls the type `t`, if it is only a type variable.
+    fn written_name(&self, t: &Ty) -> Option<String> {
+        let TyKind::Var(v) = t.kind else { return None };
+        let name = self.flows_to(v).0.iter().find_map(|w| self.implicits.written_vars.get(w).filter(|n| !n.contains('.')))?;
+        (!self.s.has_values(t)).then(|| format!("'{name}"))
+    }
+
     fn or_define_one(&mut self, d: Diagnostic, r: &Requirement, g: &Settling<'_>, shown: &str) -> Diagnostic {
         let module = split_needs(&g.ty).1;
-        let function = matches!(module.kind, TyKind::Fn(..)) && !matches!(g.name, "main");
+        let function = matches!(module.kind, TyKind::Fn(..)) && g.unmet != Unmet::Root;
         match function {
+            _ if effect(&r.need.ty).is_some() => match g.unmet {
+                Unmet::Value => d.with_note("a value outside of functions is made once, before `main`, so it can't have effects").with_help(format!("make it a function, or a producer that takes what it needs, as in `f .{{{}: {shown}}} -> …`", r.need.name)),
+                _ => d.with_help(format!("a function with its result type written lists its effects: `{} .{{{}: {shown}}}`", shown_name(g.name), r.need.name)),
+            },
+            true if r.native && shown.contains('\'') && !self.implicits.written_vars.values().any(|n| shown.contains(&format!("'{n}"))) => d.with_help(format!("write the type of the parameter, or list what it needs: `{} .{{{}: {shown}}}`", shown_name(g.name), r.need.name)),
             true => d.with_help(format!(
                 "define one with `@implicit`, or list it as a parameter: `{} .{{{}: {shown}}}`",
                 shown_name(g.name),
                 r.need.name
             )),
+            false if r.native => d.with_help(format!("define one with `implicit {shown} = {{ … }}`")),
             false => d.with_help(format!("define one with `@implicit`, or pass one, as in `{}.{{…}}`", r.what)),
         }
     }
@@ -1549,7 +2254,14 @@ impl Checker {
         let (_, asked) = self.subject(&r.need.ty)?;
         let names: Vec<String> = self.s.sources(&asked).iter().filter_map(|t| self.declaring_name(t)).collect();
         let first = names.first()?;
-        names.iter().all(|n| n == first).then(|| format!("add `deriving {signature}` to `{first}`"))
+        if !names.iter().all(|n| n == first) {
+            return None;
+        }
+        let module = first.rsplit_once('.').map(|(module, _)| module);
+        Some(match module.filter(|_| self.derived.iter().any(|d| d.signature == *signature && d.ty == *first)) {
+            Some(module) => format!("`{module}` derives one, which `use implicit {module}` activates"),
+            None => format!("add `deriving {signature}` to `{first}`"),
+        })
     }
 
     /// The name of the type that the program declares for `t`.
@@ -1559,7 +2271,7 @@ impl Checker {
             TyKind::Ctor(n, _) => self.s.sum_of(n).unwrap_or_else(|| n.clone()).to_string(),
             _ => {
                 let fields: HashSet<&str> = record(t)?.fields.iter().map(|f| &*f.name).collect();
-                let has_them = |te: &TypeExpr| match &te.kind {
+                let has_them = |te: &TypeExpr| match &te.behind_pure().kind {
                     TypeKind::Sig(ms) => {
                         ms.len() == fields.len() && implicit_params(ms).all(|(n, _)| fields.contains(n.name.as_str()))
                     }
@@ -1573,12 +2285,25 @@ impl Checker {
     }
 
     /// The signature of the prelude that a module has, and the type that it is for.
-    fn subject(&self, module: &Ty) -> Option<(&'static str, Ty)> {
+    pub(super) fn subject(&self, module: &Ty) -> Option<(&'static str, Ty)> {
         let known = match module.kind {
             TyKind::Var(v) => self.flows_to(v).1.into_iter().find(|t| record(t).is_some())?,
             _ => module.clone(),
         };
+        if let Some((signature, mut of)) = self.operands(&known) {
+            return Some((signature, of.remove(0)));
+        }
         let r = record(&known)?;
+        if r.get_type("Item").is_some() {
+            if let Some(TyKind::Fn(params, _)) = r.get("uncons").map(|f| &f.ty.kind) {
+                return Some(("Sequence", params.first()?.clone()));
+            }
+        }
+        if r.get_type("Value").is_some() && r.get_type("Failure").is_some() {
+            if let Some(TyKind::Fn(params, _)) = r.get("split").map(|f| &f.ty.kind) {
+                return Some(("Try", params.first()?.clone()));
+            }
+        }
         let known = [("eq", "Eq"), ("compare", "Ord"), ("hash", "Hash"), ("show", "Showable"), ("error", "Error")];
         let (member, signature) = known.iter().find_map(|(n, signature)| Some((r.get(n)?, *signature)))?;
         if let TyKind::Fn(params, _) = &member.ty.kind { Some((signature, params.first()?.clone())) } else { None }
@@ -1628,9 +2353,9 @@ impl Checker {
     }
 }
 
-fn candidate(key: String, span: Span, scheme: Option<Scheme>) -> Rc<Candidate> {
+fn candidate(key: String, span: Span, scheme: Option<Scheme>, depth: usize) -> Rc<Candidate> {
     let key: Rc<str> = Rc::from(key);
-    Rc::new(Candidate { id: key.clone(), key, span, after: false, scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: false })
+    Rc::new(Candidate { id: key.clone(), key, span, after: false, depth, scheme: RefCell::new(scheme), hidden: Cell::new(false), derived: false, body: Span::dummy() })
 }
 
 /// What to call the thing that takes implicit arguments.

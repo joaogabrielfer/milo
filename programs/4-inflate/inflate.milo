@@ -62,7 +62,7 @@ require (condition: Bool) (error: Atom) -> Status Atom =
     if condition then () else Err error
 
 @private
-emit_byte: (Output, Int) -> Output
+emit_byte: .{P: Panics} -> (Output, Int) -> Output
 emit_byte { window; cursor; total; checksum; reversed } byte = (
     next_window := array.set window cursor byte;
     {
@@ -76,8 +76,8 @@ emit_byte { window; cursor; total; checksum; reversed } byte = (
 
 // Hot copy loop: unpacks `Output` so `window` stays uniquely owned and updates in place.
 @private
-copy_match (output: Output) (distance: Int) (length: Int) -> Output = (
-    go: (array.Array Int, Int, Int, Int, List Int, Int) -> Output;
+copy_match .{P: Panics} (output: Output) (distance: Int) (length: Int) -> Output = (
+    go: .{P: Panics} -> (array.Array Int, Int, Int, Int, List Int, Int) -> Output;
     go window cursor total checksum reversed left =
         if left == 0 then { =window; =cursor; =total; =checksum; =reversed }
         else (
@@ -132,12 +132,12 @@ read_gzip_header (reader: BitReader) -> Fallible BitReader Atom = (
 )
 
 @private
-inflate_stored (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
+inflate_stored .{P: Panics} (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
     reader := align_byte reader;
     (length, reader) := read_uint16 reader ?;
     (complement, reader) := read_uint16 reader ?;
     require (length + complement == 65535) $badStoredLen;
-    go (r: BitReader) (out: Output) (left: Int) -> Fallible (BitReader * Output) Atom =
+    go .{P: Panics} (r: BitReader) (out: Output) (left: Int) -> Fallible (BitReader * Output) Atom =
         if left == 0 then (r, out)
         else (
             (byte, r) := read_byte r ?;
@@ -147,7 +147,7 @@ inflate_stored (reader: BitReader) (output: Output) -> Fallible (BitReader * Out
 )
 
 @private
-decode_match: (BitReader, Output, Int, Table) -> Fallible (BitReader * Output) Atom
+decode_match: .{P: Panics} -> (BitReader, Output, Int, Table) -> Fallible (BitReader * Output) Atom
 decode_match reader output symbol distance_table = (
     length_index := symbol - 257;
     (extra_len, reader) := read_bits reader (array.get length_extra length_index) ?;
@@ -161,7 +161,7 @@ decode_match reader output symbol distance_table = (
 )
 
 @private
-inflate_huffman: (BitReader, Output, Table, Table) -> Fallible (BitReader * Output) Atom
+inflate_huffman: .{P: Panics} -> (BitReader, Output, Table, Table) -> Fallible (BitReader * Output) Atom
 inflate_huffman reader output literal_table distance_table = (
     (symbol, reader) := decode literal_table reader ?;
     if symbol < 256 then
@@ -177,8 +177,8 @@ inflate_huffman reader output literal_table distance_table = (
 )
 
 @private
-read_code_length_table (reader: BitReader) (count: Int) -> Fallible (BitReader * array.Array Int) Atom = (
-    go (index: Int) (r: BitReader) (lengths: array.Array Int) -> Fallible (BitReader * array.Array Int) Atom =
+read_code_length_table .{P: Panics} (reader: BitReader) (count: Int) -> Fallible (BitReader * array.Array Int) Atom = (
+    go .{P: Panics} (index: Int) (r: BitReader) (lengths: array.Array Int) -> Fallible (BitReader * array.Array Int) Atom =
         if index == count then (r, lengths)
         else (
             (bits, r) := read_bits r 3 ?;
@@ -188,12 +188,12 @@ read_code_length_table (reader: BitReader) (count: Int) -> Fallible (BitReader *
 )
 
 @private
-fill_run (lengths: array.Array Int) (position: Int) (count: Int) (value: Int) -> array.Array Int =
+fill_run .{P: Panics} (lengths: array.Array Int) (position: Int) (count: Int) (value: Int) -> array.Array Int =
     if count == 0 then lengths
     else fill_run (array.set lengths position value) (position + 1) (count - 1) value
 
 @private
-apply_run: (BitReader, array.Array Int, Int, Int, Int, Int, Int) -> Fallible (BitReader * array.Array Int * Int) Atom
+apply_run: .{P: Panics} -> (BitReader, array.Array Int, Int, Int, Int, Int, Int) -> Fallible (BitReader * array.Array Int * Int) Atom
 apply_run reader lengths index total extra_bits base value = (
     (extra, reader) := read_bits reader extra_bits ?;
     count := base + extra;
@@ -202,9 +202,9 @@ apply_run reader lengths index total extra_bits base value = (
 )
 
 @private
-read_dynamic_lengths: (BitReader, Table, Int) -> Fallible (BitReader * array.Array Int) Atom
+read_dynamic_lengths: .{P: Panics} -> (BitReader, Table, Int) -> Fallible (BitReader * array.Array Int) Atom
 read_dynamic_lengths reader code_table total = (
-    go (index: Int) (r: BitReader) (lengths: array.Array Int) -> Fallible (BitReader * array.Array Int) Atom =
+    go .{P: Panics} (index: Int) (r: BitReader) (lengths: array.Array Int) -> Fallible (BitReader * array.Array Int) Atom =
         if index == total then (r, lengths)
         else (
             (symbol, r) := decode code_table r ?;
@@ -228,15 +228,15 @@ read_dynamic_lengths reader code_table total = (
 )
 
 @private
-slice_array (source: array.Array Int) (start: Int) (length: Int) -> array.Array Int = (
-    go (index: Int) (dest: array.Array Int) -> array.Array Int =
+slice_array .{P: Panics} (source: array.Array Int) (start: Int) (length: Int) -> array.Array Int = (
+    go .{P: Panics} (index: Int) (dest: array.Array Int) -> array.Array Int =
         if index == length then dest
         else go (index + 1) (array.set dest index (array.get source (start + index)));
     go 0 (array.make length 0)
 )
 
 @private
-inflate_dynamic (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
+inflate_dynamic .{P: Panics} (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
     (literal_raw, reader) := read_bits reader 5 ?;
     (distance_raw, reader) := read_bits reader 5 ?;
     (code_len_raw, reader) := read_bits reader 4 ?;
@@ -254,7 +254,7 @@ inflate_dynamic (reader: BitReader) (output: Output) -> Fallible (BitReader * Ou
 )
 
 @private
-inflate_blocks (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
+inflate_blocks .{P: Panics} (reader: BitReader) (output: Output) -> Fallible (BitReader * Output) Atom = (
     (is_final, reader) := read_bits reader 1 ?;
     (block_type, reader) := read_bits reader 2 ?;
     (reader, output) := (case block_type of
@@ -267,7 +267,7 @@ inflate_blocks (reader: BitReader) (output: Output) -> Fallible (BitReader * Out
 )
 
 /// Decompress a gzip stream. Returns `(bytes, length, crc32)` or `Err $reason`.
-gunzip (input: List Int) -> Fallible (List Int * Int * Int) Atom = (
+gunzip .{P: Panics} (input: List Int) -> Fallible (List Int * Int * Int) Atom = (
     reader := new_reader input;
     reader := read_gzip_header reader ?;
     (reader, output) := inflate_blocks reader (new_output ()) ?;

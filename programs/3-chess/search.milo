@@ -61,14 +61,14 @@ order_moves (candidates: List Move) -> List Move = (
 
 /// Quiescence search over captures and promotions. Returns `(score, nodes)`.
 @private
-quiescence (position: Position) (alpha: Int) (beta: Int) (nodes: Int) -> (Int * Int) = (
+quiescence .{P: Panics} (position: Position) (alpha: Int) (beta: Int) (nodes: Int) -> (Int * Int) = (
     visited := nodes + 1;
     stand_pat := eval.evaluate position;
     if stand_pat >= beta then (beta, visited)
     else (
         start_alpha := if stand_pat > alpha then stand_pat else alpha;
         captures := moves.pseudo_moves position True |> order_moves;
-        loop (remaining: List Move) (current_alpha: Int) (count: Int) -> (Int * Int) = case remaining of
+        loop .{P: Panics} (remaining: List Move) (current_alpha: Int) (count: Int) -> (Int * Int) = case remaining of
             | [] => (current_alpha, count)
             | [move, ..rest] => (
                 next := moves.make_move position move;
@@ -88,7 +88,7 @@ quiescence (position: Position) (alpha: Int) (beta: Int) (nodes: Int) -> (Int * 
 
 /// Negamax alpha-beta search.
 @private
-negamax (position: Position) (depth: Int) (alpha: Int) (beta: Int) (ply: Int) (nodes: Int) -> SearchResult =
+negamax .{P: Panics} (position: Position) (depth: Int) (alpha: Int) (beta: Int) (ply: Int) (nodes: Int) -> SearchResult =
     if depth <= 0 then (
         (score, count) := quiescence position alpha beta nodes;
         { best_move := None; =score; nodes := count }
@@ -120,7 +120,7 @@ negamax (position: Position) (depth: Int) (alpha: Int) (beta: Int) (ply: Int) (n
     )
 
 /// Search `position` to fixed `depth`.
-search (position: Position) (depth: Int) -> SearchResult =
+search .{P: Panics} (position: Position) (depth: Int) -> SearchResult =
     negamax position depth (-infinity) infinity 0 0
 
 // 6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1  (Mate in 1: e1e8)

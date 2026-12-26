@@ -76,7 +76,7 @@ fill_sub (t: A8192) (base: Int) (start: Int) (stride: Int) (val: Int) -> A8192 =
     if start >= 64 then t
     else fill_sub (set_a8192 t (base + start) val) base (start + stride) stride val
 
-build_huff (lengths: A512) (count: Int) (pbits: Int) -> HuffTab = (
+build_huff .{P: Panics} (lengths: A512) (count: Int) (pbits: Int) -> HuffTab = (
     counts := count_bit_lengths lengths count;
     _ := if not (check_kraft counts) then panic "badHuffman" else ();
     pmask := pow2 pbits;
@@ -127,7 +127,7 @@ build_huff (lengths: A512) (count: Int) (pbits: Int) -> HuffTab = (
     fill 0 (first_codes counts) pri0 (make_a8192 0)
 )
 
-make_fixed_lit () -> HuffTab = (
+make_fixed_lit .{P: Panics} () -> HuffTab = (
     go (i: Int) (ls: A512) -> A512 =
         if i == 288 then ls
         else (
@@ -137,7 +137,7 @@ make_fixed_lit () -> HuffTab = (
     build_huff (go 0 (make_a512 0)) 288 9
 )
 
-make_fixed_dist () -> HuffTab = (
+make_fixed_dist .{P: Panics} () -> HuffTab = (
     go (i: Int) (ls: A512) -> A512 =
         if i == 32 then ls else go (i + 1) (set_a512 ls i 5);
     build_huff (go 0 (make_a512 0)) 32 5
@@ -164,7 +164,7 @@ rd_refill (buf: Int) (nbits: Int) (rest: List Int) -> Rd =
             rd_refill (buf + b0 * pow2 nbits) (nbits + 8) more
         | [] => Rd buf nbits rest
 
-rd_bits (r: Rd) (count: Int) -> Int * Rd =
+rd_bits .{P: Panics} (r: Rd) (count: Int) -> Int * Rd =
     if count == 0 then (0, r)
     else (
         Rd buf nbits rest := r;
@@ -181,7 +181,7 @@ rd_align (r: Rd) -> Rd = (
     else Rd (buf / pow2 rem) (nbits - rem) rest
 )
 
-rd_byte (r: Rd) -> Int * Rd = (
+rd_byte .{P: Panics} (r: Rd) -> Int * Rd = (
     Rd buf nbits rest := r;
     if nbits >= 8 then (buf % 256, Rd (buf / 256) (nbits - 8) rest)
     else case rest of
@@ -189,13 +189,13 @@ rd_byte (r: Rd) -> Int * Rd = (
         | [] => panic "truncated"
 )
 
-rd_u16 (r: Rd) -> Int * Rd = (
+rd_u16 .{P: Panics} (r: Rd) -> Int * Rd = (
     (b0, r) := rd_byte r;
     (b1, r) := rd_byte r;
     (b0 + b1 * 256, r)
 )
 
-rd_u32 (r: Rd) -> Int * Rd = (
+rd_u32 .{P: Panics} (r: Rd) -> Int * Rd = (
     (b0, r) := rd_byte r;
     (b1, r) := rd_byte r;
     (b2, r) := rd_byte r;
@@ -203,7 +203,7 @@ rd_u32 (r: Rd) -> Int * Rd = (
     (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216, r)
 )
 
-rd_decode (ht: HuffTab) (r: Rd) -> Int * Rd = (
+rd_decode .{P: Panics} (ht: HuffTab) (r: Rd) -> Int * Rd = (
     HT _ pmask pri sub := ht;
     Rd buf nbits rest := r;
     Rd buf nbits rest := if nbits >= 15 then Rd buf nbits rest else rd_refill buf nbits rest;
@@ -217,16 +217,16 @@ rd_decode (ht: HuffTab) (r: Rd) -> Int * Rd = (
     (entry / 16 - 1, Rd (buf / pow2 l) (nbits - l) rest)
 )
 
-skip_bytes (r: Rd) (count: Int) -> Rd =
+skip_bytes .{P: Panics} (r: Rd) (count: Int) -> Rd =
     if count == 0 then r
     else ((_, r) := rd_byte r; skip_bytes r (count - 1))
 
-skip_cstr (r: Rd) -> Rd = (
+skip_cstr .{P: Panics} (r: Rd) -> Rd = (
     (b, r) := rd_byte r;
     if b == 0 then r else skip_cstr r
 )
 
-read_gzip_header (r: Rd) -> Rd = (
+read_gzip_header .{P: Panics} (r: Rd) -> Rd = (
     (m0, r) := rd_byte r;
     (m1, r) := rd_byte r;
     _ := if m0 != 31 or m1 != 139 then panic "badMagic" else ();
@@ -320,9 +320,9 @@ rd_refill33 (buf: Int) (nbits: Int) (rest: List Int) -> Rd =
         | [] => Rd buf nbits rest
 
 // Block-level captured Huffman tables: zero Move/Rc::clone on tables per symbol!
-inflate_huff_run: (A512, A8192, Int, A512, A8192, Int, Int, Int, List Int, A8192, Int, Int, Int, Int, List Int) -> BlockState
+inflate_huff_run: .{P: Panics} -> (A512, A8192, Int, A512, A8192, Int, Int, Int, List Int, A8192, Int, Int, Int, Int, List Int) -> BlockState
 inflate_huff_run lpri lsub lmask dpri dsub dmask buf0 nbits0 rest0 win0 widx0 wbuf0 wmul0 total0 out0 = (
-    go (buf: Int) (nbits: Int) (rest: List Int) (win: A8192) (widx: Int) (wbuf: Int) (wmul: Int) (total: Int) (out: List Int) -> BlockState =
+    go .{P: Panics} (buf: Int) (nbits: Int) (rest: List Int) (win: A8192) (widx: Int) (wbuf: Int) (wmul: Int) (total: Int) (out: List Int) -> BlockState =
         if nbits < 15 then (case rest of
             | [b0, b1, b2, b3, b4, ..more] =>
                 go (buf + (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216 + b4 * 4294967296) * pow2 nbits) (nbits + 40) more win widx wbuf wmul total out
@@ -466,7 +466,7 @@ inflate_huff_run lpri lsub lmask dpri dsub dmask buf0 nbits0 rest0 win0 widx0 wb
     go buf0 nbits0 rest0 win0 widx0 wbuf0 wmul0 total0 out0
 )
 
-inflate_stored (bs: BlockState) -> BlockState = (
+inflate_stored .{P: Panics} (bs: BlockState) -> BlockState = (
     BS buf nbits rest win widx wbuf wmul total out := bs;
     r := rd_align (Rd buf nbits rest);
     (slen, r) := rd_u16 r;
@@ -492,7 +492,7 @@ inflate_stored (bs: BlockState) -> BlockState = (
 fill_run (ls: A512) (pos: Int) (cnt: Int) (v: Int) -> A512 =
     if cnt == 0 then ls else fill_run (set_a512 ls pos v) (pos + 1) (cnt - 1) v
 
-inflate_dynamic (bs: BlockState) -> BlockState = (
+inflate_dynamic .{P: Panics} (bs: BlockState) -> BlockState = (
     BS buf nbits rest win widx wbuf wmul total out := bs;
     r := Rd buf nbits rest;
     (lraw, r) := rd_bits r 5;
@@ -511,7 +511,7 @@ inflate_dynamic (bs: BlockState) -> BlockState = (
     (r, cls) := read_cl 0 r (make_a512 0);
     ctab := build_huff cls 19 7;
     tot := lcnt + dcnt;
-    read_all (i: Int) (r: Rd) (ls: A512) -> Rd * A512 =
+    read_all .{P: Panics} (i: Int) (r: Rd) (ls: A512) -> Rd * A512 =
         if i == tot then (r, ls)
         else (
             (sym, r) := rd_decode ctab r;
@@ -544,7 +544,7 @@ inflate_dynamic (bs: BlockState) -> BlockState = (
     inflate_huff_run lpri lsub lmask dpri dsub dmask buf nbits rest win widx wbuf wmul total out
 )
 
-inflate_blocks (bs: BlockState) -> BlockState = (
+inflate_blocks .{P: Panics} (bs: BlockState) -> BlockState = (
     BS buf nbits rest win widx wbuf wmul total out := bs;
     r := Rd buf nbits rest;
     (is_final, r) := rd_bits r 1;
@@ -562,7 +562,7 @@ inflate_blocks (bs: BlockState) -> BlockState = (
     if is_final == 1 then bs else inflate_blocks bs
 )
 
-gunzip (input: List Int) -> List Int * Int * Int = (
+gunzip .{P: Panics} (input: List Int) -> List Int * Int * Int = (
     r := read_gzip_header (Rd 0 0 input);
     Rd buf nbits rest := r;
     bs0 := BS buf nbits rest (make_a8192 0) 0 0 1 0 [];
@@ -670,7 +670,7 @@ build_mid (xs: List Int) (sz: Int) -> N32 (N32 Int) * List Int * Int =
         (N32 m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 m15 m16 m17 m18 m19 m20 m21 m22 m23 m24 m25 m26 m27 m28 m29 m30 m31, xs, sz)
     )
 
-build_source (xs: List Int) -> Src32K * Int = (
+build_source .{P: Panics} (xs: List Int) -> Src32K * Int = (
     (r0, xs, sz) := build_mid xs 0;
     (r1, xs, sz) := build_mid xs sz;
     (r2, xs, sz) := build_mid xs sz;
@@ -1163,7 +1163,7 @@ write_rle (bw: Bw) (its: List Int) (codes: A32) -> Bw = case its of
         write_rle bw rest codes
     )
 
-gzip_compress (input: List Int) -> List Int = (
+gzip_compress .{P: Panics} (input: List Int) -> List Int = (
     (src, size) := build_source input;
     checksum := crc_of_list input;
     LzOut toks lfreqs dfreqs := lz77_compress src input size;

@@ -15,7 +15,7 @@ table := array.from_list printable " "
 
 /// The character with an ASCII code. Others that can't be printed are `?`.
 char code :=
-    if code >= 32 and code < 127 then array.get table (code - 32)
+    if code >= 32 and code < 127 then array.at table (code - 32)
     else if code == 10 then "\n"
     else if code == 9 then "\t"
     else if code == 13 then "\r"

@@ -188,6 +188,15 @@ pub(crate) enum Known {
 /// The names a condition binds where it holds, and where it doesn't.
 type CondNames = (Vec<String>, Vec<String>);
 
+/// Whether `for` loops over something that is visibly a list, a range or a string.
+fn is_plain_source(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(e) => is_plain_source(e),
+        ExprKind::List { .. } | ExprKind::Range { .. } | ExprKind::String(_) => true,
+        _ => false,
+    }
+}
+
 impl Lift {
     /// Whether this is a file that another one loads.
     pub fn is_imported(&self) -> bool {
@@ -241,7 +250,6 @@ impl Lift {
                 vec![(id.name.clone(), Value { module, ..Value::default() })]
             }
             DefLhs::Pat(p) => bound_names(p).into_iter().map(|n| (n, Value::default())).collect(),
-            DefLhs::Op(..) => Vec::new(),
         }
     }
 
@@ -375,7 +383,11 @@ impl Lift {
             }
             // The file that is run could have such a name, which isn't meant.
             None if self.is_imported() && !PRELUDE_VALUES.contains(&id.name.as_str()) => id.name.push_str(UNBOUND),
-            None => {}
+            None => match id.name.as_str() {
+                "println" | "eprintln" => self.wanted.effect("Writes"),
+                "panic" => self.wanted.effect("Panics"),
+                _ => {}
+            },
         }
     }
 
@@ -540,7 +552,18 @@ impl Lift {
 
     // ---- The walk ------------------------------------------------------------------------
 
+    /// What an attribute mentions says nothing about how the program is checked.
     fn attrs(&mut self, attrs: &mut [Attr]) {
+        if attrs.iter().all(|a| a.ty.is_none()) {
+            return self.each_attr(attrs);
+        }
+        let names = std::mem::take(&mut self.wanted.names);
+        self.each_attr(attrs);
+        let mentioned = std::mem::replace(&mut self.wanted.names, names);
+        self.wanted.mentioned.extend(mentioned);
+    }
+
+    fn each_attr(&mut self, attrs: &mut [Attr]) {
         for a in attrs {
             a.value.iter_mut().for_each(|e| self.expr(e, ""));
             a.ty.iter_mut().for_each(|t| self.ty(t));
@@ -801,6 +824,13 @@ impl Lift {
                 self.wanted.member(&name.name);
             }
         }
+        let names: Vec<&str> = members
+            .iter()
+            .map(|m| match &m.kind {
+                SigMemberKind::Value { name, .. } | SigMemberKind::TypeMember { name, .. } => name.name.as_str(),
+            })
+            .collect();
+        self.wanted.arithmetic(&names);
         self.hides_types |= members.iter().any(|m| match &m.kind {
             SigMemberKind::Value { name, .. } => is_upper(&name.name),
             SigMemberKind::TypeMember { .. } => false,
@@ -998,9 +1028,14 @@ impl Lift {
                 self.expr(expr, "");
                 self.ty(ty);
             }
-            ExprKind::MetaRead { target: x, .. } | ExprKind::Unary { expr: x, .. } | ExprKind::Postfix { expr: x, .. } => {
+            ExprKind::Postfix { op, expr: x } => {
+                if *op == PostfixOp::Unwrap {
+                    self.wanted.effect("Panics");
+                    self.wanted.shows_errors();
+                }
                 self.expr(x, "");
             }
+            ExprKind::MetaRead { target: x, .. } | ExprKind::Unary { expr: x, .. } => self.expr(x, ""),
             ExprKind::Todo(x) => x.iter_mut().for_each(|x| self.expr(x, "")),
             ExprKind::String(parts) => {
                 for p in parts {
@@ -1031,6 +1066,20 @@ impl Lift {
                 self.expr(callee, "");
                 args.iter_mut().for_each(|x| self.expr(x, ""));
             }
+            ExprKind::Binary { op, .. } | ExprKind::OpRef(op) if self.value(&op.function_name()).is_some() => {
+                // `(*) a b = …` in scope: the operator is a call of that.
+                let callee = Expr { kind: ExprKind::Ident(op.function_name()), span: e.span };
+                match std::mem::replace(&mut e.kind, ExprKind::Error) {
+                    ExprKind::Binary { lhs, rhs, .. } => {
+                        // The name is between its operands.
+                        let span = Span { start: lhs.span.end, end: rhs.span.start, ..e.span };
+                        let callee = Box::new(Expr { span, ..callee });
+                        e.kind = ExprKind::App { callee, args: vec![*lhs, *rhs] };
+                    }
+                    _ => *e = callee,
+                }
+                self.expr(e, "");
+            }
             ExprKind::Binary { lhs: a, rhs: b, .. } | ExprKind::Range { start: a, end: b, .. } => {
                 self.expr(a, "");
                 self.expr(b, "");
@@ -1057,6 +1106,9 @@ impl Lift {
                 self.scoped(otherwise, |l| else_branch.iter_mut().for_each(|x| l.expr(x, "")));
             }
             ExprKind::For { pat, source, body } => {
+                if !is_plain_source(source) {
+                    self.wanted.sequence();
+                }
                 self.expr(source, "");
                 self.scoped([], |l| {
                     l.pat(pat);
@@ -1184,7 +1236,9 @@ mod tests {
     fn lifted(src: &str) -> LinkResult {
         let parsed = parse(FileId(0), src);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
-        link(vec![Source::alone(parsed.file)])
+        let mut result = link(vec![Source::alone(parsed.file)]);
+        result.file.items.retain(|i| !crate::is_prelude(i.span.file));
+        result
     }
 
     /// The types and constructors at the top of the file, once lifted.

@@ -1,17 +1,22 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
-use milo_ir::IrProgram;
+use milo_ir::{json, FnId, IrExpr, IrExprKind, IrProgram};
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
 use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE};
-use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value};
+use milo_vm::watch::Call;
+use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod backend;
+mod costs;
 mod load;
 use backend::Machine;
-pub use backend::Backend;
+use costs::Costs;
+pub use backend::{Backend, Setup};
+pub use milo_opt::{Effects, EffectsOf, Passes};
 pub use load::imported_files;
 pub use milo_types::TypeAt;
 use milo_types::TypeMatch;
@@ -185,6 +190,8 @@ fn keep_items(file: &File, keep: impl Fn(usize) -> bool) -> File {
         module_attrs: file.module_attrs.clone(),
         items: kept.into_iter().map(|(_, item)| item.clone()).collect(),
         hides_types: file.hides_types,
+        names_sequence: file.names_sequence,
+        names_try: file.names_try,
         imports: file.imports.iter().filter(|(_, span)| !is_left(span)).cloned().collect(),
         names: file.names.clone(),
         derived: file.derived.clone(),
@@ -402,9 +409,101 @@ pub fn compile_stages(db: &dyn SourceDb, file: FileId) -> (CompileOutput, Vec<(&
 
 /// `compile_file`, with the program as it runs: after the passes of `milo-opt`.
 pub fn optimized_file(db: &dyn SourceDb, file: FileId) -> CompileOutput {
+    optimized_file_with(db, file, &Passes::default())
+}
+
+pub fn optimized_file_with(db: &dyn SourceDb, file: FileId, passes: &Passes) -> CompileOutput {
     let mut out = compile_file(db, file);
-    out.program.iter_mut().for_each(milo_opt::optimize);
+    out.program.iter_mut().for_each(|p| milo_opt::optimize(p, passes));
     out
+}
+
+/// What each pass does to a program, as lines of JSON: one for the program as it is lowered, with
+/// all of its functions and top-level values, and one after each pass with those that it changed or
+/// made. `milo_ir::json` says how they are written.
+pub fn passes_as_json(mut program: IrProgram, passes: &Passes) -> String {
+    let mut out = String::new();
+    let mut before: (Vec<String>, Vec<String>) = Default::default();
+    milo_opt::optimize_and_see(&mut program, passes, &mut |after, p| {
+        let effects = milo_opt::EffectsOf::new(p);
+        let functions: Vec<String> = p.functions.iter().map(|f| json::function(f, Some(&mut effects.function(f.id).names()))).collect();
+        let globals: Vec<String> = p.globals.iter().map(json::global).collect();
+        let changed = |now: &[String], old: &[String]| json::array(now.iter().enumerate().filter(|(i, x)| old.get(*i) != Some(x)).map(|(_, x)| x.clone()));
+        let _ = write!(out, "{{\"after\":{},", json::text(after));
+        if after == "lowering" {
+            let constructors = p.constructors.iter().map(|c| json::array([json::text(&c.name), c.arity.to_string()]));
+            let main = p.main_fn.map_or("null".to_string(), |id| id.0.to_string());
+            let _ = write!(out, "\"constructors\":{},\"main\":{main},", json::array(constructors));
+        }
+        let order = json::array(p.init_order.iter().map(u16::to_string));
+        let _ = writeln!(out, "\"order\":{order},\"functions\":{},\"globals\":{}}}", changed(&functions, &before.0), changed(&globals, &before.1));
+        before = (functions, globals);
+    });
+    out
+}
+
+/// The pure functions of a program after its passes, as lines of JSON, with some of the arguments
+/// that they got and what they gave while its tests and `main ()` ran with a fake root. A pure part
+/// of any other function is a function here too. The first line has what they refer to. With
+/// `costs`, each function has the size of its code and each call has how long it takes in machine
+/// code, which isn't the same every time.
+pub fn pure_as_json(mut program: IrProgram, passes: &Passes, costs: bool) -> String {
+    milo_opt::optimize(&mut program, passes);
+    let part_of = milo_opt::split(&mut program);
+    let effects = EffectsOf::new(&program);
+    let is_pure = |id| effects.function(id).is_pure();
+
+    let mut calls = vec![Vec::new(); program.functions.len()];
+    let mut seen = HashSet::new();
+    let found = values_seen(&program, is_pure);
+    let mut costs = costs.then(|| Costs::new(program.clone(), &found));
+    for (i, c) in found.iter().enumerate() {
+        let values = |vs: &[IrExpr]| json::array(vs.iter().map(json::expr));
+        let given = format!("\"args\":{},\"captures\":{}", values(&c.args), values(&c.captures));
+        if seen.insert((c.function, given.clone())) {
+            let result = match &c.result {
+                Ok(v) => format!("\"result\":{}", json::expr(v)),
+                Err(e) => format!("\"error\":{}", json::text(e)),
+            };
+            let time = costs.as_mut().map(|costs| format!(",\"ns\":{}", costs.call(i).map_or("null".to_string(), |ns| format!("{ns:.1}"))));
+            calls[c.function].push(format!("{{{given},{result}{}}}", time.unwrap_or_default()));
+        }
+    }
+
+    let constructors = program.constructors.iter().map(|c| json::array([json::text(&c.name), c.arity.to_string()]));
+    let globals = program.globals.iter().map(json::global);
+    let mut out = format!("{{\"constructors\":{},\"globals\":{}}}\n", json::array(constructors), json::array(globals));
+    for (f, calls) in program.functions.iter().zip(calls) {
+        // A function that isn't called any more has nothing in it.
+        if !is_pure(f.id) || matches!(f.body.kind, IrExprKind::Unit) {
+            continue;
+        }
+        let whole = part_of[f.id.0 as usize].map_or("null".to_string(), |id| json::text(&program.functions[id.0 as usize].name));
+        let function = json::function(f, Some(&mut effects.function(f.id).names()));
+        let code = costs.as_ref().map(|costs| {
+            let ops = costs.bytecode(f.id).into_iter().map(|(name, n)| format!("{}:{n}", json::text(&name)));
+            let size = costs.machine_code(f.id).map_or("null".to_string(), |n| n.to_string());
+            format!("\"bytecode\":{{{}}},\"machine_code\":{size},", ops.collect::<Vec<_>>().join(","))
+        });
+        let _ = writeln!(out, "{{\"function\":{function},\"part_of\":{whole},{}\"calls\":{}}}", code.unwrap_or_default(), json::array(calls));
+    }
+    out
+}
+
+/// Runs all that `program` has with a fake root, and gives calls of the `watched` functions. A test
+/// that fails is as good as any other.
+pub fn values_seen(program: &IrProgram, watched: impl Fn(FnId) -> bool) -> Vec<Call> {
+    let mut vm = Vm::watching(program, watched);
+    if vm.initialize(&mut BufferedIo::default()).is_ok() {
+        for e in &program.expects {
+            let _ = vm.eval_expr(&e.expected, &mut BufferedIo::default());
+        }
+        for id in program.tests.iter().map(|t| t.fn_id).chain(program.main_fn) {
+            let args = vec![Value::Unit; program.functions[id.0 as usize].arity as usize];
+            let _ = vm.call_fn(id, args, &mut BufferedIo::default());
+        }
+    }
+    vm.take_calls()
 }
 
 /// `compile_file`, with what `milo test` needs to check `@expect_type`.
@@ -471,23 +570,23 @@ pub fn run_program_with(
     io: &mut dyn RuntimeIo,
     warnings: Vec<Diagnostic>,
 ) -> Result<RunOutput, RunFailure> {
-    run_stages(backend, program, io, warnings).0
+    run_stages(&backend.into(), program, io, warnings).0
 }
 
 /// `run_program_with`, with how long each stage took, in order. The last one is running it.
 pub fn run_stages(
-    backend: Backend,
+    setup: &Setup,
     mut program: IrProgram,
     io: &mut dyn RuntimeIo,
     warnings: Vec<Diagnostic>,
 ) -> (Result<RunOutput, RunFailure>, Vec<(&'static str, Duration)>) {
     let mut stages = Stages::default();
-    stages.time("optimize", || milo_opt::optimize(&mut program));
-    let code = match backend {
+    stages.time("optimize", || milo_opt::optimize(&mut program, &setup.passes));
+    let code = match setup.backend {
         Backend::Vm => "bytecode",
         Backend::Native => "machine code",
     };
-    let mut vm = stages.time(code, || Machine::new(backend, &program));
+    let mut vm = stages.time(code, || Machine::new(setup.backend, &program));
     let result = match stages.time("run", || vm.run_main(io)) {
         Ok(value) => Ok(RunOutput {
             value,
@@ -500,8 +599,8 @@ pub fn run_stages(
 }
 
 /// Compiles a program to machine code, for `run_built` in another process of the same `milo`.
-pub fn build_program(mut program: IrProgram) -> Vec<u8> {
-    milo_opt::optimize(&mut program);
+pub fn build_program(mut program: IrProgram, passes: &Passes) -> Vec<u8> {
+    milo_opt::optimize(&mut program, passes);
     milo_native::build(&program)
 }
 
@@ -526,10 +625,10 @@ pub fn exit_status(result: &Value) -> (i32, Option<String>) {
 /// Run all `@expect`, `@expect_type`, `@test` and `@expect_error` bindings in `file` against a fake
 /// captured IO root. Warnings are returned in `diagnostics` but don't fail the report.
 pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
-    test_file_with(Backend::default(), db, file)
+    test_file_with(&Setup::default(), db, file)
 }
 
-pub fn test_file_with(backend: Backend, db: &dyn SourceDb, file: FileId) -> TestReport {
+pub fn test_file_with(setup: &Setup, db: &dyn SourceDb, file: FileId) -> TestReport {
     let (compiled, expected_types) = compile(db, file, &mut Stages::default());
     let Some(mut program) = compiled.program else {
         return TestReport {
@@ -555,8 +654,8 @@ pub fn test_file_with(backend: Backend, db: &dyn SourceDb, file: FileId) -> Test
     }));
     results.extend(expected_types.iter().map(|e| check_expect_type(db.source(file), e)));
 
-    milo_opt::optimize(&mut program);
-    let mut vm = Machine::for_tests(backend, &program);
+    milo_opt::optimize(&mut program, &setup.passes);
+    let mut vm = Machine::for_tests(setup.backend, &program);
     let mut io = BufferedIo::default();
     if let Err(err) = vm.initialize(&mut io) {
         results.push(TestCaseResult {
@@ -610,10 +709,15 @@ pub fn test_file_with(backend: Backend, db: &dyn SourceDb, file: FileId) -> Test
                 detail: Some("test returned `False`".into()),
             }),
             Ok(other) if other.as_ctor().is_some_and(|(id, _)| id == milo_ir::CTOR_ERR) => {
+                let detail = match other.as_ctor() {
+                    // A text, or the message of an `Error`.
+                    Some((_, [Value::String(why)])) => format!("test failed: {why}"),
+                    _ => format!("test returned `{other}`"),
+                };
                 results.push(TestCaseResult {
                     name: format!("@test {}", test.name),
                     passed: false,
-                    detail: Some(format!("test returned `{other}`")),
+                    detail: Some(detail),
                 })
             }
             Ok(other) => results.push(TestCaseResult {

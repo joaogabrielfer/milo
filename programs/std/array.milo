@@ -27,6 +27,10 @@ find tree step i := case tree of
 get (Array n step tree) i :=
     if i < 0 or i >= n then panic "array index $(i) of $(n)" else find tree step i
 
+/// The same, for an `i` that is surely there.
+at (Array n step tree) i :=
+    if i < 0 or i >= n then unreachable "array index $(i) of $(n)" else find tree step i
+
 put tree step i x := case tree of
     | Four a b c d => (
         k := i % 4;

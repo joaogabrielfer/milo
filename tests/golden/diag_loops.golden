@@ -1,0 +1,93 @@
+error[$typeMismatch]: `for` can't loop over `P Int`
+  --> main.milo:2:18
+  |
+2 | f () := for x in P 1 => println x
+  |                  ^^^ this is `P Int`
+  |
+  = help: `for` walks a list, a range (`1..=10`), a `String`, or a type with a `Sequence`: `implicit Sequence P = { … }`
+
+error[$typeMismatch]: `for` can't loop over `List Int | None`
+  --> main.milo:2:36
+  |
+2 | f (x: List Int | None) := for y in x => println y
+  |                                    ^ this is `List Int | None`
+  |
+  = help: unwrap it first: `?` passes the failure on, and `?? default` replaces it
+
+error[$typeMismatch]: `for` can't loop over `List Int | P`
+  --> main.milo:2:33
+  |
+2 | f (x: List Int | P) := for y in x => ()
+  |                                 ^ this is `List Int | P`
+  |
+  = help: a loop goes over one kind of sequence: use `case` first to tell them apart
+
+error[$typeMismatch]: `for` can't loop over `Int -> Int`
+  --> main.milo:2:31
+  |
+2 | f (g: Int -> Int) := for y in g => ()
+  |                               ^ this is `Int -> Int`
+  |
+  = help: `for` walks a list, a range (`1..=10`), a `String`, or a type with a `Sequence`
+
+error[$unresolvedImplicit]: no implicit gives `Q: Sequence 'T`
+  --> main.milo:2:28
+  |
+2 | f (x: 'T) -> () = for y in x => ()
+  |                            ^ `for` needs it
+  |
+  = help: define one with `@implicit`, or list it as a parameter: `f .{Q: Sequence 'T}`
+
+error[$unresolvedImplicit]: no implicit gives `Q: Sequence Int`
+  --> main.milo:3:6
+  |
+2 | each xs f := for x in xs => f x
+  |              ------------------ `each` takes it because `for` needs it here
+3 | y := each 5 println
+  |      ^^^^ `each` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `each.{…}`
+
+error[$unresolvedImplicit]: no implicit gives `W: Writes $out`
+  --> main.milo:3:13
+  |
+3 | y := each 5 println
+  |             ^^^^^^^ `println` needs it
+  |
+  = help: make it a function, or a producer that takes what it needs, as in `f .{W: Writes $out} -> …`
+  = note: a value outside of functions is made once, before `main`, so it can't have effects
+
+error[$typeMismatch]: `for` can't loop over `$a`
+  --> main.milo:3:15
+  |
+3 | y := for x in $a => ()
+  |               ^^ this is `$a`
+  |
+  = help: `for` walks a list, a range (`1..=10`), a `String`, or a type with a `Sequence`
+
+error[$typeMismatch]: `<>` works on two `String`s or two lists, not `Int`
+  --> main.milo:3:28
+  |
+3 | y := for x in P 1 => (_ := x <> "a"; ())
+  |                            ^ this is `Int`
+
+error[$typeMismatch]: mismatched types in the field `uncons`
+  --> main.milo:2:38
+  |
+2 | implicit Sequence P = { Item :: Int; uncons (P n) = Cons "a" (P n) }
+  |                                 --- `Int` is expected because of this
+  |                                      ^^^^^^ expected `P -> Nil | Cons Int P`, found `P -> Cons String (P Int)`
+  |
+  = note: `String` is not an `Int`
+
+error[$ambiguousImplicit]: more than one implicit fits `Q: Sequence (P Int)`
+  --> main.milo:4:6
+  |
+2 | implicit Sequence P = { Item :: Int; uncons p = Nil }
+  |          ---------- this one fits
+3 | implicit Sequence P = { Item :: Int; uncons p = Cons 1 p }
+  |          ---------- this one fits
+4 | y := for x in P 1 => ()
+  |      ^^^^^^^^^^^^^^^^^^ `for` needs one
+  |
+  = help: give one of them a name to choose it with `.{…}`, or register it in a narrower scope

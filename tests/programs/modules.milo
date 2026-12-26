@@ -3,7 +3,7 @@
 Point :: {
     x: Int
     y: Int
-}
+} deriving Eq
 
 p: Point = {
     x = 10
@@ -117,7 +117,7 @@ h2 := made.later 5 + 1
 @expect = 120
 h3 := made.fact 5
 
-FillOpts :: { port?: Int; host?: String }
+FillOpts :: { port?: Int; host?: String } deriving Showable
 fill (o: FillOpts) := { ..o; host := "local" }
 @expect = { port := 1; host := "local" }
 h4 := fill { port = 1 }

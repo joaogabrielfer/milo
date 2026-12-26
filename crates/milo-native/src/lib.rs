@@ -43,6 +43,8 @@ pub struct Native {
     /// The chunk that computes the first `@expect`.
     expects: usize,
     code: Vec<*const u8>,
+    /// How many bytes each function has.
+    sizes: Vec<Option<usize>>,
     /// To call code with 0 arguments, and with 1.
     enter: [*const u8; 2],
 }
@@ -137,6 +139,8 @@ impl Native {
             Address::Helper(n) => runtime::helper(n),
         };
 
+        let mut sizes: Vec<_> = code.iter().map(|c| c.as_ref().map(|c| c.bytes.len())).collect();
+        sizes.truncate(chunks.len());
         let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
         // How the code is called was decided when it was made.
         let any = module.make_signature();
@@ -169,7 +173,17 @@ impl Native {
         let enter = [code[chunks.len()], code[chunks.len() + 1]];
         code.truncate(chunks.len());
         runtime.entries.iter_mut().zip(&code).for_each(|(e, c)| e.code = *c);
-        Native { module: Some(module), chunks, runtime, values, main, expects, code, enter }
+        Native { module: Some(module), chunks, runtime, values, main, expects, code, sizes, enter }
+    }
+
+    /// What the machine code of a function was made from.
+    pub fn bytecode(&self, id: FnId) -> &Chunk {
+        &self.chunks[id.0 as usize]
+    }
+
+    /// How many bytes the machine code of a function has, if anything can call it.
+    pub fn code_size(&self, id: FnId) -> Option<usize> {
+        self.sizes[id.0 as usize]
     }
 
     pub fn initialize(&mut self, io: &mut dyn RuntimeIo) -> Result<()> {

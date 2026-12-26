@@ -273,14 +273,14 @@ declared (x: Fallible Int $bad) -> Fallible Int $bad = (x ?) + 1
         &[
             ("map_err", "('A | Err 'B, 'B -> 'C) -> 'A | Err 'C"),
             ("me", "(Int | Err String) -> Int | Err String"),
-            ("safe_div", "('A & Number, 'A & Number) -> 'A | Err $divByZero"),
+            ("safe_div", ".{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Err $divByZero"),
             ("handled", "Int"),
-            ("forced", "Option Int -> Int"),
+            ("forced", ".{P: Panics} -> Option Int -> Int"),
             ("default", "Option Int -> Int | String"),
             ("returned", "(Ok Int | Err String) -> Int | Err String"),
             // The failure isn't a number, so `'A & Number` must not hide it.
-            ("from_generic", "('A & Number, 'A & Number) -> 'A | Err $divByZero"),
-            ("in_operator", "('A & Number, 'A & Number) -> 'A | Int | Err $divByZero"),
+            ("from_generic", ".{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Err $divByZero"),
+            ("in_operator", ".{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Int | Err $divByZero"),
             ("declared", "(Int | Err $bad) -> Int | Err $bad"),
         ],
     );
@@ -333,7 +333,7 @@ fn covered_programs_check_and_run() {
 /// What fails depends on the static type, and `Err` leaves a block at a loose statement.
 #[test]
 fn failing_programs_check_and_run() {
-    assert_program_passes("tests/programs/failures.milo", 16);
+    assert_program_passes("tests/programs/failures.milo", 26);
 }
 
 #[test]
@@ -343,8 +343,8 @@ wrong_side (x: Nullable Int) := if x is Int then "a" else x + 1
 undeclared (x: Fallible Int String) -> Int = (x ?) + 1
 wrong_with (x: Fallible Int String) -> Int = x with Err _ => "none"
 wrong_default (x: Option Int) := (x ?? "a") + 1
-loop_over_int := for x in 5 => println x
-element := for x in ["a"] => println "$(x + 1)"
+loop_over_int () := for x in 5 => println x
+element () := for x in ["a"] => println "$(x + 1)"
 not_int (x: Any \ Int) := x
 is_int := not_int 3
 payload (o: Option String) := case o of
@@ -533,7 +533,7 @@ option (x: Fallible (Option Int) $e) := x ?
         src,
         &[
             ("save", "Int -> String | Err $full"),
-            ("fill", "Any -> () | Err $full"),
+            ("fill", ".{Q: Sequence 'A} -> 'A -> () | Err $full"),
             ("after", "Bool -> Int | None"),
             ("stop", "Any -> Err $stop"),
             ("call", "(() -> Any) -> Int"),
@@ -556,7 +556,7 @@ fn main_result_sets_the_exit_status() {
     assert_eq!(status("False"), (1, None));
     assert_eq!(status("Err ()"), (1, Some("error".into())));
     assert_eq!(status("Err $timeout"), (1, Some("error: $timeout".into())));
-    assert_eq!(status("Err (NotFound \"a\")"), (1, Some("error: NotFound a".into())));
+    assert_eq!(status("Err (NotFound \"a\")"), (1, Some("error: NotFound \"a\"".into())));
     assert_eq!(status("(Err $stop; println \"never\")"), (1, Some("error: $stop".into())));
 }
 
@@ -706,8 +706,8 @@ says_much_more := 1
 @expect_type = Int
 says_less: Int | String = 1
 
-@expect_type = () -> ()
-unknown_part () := println "x"
+@expect_type = () -> Int
+unknown_part (x: Files) := x
 
 @expect_type
 no_type := 1
@@ -834,7 +834,7 @@ state := $idle
             ("declared", "(Int | None) -> Int"),
             ("nothing", "Int | None"),
             ("nested", "(Option Int | Err $e) -> Option Int"),
-            ("greet", "() -> () | Err ?"),
+            ("greet", ".{W: Writes $out} -> () -> () | Err IoError"),
             ("state", "$idle"),
         ],
     );
@@ -1025,13 +1025,14 @@ fn operators_in_local_definitions_see_outer_operands() {
         "f n := (g := n * 2.0; k := g + 1.0; show k)\ny := f 3",
         "f n := (g x := x * n; g 2.0)\ny := f 3",
         "f n := (g x := (h y := y * n * x; h 2.0); g 1.0)\ny := f 3",
-        "f n := (g := 2.0 < n; show g)\ny := f 3",
         "f n := (g := \"a\" <> n; g)\ny := f [1]",
         "f n := (g x := x * n; k m := g m; k 2.0)\nh n := f n\ny := h 3",
     ];
     for src in bad {
         assert_eq!(error_codes(src), ["$mixedOperands"], "{src}");
     }
+    // An order is an implicit, and nothing gives one for both types.
+    assert_eq!(error_codes("f n := (g := 2.0 < n; show g)\ny := f 3"), ["$unresolvedImplicit"]);
     let good = [
         "f n := (g := 2.0 * n; show g)\ny := f 3.0",
         "f n m := (g x := x * n; h x := x + m; (g n, h m, g 1))\ny := f 2 3.0",

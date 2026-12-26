@@ -54,7 +54,7 @@ impl Lit {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum TyKind {
     Var(VarId),
     Prim(Prim),
@@ -63,6 +63,8 @@ pub enum TyKind {
     /// Literals, in pattern sets.
     Lit(Lit),
     Any,
+    /// `Pure Any`: every value that no effect can be reached through (see `pure.rs`).
+    Pure,
     Void,
     /// Not typed by the current slice: compatible with everything, both ways.
     Unknown,
@@ -152,10 +154,10 @@ pub fn needing(t: Ty, more: Vec<Need>) -> Ty {
     if more.is_empty() {
         return t;
     }
-    let prov = t.prov;
+    let (prov, holds) = (t.prov, t.holds.clone());
     match &t.kind {
-        TyKind::Needs(before, r) => mk(TyKind::Needs(before.iter().cloned().chain(more).collect(), r.clone()), prov),
-        _ => mk(TyKind::Needs(more.into(), t), prov),
+        TyKind::Needs(before, r) => mk_holding(TyKind::Needs(before.iter().cloned().chain(more).collect(), r.clone()), prov, holds),
+        _ => mk_holding(TyKind::Needs(more.into(), t), prov, holds),
     }
 }
 
@@ -246,8 +248,33 @@ pub struct TyNode {
     pub kind: TyKind,
     /// Where this type came from, for diagnostics. May be a dummy span.
     pub prov: Span,
+    /// Whether effects can be reached through a value of it, as far as `kind` doesn't say.
+    pub holds: Holds,
     /// What there is somewhere in it.
     has: Has,
+}
+
+/// What a function carries with it. A type variable or an abstract type can have this too.
+#[derive(Debug, Clone, Default)]
+pub enum Holds {
+    /// Nothing says, so it may carry effects.
+    #[default]
+    Unsaid,
+    /// It is written that it carries none: `Pure (A -> B)`.
+    Promised,
+    /// It was inferred: no more than these.
+    Only(Rc<[Capture]>),
+}
+
+/// Something from outside that a function uses.
+#[derive(Debug, Clone)]
+pub struct Capture {
+    /// What the source calls it, or an empty text.
+    pub name: Rc<str>,
+    pub at: Span,
+    pub ty: Ty,
+    /// The effect, if this is the module that `name` is given for it.
+    pub effect: Option<Rc<str>>,
 }
 
 pub type Ty = Rc<TyNode>;
@@ -266,12 +293,35 @@ impl Has {
     pub const ABSTRACT: Has = Has(8);
     /// A variable, a skolem that isn't bound inside, a parameter or `?`.
     pub const OPEN: Has = Has(16);
+    /// A function that captures something with a type that isn't closed.
+    pub const HELD: Has = Has(32);
+    /// Something that may carry effects, going by the type alone. What functions take and give
+    /// doesn't count.
+    const CARRIES: Has = Has(64);
+    /// A type with a declaration, which may have a function in it.
+    const NAMED: Has = Has(128);
 
     pub const fn or(self, other: Has) -> Has {
         Has(self.0 | other.0)
     }
 
-    fn of(kind: &TyKind) -> Has {
+    fn of(kind: &TyKind, holds: &Holds) -> Has {
+        let has = Has::of_kind(kind);
+        let bits = match (kind, holds) {
+            (TyKind::Any | TyKind::Var(_) | TyKind::Inter(_), _) => Has::CARRIES.0,
+            (TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..), Holds::Unsaid) => Has::CARRIES.0,
+            (_, Holds::Only(cs)) if !cs.is_empty() => {
+                let open = cs.iter().any(|c| c.ty.has(Has::HELD.or(Has::OPEN).or(Has::ABSTRACT)));
+                Has::CARRIES.0 | if open { Has::HELD.0 } else { 0 }
+            }
+            (TyKind::Fn(..) | TyKind::Needs(..), _) => return Has(has.0 & !Has::CARRIES.0 & !Has::NAMED.0),
+            (TyKind::Sum(n, _), _) if !matches!(&**n, "Bool" | "List" | "Option" | "Ordering" | "Range") => Has::NAMED.0,
+            _ => 0,
+        };
+        Has(has.0 | bits)
+    }
+
+    fn of_kind(kind: &TyKind) -> Has {
         let own = match kind {
             TyKind::Var(_) => return Has::VAR.or(Has::OPEN),
             TyKind::Skolem(..) => return Has::SKOLEM.or(Has::OPEN),
@@ -305,6 +355,16 @@ fn is_open_without(t: &Ty, ids: &[u32]) -> bool {
 }
 
 impl TyNode {
+    /// Whether a value of it certainly carries no effects. `None` if that depends on the types that
+    /// it names.
+    pub fn is_plain(&self) -> Option<bool> {
+        match self.has(Has::CARRIES) {
+            true => Some(false),
+            false if self.has(Has::NAMED) => None,
+            false => Some(true),
+        }
+    }
+
     /// Whether it mentions one of these.
     pub fn has(&self, what: Has) -> bool {
         self.has.0 & what.0 != 0
@@ -326,8 +386,26 @@ pub fn record(t: &Ty) -> Option<&Record> {
 }
 
 pub fn mk(kind: TyKind, prov: Span) -> Ty {
-    let has = Has::of(&kind);
-    Rc::new(TyNode { kind, prov, has })
+    mk_holding(kind, prov, Holds::Unsaid)
+}
+
+pub fn mk_holding(kind: TyKind, prov: Span, holds: Holds) -> Ty {
+    let has = Has::of(&kind, &holds);
+    Rc::new(TyNode { kind, prov, holds, has })
+}
+
+/// `t`, as something that carries this.
+pub fn holding(t: &Ty, holds: Holds) -> Ty {
+    mk_holding(t.kind.clone(), t.prov, holds)
+}
+
+/// What `t` captures, if some of that isn't closed. The walks that `parts` is for don't see it:
+/// it is only for purity.
+pub fn captures(t: &Ty) -> &[Capture] {
+    match &t.holds {
+        Holds::Only(cs) if t.has(Has::HELD) => cs,
+        _ => &[],
+    }
 }
 
 pub fn prim(p: Prim, prov: Span) -> Ty {
@@ -408,6 +486,7 @@ pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
         | TyKind::AtomLit(_)
         | TyKind::Lit(_)
         | TyKind::Any
+        | TyKind::Pure
         | TyKind::Void
         | TyKind::Unknown
         | TyKind::Skolem(..)
@@ -415,7 +494,13 @@ pub fn parts(t: &Ty) -> Vec<(&Ty, bool)> {
     }
 }
 
-/// `t` with each type directly inside it replaced. `f` is told whether it is an input.
+/// What `with` is where `t` was: pure, if that was written.
+pub fn promised_like(t: &Ty, with: &Ty) -> Ty {
+    if let Holds::Promised = t.holds { crate::pure::pure(with) } else { with.clone() }
+}
+
+/// `t` with each type directly inside it replaced, and what it captures after those. `f` is told
+/// whether it is an input.
 /// A type with nothing inside comes back as it is. So does a filter: rebuilding one takes the
 /// solver.
 pub fn map_parts(t: &Ty, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Ty {
@@ -435,16 +520,21 @@ pub fn map_parts(t: &Ty, f: &mut dyn FnMut(&Ty, bool) -> Ty) -> Ty {
         TyKind::Abstract(n, id, xs) => TyKind::Abstract(n.clone(), *id, xs.iter().map(|x| f(x, false)).collect()),
         TyKind::Exists(ids, b) => TyKind::Exists(ids.clone(), f(b, false)),
         TyKind::Forall(ids, b) => TyKind::Forall(ids.clone(), f(b, false)),
+        TyKind::Any | TyKind::Skolem(..) | TyKind::Prim(_) if !captures(t).is_empty() => t.kind.clone(),
         _ => return t.clone(),
     };
-    mk(kind, t.prov)
+    let holds = match captures(t) {
+        [] => t.holds.clone(),
+        cs => Holds::Only(cs.iter().map(|c| Capture { ty: f(&c.ty, false), ..c.clone() }).collect()),
+    };
+    mk_holding(kind, t.prov, holds)
 }
 
 /// Replaces `Param(i)` in a template with `args[i]`. A part with no parameter stays the same
 /// node, so a recursive type expands to the same nodes each time.
 pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
     match &t.kind {
-        TyKind::Param(i) => args.get(*i as usize).cloned().unwrap_or_else(unknown),
+        TyKind::Param(i) => args.get(*i as usize).map_or_else(unknown, |a| promised_like(t, a)),
         _ if !t.has(Has::PARAM) => t.clone(),
         _ => map_parts(t, &mut |x, _| subst(x, args)),
     }
@@ -452,12 +542,12 @@ pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
 
 /// Replaces the skolems `ids` of a generic member's type by `with`, in the same order.
 pub fn replace_skolems(t: &Ty, ids: &[u32], with: &[Ty]) -> Ty {
-    if ids.is_empty() || !t.has(Has::SKOLEM) {
+    if ids.is_empty() || !t.has(Has::SKOLEM.or(Has::HELD)) {
         return t.clone();
     }
     match &t.kind {
         TyKind::Skolem(_, id) => match ids.iter().position(|i| i == id) {
-            Some(i) => with[i].clone(),
+            Some(i) => promised_like(t, &with[i]),
             None => t.clone(),
         },
         _ => map_parts(t, &mut |x, _| replace_skolems(x, ids, with)),

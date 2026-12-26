@@ -9,18 +9,18 @@ reversed : List Int
 joined : List Int
 eval : Expr -> Int
 ast_result : Int
-classify : (Int | Float | String) -> String
+classify : .{O: Ord ('A | Int); S: Showable 'A} -> 'A -> String
 classified : List String
 unwrap_either : (Option Int | Ok Int | Err String) -> Int
 from_or_pattern : Int
-describe_list : List Any -> String
+describe_list : .{S: Showable 'A} -> (List 'A & (List Any | (Any \ Cons Any Any))) -> String
 list_desc : String
 describe_dyn : Any -> String
 dyn_int : String
 dyn_shape : String
 dyn_some : String
 dyn_str : String
-greeting : Any -> String
+greeting : .{E: Eq ('A | String); S: Showable 'A} -> (Some 'A | (Any \ Some Any)) -> String
 greet_ana : String
 greet_nobody : String
 port_label : Any -> String
@@ -30,14 +30,14 @@ is_shape : Any -> Bool
 is_int : Any -> Bool
 is_shape_check : Bool
 is_not_int : Bool
-safe_div : ('A & Number, 'A & Number) -> 'A | Err $divByZero
+safe_div : .{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Err $divByZero
 recovered_with : Int
 recovered_pass_through : Int
 coalesced : Int
-recover_block : ('A & Number) -> 'A | Int
+recover_block : .{E: Eq ('A | Int)} -> ('A & 'B & Number) -> 'B | Int
 block_try_ok : Int
 block_try_err : Int
-abort_fn : ('A & Number) -> 'A | Int | Err $divByZero
+abort_fn : .{E: Eq ('A | Int)} -> ('A & 'B & Number) -> 'B | Int | Err $divByZero
 fn_try_err : Int | Err $divByZero
-for_loops_and_destructuring : () -> Bool | Err ?
-main : () -> () | Err ?
+for_loops_and_destructuring : () -> Bool | Err IoError
+main : () -> () | Err IoError

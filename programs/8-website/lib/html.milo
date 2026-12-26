@@ -36,7 +36,7 @@ pre := element "pre" _ _
 code := element "code" _ _
 
 /// A whole page, with a `<style>` for the utilities that it uses.
-document (title: String) (head: List Html) (content: Content) -> Html = (
+document .{P: Panics} (title: String) (head: List Html) (content: Content) -> Html = (
     body := element "body" {} content;
     styles := styles_of body;
     Element "html" { lang = "en" } [
@@ -53,13 +53,13 @@ styles_of: Html -> List Style
 styles_of (Element _ { css := [] } children) = css <> (children |> list.flat_map styles_of)
 styles_of _ = []
 
-render: Html -> String
+render: .{P: Panics} -> Html -> String
 render (Raw s) = s
 render (Element tag attrs children) =
     "<$(tag)$(render_attrs attrs)>$(children |> list.map render |> text.join "")</$(tag)>"
 
 @private
-render_attrs { class?: String; css: List Style = []; id?: String; href?: String; lang?: String } -> String = (
+render_attrs .{P: Panics} { class?: String; css: List Style = []; id?: String; href?: String; lang?: String } -> String = (
     utilities := css |> utility.normalize |> list.map utility.class_name;
     classes := case class of
         | Some c => [c, ..utilities]

@@ -11,7 +11,7 @@ use crate::diag::Diagnostic;
 use crate::lift::name_implicit;
 use crate::names::{declared_name, shown_name, DERIVE, PRELUDE, PRELUDE_TYPES};
 use crate::parser::parse;
-use crate::prelude::TUPLES_FILE;
+use crate::prelude::{ARITHMETIC, PRELUDE_FILE, TUPLES_FILE};
 use crate::span::{FileId, Span};
 use std::collections::{HashMap, HashSet};
 
@@ -65,6 +65,11 @@ pub fn about_source(derived: &[Derived], mut d: Diagnostic) -> Diagnostic {
 /// Whether `file` only has what this module wrote.
 pub fn is_derived(file: FileId) -> bool {
     [DERIVED_FILE, DERIVED_PRELUDE_FILE, DERIVED_TUPLES_FILE].contains(&file)
+}
+
+/// Whether `file` is part of the prelude.
+pub fn is_prelude(file: FileId) -> bool {
+    [PRELUDE_FILE, TUPLES_FILE, DERIVED_PRELUDE_FILE, DERIVED_TUPLES_FILE].contains(&file)
 }
 
 struct Field {
@@ -176,6 +181,7 @@ impl<'a> Table<'a> {
         if depth > 32 {
             return None;
         }
+        let ty = ty.behind_pure();
         match &ty.kind {
             TypeKind::Sig(members) => Some(
                 members
@@ -219,6 +225,7 @@ impl<'a> Table<'a> {
     fn shape(&self, ty: &TypeExpr, depth: usize) -> Result<Shape, Reason> {
         let none = |why: &str| Err((why.to_string(), None));
         let anonymous = |ty: &TypeExpr| Field { name: String::new(), optional: false, at: ty.span, ty: Some(ty.clone()) };
+        let ty = ty.behind_pure();
         match &ty.kind {
             TypeKind::Unit => Ok(Shape::Tuple(Vec::new())),
             TypeKind::Tuple(xs) => Ok(Shape::Tuple(xs.iter().map(anonymous).collect())),
@@ -959,6 +966,10 @@ pub fn union_module(signature: &str, tests: &[TypeExpr], names: &[String]) -> Ex
         "Ord" => "    compare _ _ := Equal\n".into(),
         "Hash" => format!("    equality := {{\n    {}    }}\n{}", both("equality.eq"), one("hash", "0", &|i| format!("p{i}.hash x"))),
         "Error" => one("error", "\"\"", &|i| format!("p{i}.error x")),
+        _ if ARITHMETIC.iter().any(|(s, _)| *s == signature) => {
+            let member = signature.to_lowercase();
+            format!("    {member} _{} := ()\n", if signature == "Neg" { "" } else { " _" })
+        }
         _ if tests.is_empty() => one("show", "\"\"", &|_| String::new()),
         _ => {
             let inside = of(&|i| format!("shown_by p{i} x place"));

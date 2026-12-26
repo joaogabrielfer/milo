@@ -4,12 +4,13 @@ mod compact;
 mod infer;
 mod narrow;
 mod packages;
+mod pure;
 mod simplify;
 mod solve;
 mod table;
 mod types;
 
-use milo_syntax::ast::{File, TypeExpr};
+use milo_syntax::ast::{Expr, File, TypeExpr};
 use milo_syntax::{about_source, Diagnostic, Span};
 use milo_syntax::hash::{HashMap, HashSet};
 
@@ -35,6 +36,8 @@ pub enum TryRow {
     Option,
     /// `None` fails, and everything else passes through as it is.
     Nullable,
+    /// A module of the program says it, which is the evidence at the same place.
+    Module,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +82,14 @@ pub struct Facts {
     /// The types of implicit parameters whose signature the prelude doesn't have yet. Nothing is
     /// passed for them, as if they weren't there.
     pub planned: HashSet<Span>,
+    /// The definitions of the prelude that nothing uses, which weren't checked.
+    pub unused: HashSet<String>,
+}
+
+/// Where the evidence for the value in `"$(x)"` is: at `x` with its parentheses, because `x` may
+/// take some itself.
+pub fn interpolated(x: &Expr) -> Span {
+    Span { start: x.span.start - 1, end: x.span.end + 1, ..x.span }
 }
 
 /// A module for an implicit parameter.
@@ -91,6 +102,12 @@ pub enum Evidence {
     Name(String, Vec<Evidence>),
     /// A module for a union, made from the ones of its cases.
     Cases(Cases, Vec<Evidence>),
+    /// An operator that needs no module, because the runtime does what the prelude's would.
+    Native,
+    /// The same for showing a `String`, which is its own text.
+    Text,
+    /// For a case of a union without an `Error`: a module whose text is how the runtime shows it.
+    Shown,
 }
 
 /// How to tell the cases of a union apart.
@@ -106,7 +123,7 @@ impl Evidence {
     /// The names in it.
     pub fn names(&self) -> Vec<&str> {
         match self {
-            Evidence::Given(_) => Vec::new(),
+            Evidence::Given(_) | Evidence::Native | Evidence::Text | Evidence::Shown => Vec::new(),
             Evidence::Cases(_, args) => args.iter().flat_map(Evidence::names).collect(),
             Evidence::Name(n, args) => std::iter::once(n.as_str()).chain(args.iter().flat_map(Evidence::names)).collect(),
         }

@@ -1,0 +1,48 @@
+/// (Codebase experiment: see experiments/codebase/README.md.)
+/// What an agent would send, on a codebase of three definitions. Runs today: `milo test`.
+use "../std/code.milo" { Definition, Edit, Rename, Report, ReadsCode, find, users, try_edits, keep, ask }
+
+// ---- A small codebase ------------------------------------------------------------------------------
+
+definition (path: String) (source: String) (type_text: String) -> Definition =
+    { =path; =source; =type_text; own = "own:$(path)"; full = "full:$(path)" }
+
+price := definition "shop.price" "price item := item.cents" "{ cents: 'A } -> 'A"
+total := definition "shop.total" "total cart := sum (map cart price)" "List { cents: Int } -> Int"
+receipt := definition "shop.receipt" "receipt cart := \"total: \$(total cart)\"" "List { cents: Int } -> String"
+
+@implicit
+shop: ReadsCode = {
+    find path = case path of
+        | "shop.price" => Some price
+        | "shop.total" => Some total
+        | "shop.receipt" => Some receipt
+        | _ => None
+    users path = case path of
+        | "shop.price" => [total]
+        | "shop.total" => [receipt]
+        | _ => []
+    try_edits edits = {
+        edits := edits; base := "v1"; problems := []; also_changed := []; failed_tests := []
+    }
+}
+
+// ---- Questions ---------------------------------------------------------------------------------------
+
+/// Everything that would notice a change to `path`, nearest first.
+affected .{C: ReadsCode} (path: String) -> List String = paths (users path)
+
+paths .{C: ReadsCode} (found: List Definition) -> List String = case found of
+    | [] => []
+    | [d, ..rest] => [d.path, ..affected d.path] <> paths rest
+
+/// One call, and one short answer. With `grep`, this is a search and a read for each step.
+@expect = ["shop.total", "shop.receipt"]
+who_notices := ask (\() => affected "shop.price")
+
+@expect = []
+is_the_rename_fine := ask (\() => (try_edits [Rename "shop.price" "shop.cents"]).problems)
+
+/// A question can't change anything: nobody gave it `ChangesCode`.
+@expect_error = $unresolvedImplicit
+sneaky := ask (\() => keep (try_edits [Rename "shop.price" "shop.cents"]) "tidy up")

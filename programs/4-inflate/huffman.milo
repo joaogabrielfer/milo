@@ -25,8 +25,8 @@ code_bits (code: Int) -> Int = code / 16
 Table :: { bits: Int; mask: Int; entries: array.Array Int }
 
 @private
-count_bit_lengths (lengths: array.Array Int) (count: Int) -> array.Array Int = (
-    go (index: Int) (counts: array.Array Int) -> array.Array Int =
+count_bit_lengths .{P: Panics} (lengths: array.Array Int) (count: Int) -> array.Array Int = (
+    go .{P: Panics} (index: Int) (counts: array.Array Int) -> array.Array Int =
         if index == count then counts
         else (
             length := array.get lengths index;
@@ -37,8 +37,8 @@ count_bit_lengths (lengths: array.Array Int) (count: Int) -> array.Array Int = (
 )
 
 @private
-check_kraft (counts: array.Array Int) -> Bool = (
-    go (bits: Int) (left: Int) -> Bool =
+check_kraft .{P: Panics} (counts: array.Array Int) -> Bool = (
+    go .{P: Panics} (bits: Int) (left: Int) -> Bool =
         if bits == 16 then left >= 0
         else (
             next_left := left * 2 - array.get counts bits;
@@ -48,8 +48,8 @@ check_kraft (counts: array.Array Int) -> Bool = (
 )
 
 @private
-first_codes (counts: array.Array Int) -> array.Array Int = (
-    go (bits: Int) (code: Int) (next_codes: array.Array Int) -> array.Array Int =
+first_codes .{P: Panics} (counts: array.Array Int) -> array.Array Int = (
+    go .{P: Panics} (bits: Int) (code: Int) (next_codes: array.Array Int) -> array.Array Int =
         if bits == 16 then next_codes
         else (
             next := (code + array.get counts (bits - 1)) * 2;
@@ -59,15 +59,14 @@ first_codes (counts: array.Array Int) -> array.Array Int = (
 )
 
 @private
-fill_stride: (array.Array Int, Int, Int, Int, Int, Int) -> array.Array Int
+fill_stride: .{P: Panics} -> (array.Array Int, Int, Int, Int, Int, Int) -> array.Array Int
 fill_stride table base start limit stride value =
     if start >= limit then table
     else fill_stride (array.set table (base + start) value) base (start + stride) limit stride value
 
 @private
-plan_subtables: (array.Array Int, Int, array.Array Int, Int, Int) -> array.Array Int * Int
-plan_subtables lengths count next_codes primary_bits primary_mask = (
-    go: (Int, array.Array Int, array.Array Int, Int) -> array.Array Int * Int;
+plan_subtables .{P: Panics} (lengths: array.Array Int) (count: Int) (next_codes: array.Array Int) (primary_bits: Int) (primary_mask: Int) -> array.Array Int * Int = (
+    go: .{P: Panics} -> (Int, array.Array Int, array.Array Int, Int) -> array.Array Int * Int;
     go index codes offsets next_offset =
         if index == count then (offsets, next_offset)
         else (
@@ -90,7 +89,7 @@ plan_subtables lengths count next_codes primary_bits primary_mask = (
 )
 
 @private
-install_subtable_pointers: (array.Array Int, array.Array Int, Int, Int) -> array.Array Int
+install_subtable_pointers: .{P: Panics} -> (array.Array Int, array.Array Int, Int, Int) -> array.Array Int
 install_subtable_pointers table offsets index primary_mask =
     if index == primary_mask then table
     else (
@@ -100,9 +99,8 @@ install_subtable_pointers table offsets index primary_mask =
     )
 
 @private
-fill_table: (array.Array Int, Int, Int, Int, array.Array Int, array.Array Int, array.Array Int) -> array.Array Int
-fill_table lengths count primary_bits primary_mask offsets next_codes table = (
-    go (index: Int) (codes: array.Array Int) (entries: array.Array Int) -> array.Array Int =
+fill_table .{P: Panics} (lengths: array.Array Int) (count: Int) (primary_bits: Int) (primary_mask: Int) (offsets: array.Array Int) (next_codes: array.Array Int) (table: array.Array Int) -> array.Array Int = (
+    go .{P: Panics} (index: Int) (codes: array.Array Int) (entries: array.Array Int) -> array.Array Int =
         if index == count then entries
         else (
             length := array.get lengths index;
@@ -126,7 +124,7 @@ fill_table lengths count primary_bits primary_mask offsets next_codes table = (
 )
 
 /// Build a two-level canonical Huffman lookup table (`primary_bits <= 9`).
-build_table (lengths: array.Array Int) (count: Int) (primary_bits: Int) -> Fallible Table Atom = (
+build_table .{P: Panics} (lengths: array.Array Int) (count: Int) (primary_bits: Int) -> Fallible Table Atom = (
     counts := count_bit_lengths lengths count;
     if not (check_kraft counts) then Err $badHuffman
     else (
@@ -146,7 +144,7 @@ consume_entry (reader: BitReader) (entry: Int) -> Fallible (Int * BitReader) Ato
 )
 
 /// Decode one Huffman symbol from `reader`.
-decode: (Table, BitReader) -> Fallible (Int * BitReader) Atom
+decode: .{P: Panics} -> (Table, BitReader) -> Fallible (Int * BitReader) Atom
 decode { bits; mask; entries } reader = (
     reader := ensure reader 15;
     entry := array.get entries (reader.buffer % mask);
@@ -162,8 +160,8 @@ decode { bits; mask; entries } reader = (
 
 // Fixed Huffman tables (RFC 1951 §3.2.6).
 @private
-make_fixed_literals () -> Table = (
-    go (index: Int) (lengths: array.Array Int) -> array.Array Int =
+make_fixed_literals .{P: Panics} () -> Table = (
+    go .{P: Panics} (index: Int) (lengths: array.Array Int) -> array.Array Int =
         if index == 288 then lengths
         else (
             length := case index of
@@ -203,14 +201,14 @@ build_tree [first, second, ..rest] =
 build_tree [] = Leaf 0 0
 
 @private
-record_depths: (Node, Int, array.Array Int) -> array.Array Int
+record_depths: .{P: Panics} -> (Node, Int, array.Array Int) -> array.Array Int
 record_depths (Leaf _ symbol) depth lengths = array.set lengths symbol depth
 record_depths (Branch _ left right) depth lengths =
     record_depths right (depth + 1) (record_depths left (depth + 1) lengths)
 
 @private
-clamp_and_kraft (lengths: array.Array Int) (count: Int) (max_bits: Int) -> array.Array Int * Int = (
-    go (index: Int) (current: array.Array Int) (kraft: Int) -> array.Array Int * Int =
+clamp_and_kraft .{P: Panics} (lengths: array.Array Int) (count: Int) (max_bits: Int) -> array.Array Int * Int = (
+    go .{P: Panics} (index: Int) (current: array.Array Int) (kraft: Int) -> array.Array Int * Int =
         if index == count then (current, kraft)
         else (
             length := array.get current index;
@@ -222,8 +220,8 @@ clamp_and_kraft (lengths: array.Array Int) (count: Int) (max_bits: Int) -> array
 )
 
 @private
-find_max_below (lengths: array.Array Int) (count: Int) (max_bits: Int) -> Option Int = (
-    go (index: Int) (best: Option Int) (best_length: Int) -> Option Int =
+find_max_below .{P: Panics} (lengths: array.Array Int) (count: Int) (max_bits: Int) -> Option Int = (
+    go .{P: Panics} (index: Int) (best: Option Int) (best_length: Int) -> Option Int =
         if index == count then best
         else (
             length := array.get lengths index;
@@ -236,8 +234,8 @@ find_max_below (lengths: array.Array Int) (count: Int) (max_bits: Int) -> Option
 )
 
 @private
-find_decrement_candidate (lengths: array.Array Int) (count: Int) (max_bits: Int) (room: Int) -> Option Int = (
-    go (index: Int) (best: Option Int) (best_length: Int) -> Option Int =
+find_decrement_candidate .{P: Panics} (lengths: array.Array Int) (count: Int) (max_bits: Int) (room: Int) -> Option Int = (
+    go .{P: Panics} (index: Int) (best: Option Int) (best_length: Int) -> Option Int =
         if index == count then best
         else (
             length := array.get lengths index;
@@ -250,10 +248,10 @@ find_decrement_candidate (lengths: array.Array Int) (count: Int) (max_bits: Int)
 )
 
 @private
-limit_lengths (lengths: array.Array Int) (count: Int) (max_bits: Int) -> array.Array Int = (
+limit_lengths .{P: Panics} (lengths: array.Array Int) (count: Int) (max_bits: Int) -> array.Array Int = (
     limit := power_of_two max_bits;
     (clamped, kraft) := clamp_and_kraft lengths count max_bits;
-    shrink (current: array.Array Int) (k: Int) -> array.Array Int * Int =
+    shrink .{P: Panics} (current: array.Array Int) (k: Int) -> array.Array Int * Int =
         if k <= limit then (current, k)
         else case find_max_below current count max_bits of
             | Some index => (
@@ -261,7 +259,7 @@ limit_lengths (lengths: array.Array Int) (count: Int) (max_bits: Int) -> array.A
                 shrink (array.set current index (length + 1)) (k - power_of_two (max_bits - length - 1))
             )
             | None => (current, k);
-    grow (current: array.Array Int) (k: Int) -> array.Array Int =
+    grow .{P: Panics} (current: array.Array Int) (k: Int) -> array.Array Int =
         if k >= limit then current
         else case find_decrement_candidate current count max_bits (limit - k) of
             | Some index => (
@@ -274,8 +272,8 @@ limit_lengths (lengths: array.Array Int) (count: Int) (max_bits: Int) -> array.A
 )
 
 /// Build canonical code lengths (`0` for unused, `1..=max_bits` for active symbols).
-build_code_lengths (frequencies: array.Array Int) (count: Int) (max_bits: Int) -> array.Array Int = (
-    collect (index: Int) (acc: List Node) -> List Node =
+build_code_lengths .{P: Panics} (frequencies: array.Array Int) (count: Int) (max_bits: Int) -> array.Array Int = (
+    collect .{P: Panics} (index: Int) (acc: List Node) -> List Node =
         if index == count then acc
         else (
             freq := array.get frequencies index;
@@ -291,9 +289,9 @@ build_code_lengths (frequencies: array.Array Int) (count: Int) (max_bits: Int) -
 )
 
 /// Build canonical encode table: entry = `reversed_code * 16 + length` (`0` if unused).
-build_encode_codes (lengths: array.Array Int) (count: Int) -> array.Array Int = (
+build_encode_codes .{P: Panics} (lengths: array.Array Int) (count: Int) -> array.Array Int = (
     counts := count_bit_lengths lengths count;
-    go (index: Int) (codes: array.Array Int) (output: array.Array Int) -> array.Array Int =
+    go .{P: Panics} (index: Int) (codes: array.Array Int) (output: array.Array Int) -> array.Array Int =
         if index == count then output
         else (
             length := array.get lengths index;
@@ -313,7 +311,7 @@ test_simple := (
     lengths := array.from_list [2, 2, 2, 2] 0;
     codes := build_encode_codes lengths 4;
     table := build_table lengths 4 9 !!;
-    emit (writer: BitWriter) (symbol: Int) -> BitWriter = (
+    emit .{P: Panics} (writer: BitWriter) (symbol: Int) -> BitWriter = (
         code := array.get codes symbol;
         write_bits writer (code_bits code) (code_length code)
     );
@@ -329,7 +327,7 @@ test_simple := (
 @expect = (True, 0, 18)
 test_long_and_limit := (
     use "./bits.milo" { new_reader, new_writer, write_bits, finish_writer };
-    make_fib (index: Int) (a: Int) (b: Int) (freqs: array.Array Int) -> array.Array Int =
+    make_fib .{P: Panics} (index: Int) (a: Int) (b: Int) (freqs: array.Array Int) -> array.Array Int =
         if index == 20 then freqs
         else make_fib (index + 1) b (a + b) (array.set freqs index a);
     freqs := make_fib 0 1 1 (array.make 20 0);
@@ -345,7 +343,7 @@ test_long_and_limit := (
         |> finish_writer;
     (s0, reader) := decode table (new_reader bytes) !!;
     (s18, _) := decode table reader !!;
-    max_length (index: Int) (best: Int) -> Int =
+    max_length .{P: Panics} (index: Int) (best: Int) -> Int =
         if index == 20 then best
         else (
             length := array.get lengths index;

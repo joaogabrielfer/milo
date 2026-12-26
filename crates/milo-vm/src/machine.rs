@@ -2,13 +2,16 @@
 
 use crate::cells::{self, row, set};
 use crate::code::{Chunk, Cmp, FieldUse, ModuleSpec, Op, Src};
-use crate::compile::{compile, function, Program};
-use crate::value::{last, list, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
+use crate::compile::{compile, compile_with, function, Program};
+use crate::value::{last, list, write_quoted, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
+use crate::watch::{Call, Watch};
 use crate::{RuntimeError, RuntimeIo};
-use milo_ir::{BuiltinId, FnId, IrExpr, IrProgram};
+use milo_ir::{BuiltinId, CtorId, FnId, IrExpr, IrProgram, CTOR_BROKEN_PIPE, CTOR_ERR, CTOR_NONE, CTOR_OTHER, CTOR_SOME};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::mem::take;
 use std::rc::Rc;
+use unicode_segmentation::UnicodeSegmentation;
 
 type Result<T> = std::result::Result<T, RuntimeError>;
 
@@ -26,6 +29,8 @@ pub struct Vm {
     value_inits: Vec<(u16, usize)>,
     main_fn: Option<FnId>,
     max_frame_depth: usize,
+    /// What the watched functions did, if there are any.
+    watch: RefCell<Watch>,
 }
 
 /// A function that waits for the one it called.
@@ -57,9 +62,15 @@ pub fn fail<T>(message: impl Into<String>) -> Result<T> {
 
 impl Vm {
     pub fn compile(program: &IrProgram) -> Self {
+        Self::watching(program, |_| false)
+    }
+
+    /// `compile`, for a machine that keeps some of the calls of the `watched` functions. All
+    /// functions that a watched one calls have to be watched too.
+    pub fn watching(program: &IrProgram, watched: impl Fn(FnId) -> bool) -> Self {
         let info = Program::new(program);
         let mut chunks = Vec::with_capacity(program.functions.len() + program.init_order.len());
-        chunks.extend(program.functions.iter().map(|f| compile(&info, &f.name, f.arity, &f.body)));
+        chunks.extend(program.functions.iter().map(|f| compile_with(&info, &f.name, f.arity, &f.body, watched(f.id))));
         let mut value_inits = Vec::with_capacity(program.init_order.len());
         for &slot in &program.init_order {
             let g = &program.globals[slot as usize];
@@ -87,6 +98,7 @@ impl Vm {
             value_inits,
             main_fn: program.main_fn,
             max_frame_depth: 0,
+            watch: RefCell::new(Watch::new(program.functions.len())),
         }
     }
 
@@ -134,7 +146,32 @@ impl Vm {
         let mut depth = self.max_frame_depth;
         let result = self.run(chunk, args, io, &mut depth);
         self.max_frame_depth = depth;
+        if let Err(e) = &result {
+            // How deep calls can go depends on the ones around them, and what has a value yet on
+            // when they run.
+            let says_why = self.initialized && !e.message.starts_with("stack overflow");
+            self.watch.get_mut().stop(&e.message, says_why);
+        }
         result
+    }
+
+    // These are away from `run`, whose speed depends on its size.
+    #[cold]
+    #[inline(never)]
+    fn enter(&self, function: usize, depth: usize, args: &[Value], captures: &[Value]) {
+        self.watch.borrow_mut().enter(function, depth, args, captures);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn leave(&self, depth: usize, value: &Value) {
+        self.watch.borrow_mut().leave(depth, value);
+    }
+
+    /// The calls of the watched functions so far, in the order in which they ended.
+    pub fn take_calls(&mut self) -> Vec<Call> {
+        let functions = self.chunks.len();
+        self.watch.replace(Watch::new(functions)).into_calls()
     }
 
     fn run(&self, entry: usize, args: Vec<Value>, io: &mut dyn RuntimeIo, max_depth: &mut usize) -> Result<Value> {
@@ -338,7 +375,7 @@ impl Vm {
                         set(&mut regs[to as usize], v);
                     }
 
-                    Op::Unpack { of, first, mask } => cells::unpack(regs, of, first, mask),
+                    Op::Unpack { of, first, mask, .. } => cells::unpack(regs, of, first, mask),
 
                     Op::JumpNotTuple { value, len, at } => {
                         if regs[value as usize].as_tuple().is_none_or(|t| t.len() != len as usize) {
@@ -497,6 +534,10 @@ impl Vm {
                         replace!(id, first, self.chunks[id as usize].arity, take(&mut captures))
                     }
                     Op::Return { value } => give_back!(get!(value)),
+                    Op::Enter => {
+                        self.enter(current, frames.len(), &regs[..chunk.arity as usize], captured);
+                    }
+                    Op::Leave { value } => self.leave(frames.len(), see!(value)),
                     Op::Todo => return fail("todo: not yet implemented"),
                     Op::TodoText { text } => return fail(format!("todo: {}", see!(text))),
                 }
@@ -593,7 +634,11 @@ pub fn compare_others(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
     let order = match (a, b) {
         _ if cmp == Cmp::Eq => return Ok(a == b),
         _ if cmp == Cmp::Ne => return Ok(a != b),
-        (Value::Float(a), Value::Float(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+        (Value::Float(a), Value::Float(b)) => match a.partial_cmp(b) {
+            Some(order) => order,
+            // A NaN has no order.
+            None => return Ok(false),
+        },
         (Value::String(a), Value::String(b)) => a.cmp(b),
         _ => return fail(format!("cannot compare `{a}` and `{b}`")),
     };
@@ -660,6 +705,16 @@ pub fn module(spec: &ModuleSpec, values: impl Iterator<Item = Value>) -> Value {
     Value::Module(Rc::new(ModuleObj { shape, values: ManyFields(found.into()) }))
 }
 
+/// How many bytes the first grapheme of `s` has: what a reader sees as one character, which can be
+/// several code points (`é` as `e` and an accent, or a flag). `s` isn't empty.
+fn first_piece(s: &str) -> usize {
+    match s.as_bytes() {
+        // Nothing joins two of these but the end of a line.
+        [a] | [a, 0..=127, ..] if a.is_ascii() && !(s.starts_with("\r\n")) => 1,
+        _ => s.graphemes(true).next().map_or(0, str::len),
+    }
+}
+
 /// What a `for` keeps while it goes through `source`.
 pub fn iterator(source: Value) -> Result<Value> {
     let numbers = |next, end, inclusive| {
@@ -702,9 +757,10 @@ pub fn next(i: &mut Internal) -> Result<Option<Value>> {
             Value::Ctor0(NIL) => None,
             other => return fail(format!("malformed list tail `{other}` in `for`")),
         },
-        Internal::Text { text, at } => text[*at..].chars().next().map(|c| {
-            *at += c.len_utf8();
-            Value::string(c)
+        Internal::Text { text, at } => (*at < text.len()).then(|| {
+            let start = *at;
+            *at += first_piece(&text[start..]);
+            Value::string(&text[start..*at])
         }),
         Internal::Elements(_) => unreachable!("not an iterator"),
     })
@@ -732,43 +788,59 @@ pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<
         text
     };
     match b {
-        BuiltinId::Println => io.write_out(&line()),
-        BuiltinId::Eprintln => io.write_err(&line()),
-        BuiltinId::Show => {
-            return Ok(match arg {
-                Value::String(_) => arg.clone(),
-                _ => Value::string(arg.show_text()),
-            });
+        BuiltinId::Println => Ok(status(io.write_out(&line()))),
+        BuiltinId::Eprintln => Ok(status(io.write_err(&line()))),
+        BuiltinId::PrintOut | BuiltinId::PrintErr => {
+            let Value::String(s) = arg else { return fail(format!("`{}` expects a string, got {arg}", b.name())) };
+            Ok(status(if b == BuiltinId::PrintOut { io.write_out(s) } else { io.write_err(s) }))
         }
+        BuiltinId::ReadLine => Ok(match io.read_line() {
+            Ok(Some(line)) => constructed(CTOR_SOME, "Some", [Value::string(line)]),
+            Ok(None) => constructed(CTOR_NONE, "None", []),
+            Err(e) => failed(&e),
+        }),
+        BuiltinId::Args => Ok(list(io.args().into_iter().map(Value::string), Value::Ctor0(NIL))),
+        BuiltinId::Now => Ok(Value::Int(io.now())),
+        BuiltinId::Entropy => Ok(Value::Int(io.entropy())),
+        BuiltinId::Show => Ok(match arg {
+            Value::String(_) => arg.clone(),
+            _ => Value::string(arg.show_text()),
+        }),
         BuiltinId::Quoted => {
             let Value::String(s) = arg else { return fail(format!("`quoted` expects a string, got {arg}")) };
-            return Ok(Value::string(quoted(s)));
+            let mut text = String::with_capacity(s.len() + 2);
+            write_quoted(s, &mut text);
+            Ok(Value::string(text))
         }
-        BuiltinId::HashOf => return hash_of(arg),
-        BuiltinId::Panic => return fail(format!("panic: {arg}")),
+        BuiltinId::FirstPiece => {
+            let Value::String(s) = arg else { return fail(format!("`first_piece` expects a string, got {arg}")) };
+            if s.is_empty() {
+                return Ok(Value::Ctor0(NIL));
+            }
+            let (first, rest) = s.split_at(first_piece(s));
+            Ok(Value::ctor(CONS, [Value::string(first), Value::string(rest)].into_iter()))
+        }
+        BuiltinId::HashOf => hash_of(arg),
+        BuiltinId::Panic => fail(format!("panic: {arg}")),
     }
-    Ok(Value::Unit)
 }
 
-/// `s` as the source writes it: `"a\"b"`.
-fn quoted(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    let mut rest = s.chars().peekable();
-    while let Some(c) = rest.next() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            // `$(` would start an interpolation.
-            '$' if rest.peek() == Some(&'(') => out.push_str("\\$"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+fn constructed<const N: usize>(id: CtorId, name: &str, fields: [Value; N]) -> Value {
+    Value::ctor(Tag::new(id, name), fields.into_iter())
+}
+
+/// A `Status IoError`.
+fn status(written: std::io::Result<()>) -> Value {
+    written.map_or_else(|e| failed(&e), |()| Value::Unit)
+}
+
+/// `Err` with an `IoError`.
+fn failed(why: &std::io::Error) -> Value {
+    let why = match why.kind() {
+        std::io::ErrorKind::BrokenPipe => constructed(CTOR_BROKEN_PIPE, "BrokenPipe", []),
+        _ => constructed(CTOR_OTHER, "Other", [Value::string(why.to_string())]),
+    };
+    constructed(CTOR_ERR, "Err", [why])
 }
 
 /// The same for the same value in every run.

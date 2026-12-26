@@ -100,7 +100,10 @@ impl Walk {
                 self.ty(b);
             }
             TypeKind::Fn { implicits, params, ret } => {
-                implicit_params(implicits).map(|(_, t)| t).chain(params).chain([&**ret]).for_each(|x| self.ty(x));
+                self.scoped([], |w| {
+                    w.implicits(implicits);
+                    params.iter().chain([&**ret]).for_each(|x| w.ty(x));
+                });
             }
             TypeKind::Sig(members) => {
                 let before = self.types.as_ref().map_or(0, Vec::len);
@@ -214,7 +217,6 @@ impl Walk {
                 match &def.lhs {
                     DefLhs::Name(id) => self.bind(vec![id.name.clone()]),
                     DefLhs::Pat(p) => self.bind(bound_names(p)),
-                    DefLhs::Op(..) => {}
                 }
             }
             ItemKind::ModuleDef { value: e, .. } | ItemKind::ImplicitDef { body: e, .. } | ItemKind::ImplicitStmt(e) => {
@@ -409,7 +411,6 @@ pub fn member_names(members: &[ModuleMember]) -> Vec<String> {
                     match &def.lhs {
                         DefLhs::Name(id) => out.push(id.name.clone()),
                         DefLhs::Pat(p) => out.extend(bound_names(p)),
-                        DefLhs::Op(..) => {}
                     }
                 }
             }

@@ -5,6 +5,7 @@ CounterSig :: {
     new: Int -> Counter
     increment: Counter -> Counter
     value: Counter -> Int
+    @implicit eq_counter: Eq Counter
 }
 
 counter :> CounterSig = {
@@ -16,6 +17,7 @@ counter :> CounterSig = {
     new start = { count := clamp start }
     increment c = { count := c.count + 1 }
     value c = c.count
+    eq_counter = derive
 }
 
 @expect_type = counter.Counter
@@ -34,7 +36,8 @@ again := counter
 @expect = 5
 c3 := again.value c
 
-// The types of a sealed module in other types.
+// The types of a sealed module in other types. `counter` exports how to compare its values.
+use implicit counter
 Box ::= Box counter.Counter
 Maybe :: None | Some counter.Counter
 unbox (b: Box) := case b of | Box c => counter.value c
@@ -187,7 +190,7 @@ wrapped := wrap (make_input "in")
 w7 := wrapped.show_it wrapped.first
 
 local_type (n: Int) := (
-    c :> CounterSig = { Counter :: Int; new n = n; increment c = c + 1; value c = c };
+    c :> CounterSig = { Counter :: Int; new n = n; increment c = c + 1; value c = c; eq_counter = summon };
     x: c.Counter = c.new n;
     c.value (c.increment x))
 @expect = 4

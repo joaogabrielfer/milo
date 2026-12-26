@@ -3,7 +3,7 @@
 // ---- Paths --------------------------------------------------------------------------------
 
 geo := {
-    Shape ::= Circle Float | Rect Float Float
+    Shape ::= Circle Float | Rect Float Float deriving Showable
     Pt :: { x: Int; y: Int }
 
     @private
@@ -31,6 +31,8 @@ g2 := [big (geo.Rect 2.0 1.0), big (geo.Circle 0.5)]
 g3 := geo.unwrap (geo.wrap 3)
 
 p: geo.Pt = { x = 1; y = 2 }
+
+use implicit geo
 
 @expect = "[Circle 1.0, Rect 1.0 2.0]"
 g4 := show [geo.Circle 1.0, geo.Rect 1.0 2.0]

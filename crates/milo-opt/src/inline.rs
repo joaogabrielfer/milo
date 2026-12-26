@@ -205,6 +205,7 @@ impl Inliner<'_> {
             }
             IrExprKind::EarlyReturn { target: Some(id), .. } => block(id),
             IrExprKind::For { pat, .. } => rename_slots(pat, base),
+            IrExprKind::Loop { slot, .. } => *slot += base,
             IrExprKind::Case { branches, .. } => branches.iter_mut().for_each(|b| rename_slots(&mut b.pat, base)),
             // What was last in the body isn't last in the caller.
             IrExprKind::Call { is_tail: t, .. } => *t &= is_tail,
@@ -217,7 +218,7 @@ fn rename_slots(p: &mut IrPat, base: u16) {
     p.for_each_slot_mut(&mut |s| *s += base);
 }
 
-fn first_free_block(program: &mut IrProgram) -> u32 {
+pub(crate) fn first_free_block(program: &mut IrProgram) -> u32 {
     let mut next = 0;
     crate::each_body(program, &mut |e| {
         bottom_up(e, &mut |x| {
@@ -230,7 +231,7 @@ fn first_free_block(program: &mut IrProgram) -> u32 {
 }
 
 /// How many locals a top-level value uses.
-fn locals_of(e: &mut IrExpr) -> u16 {
+pub(crate) fn locals_of(e: &mut IrExpr) -> u16 {
     let mut next = 0;
     bottom_up(e, &mut |x| {
         let mut see = |s: u16| next = next.max(s + 1);
@@ -244,6 +245,7 @@ fn locals_of(e: &mut IrExpr) -> u16 {
                 }
             }
             IrExprKind::For { pat, .. } => pat.for_each_slot_mut(&mut |s| see(*s)),
+            IrExprKind::Loop { slot, .. } => see(*slot),
             IrExprKind::Case { branches, .. } => branches.iter_mut().for_each(|b| b.pat.for_each_slot_mut(&mut |s| see(*s))),
             _ => {}
         }

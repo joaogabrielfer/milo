@@ -92,7 +92,8 @@ fmt := {
     twice x := line x <> line x
 }
 
-@expect = "m1"
+// `mine` wraps the `Showable Int` of the file.
+@expect = "mi1"
 implicits_of_the_module := fmt.lineInt 1
 
 @expect = "i1\ni1\n"

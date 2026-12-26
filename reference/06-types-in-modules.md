@@ -135,6 +135,30 @@ no_type: Store = { default = 1 }
 wrong_type: Store = { Key :: Int; default = "a" }
 ```
 
+**A module for a generic type** says what its items are with the type variable of its own type. Here `Item` is whatever the bag has:
+
+```milo
+Bag T ::= Bag (List T) (List T)
+
+Source S :: { Item: Type; next: S -> Nil | Cons Item S }
+
+bags: Source (Bag 'T) = {
+    Item :: 'T
+    next b = case b of
+        | Bag [] [] => Nil
+        | Bag [x, ..one] other => Cons x (Bag one other)
+        | Bag [] [x, ..other] => Cons x (Bag [] other)
+}
+
+@expect_type = Nil | Cons Int (Bag Int)
+one := bags.next (Bag [1] [])
+
+@expect_type = Nil | Cons String (Bag String)
+other := bags.next (Bag ["a"] [])
+```
+
+`Nil | Cons Item S` looks like a list, but what is after the first item is an `S`. Only `Nil | Cons 'T (List 'T)` is a `List 'T`.
+
 Add `& { Item :: Int }` to ask for a module whose type is a certain one:
 
 ```milo
@@ -188,7 +212,7 @@ through_the_module := sealed.value (sealed.new 1)
 
 - **An abstract type can only be used through its module.** That is what makes a rule hold everywhere: if `new` never makes a negative counter, there are none.
 - **It can be named:** `(c: sealed.Counter)`, `List sealed.Counter`, `Some sealed.Counter`.
-- **`==` and `show` still see the value** until they come from implicits (M5).
+- **`==` and `show` need an instance,** and only the module that hides the type can give one: an `@implicit` member of its signature, which `use implicit sealed` activates. Without it, comparing two is `$unresolvedImplicit`.
 - **It can't be tested for at run time.** `x is sealed.Counter` is `$untestableType`, because at run time it is just an `Int`.
 - **`:>` needs a signature.** `n :> Int = 3` is `$notASignature`.
 
@@ -217,13 +241,17 @@ forged := percent.Percent 120
 `:>` also works after a function's parameters, and on an expression in parentheses:
 
 ```milo
-IdSig :: { Id: Type; first: Id; next: Id -> Id }
+IdSig :: { Id: Type; first: Id; next: Id -> Id; @implicit eq_id: Eq Id }
 
-ids :> IdSig = { Id :: Int; first = 0; next n = n + 1 }
-short := ({ Id :: Int; first := 0; next (n: Int) := n + 1 } :> IdSig)
+ids :> IdSig = { Id :: Int; first = 0; next n = n + 1; eq_id = summon }
+short := ({ Id :: Int; first := 0; next (n: Int) := n + 1 } :> { Id: Type; first: Id; next: Id -> Id })
 
+@expect_type = short.Id
+second := short.next short.first
+
+use implicit ids
 @expect = False
-moved := short.next short.first == short.first
+moved := ids.next ids.first == ids.first
 ```
 
 ### Every Seal Makes a New Type
@@ -364,7 +392,7 @@ framed := frame (label "hi")
 later := framed.render framed.state
 ```
 
-One module's type can't be used by another parameter yet, as in `f (w: Widget) (s: w.State)`. That comes with implicits (M5).
+One module's type can't be used by another parameter yet, as in `f (w: Widget) (s: w.State)`. That comes with the rest of M5.
 
 ## Types That Take Types
 

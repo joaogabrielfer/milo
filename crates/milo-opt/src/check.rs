@@ -140,6 +140,14 @@ impl Check<'_> {
                 self.pattern(pat)?;
                 self.expr(body, false)
             }
+            IrExprKind::Loop { slot, init, body } => {
+                self.expr(init, false)?;
+                let scope = self.visible.len();
+                self.pattern(&IrPat::Bind(*slot))?;
+                self.expr(body, false)?;
+                self.visible.truncate(scope);
+                Ok(())
+            }
             IrExprKind::Call { is_tail: true, .. } if !last => Err("a tail call isn't the last thing".into()),
             _ => {
                 let mut result = Ok(());

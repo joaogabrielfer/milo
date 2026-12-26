@@ -17,8 +17,8 @@ entry (n: Int) -> Int = (
 )
 
 @private
-build_table () -> array.Array Int = (
-    go (table: array.Array Int) (index: Int) -> array.Array Int =
+build_table .{P: Panics} () -> array.Array Int = (
+    go .{P: Panics} (table: array.Array Int) (index: Int) -> array.Array Int =
         if index == 256 then table
         else go (array.set table index (entry index)) (index + 1);
     go (array.make 256 0) 0
@@ -34,17 +34,17 @@ initial := 4294967295
 finish (crc: Int) -> Int = 4294967295 - crc
 
 /// Advance CRC-32 by one byte. Top byte of `crc / 256` is 0, so only 24-bit XOR is needed.
-step (crc: Int) (byte: Int) -> Int = (
+step .{P: Panics} (crc: Int) (byte: Int) -> Int = (
     word := array.get table (xor8 (crc % 256) byte);
     xor24 (crc / 256) (word % 16777216) + (word / 16777216) * 16777216
 )
 
 /// Compute CRC-32 over a list of bytes.
-of_list (bytes: List Int) -> Int = bytes |> list.fold initial step |> finish
+of_list .{P: Panics} (bytes: List Int) -> Int = bytes |> list.fold initial step |> finish
 
 /// Compute CRC-32 over the first `length` bytes of an array (hot loop kept hand-written).
-of_array (bytes: array.Array Int) (length: Int) -> Int = (
-    go (index: Int) (crc: Int) -> Int =
+of_array .{P: Panics} (bytes: array.Array Int) (length: Int) -> Int = (
+    go .{P: Panics} (index: Int) (crc: Int) -> Int =
         if index == length then finish crc
         else go (index + 1) (step crc (array.get bytes index));
     go 0 initial
