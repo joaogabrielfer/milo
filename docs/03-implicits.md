@@ -75,15 +75,17 @@ show.{showable_list.{alt_show_int}} [1, 2, 3]
 - **An explicit argument is a module literal** that implements part of that signature. Names refer to declared parameters, so they use `=` (and support `=name` punning): `logged_store.{S = postgres_users}`.
 - **The positional form** `.{m1, m2}` fills parameters in order.
 - **Parameters you leave out** are resolved implicitly as usual.
+- **With several clauses,** only the first has to write `.{…}`. Its names are in scope in all of them.
 
 ## Resolution Rules
 
 1. **Structural subsumption:** A candidate `C` is eligible for required signature `Req` if `C`'s signature is a structural subtype of `Req` (`Sig(C) <: Req`).
    - Example: registering `option_ops: Applicative Option` automatically satisfies `Functor Option`, since `Applicative Option <: Functor Option`.
    - **Intersection requirements:** an intersection requirement (such as `.{C: Terminal & Reads}`) must be satisfied by a **single** candidate; the compiler never stitches two separate candidates together.
-2. **Recursive derivation:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., deriving `Showable (List (List Int))` from `showable_list` and `show_int`). Search detects cycles and terminates.
+2. **Recursive search:** Generic implicit producers (like `showable_list`) are applied recursively during search (e.g., building `Showable (List (List Int))` from `showable_list` and `show_int`). Search detects cycles and terminates.
+   - **A producer that needs what it gives wraps the one outside it.** With `indented .{L: Logs} -> Logs`, `implicit indented` adds to the handler that was active.
 3. **Ambiguity & shadowing:**
-   - **Same lexical level:** Two distinct eligible candidates are always a compile-time ambiguity error (`$ambiguousImplicit`). There is no ranking by specificity, and a direct implementation does not beat a producer. Resolve with an explicit `.{...}` or by moving one candidate into a narrower scope.
+   - **Same lexical level:** Two distinct eligible candidates are always a compile-time ambiguity error (`$ambiguousImplicit`). There is no ranking by specificity, and a direct implementation does not beat a producer. Resolve with an explicit `.{...}` or by moving one candidate into a narrower scope. Two `implicit e` in one block are at the same level, so replacing a handler takes a nested block.
    - **Inner lexical scope:** A candidate registered in an inner scope shadows outer candidates matching the same requirement.
    - **The prelude is the outermost scope,** so any candidate in a file shadows a prelude candidate instead of conflicting with it.
    - **Idempotency:** Using the same module more than once does not create duplicate conflicting candidates (tracked by module identity; each evaluation of a `:>` seal is a new identity, [§2](./02-types-and-modules.md#sealing-and-constructor-identity-are-generative)).
@@ -303,13 +305,104 @@ The binary arithmetic signatures all carry an associated result type `R`, like `
 Ordering ::= Less | Equal | Greater
 
 Eq T   :: Pure { eq: (T, T) -> Bool }
-Ord T  :: Eq T & Pure { compare: (T, T) -> Ordering }
-Hash T :: Eq T & Pure { hash: T -> Int }
+Ord T  :: Pure { compare: (T, T) -> Ordering }
+Hash T :: Pure { equality: Eq T; hash: T -> Int }
 ```
 
-- `==` is structural. The compiler derives `Eq`, `Ord`, and `Hash` for primitives, atoms, tuples, constructors, lists, and modules whose fields all have them, comparing component by component. Ints and floats order numerically; strings, atoms (by name), tuples, and lists order lexicographically.
-- Functions have no `Eq`, so comparing them is a compile error.
-- An abstract type sealed with `:>` only has `Eq`, `Ord`, or `Hash` if its signature exports an implementation, so sealing never leaks the representation through comparisons.
+- **Primitives and lists have all three.** Ints and floats order numerically; strings and lists order lexicographically. Your own types [ask for them](#derivation).
+- **`Bool`, `Option`, and the prelude's other constructors** have `Eq`, `Hash`, and `Showable`, but no `Ord`: nothing says that `True < False`.
+- **`==` compares the fields that the type shows.** Fields that a signature leaves out don't count.
+- **A `Hash` carries the `Eq` that it agrees with:** values that are equal by `equality` must have the same `hash`. A map uses that `equality`, so it can't be given one that disagrees.
+- **`Ord` has no `Eq`,** since `compare` already says when two values are equal. A function that uses both `==` and `<` asks for both.
+- **Functions have no `Eq`,** so comparing them is a compile error.
+- **Comparing two types with no value in common is an error** (`$neverEqual`): `port == "80"` with `port: Int` would always be `False`.
+- An abstract type sealed with `:>` only has `Eq`, `Ord`, `Hash`, or `Showable` if its signature exports an implementation, so sealing never leaks the representation through comparisons.
+
+### Derivation
+
+`deriving` after a type gives it instances built from its parts:
+
+```milo
+Server :: { host: String; port: Int } deriving Eq, Showable
+
+Priority ::= Low | Mid Int | Urgent deriving Eq, Ord
+
+Name ::= Name String deriving Eq, Hash
+
+Tree T ::= Leaf | Node (Tree T) T (Tree T) deriving Eq
+```
+
+It is short for an anonymous implicit, which also works for a type from another file:
+
+```milo
+implicit Eq Server = derive
+implicit .{E: Eq 'T} -> Eq (Tree 'T) = derive
+```
+
+- **`derive` is a built-in value of the prelude, not a keyword.** The type that it is checked against says what to build. That type must be one of the signatures below, so `x := derive` is an error.
+- **The instances are ordinary implicits.** They are exported unless the type is `@private`, `use` activates them, and two for one type are ambiguous, whoever wrote them.
+- **Each part goes through the whole search,** so a hand-written `Eq Name` is used inside a `Server` with a `Name`. A part that is the type itself uses the instance being built.
+- **A type parameter is asked from the caller:** `Eq (Tree 'T)` needs an `Eq 'T`.
+- **Nothing is derived without asking.** `==` on a type without an `Eq` is `$unresolvedImplicit`, and the message suggests the `deriving` to add, or the `use` that is missing.
+
+| Signature | Modules | Constructors | What it does |
+|---|---|---|---|
+| `Eq` | yes | yes | Compares part by part |
+| `Ord` | yes | yes | Fields, and constructors of one `::=`, go in the order they are written: `Low < Mid 1` |
+| `Hash` | yes | yes | Its `equality` is the type's `Eq`, which must be derived too |
+| `Showable` | yes | yes | Looks like source code: `Some (Mid (-1))`, `{ host = "db"; port = 80 }` |
+
+**Tuples, atoms, and unions don't ask,** because they have no declaration of their own. The prelude gives them an instance when nothing else fits and all of their parts have one:
+
+| | `Eq`, `Hash`, `Showable` | `Ord` | `Error` |
+|---|---|---|---|
+| Tuples, `()` | yes | yes, lexicographically | no |
+| Atoms | yes | no | no |
+| Unions | yes | no | yes |
+
+- **A union needs cases that can be told apart.** `{ a: Int } | { a: Int; b: Int }` has none of these.
+
+**A derived instance is only for modules with exactly its fields.** Without this rule, width subtyping would let a `Point`'s `Eq` compare a `Point3`, and ignore `z`:
+
+```milo
+Point  :: { x: Int; y: Int } deriving Eq
+Point3 :: { x: Int; y: Int; z: Int }
+
+same (a: Point3) (b: Point3) := a == b      // error: `Point3` has no `Eq`
+```
+
+A hand-written `Eq Point` still fits a `Point3`, as any implicit does.
+
+**A derived `Showable` puts quotes around strings.** `show "db"` is `db`, but inside a value it is `"db"`. For this, `Showable` has an optional member that most implementations leave out:
+
+```milo
+Place :: $item | $argument                  // between commas, or after a constructor
+Showable T :: Pure {
+    show: T -> String
+    inside?: (T, Place) -> String
+}
+```
+
+**When it can't, the error is `$cannotDerive`,** at the `deriving`, and names the part that fails:
+
+| Reason | Example |
+|---|---|
+| A part has no instance | A function, a `Cell`, an `Any`, or a type without a `deriving` of its own |
+| The signature can't be derived | `deriving Error`: a person should write the message |
+| `Hash` without a derived `Eq` | `Name ::= Name String deriving Hash` next to a hand-written `Eq Name` |
+| There are no parts to build from | An abstract type, `Int`, or a union |
+
+**An abstract type exports what it shares,** with `@implicit` on a member of its signature. `derive` builds it from the hidden type. If that type already has one, `summon .{S: 'S} -> 'S = S` gives what the search finds:
+
+```milo
+Clock :: { Time: Type; @implicit eq_time: Eq Time; at: (Int, Int) -> Time }
+
+clock :> Clock = {
+    Time :: Int
+    eq_time = summon                        // `Eq Int`
+    at hours minutes = hours * 60 + minutes
+}
+```
 
 ### Coherence: Store the Evidence
 

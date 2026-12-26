@@ -1,0 +1,24 @@
+[package]
+name = "milo-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+milo-ir = { path = "../milo-ir" }
+milo-vm = { path = "../milo-vm" }
+cranelift-codegen = { version = "0.139", default-features = false, features = ["std", "host-arch"] }
+cranelift-frontend = "0.139"
+cranelift-jit = "0.139"
+cranelift-module = "0.139"
+cranelift-native = "0.139"
+libc = "0.2"
+
+[dev-dependencies]
+milo-driver = { path = "../milo-driver" }
+milo-opt = { path = "../milo-opt" }
+milo-syntax = { path = "../milo-syntax" }
+
+# The one crate that may use `unsafe`: it calls the machine code that it makes.
+[lints.rust]
+unsafe_code = "allow"

@@ -387,7 +387,7 @@ impl Checker {
     }
 
     /// `closed` for a type made by `shape`, whose variables stand for anything.
-    fn closed_shape(&self, t: &Ty) -> Ty {
+    pub(super) fn closed_shape(&self, t: &Ty) -> Ty {
         Closing::of(&self.s, None).close(t)
     }
 

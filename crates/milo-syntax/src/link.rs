@@ -12,8 +12,9 @@ use crate::ast::*;
 use crate::diag::{closest_match, Diagnostic};
 use crate::free::{free_names, pun_expr, reads_of_def, reads_of_types};
 use crate::lift::*;
-use crate::names::{shown_name, unbound_note, FileNames, Names, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
-use crate::span::Span;
+use crate::names::{shown_name, unbound_note, FileNames, Names, IMPLICIT, IMPLICIT_USED, PRELUDE, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
+use crate::derive::{expand, DERIVED_FILE};
+use crate::span::{FileId, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -46,7 +47,7 @@ pub fn is_name(s: &str) -> bool {
     let mut chars = s.chars();
     let keyword = matches!(
         s,
-        "case" | "of" | "with" | "if" | "then" | "else" | "is" | "for" | "in" | "use" | "import" | "implicit" | "except" | "as" | "and"
+        "case" | "of" | "with" | "if" | "then" | "else" | "is" | "for" | "in" | "use" | "import" | "implicit" | "deriving" | "except" | "as" | "and"
             | "or" | "not" | "todo"
     );
     !keyword && chars.next().is_some_and(|c| c.is_ascii_lowercase()) && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -70,7 +71,7 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     let Some(root) = sources.last() else { panic!("a program has a file") };
     let (module_attrs, span, several) = (Vec::new(), root.file.span, sources.len() > 1);
     let last = sources.len() - 1;
-    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, imports: Vec::new(), names: Names::default(), span };
+    let mut file = File { module_attrs, items: Vec::new(), hides_types: false, imports: Vec::new(), names: Names::default(), derived: Vec::new(), span };
     for (i, source) in sources.into_iter().enumerate() {
         file.module_attrs.extend(source.file.module_attrs.iter().cloned());
         let items = l.file(source, i == last, several);
@@ -80,11 +81,31 @@ pub fn link(sources: Vec<Source>) -> LinkResult {
     if several {
         drop_unread(&mut file.items);
     }
+    let (derived, cannot) = expand(&mut file.items, &l.derive_in, DERIVED_FILE);
+    derived.iter().for_each(|d| l.wanted.derived(&d.signature));
+    file.derived = derived;
+    l.diagnostics.extend(cannot);
+    file.items.splice(0..0, l.wanted.items());
     file.hides_types = l.hides_types;
     file.names = l.names;
     let mut diagnostics = l.diagnostics;
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
     LinkResult { file, diagnostics, broken: l.broken }
+}
+
+/// The items of the prelude, with their names in a program.
+pub(crate) fn link_prelude(file: File, derived: FileId) -> Vec<Item> {
+    let mut l = Lift::default();
+    l.wanted.is_prelude = true;
+    let span = file.span;
+    let mut items = l.file(Source { file, stem: "prelude".into(), imports: HashMap::new() }, false, false);
+    items.append(&mut l.lifted);
+    assert!(l.diagnostics.is_empty() && !l.hides_types, "the prelude has mistakes: {:?}", l.diagnostics);
+    let (_, cannot) = expand(&mut items, &l.derive_in, derived);
+    assert!(cannot.is_empty(), "the prelude derives what it can't: {cannot:?}");
+    // Nothing can read it as a module.
+    items.retain(|i| i.span != span);
+    items
 }
 
 /// Removes the module values of files that nothing reads: `use "./geometry.milo"` defines
@@ -136,6 +157,8 @@ pub(crate) struct Found {
     types: Vec<(Ident, TypeName)>,
     /// Definitions with names that nobody can write.
     hidden: Vec<(Ident, Expr)>,
+    /// The implicits that it activates, which are such definitions too.
+    implicits: Vec<(Ident, Expr)>,
 }
 
 /// Whether `item` says what the prelude says, like `Option T ::= Some T | None`. Then it is the
@@ -172,8 +195,7 @@ fn repeats_prelude(item: &Item) -> bool {
 
 fn private_def(name: &Ident, body: Expr) -> Item {
     let span = name.span;
-    let private = Attr { path: vec![Ident { name: "private".into(), span }], value: None, ty: None, is_doc_comment: false, span };
-    Item { attrs: vec![private], kind: definition(name.clone(), body), span }
+    Item { attrs: vec![marker("private", span)], kind: definition(name.clone(), body), span }
 }
 
 fn definition(name: Ident, body: Expr) -> ItemKind {
@@ -184,7 +206,15 @@ fn definition(name: Ident, body: Expr) -> ItemKind {
 impl Found {
     pub fn defs(&self) -> Vec<Item> {
         let values = self.values.iter().filter_map(|(id, _, body)| Some(private_def(id, body.clone()?)));
-        self.hidden.iter().map(|(id, body)| private_def(id, body.clone())).chain(values).collect()
+        self.hidden.iter().map(|(id, body)| private_def(id, body.clone())).chain(values).chain(self.implicit_defs()).collect()
+    }
+
+    fn implicit_defs(&self) -> impl Iterator<Item = Item> {
+        self.implicits.iter().map(|(id, body)| {
+            let mut item = private_def(id, body.clone());
+            item.attrs.push(marker("implicit", id.span));
+            item
+        })
     }
 }
 
@@ -287,6 +317,7 @@ impl Lift {
             defs.retain(|d| !matches!(&d.kind, ItemKind::Def(Def { lhs: DefLhs::Name(id), .. }) if id.name == name));
         };
         defs.extend(found.hidden.iter().map(|(id, body)| private_def(id, body.clone())));
+        defs.extend(found.implicit_defs());
         for (id, mut value, body) in found.values {
             if body.is_some() && self.values.len() == 1 {
                 value.global = Some(self.global_name(&id.name));
@@ -358,9 +389,6 @@ impl Lift {
     /// What `u` brings in, with nothing added to the scope yet.
     pub fn find_use(&mut self, u: &UseStmt) -> Found {
         let mut found = Found::default();
-        if u.implicit_only {
-            return found;
-        }
         let (module, path): (Option<Rc<Module>>, Vec<Ident>) = match &u.target {
             UseTarget::FilePath(file, span) => {
                 let Some(i) = self.imports.get(file).copied() else {
@@ -382,6 +410,12 @@ impl Lift {
                 (self.module_at(path), path.clone())
             }
         };
+        if !u.except_implicit {
+            self.activate(u, module.as_deref(), &path, &mut found);
+        }
+        if u.implicit_only {
+            return found;
+        }
         match &u.clause {
             UseClause::Default => match &u.target {
                 UseTarget::Path(_) if path.len() == 1 => {}
@@ -429,6 +463,30 @@ impl Lift {
         found.values.iter_mut().for_each(|(_, v, _)| v.from.clone_from(&from));
         found.types.iter_mut().for_each(|(_, t)| t.from.clone_from(&from));
         found
+    }
+
+    /// Finds the implicits that `u` activates.
+    fn activate(&mut self, u: &UseStmt, module: Option<&Module>, path: &[Ident], found: &mut Found) {
+        let at = path[0].span.merge(path[path.len() - 1].span);
+        let Some(m) = module else {
+            if u.implicit_only {
+                self.diagnostics.push(
+                    Diagnostic::error("$unknownMembers", format!("nothing says which implicits `{}` has", shown_target(u)), at)
+                        .with_label("this needs a file, a module written out in braces, or a signature"),
+                );
+                self.broken = true;
+            }
+            return;
+        };
+        let prefix = if self.values.len() == 1 { self.prefix.clone() } else { String::new() };
+        for (i, (name, global)) in m.implicits.iter().enumerate() {
+            let body = match global {
+                Some(global) => Expr { kind: ExprKind::Ident(global.clone()), span: at },
+                None => pun_expr(&[path, &[Ident { name: name.clone(), span: at }]].concat()),
+            };
+            let id = Ident { name: join(&prefix, &format!("{IMPLICIT_USED}{}~{i}", u.span.start)), span: at };
+            found.implicits.push((id, body));
+        }
     }
 
     /// Binds the module of a `use` (or the last name of its path) to `name`.
@@ -582,6 +640,9 @@ impl Lift {
                     if is_upper(&name.name) {
                         out.types.insert(name.name.clone(), (Target::Path(path), false));
                     } else {
+                        if m.attrs.iter().any(|a| a.is("implicit")) {
+                            out.implicits.push((name.name.clone(), None));
+                        }
                         let module = self.signature_in(ty, &path, file, depth + 1).map(Rc::new);
                         out.values.insert(name.name.clone(), Value { optional, module, ..Value::default() });
                     }
@@ -593,6 +654,7 @@ impl Lift {
                     let part = self.signature_in(p, base, file, depth + 1)?;
                     out.types.extend(part.types);
                     out.values.extend(part.values);
+                    out.implicits.extend(part.implicits);
                 }
                 Some(out)
             }
@@ -629,7 +691,7 @@ impl Lift {
     fn global_name(&self, name: &str) -> String {
         // Other files mean the prelude's `show`, whatever the file that is run calls `show`.
         let hides = || PRELUDE_TYPES.contains(&name) || self.several && PRELUDE_VALUES.contains(&name);
-        if self.repeated.contains(name) {
+        if self.repeated.contains(name) || self.wanted.is_prelude && is_upper(name) {
             name.to_string()
         } else if self.is_imported() || hides() { 
             join(&self.stem, name)
@@ -650,7 +712,7 @@ impl Lift {
         let index = self.exports.len();
         self.file = file.span.file;
         self.imports = imports;
-        let stem = self.unique_stem(&as_name(&stem));
+        let stem = if self.wanted.is_prelude { PRELUDE.to_string() } else { self.unique_stem(&as_name(&stem)) };
         self.stem = stem.clone();
         self.several = several;
         self.prefix = if is_root { String::new() } else { stem.clone() };
@@ -728,6 +790,15 @@ impl Lift {
             self.names.private.extend(exports.types.values().filter_map(|(t, _)| if let Target::Name(n) = t { Some(n.clone()) } else { None }));
         }
         self.values = vec![scope];
+
+        for item in &items {
+            let Some(name) = implicit_name(item) else { continue };
+            let known = !exports.hidden.contains_key(&name) && !is_private(item);
+            if known && !exports.implicits.iter().any(|(n, _)| *n == name) {
+                let global = if name.contains(IMPLICIT) { join(&self.prefix, &name) } else { self.global_name(&name) };
+                exports.implicits.push((name, Some(global)));
+            }
+        }
 
         // What is known about its modules, and what it uses.
         let mut later = Vec::new();
@@ -823,8 +894,14 @@ impl Lift {
                 v.global = Some(self.global_name(n));
                 defs.push(Item { attrs: Vec::new(), ..private_def(&id, pun_expr(&[Ident { name: name.clone(), span: at }, id.clone()])) });
             }
+            if module.implicits.iter().any(|(i, _)| i == n) {
+                exports.implicits.push((n.clone(), v.global.clone()));
+            }
             self.values[0].insert(n.clone(), v);
         }
+        // Those without a name are nobody's value.
+        let unnamed = module.implicits.iter().filter(|(n, global)| global.is_some() && !module.values.contains_key(n));
+        exports.implicits.extend(unnamed.cloned());
         all.push(Item { attrs: item.attrs, kind: ItemKind::Def(def), span: item.span });
         all.extend(defs);
     }
@@ -936,7 +1013,6 @@ fn shown_target(u: &UseStmt) -> String {
 mod tests {
     use super::*;
     use crate::parser::parse;
-    use crate::span::FileId;
 
     /// Links files that each come after the ones they import.
     fn linked(files: &[(&str, &str)]) -> LinkResult {

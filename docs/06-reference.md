@@ -13,6 +13,7 @@ A compact index of Core v0's surface syntax. The chapters remain the source of t
 | `for` `in` | Iteration over `Sequence` ([§1](./01-syntax-and-basics.md#iteration-for)) |
 | `use`, `import`, `except` | Bringing modules into scope ([§2](./02-types-and-modules.md#import-and-use)) |
 | `implicit` | Anonymous implicit definition (`implicit T = …`), or activating an implicit (`implicit expr`, `use implicit`, `except implicit`) |
+| `deriving` | Instances built from the parts of a type ([§3](./03-implicits.md#derivation)) |
 | `as` | Renaming in `use`; whole-value binding in patterns |
 | `and` `or` `not` | Boolean operators (short-circuiting) |
 | `todo` | Typed development hole (`todo`, `todo "…"`) ([§1](./01-syntax-and-basics.md#typed-holes-todo)) |
@@ -89,10 +90,11 @@ item          = { attribute } ( type_def | quick_enum | ctor_head
                               | declaration | definition | implicit_def | implicit_stmt ) ;
 attribute     = "@" path [ "=" expr ] | "@expect_type" "=" type | "///" text ;
 
-type_def      = Name { param } "::" type ;
-quick_enum    = Name { param } "::=" [ "|" ] ctor_alt { "|" ctor_alt } ;
+type_def      = Name { param } "::" type [ deriving ] ;
+quick_enum    = Name { param } "::=" [ "|" ] ctor_alt { "|" ctor_alt } [ deriving ] ;
 ctor_alt      = Name { ctor_param } ;
-ctor_head     = Name { ctor_param } ;
+ctor_head     = Name { ctor_param } [ deriving ] ;
+deriving      = "deriving" type_name { "," type_name } ;   (* Eq, std.json.Json *)
 ctor_param    = type_term | "(" name ":" type ")" | name ;
 
 declaration   = name ":" type ;                                  (* type without body *)

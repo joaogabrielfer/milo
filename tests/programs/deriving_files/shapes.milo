@@ -1,0 +1,11 @@
+Shape ::= Circle Float | Dot deriving Eq, Showable
+
+@private
+Secret ::= Secret Int deriving Eq
+
+same_secret (n: Int) := eq_of (Secret n) (Secret n)
+
+@private
+eq_of .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b
+
+Pack :: { name: String }

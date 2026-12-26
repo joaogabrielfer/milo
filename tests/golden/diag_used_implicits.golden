@@ -1,0 +1,46 @@
+==== only imported ====
+error[$unresolvedImplicit]: no implicit gives `S: show.Shown Int`
+  --> main.milo:2:6
+  |
+2 | x := show.display 1
+  |      ^^^^^^^^^^^^ `show.display` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `show.display.{…}`
+
+==== except implicit ====
+error[$unresolvedImplicit]: no implicit gives `S: show.Shown Int`
+  --> main.milo:2:6
+  |
+2 | x := show.display 1
+  |      ^^^^^^^^^^^^ `show.display` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `show.display.{…}`
+
+==== private ====
+error[$unresolvedImplicit]: no implicit gives `S: show.Shown String`
+  --> main.milo:2:6
+  |
+2 | x := show.display "a"
+  |      ^^^^^^^^^^^^ `show.display` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `show.display.{…}`
+
+==== two in one scope ====
+error[$ambiguousImplicit]: more than one implicit fits `S: show.Shown Int`
+  --> main.milo:3:6
+  |
+1 | use "./show.milo" { display, loud }
+  |     ------------- this one fits
+2 | use loud
+  |     ---- this one fits
+3 | x := display 1
+  |      ^^^^^^^ `show.display` needs one
+  |
+  = help: choose one, as in `show.display.{show.show_int}`, or register one of them in a narrower scope
+
+==== not known ====
+error[$unknownMembers]: nothing says which implicits `m` has
+  --> main.milo:3:14
+  |
+3 | use implicit m
+  |              ^ this needs a file, a module written out in braces, or a signature

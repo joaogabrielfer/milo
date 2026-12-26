@@ -16,17 +16,17 @@ use std::rc::Rc;
 
 /// What the code of a function needs to know about the rest of the program.
 #[derive(Debug)]
-pub(crate) struct Program {
+pub struct Program {
     /// Each constructor, and how many arguments it takes.
-    ctors: Vec<(Tag, u16)>,
+    pub ctors: Vec<(Tag, u16)>,
     /// How many arguments each function takes.
-    arities: Vec<u16>,
+    pub arities: Vec<u16>,
     /// The functions among the globals.
-    functions: Vec<Option<FnId>>,
+    pub functions: Vec<Option<FnId>>,
 }
 
 impl Program {
-    pub(crate) fn new(program: &IrProgram) -> Self {
+    pub fn new(program: &IrProgram) -> Self {
         let mut functions = vec![None; program.globals.len()];
         for g in &program.globals {
             functions[g.slot as usize] = g.fn_id;
@@ -43,12 +43,12 @@ impl Program {
     }
 }
 
-pub(crate) fn function(id: FnId) -> Value {
+pub fn function(id: FnId) -> Value {
     Value::Closure(Rc::new(ClosureObj { fn_id: id, captures: None }))
 }
 
 /// Compiles the body of a function, or a top-level value if `arity` is 0.
-pub(crate) fn compile(program: &Program, name: &str, arity: u16, body: &IrExpr) -> Chunk {
+pub fn compile(program: &Program, name: &str, arity: u16, body: &IrExpr) -> Chunk {
     let locals = count_locals(body).max(arity as u32);
     let uses = Uses::find(body, locals);
     let mut regs = vec![None; uses.locals as usize];
@@ -253,7 +253,7 @@ impl Compiler<'_> {
     }
 
     fn field(&mut self, name: &str) -> u32 {
-        self.chunk.fields.push(FieldUse { name: Name::new(name), seen: Cell::new((0, 0)) });
+        self.chunk.fields.push(FieldUse { name: Name::new(name), seen: Cell::new([0, 0]) });
         self.chunk.fields.len() as u32 - 1
     }
 

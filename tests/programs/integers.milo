@@ -1,0 +1,26 @@
+// The ends of `Int`: the smallest one is a literal only with its `-`.
+low := -9_223_372_036_854_775_808
+@expect = -9223372036854775807 - 1
+same := low
+@expect = [-9223372036854775808, -9223372036854775808, -9223372036854775808]
+bases := [-0x8000_0000_0000_0000, -0b1000000000000000000000000000000000000000000000000000000000000000, -0o1000000000000000000000]
+@expect = "-9223372036854775808 and -9223372036854775808"
+text := "$(low) and $(-9223372036854775808)"
+size (n: Int) := case n of
+    | -9_223_372_036_854_775_808..<0 => "negative"
+    | 0..=9 => "digit"
+    | 10..=9_223_372_036_854_775_807 => "large"
+@expect = ["negative", "negative", "digit", "large"]
+sizes := [size low, size (-1), size 0, size 9223372036854775807]
+is_low n := case n of
+    | -9_223_372_036_854_775_808 => True
+    | _ => False
+@expect = [True, False]
+lows := [is_low low, is_low (low + 1)]
+one (n: Int) := case n of
+    | -9223372036854775808 => 0
+    | -9223372036854775807..=9223372036854775807 => 1
+@expect = 0
+spaced := one (- 9223372036854775808)
+type_low: Int = -9223372036854775808
+main () := println (show (low + 1))

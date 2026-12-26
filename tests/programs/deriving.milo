@@ -1,0 +1,329 @@
+// Instances that `deriving` and `derive` make (docs/03, "Derivation").
+
+same .{E: Eq 'T} (a: 'T) (b: 'T) -> Bool = E.eq a b
+
+order .{O: Ord 'T} (a: 'T) (b: 'T) -> Ordering = O.compare a b
+
+hash .{H: Hash 'T} (x: 'T) -> Int = H.hash x
+
+display .{S: Showable 'T} (x: 'T) -> String = S.show x
+
+// ---- Modules -------------------------------------------------------------------
+
+Server :: { host: String; port: Int } deriving Eq, Ord, Hash, Showable
+
+db: Server = { host = "db"; port = 80 }
+
+@test
+modules () := (
+    @expect = True
+    _ := same db { host := "db"; port := 80 };
+    @expect = False
+    _ := same db { ..db; port := 81 };
+    @expect = Less
+    _ := order db { ..db; port := 81 };
+    @expect = Greater
+    _ := order db { ..db; host := "a" };
+    @expect = "{ host = \"db\"; port = 80 }"
+    _ := display db;
+    @expect = True
+    _ := hash db == hash { ..db; port := 80 };
+    @expect = False
+    _ := hash db == hash { ..db; port := 81 };
+    ()
+)
+
+Options :: { port?: Int; host: String; user?: String } deriving Eq, Hash, Showable
+
+none: Options = { host = "a" }
+
+some: Options = { host = "a"; port = 1; user = "b" }
+
+AllOptional :: { a?: Int } deriving Showable, Eq
+
+nothing: AllOptional = {}
+
+one_field: AllOptional = { a = 1 }
+
+Empty :: {} deriving Eq, Ord, Hash, Showable
+
+empty: Empty = {}
+
+@test
+optional_fields () := (
+    @expect = (True, False, True)
+    _ := (same none none, same none some, same some some);
+    @expect = "{ host = \"a\" }"
+    _ := display none;
+    @expect = "{ port = 1; host = \"a\"; user = \"b\" }"
+    _ := display some;
+    @expect = ("{}", "{ a = 1 }")
+    _ := (display nothing, display one_field);
+    @expect = ("{}", True, Equal, True)
+    _ := (display empty, same empty empty, order empty empty, hash empty == 0);
+    ()
+)
+
+// `&` puts the fields together.
+Named :: { name: String }
+
+Person :: Named & { age: Int } deriving Eq, Ord, Showable
+
+@test
+composed () := (
+    ann: Person = { name = "ann"; age = 30 };
+    @expect = "{ name = \"ann\"; age = 30 }"
+    _ := display ann;
+    @expect = (Less, True)
+    _ := (order ann { ..ann; age := 31 }, same ann ann);
+    ()
+)
+
+// ---- Constructors --------------------------------------------------------------
+
+Priority ::= Low | Mid Int | Urgent deriving Eq, Ord, Hash, Showable
+
+low: Priority = Low
+
+mid (n: Int) -> Priority = Mid n
+
+urgent: Priority = Urgent
+
+@test
+constructors () := (
+    @expect = [True, True, False, False, False]
+    _ := [same low low, same (mid 1) (mid 1), same (mid 1) (mid 2), same low (mid 1), same urgent low];
+    @expect = [Equal, Less, Less, Less, Greater, Greater, Greater, Equal]
+    _ := [
+        order low low, order low (mid 1), order low urgent, order (mid 1) (mid 2),
+        order (mid 1) low, order urgent low, order urgent (mid 9), order urgent urgent
+    ];
+    @expect = ["Low", "Mid 1", "Mid (-1)", "Urgent"]
+    _ := [display low, display (mid 1), display (mid (-1)), display urgent];
+    @expect = (True, False, False)
+    _ := (hash (mid 1) == hash (mid 1), hash (mid 1) == hash (mid 2), hash low == hash urgent);
+    ()
+)
+
+// Without payloads.
+Day ::= Monday | Tuesday | Wednesday deriving Ord, Eq, Showable, Hash
+
+@test
+enumerations () := (
+    monday: Day = Monday;
+    wednesday: Day = Wednesday;
+    @expect = (Less, Greater, Equal, False, "Monday")
+    _ := (order monday wednesday, order wednesday monday, order monday monday, same monday wednesday, display monday);
+    ()
+)
+
+// A type and a constructor with one name.
+Name ::= Name String deriving Eq, Hash, Showable
+
+// A constructor by itself.
+Pair (left: 'A) (right: 'B) deriving Eq, Ord, Showable, Hash
+
+Wrap value deriving Eq, Showable
+
+@test
+single_constructors () := (
+    @expect = (True, False, "Name \"ann\"")
+    _ := (same (Name "ann") (Name "ann"), same (Name "ann") (Name "bob"), display (Name "ann"));
+    @expect = (True, Less, "Pair 1 \"a\"")
+    _ := (same (Pair 1 "a") (Pair 1 "a"), order (Pair 1 "a") (Pair 1 "b"), display (Pair 1 "a"));
+    @expect = (True, "Wrap (Wrap 2)")
+    _ := (same (Wrap 1) (Wrap 1), display (Wrap (Wrap 2)));
+    ()
+)
+
+// ---- Parts of the type itself, and parameters ----------------------------------
+
+Tree T ::= Leaf | Node (Tree T) T (Tree T) deriving Eq, Ord, Hash, Showable
+
+leaf: Tree Int = Leaf
+
+one (n: Int) -> Tree Int = Node Leaf n Leaf
+
+Rose T ::= Rose T (List (Rose T)) deriving Eq, Showable, Hash, Ord
+
+// `'T` isn't in it, so nothing is asked for it.
+Tagged T ::= Tagged Int deriving Eq, Showable
+
+// Two types that need each other.
+Even ::= Zero | AfterOdd Odd deriving Eq, Showable
+
+Odd ::= AfterEven Even deriving Eq, Showable
+
+// The parameter of the inner type grows.
+Nest T ::= Flat T | Nest (Nest (List T)) deriving Eq, Showable
+
+deep: Nest Int = Nest (Nest (Flat [[1, 2], [3]]))
+
+tagged: Tagged (Int -> Int) = Tagged 3
+
+@test
+recursive_types () := (
+    @expect = (True, False, "Node Leaf 1 (Node Leaf 2 Leaf)")
+    _ := (same (one 1) (one 1), same (one 1) leaf, display (Node leaf 1 (one 2)));
+    @expect = (Less, Greater, True)
+    _ := (order leaf (one 1), order (one 2) (one 1), hash (one 1) == hash (one 1));
+    rose: Rose String = Rose "a" [Rose "b" [], Rose "c" []];
+    @expect = ("Rose \"a\" [Rose \"b\" [], Rose \"c\" []]", True, Equal, True)
+    _ := (display rose, same rose rose, order rose rose, hash rose == hash rose);
+    two: Even = AfterOdd (AfterEven Zero);
+    @expect = ("AfterOdd (AfterEven Zero)", True)
+    _ := (display two, same two two);
+    @expect = ("Tagged 3", True)
+    _ := (display tagged, same tagged tagged);
+    @expect = ("Nest (Nest (Flat [[1, 2], [3]]))", True)
+    _ := (display deep, same deep deep);
+    ()
+)
+
+// ---- What the prelude has ------------------------------------------------------
+
+@test
+prelude_instances () := (
+    @expect = "(1, \"a\", [(True, 1.5)])"
+    _ := display (1, "a", [(True, 1.5)]);
+    @expect = (True, False, Less, Greater)
+    _ := (same (1, "a") (1, "a"), same (1, "a") (2, "a"), order (1, "a") (1, "b"), order (2, "a") (1, "b"));
+    @expect = [Less, Greater, Less, Equal, Greater]
+    _ := [order [] [1], order [1] [], order [1, 2] [1, 3], order [1] [1], order [2] [1, 5]];
+    @expect = ["()", "$ready", "Some (-1)", "Some [\"a\"]", "-1", "a", "[-1, 2]"]
+    _ := [display (), display $ready, display (Some (-1)), display (Some ["a"]), display (-1), display "a", display [-1, 2]];
+    @expect = "[\"a\\\"b\\\\\", \"\\n\\t\", \"$(x)\"]"
+    _ := display ["a\"b\\", "\n\t", "\$(x)"];
+    @expect = (True, True, False, True)
+    _ := (hash 0.0 == hash (-0.0), hash "a" == hash "a", hash [0] == hash [0, 0], hash (Some 1) == hash (Some 1));
+    @expect = (True, True)
+    _ := (hash 9_223_372_036_854_775_807 == hash 9_223_372_036_854_775_807, same $a $a);
+    ()
+)
+
+// ---- `derive` by hand ----------------------------------------------------------
+
+Celsius ::= Celsius Float
+
+implicit Eq Celsius = derive
+
+@implicit
+celsius_order: Ord Celsius = derive
+
+Range2 :: { low: Celsius; high: Celsius } deriving Eq, Ord
+
+// The hand-written instance of a part is used.
+Password ::= Password String
+
+implicit Showable Password = { show _ = "***" }
+
+Login :: { user: String; password: Password } deriving Showable
+
+@test
+by_hand () := (
+    range: Range2 = { low = Celsius 1.0; high = Celsius 2.0 };
+    @expect = (True, Less)
+    _ := (same range range, order range { ..range; high := Celsius 3.0 });
+    login: Login = { user = "ann"; password = Password "secret" };
+    @expect = "{ user = \"ann\"; password = *** }"
+    _ := display login;
+    ()
+)
+
+// ---- In modules ----------------------------------------------------------------
+
+geo := {
+    Point :: { x: Int; y: Int } deriving Eq, Showable
+    Shape ::= Dot Point | Line Point Point deriving Eq, Showable
+    origin: Point = { x = 0; y = 0 }
+}
+
+Clock :: { Time: Type; @implicit eq_time: Eq Time; at: (Int, Int) -> Time }
+
+clock :> Clock = {
+    Time ::= Time Int
+    @implicit
+    eq_time = derive
+    at hours minutes = Time (hours * 60 + minutes)
+}
+
+plain_clock :> Clock = {
+    Time :: Int
+    eq_time = summon
+    at hours minutes = hours * 60 + minutes
+}
+
+use implicit clock
+
+use implicit geo
+
+@test
+modules_with_types () := (
+    @expect = ("Line { x = 0; y = 0 } { x = 0; y = 1 }", True)
+    _ := (display (geo.Line geo.origin { ..geo.origin; y = 1 }), same (geo.Dot geo.origin) (geo.Dot geo.origin));
+    @expect = (True, False)
+    _ := (same (clock.at 1 30) (clock.at 1 30), same (clock.at 1 30) (clock.at 2 0));
+    @expect = True
+    _ := plain_clock.eq_time.eq (plain_clock.at 1 0) (plain_clock.at 1 0);
+    ()
+)
+
+// ---- Unions --------------------------------------------------------------------
+
+Id :: Int | String
+
+Tagged2 :: { kind: $circle; radius: Int } | { kind: $square; side: Int }
+
+implicit Eq { kind: $circle; radius: Int } = derive
+
+implicit Eq { kind: $square; side: Int } = derive
+
+nullable (n: Int) -> Int | None = if n > 0 then n else None
+
+unwrapped .{E: Eq 'T} (a: 'T | None) (b: 'T | None) -> Bool = same a b
+
+FileError ::= NotFound String | Denied
+
+implicit Error FileError = {
+    error e = case e of
+        | NotFound file => "no $(file)"
+        | Denied => "denied"
+}
+
+implicit Error String = { error s = s }
+
+message .{E: Error 'E} (e: 'E) -> String = E.error e
+
+@test
+unions () := (
+    one: Id = 1;
+    a: Id = "a";
+    @expect = (True, False, False, True)
+    _ := (same one one, same one a, same a one, same a a);
+    @expect = "[1, \"a\", None, Some (-1), $ready, ()]"
+    _ := display [1, "a", None, Some (-1), $ready, ()];
+    @expect = (True, False)
+    _ := (hash one == hash 1, hash one == hash a);
+    @expect = (True, False, True, "None", "3")
+    _ := (same (nullable 1) (nullable 1), same (nullable 1) (nullable 0), same (nullable 0) (nullable 0), display (nullable 0), display (nullable 3));
+    @expect = (True, False)
+    _ := (unwrapped (nullable 0) None, unwrapped "a" None);
+    failed: Id | Err (String | $timeout) = Err $timeout;
+    @expect = ("Err $timeout", True, "Err \"x\"")
+    _ := (display failed, same failed failed, display (Err "x"));
+    circle: Tagged2 = { kind = $circle; radius = 1 };
+    @expect = (True, False)
+    _ := (same circle circle, same circle { kind := $square; side := 1 });
+    problem: FileError | String = NotFound "a.txt";
+    @expect = ("no a.txt", "odd")
+    _ := (message problem, message ("odd": FileError | String));
+    ()
+)
+
+// Nothing is in these, so nothing is asked about what they hold.
+@test
+nothing_inside () := (
+    @expect = ("[]", "None", "[[], [None]]", True, True, 17)
+    _ := (display [], display None, display [[], [None]], same [] [], same None None, hash []);
+    ()
+)

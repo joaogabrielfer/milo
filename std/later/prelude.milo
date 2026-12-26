@@ -1,0 +1,106 @@
+/// What the prelude gets later: this isn't loaded. `../prelude.milo` is the one that programs have.
+///
+/// Not drafted here: Hash, Functor, Applicative, the operator signatures, base/common effect
+/// signatures (`Writes`, `Interacts`, …), `println`, `eprintln` and `panic`.
+@module.doc = "Drafts of what the prelude gets later"
+
+// ---- Standard constructors and types -------------------------------------------
+
+Bool ::= True | False
+Ordering ::= Less | Equal | Greater
+
+Option T ::= Some T | None
+Nullable T :: T | None
+
+Ok (value: 'T)
+Err (error: 'E)
+
+Fallible T E :: T | Err E
+Status E :: Fallible () E                   // () | Err E
+Result T E :: Ok T | Err E
+
+List T ::= Nil | Cons T (List T)            // [1, 2] is Cons 1 (Cons 2 Nil)
+
+Range :: { first: Int; last: Int }          // built by `a..=b` and `a..<b`
+
+// ---- Sequences -----------------------------------------------------------------
+// `for x in xs => body` loops over `Sequence.uncons`:
+//
+//     loop s := case Q.uncons s of
+//         | Nil => ()
+//         | Cons x rest => (body; loop rest)
+
+Sequence S :: {
+    Item: Type
+    uncons: S -> Nil | Cons Item S
+}
+
+@implicit
+list_sequence: Sequence (List 'T) = {
+    Item :: 'T
+    uncons xs = xs                          // List already uses Nil | Cons
+}
+
+@implicit
+range_sequence: Sequence Range = {
+    Item :: Int
+    uncons r = if r.first > r.last then Nil else Cons r.first { ..r; first = r.first + 1 }
+}
+
+/// Strings are taken apart one grapheme at a time, each as a `String`.
+@implicit
+string_sequence: Sequence String = {
+    Item :: String
+    uncons s = case std.string.split_first s of
+        | None => Nil
+        | Some (first, rest) => Cons first rest
+}
+
+// ---- Error propagation (`Try`) -------------------------------------------------
+// `x ?` evaluates `case T.split x of | Continue v => v | Break f => (exit block with f)`.
+
+Continue (value: 'V)
+Break (failure: 'F)
+
+Try T :: {
+    Value: Type                             // what a success unwraps to
+    Failure: Type                           // what leaves the block, unchanged
+    split: T -> Continue Value | Break Failure
+}
+
+/// Covers both `Fallible T E` and `Status E` (`Fallible () E`).
+@implicit
+try_fallible: Try (Fallible 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split x = case x of
+        | Err e => Break (Err e)
+        | v => Continue v                   // v: 'T, by type difference
+}
+
+@implicit
+try_result: Try (Result 'T 'E) = {
+    Value :: 'T
+    Failure :: Err 'E
+    split r = case r of
+        | Ok v => Continue v
+        | Err e => Break (Err e)
+}
+
+@implicit
+try_option: Try (Option 'T) = {
+    Value :: 'T
+    Failure :: None
+    split o = case o of
+        | Some v => Continue v
+        | None => Break None
+}
+
+@implicit
+try_nullable: Try (Nullable 'T) = {
+    Value :: 'T
+    Failure :: None
+    split x = case x of
+        | None => Break None
+        | v => Continue v
+}

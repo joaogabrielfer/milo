@@ -1,6 +1,7 @@
 //! Modules and signatures (M4; see DESIGN.md, "Modules").
 
 use super::coverage::has_unknown;
+use super::implicits::implicits_first;
 use super::*;
 use crate::FieldFact;
 use milo_syntax::{bound_idents, bound_names, pun_expr};
@@ -23,6 +24,12 @@ pub(super) struct Signature {
 enum MemberGroup<'a> {
     Named(Group<'a>),
     Pattern(&'a Pat, &'a Item, &'a Def),
+}
+
+impl<'a> Group<'a> {
+    fn copied(&self) -> Group<'a> {
+        Group { clauses: self.clauses.clone(), given: self.given.clone(), taking: self.taking.clone(), ..*self }
+    }
 }
 
 impl MemberGroup<'_> {
@@ -160,7 +167,7 @@ impl Checker {
                         g.clauses.push((item, def));
                     }
                     (DefLhs::Name(id), _) => {
-                        groups.push(MemberGroup::Named(Group { id, clauses: vec![(item, def)], declared: None, given: None }));
+                        groups.push(MemberGroup::Named(Group { id, clauses: vec![(item, def)], declared: None, given: None, taking: None }));
                     }
                     (DefLhs::Pat(p), _) => groups.push(MemberGroup::Pattern(p, item, def)),
                     (DefLhs::Op(..), _) => {}
@@ -207,11 +214,25 @@ impl Checker {
             for g in &mut groups {
                 let MemberGroup::Named(g) = g else { continue };
                 let ty = filled.as_ref().and_then(record).and_then(|r| r.get(&g.id.name)).map(|f| f.ty.clone());
+                g.taking = ty.as_ref().map(|t| if let TyKind::Forall(_, b) = &t.kind { b } else { t }).filter(|t| !split_needs(t).0.is_empty()).cloned();
                 g.given = ty.map(|t| self.s.open(&t));
             }
         }
         let mut own: HashMap<String, Ty> = HashMap::default();
-        for scc in strongly_connected(&deps) {
+        let implicits = self.implicit_scope();
+        let all: Vec<&Item> = members.iter().filter_map(|m| if let ModuleMember::Item(i) = m { Some(i) } else { None }).collect();
+        let candidates = match all.iter().any(|i| is_implicit(i)) {
+            true => {
+                let named = groups.iter().filter_map(|g| if let MemberGroup::Named(g) = g { Some(g.copied()) } else { None });
+                self.member_implicits(&named.collect::<Vec<_>>(), &all)
+            }
+            false => Vec::new(),
+        };
+        let mut sccs = strongly_connected(&deps);
+        if !candidates.is_empty() {
+            sccs = implicits_first(sccs, &deps, &|i| groups[i].names().iter().any(|n| candidates.iter().any(|(c, _)| c == n)));
+        }
+        for scc in sccs {
             if let MemberGroup::Pattern(p, item, def) = &groups[scc[0]] {
                 let binds = self.pattern_def(p, item, def);
                 own.extend(binds.iter().cloned());
@@ -219,12 +240,14 @@ impl Checker {
                 continue;
             }
             let named = |i: &usize| match &groups[*i] {
-                MemberGroup::Named(g) => Some(Group { clauses: g.clauses.clone(), given: g.given.clone(), ..*g }),
+                MemberGroup::Named(g) => Some(g.copied()),
                 // `milo-hir` rejects a value that needs itself.
                 MemberGroup::Pattern(..) => None,
             };
             let together: Vec<Group<'_>> = scc.iter().filter_map(named).collect();
+            self.infer_member_candidates(&candidates, &together, false);
             let types = self.infer_local_groups(&together);
+            self.infer_member_candidates(&candidates, &together, true);
             own.extend(together.iter().map(|g| g.id.name.clone()).zip(types));
         }
         if late {
@@ -244,6 +267,7 @@ impl Checker {
                 spreads.push((e.span, self.spread_fields(e, &t)));
             }
         }
+        self.leave_scope(implicits);
         self.pop();
         if spreads.iter().any(|(_, fields)| fields.is_none()) {
             return unknown();
@@ -748,17 +772,18 @@ impl Checker {
     /// The type of a function inside its own definition. If its last parameter is a pattern of
     /// options, that is already known, so its own calls can leave them out too.
     pub(super) fn recursive_type(&mut self, clauses: &[(&Item, &Def)], span: Span) -> Ty {
+        let needs = self.prepare_needs(clauses[0].1);
         let params = &clauses[0].1.params;
         let options = |p: &Pat| matches!(&p.kind, PatKind::Module(fs) if !fs.is_empty() && fs.iter().all(|f| f.may_be_absent()));
         if params.len() < 2 || !params.last().is_some_and(options) {
-            return self.fresh(span);
+            return needing(self.fresh(span), needs);
         }
         let ps: Vec<Ty> = params.iter().map(|p| self.fresh(p.span)).collect();
         if let Some(TyKind::Var(v)) = ps.last().map(|p| &p.kind) {
             self.options.insert(*v);
         }
         let r = self.fresh(span);
-        mk(TyKind::Fn(ps, r), span)
+        needing(mk(TyKind::Fn(ps, r), span), needs)
     }
 
     /// Checks that a pattern made of modules, tuples and binders matches every value of `s`,
@@ -980,7 +1005,7 @@ impl Checker {
     /// `check` for a definition with a type declared on its own.
     pub(super) fn check_declared(&mut self, clauses: &[(&Item, &Def)], found: &Ty, expected: &Ty, declared: Span) {
         let (item, def) = clauses[0];
-        if def.params.is_empty() && matches!(unwrap_parens(&def.body).kind, ExprKind::Module { .. }) {
+        if !def.is_function() && matches!(unwrap_parens(&def.body).kind, ExprKind::Module { .. }) {
             self.check_value(&def.body, found, expected, Ctx::Declaration(declared));
             return;
         }
@@ -1125,7 +1150,7 @@ fn private_names(members: &[ModuleMember]) -> HashMap<String, Span> {
     names
 }
 
-fn unwrap_parens(mut e: &Expr) -> &Expr {
+pub(super) fn unwrap_parens(mut e: &Expr) -> &Expr {
     while let ExprKind::Paren(inner) = &e.kind {
         e = inner;
     }
@@ -1151,7 +1176,7 @@ fn pun_item(m: &ModuleMember) -> Option<Item> {
 fn member_span(members: &[ModuleMember], name: &str) -> Option<Span> {
     members.iter().find_map(|m| match m {
         ModuleMember::Item(Item { kind: ItemKind::Def(def), .. }) => match &def.lhs {
-            DefLhs::Name(id) if id.name == name => Some(if def.params.is_empty() { def.body.span } else { id.span }),
+            DefLhs::Name(id) if id.name == name => Some(if def.is_function() { id.span } else { def.body.span }),
             DefLhs::Pat(p) => bound_idents(p).into_iter().find(|id| id.name == name).map(|id| id.span),
             _ => None,
         },

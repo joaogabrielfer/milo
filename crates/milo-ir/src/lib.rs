@@ -58,6 +58,10 @@ pub enum BuiltinId {
     Eprintln,
     Panic,
     Show,
+    /// A string as the source writes it, with its quotes.
+    Quoted,
+    /// A number for an `Int`, `Float`, `String` or atom. Equal ones have the same.
+    HashOf,
 }
 
 impl BuiltinId {
@@ -67,6 +71,8 @@ impl BuiltinId {
             BuiltinId::Eprintln => "eprintln",
             BuiltinId::Panic => "panic",
             BuiltinId::Show => "show",
+            BuiltinId::Quoted => "quoted",
+            BuiltinId::HashOf => "hash_of",
         }
     }
 }

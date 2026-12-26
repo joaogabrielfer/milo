@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod derive;
 pub mod diag;
 pub mod free;
 pub mod hash;
@@ -7,6 +8,7 @@ pub mod lift;
 pub mod link;
 pub mod names;
 pub mod parser;
+pub mod prelude;
 pub mod span;
 pub mod token;
 
@@ -14,13 +16,15 @@ pub use diag::{
     closest_match, damerau_levenshtein, Diagnostic, Label, LabelStyle, RenderConfig, Severity,
     Suggestion,
 };
+pub use derive::{about_source, is_derived, union_module, Derived, DerivedPart, DERIVABLE, DERIVED_FILE};
 pub use free::{
     bound_idents, bound_names, free_names, free_names_of_def, member_names, path_span, pun_expr, reads_of_def, reads_of_types,
     strongly_connected, FreeName, Reads,
 };
 pub use lexer::{lex, LexResult};
 pub use link::{is_name, link, stem_of, LinkResult, Source};
-pub use names::{declared_name, replace_names, shown_name, suggest_name, unbound_note, FileNames, Names, PRELUDE_TYPES, PRELUDE_VALUES, TOP};
+pub use names::{declared_name, evidence_name, replace_names, shown_name, suggest_name, unbound_note, FileNames, Names, PRELUDE_TYPES, PRELUDE_VALUES, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, TOP};
 pub use parser::{parse, ParseResult};
+pub use prelude::{prelude_values, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE, TUPLES_FILE};
 pub use span::{FileId, LineCol, LineIndex, Span, Utf16Pos, Utf16Range};
 pub use token::{Token, TokenKind};

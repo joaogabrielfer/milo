@@ -1,0 +1,18 @@
+show_int : { show: Int -> String }
+show_list : .{S: Showable 'A} -> { show: List 'A -> String }
+disp : .{S: Showable 'A} -> 'A -> String
+log : .{L: Logs} -> String -> String
+once : .{S: Showable 'A} -> 'A -> String
+shared : .{S: Showable 'A} -> 'A -> String
+two_types : .{S: Showable 'A; S2: Showable 'B} -> ('A, 'B) -> String
+of_a_list : .{S: Showable 'A} -> 'A -> String
+known : () -> String
+logs : .{S: Showable 'A; L: Logs} -> 'A -> String
+ends : .{S: Showable 'A} -> 'A -> String
+as_value : .{S: Showable 'A} -> 'A -> String
+from_map : (List 'A, 'A -> 'B) -> List 'B
+lambda_forwards : .{L: Logs} -> List String -> List String
+within : .{L: Logs} -> (.{L: Logs} -> () -> String) -> String
+lambda_receives : .{L: Logs} -> () -> String
+even : .{L: Logs; S: Showable ('A | Int)} -> ('A & Number) -> String
+odd : .{L: Logs; S: Showable ('A | Int)} -> ('A & Number) -> String

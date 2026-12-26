@@ -99,7 +99,9 @@ impl Walk {
                 self.ty(a);
                 self.ty(b);
             }
-            TypeKind::Fn { params, ret, .. } => params.iter().chain([&**ret]).for_each(|x| self.ty(x)),
+            TypeKind::Fn { implicits, params, ret } => {
+                implicit_params(implicits).map(|(_, t)| t).chain(params).chain([&**ret]).for_each(|x| self.ty(x));
+            }
             TypeKind::Sig(members) => {
                 let before = self.types.as_ref().map_or(0, Vec::len);
                 let mut own: HashSet<&str> = HashSet::new();
@@ -181,9 +183,16 @@ impl Walk {
         }
     }
 
+    fn implicits(&mut self, implicits: &[SigMember]) {
+        for (name, ty) in implicit_params(implicits) {
+            self.ty(ty);
+            self.bind(vec![name.name.clone()]);
+        }
+    }
+
     fn def_body(&mut self, def: &Def) {
         let own = match &def.lhs {
-            DefLhs::Name(id) if !def.params.is_empty() => vec![id.name.clone()],
+            DefLhs::Name(id) if def.is_function() => vec![id.name.clone()],
             _ => Vec::new(),
         };
         // The right side of `{ x; y := x } := p` doesn't see the names it defines.
@@ -191,6 +200,7 @@ impl Walk {
             self.scoped([], |w| w.pat(p));
         }
         self.scoped(own, |w| {
+            w.implicits(&def.implicits);
             def.params.iter().for_each(|p| w.pat(p));
             def.ret.iter().for_each(|(_, t)| w.ty(t));
             w.expr(&def.body);
@@ -274,7 +284,7 @@ impl Walk {
                     }
                     ModuleMember::Item(item) => match &item.kind {
                         ItemKind::Def(def) => match &def.lhs {
-                            DefLhs::Name(id) if def.params.is_empty() => {
+                            DefLhs::Name(id) if !def.is_function() => {
                                 def.ret.iter().for_each(|(_, t)| w.ty(t));
                                 w.outside([id.name.clone()], |w| w.expr(&def.body));
                             }
@@ -351,7 +361,8 @@ impl Walk {
             ExprKind::Is { .. } => {
                 self.cond(e);
             }
-            ExprKind::Lambda { params, ret, body, .. } => self.scoped([], |w| {
+            ExprKind::Lambda { implicits, params, ret, body } => self.scoped([], |w| {
+                w.implicits(implicits);
                 params.iter().for_each(|p| w.pat(p));
                 ret.iter().for_each(|t| w.ty(t));
                 w.expr(body);

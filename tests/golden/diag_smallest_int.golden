@@ -1,0 +1,69 @@
+error[$invalidNumber]: integer literal `9223372036854775809` out of 64-bit signed range
+  --> smallest.milo:5:7
+  |
+5 | e := -9223372036854775809
+  |       ^^^^^^^^^^^^^^^^^^^
+
+error[$invalidNumber]: integer literal `9223372036854775808` out of 64-bit signed range
+  --> smallest.milo:1:6
+  |
+1 | a := 9223372036854775808
+  |      ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `-9223372036854775808` fits, with the `-` directly before the number
+
+error[$invalidNumber]: integer literal `9223372036854775808` out of 64-bit signed range
+  --> smallest.milo:2:10
+  |
+2 | b := 1 - 9223372036854775808
+  |          ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `-9223372036854775808` fits, with the `-` directly before the number
+
+error[$invalidNumber]: integer literal `9223372036854775808` out of 64-bit signed range
+  --> smallest.milo:3:8
+  |
+3 | c := -(9223372036854775808)
+  |        ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `-9223372036854775808` fits, with the `-` directly before the number
+
+error[$invalidNumber]: integer literal `0x8000000000000000` out of 64-bit signed range
+  --> smallest.milo:4:6
+  |
+4 | d := 0x8000000000000000
+  |      ^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `-0x8000000000000000` fits, with the `-` directly before the number
+
+error[$invalidNumber]: integer literal `9_223_372_036_854_775_808` out of 64-bit signed range
+  --> smallest.milo:7:7
+  |
+7 |     | 9_223_372_036_854_775_808 => 1
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `-9_223_372_036_854_775_808` fits, with the `-` directly before the number
+
+error[$invalidNumber]: integer literal `9223372036854775808` out of 64-bit signed range
+  --> smallest.milo:8:11
+  |
+8 |     | 0..=9223372036854775808 => 2
+  |           ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: only `-9223372036854775808` fits, with the `-` directly before the number
+
+error[$invalidNumber]: integer literal `9223372036854775808` out of 64-bit signed range
+   --> smallest.milo:10:6
+   |
+10 | G :: 9223372036854775808
+   |      ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: only `-9223372036854775808` fits, with the `-` directly before the number
+
+error[$invalidNumber]: integer literal `9223372036854775808` out of 64-bit signed range
+   --> smallest.milo:11:9
+   |
+11 | h := "$(9223372036854775808)"
+   |         ^^^^^^^^^^^^^^^^^^^
+   |
+   = note: only `-9223372036854775808` fits, with the `-` directly before the number

@@ -1,38 +1,43 @@
-# Derivation: One Mechanism
+# Derivation
 
-**Status:** accepted (2026-12-24), to be built in M5. `docs/` hasn't changed yet: its diff still needs approval. The design runs on today's compiler with everything passed by hand ([`by_hand.milo`](./examples/by_hand.milo), 7 checks). Syntax is Core v0's.
+**Status:** accepted and merged into [`docs/03`](../../docs/03-implicits.md#derivation) (2026-12-24). Built, except that operators and `show` don't use implicits yet. What is still open is [deriving any signature](#later-deriving-any-signature).
 
 ## Summary
 
-- **The problem:** the docs mention derivation in four places, each with rules of its own, and leave out the hard cases.
-- **The proposal:** the compiler does one thing. When a search finds nothing, it **describes the type** as ordinary packed modules. The author of the signature writes, once, what to do with a description.
-- **`Eq`, `Ord`, `Hash`, `Showable`, `Error`, and later `Inspect` and `Quotable`, stop being special.** Each says which shapes it can derive. `Error` works for unions only because its author wrote only that part.
-- **Libraries get the same power,** with no macros: `use std.json` is enough to encode any plain type.
-- **Three rules change on the way:** modules lose their derived `Ord`, `Showable` gains derivation, and `==` between types that never overlap becomes an error.
+- **`deriving Eq, Ord` after a type** is short for `implicit Eq T = derive`. Nothing is derived without asking.
+- **`derive` is a built-in value of the prelude,** not a keyword. When typed macros exist ([`experiments/comptime`](../comptime/README.md)), it becomes one, and programs don't change.
+- **The compiler knows four signatures** at first: `Eq`, `Ord`, `Hash` and `Showable`. [Opening it](#later-deriving-any-signature) to libraries comes later.
+- **Tuples, atoms and unions don't ask,** because they have no declaration to put `deriving` on.
+- **`Ord` and `Hash` stop including `Eq`.**
 
-## Today
+The rules are in [`docs/03`](../../docs/03-implicits.md#derivation). This page has the reasons.
 
-| Where | What it says | What it leaves open |
-|---|---|---|
-| `docs/03`, Equality | `Eq`, `Ord` and `Hash` are derived for plain types | Which order modules and constructors have; recursion; hand-written parts |
-| `docs/04`, Errors | `Error` is derived for unions, by looking at the value | Why only unions |
-| `docs/05`, `std/inspect.milo` | `Inspect` is derived, "like `Eq`" | How it differs from `Showable` |
-| `experiments/comptime` | `Quotable` is derived, "like `Eq`" | The same |
-| `docs/04`, `main` | An error without a message shows "the default rendering" | What that is |
+## Why explicit
 
-## The rule
+- **A forgotten `use` is an error.** Deriving in silence would compare a `Name` by its parts when its module has another `Eq`. That needed a lint (`derived_instead`), which is gone.
+- **`Ord` works for modules.** Field order isn't part of a module's type, but `deriving` is written next to the fields, so there is an order that somebody wrote.
+- **The cost:** `==` and `println` on your own types need a `deriving`. `@expect` doesn't, because it compares values directly. The same goes for the message of `main`'s `Err e`.
 
-**A requirement `S T` is derived when nothing else provides it.** So derivation is the outermost scope, outside the prelude:
+## Why `Hash` has a member `equality`
 
-1. The ordinary search runs first ([`docs/03`](../../docs/03-implicits.md#resolution-rules)). Anything it finds wins, and derived evidence never makes a search ambiguous.
-2. If it finds nothing, `T` is known, and a `Derivable S` is in scope, the compiler describes `T` and calls it.
-3. **Each part goes through the whole search again.** So a hand-written `Eq Name` is used inside `(Name, Int)` and `List Name`.
-4. **A type that contains itself is fine.** If the search meets `S T` again while deriving it, that part refers to the evidence being built.
-5. **A type variable is asked from the caller.** `Eq (List 'A)` needs an `Eq 'A`, which is declared or forwarded as usual. Nothing else in a derivation is forwarded: a function-typed field is an error here, not a parameter of every caller.
+`Hash T :: Eq T & …` says that a hash belongs to an equality. But then a `Hash Name` also fits `Eq Name`, so a type with both an `Eq` and a `Hash` is always `$ambiguousImplicit`. Leaving `Eq` out loses the law: a map could get an `Eq` that ignores case, and a `Hash` that doesn't.
 
-## Shapes
+As a member, the `Eq` is still there, and a `Hash` no longer fits where an `Eq` is needed. `Ord` needs neither, since `compare` says when two values are equal.
 
-A type can be derived if it is built from these. Each one either has an order that somebody wrote, or it doesn't:
+## Why a derived instance needs exactly its fields
+
+Implicits match by structure, and a `Point3` is a `Point` with one more field. So `Eq Point` fits `Point3` too. With today's compiler:
+
+- **Only `Point` has an `Eq`:** two `Point3` that differ in `z` are equal.
+- **Both have one:** every `==` on a `Point3` is ambiguous.
+
+With hand-written instances this is rare. With `deriving` on most types, it would be common. A derived instance is made from a list of fields, so it only fits modules with that list.
+
+## Later: deriving any signature
+
+The compiler would describe a type as ordinary packed modules, and the author of a signature would write, once, what to do with a description. It runs on today's compiler with everything passed by hand ([`by_hand.milo`](./examples/by_hand.milo), 7 checks).
+
+A type is described by its shape:
 
 | | The order was written | There is no order |
 |---|---|---|
@@ -77,136 +82,13 @@ same_parts (parts: List (Part Eq 'T)) (a: 'T) (b: 'T) -> Bool = case parts of
     | [p, ..rest] => (p.has ()).eq (p.get a) (p.get b) and same_parts rest a b
 ```
 
-**What it leaves out can't be derived,** which replaces the special cases:
-
-| Signature | `product` | `fields` | `variants` | `union` |
-|---|---|---|---|---|
-| `Eq`, `Hash` | yes | yes | as `union` | yes |
-| `Ord` | yes | **no** | yes | **no** |
-| `Showable`, `Inspect`, `Quotable` | yes | yes | as `union` | yes |
-| `Error` | **no** | **no** | as `union` | yes |
-
-## What changes for each signature
-
-### `Ord` needs an order that somebody wrote
-
-`docs/03` derives `Ord` for modules. But field order isn't part of a module's type, so the only choice left is the alphabet:
-
-```text
-Date :: { year: Int; month: Int; day: Int }
-{ year = 2025; month = 1; day = 9 } < { year = 2024; month = 1; day = 10 }   // True: `day` comes first
-```
-
-That is wrong without a warning. So modules, and unions from several places, have no derived `Ord`. Write it, or compare a tuple:
-
-```text
-implicit Ord Date = std.ord.by (\(d: Date) => (d.year, d.month, d.day))
-```
-
-- **Constructors of one `::=` are ordered as written:** `Priority ::= Low | Mid Int | Urgent` gives `Low < Mid 1`. `docs/03` doesn't say this today.
-- **Atoms have none either.** By name, `$high < $low` is `True`. `docs/03` allows that today.
-
-### `Showable` is derived
-
-`docs/03` doesn't say. Without it, `println point` needs an implementation for every type, and types without a name (`Int | $auto`) are awkward to write one for. `main`, `@expect` and the REPL need a default anyway. This is that default, and it looks like source code: `Some (Mid (-1))`, `{ host = "db"; port = 80 }`.
-
-Strings are the catch. `show "db"` is `db`, but inside a value it should have quotes. So `Showable` gets one optional field, which only numbers, strings and constructors need:
-
-```text
-Place :: $item | $argument                  // between commas, or after a constructor
-Showable T :: Pure { show: T -> String; inside?: (T, Place) -> String }
-```
-
-`Inspect` stays: it returns HTML for tools, while `Showable` returns text.
-
-### `Error` stays for unions only
-
-`docs/04` keeps its meaning: `ReadError | $timeout` is derived from the two messages. A single constructor is not, because an error message should be written by a person. `main` then falls back to `Showable`.
-
-### `Hash` and `Ord` agree with `Eq`
-
-If `Eq Name` is hand-written, a derived `Hash Name` could give equal names different hashes, and a map would lose entries. So when a signature includes another derivable one (`Hash T :: Eq T & …`), and that one is hand-written for `T`, derivation refuses.
-
-## Sealed types
-
-An abstract type has no shape outside its module, so nothing is derived for it. Its signature exports what it wants to share, and `summon` fills it in:
-
-```text
-Clock :: { Time: Type; @implicit eq_time: Eq Time; at: (Int, Int) -> Time }
-
-clock :> Clock = {
-    Time :: Int
-    eq_time = summon                        // whatever the search finds here
-    at hours minutes = hours * 60 + minutes
-}
-```
-
-`summon` is an ordinary definition: `summon .{S: 'S} -> 'S = S`.
-
-## When it can't
-
-One code, `$cannotDerive`, which names the path to the part that fails:
-
-```text
-error[$cannotDerive]: `Handler` has no `Eq`
-  |     a == b
-  |       ^^ needs an `Eq Handler`
-  = note: its field `run` is a `() -> ()`, and functions can't be compared
-```
-
-| Reason | Example |
-|---|---|
-| A part has no evidence | A function, a `Cell`, an `Any` |
-| The signature leaves the shape out | `Ord` of a module |
-| The type is sealed | `show clock_time` |
-| Cases overlap, or can't be told apart at run time | `{ a: Int } \| { a: Int; b: Int }` |
-| It would disagree with a hand-written one | `Hash Name` next to `Eq Name` |
-| The type never ends | `Nest T ::= Nest (Nest (List T))` |
-
-## Two dangers
-
-**A forgotten `use` is silent.** If `names.milo` has an `Eq Name`, and a file imports `Name` without activating it, `==` would quietly use the derived one. Lexical scope is the point of implicits, so the search shouldn't change. But the compiler knows where `Name` was declared, so it can warn (`derived_instead`): "`names` has an `Eq Name` that isn't active here". A type that must never be compared by its parts should be sealed.
-
-**Unions hide mistakes.** `port == "80"` has the type `Int | String` on both sides, which now has a derived `Eq`, so it would compile and always be `False`. When the types of the two sides have nothing in common, that should be an error (`$neverEqual`). The checker can already tell, because `is` does the same test.
-
-## In the compiler
-
-- **When:** in M5, right after the search. Steps 1–5 are the last case of the same function.
-- **Speed:** the prelude's own signatures need a fast path. On the VM, a million comparisons of a `Server` take 1.8 s through descriptions and 0.2 s with the built-in `==`. When every part is derived or primitive, the compiler can emit the direct comparison, which gives the same answer.
-- **`==` changes in one way:** it compares the fields that the type shows. Today it also sees hidden ones.
-- **Already fixed while testing this:** generic packed modules lost their hidden type, and matching on a tuple guessed the types of parts that were known.
-
-## What this doesn't do
-
-- **Build values.** A decoder (`FromJson`) has to make a `T` from its parts, and the type of a function that does so depends on each part. That stays with [`experiments/comptime`](../comptime/README.md), which generates code instead.
-- **Replace comptime derivation.** `std.derive.showable Person` there also works for shapes that a program computes. The two can share `Derivable`.
-
-## Alternatives
-
-| | Why not |
-|---|---|
-| **A closed list in the compiler** | The same work in the search, and five sets of rules to specify. Libraries would wait for macros. |
-| **Macros** (`experiments/comptime`) | Much larger, and far away. `==` can't wait for it. |
-| **Writing `derive Eq` for each type** | Structural types often have no name to write it for. |
-
-## What changes in `docs/` if accepted
-
-- **§3:** a new section, "Derivation", with the rule, the shapes and `Derivable`. The first bullet of "Equality, Ordering, and Hashing" becomes a link to it, without `Ord` for modules and atoms. `Showable` gets `inside?`. `summon`. "Recursive derivation" in the resolution rules is renamed to "Recursive search".
-- **§4:** "Errors From Several Sources" links to it. `main`'s fallback is the value's `Showable`.
-- **§5:** `Inspect` links to it.
-- **Diagnostics:** `$cannotDerive`, `$neverEqual`, and the lint `derived_instead`.
-- **`std/`:** `inspect.milo` gets its `Derivable Inspect`; `experiments/comptime` mentions `Quotable`.
+- **What the author leaves out can't be derived.**
+- **Why it isn't first:** on the VM, a million comparisons of a `Server` take 1.8 s through descriptions and 0.2 s with the built-in `==`. It is also hard to change once libraries use it.
+- **It can't build values.** A decoder (`FromJson`) has to make a `T` from its parts. That stays with `experiments/comptime`, which generates code.
 
 ## Files
 
 | File | What |
 |---|---|
-| [`examples/by_hand.milo`](./examples/by_hand.milo) | The design on today's compiler: `Eq`, `Ord`, `Showable`, `Error` and a library's `Json`, over a module, a tuple, a recursive tree, an ordered `::=` and a union. Run it with `milo test`. |
-| [`examples/derivation.milo`](./examples/derivation.milo) | How programs look with it. It parses; it needs M5 to run. |
-
-## Decisions
-
-- **`Derivable` stays inside `std`** until `Json` and `Inspect` have used it, because it is hard to change later.
-- **Atoms lose `<`,** for the same reason as modules. A `SortedSet` of atoms needs an `Ord`.
-- **`derived_instead` is a warning,** on by default.
-- **`$neverEqual` is part of this,** since it is only needed because unions get a derived `Eq`.
+| [`examples/derivation.milo`](./examples/derivation.milo) | How programs look with it, once operators and `show` use implicits. |
+| [`examples/by_hand.milo`](./examples/by_hand.milo) | Descriptions of types, and what is written with them, on today's compiler. Run it with `milo test`. |

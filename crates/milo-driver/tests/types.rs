@@ -327,7 +327,7 @@ fn narrowed_programs_check_and_run() {
 /// Matches that are complete, and type tests whose answer depends on payloads.
 #[test]
 fn covered_programs_check_and_run() {
-    assert_program_passes("tests/programs/coverage.milo", 26);
+    assert_program_passes("tests/programs/coverage.milo", 34);
 }
 
 /// What fails depends on the static type, and `Err` leaves a block at a loose statement.
@@ -964,6 +964,37 @@ fn type_too_large() {
     let written = src.replace("f8 x := ", "f8: Option (Option Int) -> Option (Option Int)\nf8 x = Some (Some 1) with None => ");
     assert!(!error_codes(&written).contains(&"$typeTooLarge".to_string()), "{:?}", error_codes(&written));
     assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+}
+
+/// The limit is for types that blow up, not for long files.
+#[test]
+fn a_long_file_is_not_too_large() {
+    let lib: String = (0..2_100).map(|i| format!("f{i} (x: Int) -> Int = x + 0\ng{i} x := x + 0\n")).collect();
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("main.milo", "lib := import \"./lib.milo\"\nx := lib.f1 2 + lib.g2099 3\n");
+    db.add_file("lib.milo", lib);
+    let out = compile_file(&db, id);
+    assert!(out.diagnostics.is_empty(), "{}", render_diagnostics(&db, &out.diagnostics));
+    // A module that doubles is still stopped.
+    let doubles = chain("m0 := { f x := x }", "m{i} := { a := m{p}; b := m{p} }", 40);
+    assert_eq!(error_codes(&doubles), ["$typeTooLarge"]);
+}
+
+/// Each element is a place with a type, and all of them are parts of one definition.
+#[test]
+fn the_types_of_a_long_list_take_linear_time() {
+    // A list is as deep as it is long, and a test's thread has a stack of 2 MB. `milo` has more.
+    std::thread::Builder::new().stack_size(1 << 28).spawn(types_of_a_long_list).unwrap().join().unwrap();
+}
+
+fn types_of_a_long_list() {
+    let items: Vec<String> = (0..4_000).map(|i| format!("({i}, \"a{i}\")")).collect();
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("list.milo", format!("xs := [{}]\n", items.join(", ")));
+    let start = std::time::Instant::now();
+    assert!(all_types(&db, id).unwrap().len() > 12_000);
+    // It took a minute in a debug build.
+    assert!(start.elapsed().as_secs() < 10, "took {:?}", start.elapsed());
 }
 
 /// Members of a union with the same sum are told apart by what is inside.

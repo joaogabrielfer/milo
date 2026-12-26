@@ -29,7 +29,7 @@ fn reused() {
 /// Writes a register. Most of the time there is nothing to free in it, and then this is only a
 /// test and a store.
 #[inline(always)]
-pub(crate) fn set(r: &mut Value, v: Value) {
+pub fn set(r: &mut Value, v: Value) {
     if r.is_shared() {
         *r = v;
     } else {
@@ -38,7 +38,7 @@ pub(crate) fn set(r: &mut Value, v: Value) {
 }
 
 /// Moves the values out of registers in a row.
-pub(crate) fn row(regs: &mut [Value], first: u32, count: u32) -> impl ExactSizeIterator<Item = Value> {
+pub fn row(regs: &mut [Value], first: u32, count: u32) -> impl ExactSizeIterator<Item = Value> {
     regs[first as usize..(first + count) as usize].iter_mut().map(take)
 }
 
@@ -67,7 +67,7 @@ fn fill_many(mut old: Rc<ManyFields>, fields: impl ExactSizeIterator<Item = Valu
 
 /// Puts a constructor in a register, in the cell that is there if it can.
 #[inline(always)]
-pub(crate) fn ctor1(to: &mut Value, tag: Tag, fields: [Value; 1]) {
+pub fn ctor1(to: &mut Value, tag: Tag, fields: [Value; 1]) {
     let cell = match take(to) {
         Value::Ctor1(_, old) => fill(old, fields),
         _ => Rc::new(Fields(fields)),
@@ -84,20 +84,20 @@ fn cell2(to: &mut Value, fields: [Value; 2]) -> Rc<Fields<2>> {
 }
 
 #[inline(always)]
-pub(crate) fn ctor2(to: &mut Value, tag: Tag, fields: [Value; 2]) {
+pub fn ctor2(to: &mut Value, tag: Tag, fields: [Value; 2]) {
     let cell = cell2(to, fields);
     set(to, Value::Ctor2(tag, cell));
 }
 
 #[inline(always)]
-pub(crate) fn tuple2(to: &mut Value, fields: [Value; 2]) {
+pub fn tuple2(to: &mut Value, fields: [Value; 2]) {
     let cell = cell2(to, fields);
     set(to, Value::Tuple2(cell));
 }
 
 /// A constructor or a tuple with its fields in registers in a row.
 #[inline]
-pub(crate) fn make(regs: &mut [Value], to: u32, tag: Option<Tag>, first: u32, count: u32) {
+pub fn make(regs: &mut [Value], to: u32, tag: Option<Tag>, first: u32, count: u32) {
     let old = take(&mut regs[to as usize]);
     let new = if let Some([a, b, c]) = regs[first as usize..(first + count) as usize].as_mut_array() {
         let fields = [take(a), take(b), take(c)];
@@ -115,7 +115,7 @@ pub(crate) fn make(regs: &mut [Value], to: u32, tag: Option<Tag>, first: u32, co
     set(&mut regs[to as usize], new);
 }
 
-fn make_other(old: Value, tag: Option<Tag>, fields: impl ExactSizeIterator<Item = Value>) -> Value {
+pub fn make_other(old: Value, tag: Option<Tag>, fields: impl ExactSizeIterator<Item = Value>) -> Value {
     match (old, tag) {
         (Value::CtorN(_, old) | Value::TupleN(old), Some(tag)) if fields.len() > 3 => Value::CtorN(tag, fill_many(old, fields)),
         (Value::CtorN(_, old) | Value::TupleN(old), None) if fields.len() > 3 => Value::TupleN(fill_many(old, fields)),
@@ -126,7 +126,7 @@ fn make_other(old: Value, tag: Option<Tag>, fields: impl ExactSizeIterator<Item 
 
 /// Moves the fields from registers in a row to `old`, if it is a module that nothing else has and
 /// it has as many of them.
-pub(crate) fn refill_module(old: &mut Value, spec: &ModuleSpec, regs: &mut [Value], first: u32) -> bool {
+pub fn refill_module(old: &mut Value, spec: &ModuleSpec, regs: &mut [Value], first: u32) -> bool {
     let Value::Module(m) = old else { return false };
     let Some(m) = Rc::get_mut(m) else { return false };
     let count = spec.shape.names.len();
@@ -146,7 +146,7 @@ pub(crate) fn refill_module(old: &mut Value, spec: &ModuleSpec, regs: &mut [Valu
 /// Moves the parts in `mask` from the value in `of` to the registers from `first` on, and frees
 /// the others. The cell stays in `of` if nothing else has it.
 #[inline(always)]
-pub(crate) fn unpack(regs: &mut [Value], of: u32, first: u32, mask: u32) {
+pub fn unpack(regs: &mut [Value], of: u32, first: u32, mask: u32) {
     let mut v = take(&mut regs[of as usize]);
     let to = &mut regs[first as usize..];
     let empty = match &mut v {

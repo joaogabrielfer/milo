@@ -43,6 +43,12 @@ pub(super) fn applied(te: &TypeExpr, arity: usize) -> (Vec<String>, TypeExpr) {
     (names, TypeExpr { kind, span: te.span })
 }
 
+/// The body of the `::` type `name`, with its parameters as `TyKind::Param`.
+pub(super) fn applied_alias(c: &mut Checker, name: &str, params: &[String], body: &TypeExpr) -> Ty {
+    let bound = params.iter().enumerate().map(|(i, p)| (p.clone(), mk(TyKind::Param(i as u32), DUMMY))).collect();
+    c.expand_alias(name, body, bound, HashMap::default(), &mut TvCtx::rigid(), DUMMY)
+}
+
 /// `geo.inner`, if `e` is written as a path.
 pub(super) fn expr_path(e: &Expr) -> Option<String> {
     match &e.kind {
@@ -746,6 +752,7 @@ impl Checker {
             TyKind::Union(xs) => TypeKind::Union(all(xs)),
             TyKind::Inter(xs) => TypeKind::Inter(all(xs)),
             TyKind::Fn(ps, r) => TypeKind::Fn { implicits: Vec::new(), params: all(ps), ret: Box::new(go(r)) },
+            TyKind::Needs(_, r) => return go(r),
             TyKind::Skolem(_, id) => match params.iter().position(|p| p == id) {
                 Some(i) => named(&format!("#{i}"), Vec::new()),
                 None => named("Any", Vec::new()),
@@ -986,7 +993,7 @@ impl Checker {
 
     /// `ascribed` for a value with a type declared on its own. `None` if that type says it all.
     pub(super) fn ascribed_def(&mut self, clauses: &[(&Item, &Def)], found: &Ty, declared: &Ty) -> Option<Ty> {
-        if !self.s.packages.used || !clauses[0].1.params.is_empty() || is_open(declared) {
+        if !self.s.packages.used || clauses[0].1.is_function() || is_open(declared) {
             return None;
         }
         let known = self.ascribed(found, declared);

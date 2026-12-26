@@ -75,7 +75,7 @@ impl TypeTable {
                 }
             }
         }
-        best.map(|(span, noted)| TypeAt { span: *span, ty: self.names.show(&self.read(noted), span.file) })
+        best.map(|(span, noted)| TypeAt { span: *span, ty: self.names.show(&self.read(noted, &mut None), span.file) })
     }
 
     /// Every place in `file`, in source order, the outer ones first.
@@ -88,10 +88,12 @@ impl TypeTable {
         }
         let mut places: Vec<(Span, &Noted)> = last.into_iter().collect();
         places.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
-        places.into_iter().map(|(span, noted)| TypeAt { span, ty: self.names.show(&self.read(noted), span.file) }).collect()
+        let mut names = None;
+        places.into_iter().map(|(span, noted)| TypeAt { span, ty: self.names.show(&self.read(noted, &mut names), span.file) }).collect()
     }
 
-    fn read(&self, noted: &Noted) -> String {
+    /// `names` keeps the names of the last owner, since the next place is often in it too.
+    fn read(&self, noted: &Noted, names: &mut Option<(usize, Naming)>) -> String {
         match noted {
             Noted::Whole(t) => self.solver.display(t, true),
             Noted::Global(name) => match self.globals.get(name) {
@@ -111,16 +113,24 @@ impl TypeTable {
                 let t = if payload.is_empty() { result } else { mk(TyKind::Fn(payload, result), Span::dummy()) };
                 self.solver.display(&t, true)
             }
-            Noted::Inside { ty, owner, local } => self.read_inside(ty, owner.map(|i| &self.owners[i]), *local),
+            Noted::Inside { ty, owner, local } => {
+                let naming = owner.map(|i| {
+                    if names.as_ref().is_none_or(|(of, _)| *of != i) {
+                        *names = Some((i, self.solver.naming(&self.owners[i].ty)));
+                    }
+                    names.as_ref().expect("it was just set").1.clone()
+                });
+                self.read_inside(ty, owner.map(|i| &self.owners[i]), naming.unwrap_or_default(), *local)
+            }
         }
     }
 
-    fn read_inside(&self, t: &Ty, owner: Option<&Owner>, local: Option<usize>) -> String {
+    fn read_inside(&self, t: &Ty, owner: Option<&Owner>, mut naming: Naming, local: Option<usize>) -> String {
         let s = &self.solver;
         let none = Rc::default();
-        let (mut naming, inputs, lambda_inputs) = match owner {
-            Some(o) => (s.naming(&o.ty), &o.inputs, &o.lambda_inputs),
-            None => (Naming::default(), &none, &none),
+        let (inputs, lambda_inputs) = match owner {
+            Some(o) => (&o.inputs, &o.lambda_inputs),
+            None => (&none, &none),
         };
         // The outer functions name their variables first, so a name means one thing.
         let mut around: Vec<&Local> = std::iter::successors(local, |i| self.locals[*i].parent).map(|i| &self.locals[i]).collect();
@@ -327,6 +337,11 @@ impl View<'_> {
                 let ps = all(ps, !output);
                 let r = all(std::slice::from_ref(r), output).remove(0);
                 TyKind::Fn(ps, r)
+            }
+            TyKind::Needs(ns, r) => {
+                let ns = ns.iter().map(|n| n.map(&mut |x, input| all(std::slice::from_ref(x), output != input).remove(0))).collect();
+                let r = all(std::slice::from_ref(r), output).remove(0);
+                TyKind::Needs(ns, r)
             }
             _ => {
                 self.depth -= 1;

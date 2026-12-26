@@ -4,7 +4,7 @@
 use crate::narrow::*;
 use crate::packages::{defines, Packages};
 use crate::types::*;
-use milo_syntax::Span;
+use milo_syntax::{Span, IMPLICIT};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use milo_syntax::hash::{HashMap, HashSet};
@@ -92,7 +92,7 @@ enum Change {
 }
 
 /// See `Solver::shared_bounds`.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct SharedBounds {
     /// Bounds of the values that the shown type's inputs put in the variable.
     pub named: Vec<Ty>,
@@ -101,7 +101,7 @@ pub struct SharedBounds {
 }
 
 /// How the variables of a displayed type are named, to show another type the same way.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Naming {
     /// The variables that have a name.
     pub linked: HashSet<VarId>,
@@ -177,6 +177,8 @@ pub struct Solver {
     /// Skolems that are never an `Err` (`'A` in `Fallible 'A 'E`).
     pub non_errors: HashSet<u32>,
     pub packages: Packages,
+    /// Variables that a trial must not learn anything new about (see `infer/implicits.rs`).
+    pub frozen: HashSet<VarId>,
     /// The abstract types of the modules being displayed, which need no path.
     shown_inside: RefCell<Vec<u32>>,
 }
@@ -190,6 +192,7 @@ enum Head {
     Sum(Rc<str>),
     Tuple(usize),
     Fn(usize),
+    Needs(usize),
     Skolem(u32),
     Abstract(u32),
     Module,
@@ -219,6 +222,7 @@ impl Solver {
             level: 0,
             non_errors: HashSet::default(),
             packages: Packages::default(),
+            frozen: HashSet::default(),
             shown_inside: RefCell::default(),
         }
     }
@@ -381,6 +385,7 @@ impl Solver {
             TyKind::Sum(n, _) => Head::Sum(n.clone()),
             TyKind::Tuple(xs) => Head::Tuple(xs.len()),
             TyKind::Fn(ps, _) => Head::Fn(ps.len()),
+            TyKind::Needs(ns, _) => Head::Needs(ns.len()),
             TyKind::Skolem(_, id) => Head::Skolem(*id),
             TyKind::Module(_) | TyKind::Exists(..) => Head::Module,
             TyKind::Abstract(_, id, _) => Head::Abstract(*id),
@@ -406,6 +411,7 @@ impl Solver {
             (Head::Sum(n), TyKind::Sum(m, _)) => n == m,
             (Head::Tuple(a), TyKind::Tuple(b)) => *a == b.len(),
             (Head::Fn(a), TyKind::Fn(b, _)) => *a == b.len(),
+            (Head::Needs(a), TyKind::Needs(b, _)) => *a == b.len(),
             (Head::Skolem(a), TyKind::Skolem(_, b)) => a == b,
             (Head::Module, TyKind::Module(_) | TyKind::Exists(..)) => true,
             (Head::Abstract(a), TyKind::Abstract(_, b, _)) => a == b,
@@ -497,6 +503,49 @@ impl Solver {
         self.changed(Change::Upper(v));
         self.vars[v.0 as usize].upper.push(t);
         self.grown.push(v);
+    }
+
+    /// Whether what is recorded now will be undone. Then levels don't matter, and a copy of a frozen
+    /// variable on another level would let its bounds through.
+    fn in_trial(&self) -> bool {
+        !self.frozen.is_empty()
+    }
+
+    /// Whether `t` can become a bound of `v`: anything can, unless a trial has frozen it.
+    fn may_bound(&self, v: VarId, t: &Ty, lower: bool) -> bool {
+        if self.frozen.is_empty() || !self.frozen.contains(&v) || is_void(t) {
+            return true;
+        }
+        let (mut seen, mut work) = (vec![v], vec![v]);
+        while let Some(v) = work.pop() {
+            let state = &self.vars[v.0 as usize];
+            for b in if lower { &state.lower } else { &state.upper } {
+                match b.kind {
+                    TyKind::Var(w) if seen.contains(&w) => {}
+                    TyKind::Var(w) => {
+                        seen.push(w);
+                        work.push(w);
+                    }
+                    _ if if lower { self.is_sub(t, b) } else { self.is_sub(b, t) } => return true,
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Adds a bound for a trial, without telling the variables around `v`.
+    pub fn assume(&mut self, v: VarId, t: &Ty, lower: bool) {
+        if lower { self.add_lower(v, t.clone()) } else { self.add_upper(v, t.clone()) }
+    }
+
+    /// How the parameters of a `::` type with the body `t` are used: as outputs, and as inputs.
+    pub fn uses_of_params(&self, t: &Ty, params: usize) -> Vec<(bool, bool)> {
+        let of = |v: &Variance| (!matches!(v, Variance::Contravariant), !matches!(v, Variance::Covariant));
+        let sums = self.sums.values().map(|s| (s.name.clone(), s.variance.iter().map(of).collect())).collect();
+        let mut own = vec![(false, false); params];
+        param_uses(t, true, &sums, &mut own);
+        own
     }
 
     /// Notes that `lhs <: rhs` is taken care of; `false` if it was already.
@@ -679,7 +728,10 @@ impl Solver {
             (TyKind::Var(a), _) => {
                 let a = *a;
                 let a_level = self.vars[a.0 as usize].level;
-                if self.level_of(rhs) <= a_level {
+                if !matches!(rhs.kind, TyKind::Var(_)) && !self.may_bound(a, rhs, false) {
+                    return Err(Self::mismatch(lhs, rhs));
+                }
+                if self.in_trial() || self.level_of(rhs) <= a_level {
                     self.add_upper(a, rhs.clone());
                     for i in 0..self.vars[a.0 as usize].lower.len() {
                         let bound = self.vars[a.0 as usize].lower[i].clone();
@@ -694,7 +746,10 @@ impl Solver {
             (_, TyKind::Var(b)) => {
                 let b = *b;
                 let b_level = self.vars[b.0 as usize].level;
-                if self.level_of(lhs) <= b_level {
+                if !self.may_bound(b, lhs, true) {
+                    return Err(Self::mismatch(lhs, rhs));
+                }
+                if self.in_trial() || self.level_of(lhs) <= b_level {
                     self.add_lower(b, lhs.clone());
                     for i in 0..self.vars[b.0 as usize].upper.len() {
                         let bound = self.vars[b.0 as usize].upper[i].clone();
@@ -919,6 +974,12 @@ impl Solver {
                 }
                 self.constrain(r1, r2)
             }
+            (TyKind::Needs(a, x), TyKind::Needs(b, y)) if a.len() == b.len() => {
+                for (has, gets) in a.iter().zip(b.iter()) {
+                    self.constrain(&gets.ty, &has.ty)?;
+                }
+                self.constrain(x, y)
+            }
             (TyKind::Tuple(a), TyKind::Tuple(b)) if a.len() == b.len() => {
                 for (x, y) in a.iter().zip(b) {
                     self.constrain(x, y)?;
@@ -967,7 +1028,7 @@ impl Solver {
             TyKind::Var(_) => {
                 let _ = self.constrain(u, t);
             }
-            TyKind::Fn(..) => {}
+            TyKind::Fn(..) | TyKind::Needs(..) => {}
             _ => parts(t).into_iter().for_each(|(x, _)| self.flood_unknown(u, x)),
         }
     }
@@ -1867,6 +1928,14 @@ impl Solver {
                 let s = format!("{lhs} -> {}", self.show(r, positive, both, names, 0));
                 wrap(s, prec >= 1)
             }
+            TyKind::Needs(ns, r) => {
+                let needs: Vec<String> = ns
+                    .iter()
+                    .map(|n| format!("{}: {}", n.name, self.show_need(n, !positive, both, names)))
+                    .collect();
+                let s = format!(".{{{}}} -> {}", needs.join("; "), self.show(r, positive, both, names, 0));
+                wrap(s, prec >= 1)
+            }
             TyKind::Tuple(xs) => {
                 let parts: Vec<String> = xs.iter().map(|x| self.show(x, positive, both, names, 2)).collect();
                 wrap(parts.join(" * "), prec >= 1)
@@ -1881,7 +1950,7 @@ impl Solver {
                 let n = self.shown_inside.borrow().len();
                 self.shown_inside.borrow_mut().extend(own);
                 // The types say what the constructors are.
-                let fields: Vec<String> = r.fields.iter().filter(|f| !is_type_name(&f.name)).map(field).collect();
+                let fields: Vec<String> = r.fields.iter().filter(|f| !is_type_name(&f.name) && !f.name.starts_with(IMPLICIT)).map(field).collect();
                 let mut all: Vec<String> = r.types.iter().filter(|t| !self.is_listed_variant(t, r)).map(|t| self.show_type_member(t)).collect();
                 all.extend(fields);
                 self.shown_inside.borrow_mut().truncate(n);
@@ -1904,6 +1973,21 @@ impl Solver {
 }
 
 impl Solver {
+    /// The signature that an implicit argument needs, as it was written if it was.
+    fn show_need(&self, n: &Need, positive: bool, both: &HashSet<VarId>, names: &mut Names) -> String {
+        let Some(w) = &n.written else { return self.show(&n.ty, positive, both, names, 0) };
+        let args: Vec<String> = w.args.iter().map(|(t, input)| format!(" {}", self.show(t, positive == *input, both, names, 2))).collect();
+        format!("{}{}", w.name, args.concat())
+    }
+
+    /// `show_need` on its own: what a place needs.
+    pub fn display_need(&self, n: &Need) -> String {
+        let t = mk(TyKind::Needs(Rc::from([n.clone()]), prim(Prim::Unit, n.ty.prov)), n.ty.prov);
+        let shown = self.display(&t, true);
+        let start = n.name.len() + 4;
+        shown[start..shown.len() - "} -> ()".len()].to_string()
+    }
+
     /// Whether `t` is a constructor of a sum that the module has too.
     fn is_listed_variant(&self, t: &TypeMember, r: &Record) -> bool {
         let TyKind::Ctor(c, _) = &t.ty.kind else { return false };

@@ -1,0 +1,84 @@
+// Which implicits each form of `use` activates (docs/02, docs/03).
+use "./show.milo"
+
+@expect = "1,2,."
+found := show.display [1, 2]
+
+@expect = "yes"
+unnamed := show.display True
+
+@expect = "<a>"
+private_inside := show.quoted "a"
+
+@expect = "1!"
+in_a_block := (
+    use show.loud;
+    show.display 1
+)
+
+@expect = "Some 1!"
+unnamed_member := (
+    use show.loud;
+    show.display (Some 1)
+)
+
+@expect = "1"
+not_these := (
+    use show.loud except implicit;
+    show.display 1 <> ""
+)
+
+@expect = "1!x"
+only_these := (
+    use implicit show.loud;
+    show.display 1 <> show.loud.unit
+)
+
+@expect = "3u"
+of_a_signature := (
+    use show.units { new };
+    show.display (new 3)
+)
+nested := {
+    use show.loud
+    f x := show.display x
+    a := f 1
+}
+
+@expect = "1!"
+member := nested.a
+
+@expect = "12"
+used_twice := (
+    use "./show.milo" as other;
+    use "./show.milo" { display };
+    other.display 1 <> display 2
+)
+
+@expect = "(1)"
+forwards_across_files := show.parens 1
+
+here: show.Showable Int = { show x = "here" }
+
+@expect = "(here)"
+decided_here := (implicit here; show.parens 1)
+
+// `more` exports `show_int` again, which is the same module, so it isn't ambiguous.
+@expect = "1unit"
+exported_again := (
+    use "./more.milo";
+    use "./show.milo" as again;
+    more.pair 1 ()
+)
+
+// A module shows only what has a name in the source.
+@expect = "{ x = 1 }"
+unnamed_ones_are_hidden := (
+    with_unit := {
+        x := 1
+        implicit show.Showable () = { show _ = "unit" }
+    };
+    "$(with_unit)"
+)
+
+main () := println nested.a

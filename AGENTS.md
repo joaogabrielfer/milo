@@ -6,9 +6,9 @@ Guidance for AI agents (and humans) working in this repository.
 
 **Milo** (`.milo`) is a strict, immutable-by-default, module-oriented functional language with structural typing, algebraic constructors, static lexical modular implicits (including tracked effects), and value-based error handling.
 
-- **A Rust compiler implements milestones M0–M4** and runs programs on a bytecode VM: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`, the structural type checker, and modules (signatures, patterns, type members, sealing, `import`, `use`, `module :> S`). M5 (implicits, effects) comes next. Status: `reference/README.md`.
+- **A Rust compiler implements milestones M0–M4** and runs programs on a bytecode VM, or as machine code with `--native`: functions, closures, tail calls, pipes, constructors, lists, pattern matching, error operators, ranges, `for`, the structural type checker, and modules (signatures, patterns, type members, sealing, `import`, `use`, `module :> S`). M5 (implicits, effects) has started: implicits and forwarding work, also across files. Status: `reference/README.md`.
 - **The compiler doesn't cover all of `docs/` yet.** Code in `std/`, `site/`, and most of `experiments/` must parse, but uses features from later milestones, so it is still checked by reading.
-- The planned backend direction, not settled: one core IR feeding the bytecode VM (development and the live environment), Cranelift (native), and WebAssembly (web). The web is one target, not the main focus.
+- **Backends:** the bytecode VM (development and the live environment) is the default. Cranelift makes machine code from the same bytecode (`milo-native`). WebAssembly (web) isn't started: the web is one target, not the main focus.
 
 ## Layout
 
@@ -20,7 +20,7 @@ Guidance for AI agents (and humans) working in this repository.
 | `examples/` | Small programs in Core v0 | Must follow `docs/` |
 | `std/`, `site/` | Drafts of standard modules and of the language website, written in Milo | Drafts on top of `docs/` |
 | `experiments/<topic>/` | Proposals not fully decided yet (`effects`, `comptime`, `constructors`, …) | Ideas, not rules; the README's status says what is merged |
-| `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"`) | See below |
+| `crates/` | The compiler (Rust 2024, `unsafe_code = "forbid"` except in `milo-native`) | See below |
 | `tests/golden/` | Snapshots of diagnostics, tokens and IR | `UPDATE_GOLDEN=1 cargo test` regenerates |
 | `tests/programs/` | Milo programs the Rust tests check and run | Every `@expect` must pass |
 | `bench/` | Benchmark programs and their baseline | `cargo run --release -p milo-bench` |
@@ -36,11 +36,13 @@ Guidance for AI agents (and humans) working in this repository.
 | `milo-ir` | Core IR |
 | `milo-opt` | Passes from Core IR to Core IR (constants, inlining), and `check`, which debug builds run after each pass |
 | `milo-vm` | Bytecode compiler and VM |
+| `milo-native` | From bytecode to machine code, with Cranelift. The only crate with `unsafe` code; see its `DESIGN.md` |
 | `milo-driver` | Pipeline over a `SourceDb` (no direct filesystem access), test runner |
-| `milo-cli` | The `milo` binary: `parse`, `check`, `run`, `test`, `type-at`, `dump <tokens\|ast\|ir\|optimized-ir\|types\|all-types>` |
+| `milo-cli` | The `milo` binary: `parse`, `check`, `run [--native]`, `test [--native]`, `type-at`, `dump <tokens\|ast\|ir\|optimized-ir\|types\|all-types>` |
 | `milo-bench` | Benchmarks of compiling and running, compared with a saved baseline; see `bench/README.md` |
 
 - **Workflow:** `cargo test --workspace` runs unit tests, golden snapshots, the corpus parse check (`examples/`, `std/`, `site/`), and the `reference/` doctests. `cargo run -p milo-cli -- test <file>` checks a file's `@expect`, `@expect_type`, `@test` and `@expect_error` bindings.
+- **Both backends do the same.** `cargo test -p milo-native` compares them on `reference/`, `tests/programs/` and programs that stop with errors. A new instruction of the VM needs its machine code in the same commit. `MILO_BACKEND=native cargo test --workspace` runs every test in machine code; only the ones that count the VM's frames or reused cells, and the one for its recursion limit, fail then.
 - **Diagnostics are Rust-quality:** a stable `$camelCase` code, labelled spans, notes, and suggestions with fix-its. Every new diagnostic gets a golden snapshot, and an `@expect_error` example in `reference/` when users can hit it.
 - **Only errors block a build;** warnings are printed. A lint is registered in `LINTS` (`milo-hir`) with a snake_case name and default level, reported through `Lowerer::lint`, and honours `@lints.<name>` / `@module.lints.<name>`.
 - **When behaviour changes,** update `reference/` (its blocks must pass) and the golden files in the same commit.

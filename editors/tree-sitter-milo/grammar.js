@@ -190,8 +190,12 @@ module.exports = grammar({
         field("name", $.upper_identifier),
         repeat($.type_param),
         "::",
-        field("body", $._type)
+        field("body", $._type),
+        optional($.deriving)
       ),
+
+    // `deriving Eq, Ord` after a type.
+    deriving: ($) => seq("deriving", $._type, repeat(seq(",", $._type))),
 
     quick_enum_definition: ($) =>
       seq(
@@ -200,7 +204,8 @@ module.exports = grammar({
         "::=",
         optional("|"),
         $.constructor_variant,
-        repeat(seq("|", $.constructor_variant))
+        repeat(seq("|", $.constructor_variant)),
+        optional($.deriving)
       ),
 
     type_param: ($) =>

@@ -56,6 +56,7 @@
 ] @keyword.operator
 
 "implicit" @keyword
+"deriving" @keyword
 (module_keyword) @keyword
 (self_keyword) @variable.builtin
 

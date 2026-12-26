@@ -1,0 +1,64 @@
+error[$unresolvedImplicit]: no implicit gives `S: Showable Foo`
+   --> implicits.milo:12:24
+   |
+10 | inner x := disp x
+   |            ---- `inner` takes it because `disp` needs it here
+11 | middle () := inner (Foo 1)
+   |              ----- `middle` takes it because `inner` needs it here
+12 | checked () -> String = middle ()
+   |                        ^^^^^^ `middle` needs it
+   |
+   = help: define one with `@implicit`, or list it as a parameter: `checked .{S: Showable Foo}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable Foo`
+   --> implicits.milo:13:21
+   |
+10 | inner x := disp x
+   |            ---- `inner` takes it because `disp` needs it here
+11 | middle () := inner (Foo 1)
+   |              ----- `middle` takes it because `inner` needs it here
+12 | checked () -> String = middle ()
+13 | main () := println (middle ())
+   |                     ^^^^^^ `middle` needs it
+   |
+   = help: define one with `@implicit`, or pass one, as in `middle.{…}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable Foo`
+   --> implicits.milo:14:21
+   |
+14 | annotated: String = disp (Foo 1)
+   |                     ^^^^ `disp` needs it
+   |
+   = help: define one with `@implicit`, or pass one, as in `disp.{…}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable Foo`
+   --> implicits.milo:15:14
+   |
+15 | in_a_list := disp [Foo 1]
+   |              ^^^^ `disp` needs it
+   |
+   = help: define one with `@implicit`, or pass one, as in `disp.{…}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable 'A`
+   --> implicits.milo:16:29
+   |
+16 | generic (x: 'A) -> String = disp x
+   |                             ^^^^ `disp` needs it
+   |
+   = help: define one with `@implicit`, or list it as a parameter: `generic .{S: Showable 'A}`
+
+error[$unresolvedImplicit]: no implicit gives `S: Showable 'A`
+   --> implicits.milo:17:39
+   |
+17 | generic_list (x: List 'A) -> String = disp x
+   |                                       ^^^^ `disp` needs it
+   |
+   = help: define one with `@implicit`, or list it as a parameter: `generic_list .{S: Showable 'A}`
+
+error[$unresolvedImplicit]: no implicit gives `L: Logs`
+   --> implicits.milo:18:18
+   |
+18 | no_parameters := log "a"
+   |                  ^^^ `log` needs it
+   |
+   = help: define one with `@implicit`, or pass one, as in `log.{…}`

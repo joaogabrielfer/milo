@@ -10,11 +10,11 @@ use std::rc::Rc;
 
 /// A constructor: its id in the program and its name. The prelude's have the number of their id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Tag(pub(crate) u32);
+pub struct Tag(pub u32);
 
 /// An atom, or the name of a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Name(u32);
+pub struct Name(pub u32);
 
 /// Constructors and names by number, so that values are small and comparing them is too. A
 /// value can't leave its thread, so each thread has its own.
@@ -48,8 +48,8 @@ impl Names {
     }
 }
 
-pub(crate) const NIL: Tag = Tag(CTOR_NIL.0);
-pub(crate) const CONS: Tag = Tag(CTOR_CONS.0);
+pub const NIL: Tag = Tag(CTOR_NIL.0);
+pub const CONS: Tag = Tag(CTOR_CONS.0);
 
 impl Tag {
     pub fn new(id: CtorId, name: &str) -> Tag {
@@ -85,7 +85,11 @@ impl Name {
 
 // ---- Values ------------------------------------------------------------------------------------
 
+///
+/// `milo-native` reads and writes them in machine code: the kind is in the first 4 bytes, a `Tag`,
+/// a `Name` or a `Bool` in the next 4, and everything else in the last 8.
 #[derive(Debug, Clone, Default)]
+#[repr(u32)]
 pub enum Value {
     #[default]
     Unit,
@@ -119,11 +123,12 @@ const _: () = assert!(std::mem::size_of::<Value>() == 16);
 
 /// The payload of a constructor or a tuple.
 #[derive(Debug)]
-pub struct Fields<const N: usize>(pub(crate) [Value; N]);
+#[repr(transparent)]
+pub struct Fields<const N: usize>(pub [Value; N]);
 
 /// A payload of any other size.
 #[derive(Debug)]
-pub struct ManyFields(pub(crate) Box<[Value]>);
+pub struct ManyFields(pub Box<[Value]>);
 
 #[derive(Debug, Clone, Copy)]
 pub struct RangeObj {
@@ -146,30 +151,33 @@ pub enum Internal {
 #[derive(Debug)]
 pub struct Shape {
     /// No two shapes have the same.
-    pub(crate) id: u32,
+    pub id: u32,
     /// In the order they are printed.
-    pub(crate) names: Vec<Name>,
+    pub names: Vec<Name>,
+    /// How many of them the source gave a name. The others are implicits, which don't show.
+    pub named: usize,
 }
 
 impl Shape {
-    pub(crate) fn new(names: Vec<Name>) -> Self {
+    pub fn new(names: Vec<Name>) -> Self {
         thread_local! {
             static LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
         let id = LAST.get().checked_add(1).expect("fewer than 2^32 module shapes");
         LAST.set(id);
-        Self { id, names }
+        let named = names.iter().filter(|n| !n.text().starts_with(milo_syntax::IMPLICIT)).count();
+        Self { id, names, named }
     }
 
-    pub(crate) fn index(&self, name: Name) -> Option<usize> {
+    pub fn index(&self, name: Name) -> Option<usize> {
         self.names.iter().position(|n| *n == name)
     }
 }
 
 #[derive(Debug)]
 pub struct ModuleObj {
-    pub(crate) shape: Rc<Shape>,
-    pub(crate) values: ManyFields,
+    pub shape: Rc<Shape>,
+    pub values: ManyFields,
 }
 
 impl ModuleObj {
@@ -180,16 +188,22 @@ impl ModuleObj {
     fn fields(&self) -> impl DoubleEndedIterator<Item = (Name, &Value)> + ExactSizeIterator {
         self.shape.names.iter().copied().zip(&self.values.0)
     }
+
+    /// The fields that have a name in the source.
+    fn named(&self) -> impl DoubleEndedIterator<Item = (Name, &Value)> {
+        let all = self.shape.named == self.shape.names.len();
+        self.fields().filter(move |(n, _)| all || !n.text().starts_with(milo_syntax::IMPLICIT))
+    }
 }
 
 #[derive(Debug)]
 pub struct ClosureObj {
     pub fn_id: FnId,
     /// `None` if there are none.
-    pub(crate) captures: Captures,
+    pub captures: Captures,
 }
 
-pub(crate) type Captures = Option<Rc<ManyFields>>;
+pub type Captures = Option<Rc<ManyFields>>;
 
 // ---- Freeing -----------------------------------------------------------------------------------
 
@@ -261,7 +275,7 @@ impl Value {
         Value::String(Rc::new(text.into()))
     }
 
-    pub(crate) fn ctor(tag: Tag, fields: impl ExactSizeIterator<Item = Value>) -> Value {
+    pub fn ctor(tag: Tag, fields: impl ExactSizeIterator<Item = Value>) -> Value {
         match fields.len() {
             0 => Value::Ctor0(tag),
             1 => Value::Ctor1(tag, Rc::new(Fields(array(fields)))),
@@ -271,7 +285,7 @@ impl Value {
         }
     }
 
-    pub(crate) fn tuple(fields: impl ExactSizeIterator<Item = Value>) -> Value {
+    pub fn tuple(fields: impl ExactSizeIterator<Item = Value>) -> Value {
         match fields.len() {
             2 => Value::Tuple2(Rc::new(Fields(array(fields)))),
             3 => Value::Tuple3(Rc::new(Fields(array(fields)))),
@@ -281,7 +295,7 @@ impl Value {
 
     /// Whether it is more than the 16 bytes at hand.
     #[inline(always)]
-    pub(crate) fn is_shared(&self) -> bool {
+    pub fn is_shared(&self) -> bool {
         use Value::*;
         !matches!(self, Unit | Int(_) | Float(_) | Bool(_) | Atom(_) | Ctor0(_) | CtorFn(..) | Builtin(_))
     }
@@ -298,20 +312,20 @@ impl Value {
     }
 
     #[inline]
-    pub(crate) fn tag(&self) -> Option<Tag> {
+    pub fn tag(&self) -> Option<Tag> {
         match self {
             Value::Ctor0(t) | Value::Ctor1(t, _) | Value::Ctor2(t, _) | Value::Ctor3(t, _) | Value::CtorN(t, _) => Some(*t),
             _ => None,
         }
     }
 
-    pub(crate) fn tagged(&self) -> Option<(Tag, &[Value])> {
+    pub fn tagged(&self) -> Option<(Tag, &[Value])> {
         Some((self.tag()?, self.payload()?))
     }
 
     /// The fields of a constructor or a tuple.
     #[inline]
-    pub(crate) fn payload(&self) -> Option<&[Value]> {
+    pub fn payload(&self) -> Option<&[Value]> {
         match self {
             Value::Ctor0(_) => Some(&[]),
             Value::Ctor1(_, f) => Some(&f.0),
@@ -322,21 +336,21 @@ impl Value {
         }
     }
 
-    pub(crate) fn as_tuple(&self) -> Option<&[Value]> {
+    pub fn as_tuple(&self) -> Option<&[Value]> {
         match self {
             Value::Tuple2(_) | Value::Tuple3(_) | Value::TupleN(_) => self.payload(),
             _ => None,
         }
     }
 
-    pub(crate) fn as_cons(&self) -> Option<&[Value; 2]> {
+    pub fn as_cons(&self) -> Option<&[Value; 2]> {
         match self {
             Value::Ctor2(CONS, f) => Some(&f.0),
             _ => None,
         }
     }
 
-    pub(crate) fn field(&self, name: Name) -> Option<Value> {
+    pub fn field(&self, name: Name) -> Option<Value> {
         match self {
             Value::Module(m) => m.get(name).cloned(),
             Value::Range(r) => match &*name.text() {
@@ -361,7 +375,7 @@ impl Value {
 }
 
 /// A list of `items`, and then `rest`.
-pub(crate) fn list(items: impl IntoIterator<Item = Value, IntoIter: DoubleEndedIterator>, rest: Value) -> Value {
+pub fn list(items: impl IntoIterator<Item = Value, IntoIter: DoubleEndedIterator>, rest: Value) -> Value {
     items.into_iter().rev().fold(rest, |tail, head| Value::Ctor2(CONS, Rc::new(Fields([head, tail]))))
 }
 
@@ -370,7 +384,7 @@ fn array<const N: usize>(mut from: impl Iterator<Item = Value>) -> [Value; N] {
 }
 
 /// The last number of a range, as in `Range :: { first: Int; last: Int }`.
-pub(crate) fn last(end: i64, inclusive: bool) -> i64 {
+pub fn last(end: i64, inclusive: bool) -> i64 {
     if inclusive { end } else { end.saturating_sub(1) }
 }
 
@@ -391,8 +405,8 @@ impl PartialEq for Value {
                 (Value::Atom(a), Value::Atom(b)) => a == b,
                 (Value::Unit, Value::Unit) => true,
                 (Value::Module(a), Value::Module(b)) => {
-                    let mut same = a.values.0.len() == b.values.0.len();
-                    for (n, v) in a.fields() {
+                    let mut same = a.shape.named == b.shape.named;
+                    for (n, v) in a.named() {
                         match b.get(n) {
                             Some(w) => more.push((v, w)),
                             None => same = false,
@@ -401,7 +415,7 @@ impl PartialEq for Value {
                     same
                 }
                 (Value::Module(m), r @ Value::Range(_)) | (r @ Value::Range(_), Value::Module(m)) => {
-                    m.values.0.len() == 2 && m.fields().all(|(n, v)| r.field(n).as_ref() == Some(v))
+                    m.shape.named == 2 && m.named().all(|(n, v)| r.field(n).as_ref() == Some(v))
                 }
                 (Value::Range(a), Value::Range(b)) => {
                     a.start == b.start && last(a.end, a.inclusive) == last(b.end, b.inclusive)
@@ -443,7 +457,7 @@ impl Value {
         out
     }
 
-    pub(crate) fn write_text(&self, out: &mut String) {
+    pub fn write_text(&self, out: &mut String) {
         use fmt::Write;
         let mut left = vec![Part::Value(self)];
         while let Some(part) = left.pop() {
@@ -497,16 +511,16 @@ impl Value {
                 }
                 Value::CtorFn(tag, _) => write!(out, "<ctor:{}>", tag.name()),
                 Value::Range(r) => write!(out, "{}{}{}", r.start, if r.inclusive { "..=" } else { "..<" }, r.end),
-                Value::Module(m) if m.values.0.is_empty() => out.write_str("{}"),
+                Value::Module(m) if m.shape.named == 0 => out.write_str("{}"),
                 Value::Module(m) => {
                     left.push(Part::Text(" }"));
-                    for (i, (n, v)) in m.fields().enumerate().rev() {
-                        left.push(Part::Value(v));
-                        left.push(Part::Text(" = "));
-                        left.push(Part::Name(n));
+                    for (i, (n, v)) in m.named().rev().enumerate() {
                         if i > 0 {
                             left.push(Part::Text("; "));
                         }
+                        left.push(Part::Value(v));
+                        left.push(Part::Text(" = "));
+                        left.push(Part::Name(n));
                     }
                     out.write_str("{ ")
                 }
@@ -539,7 +553,7 @@ impl fmt::Display for Value {
 
 /// An `IrTypeTag` with its names looked up.
 #[derive(Debug)]
-pub(crate) enum Test {
+pub enum Test {
     Any,
     Int,
     Float,
@@ -562,7 +576,7 @@ pub(crate) enum Test {
 }
 
 impl Test {
-    pub(crate) fn new(tag: &IrTypeTag, ctors: &[(Tag, u16)]) -> Test {
+    pub fn new(tag: &IrTypeTag, ctors: &[(Tag, u16)]) -> Test {
         let all = |ts: &[IrTypeTag]| ts.iter().map(|t| Test::new(t, ctors)).collect();
         match tag {
             IrTypeTag::Any => Test::Any,
@@ -590,7 +604,7 @@ impl Test {
         }
     }
 
-    pub(crate) fn passes(&self, v: &Value) -> bool {
+    pub fn passes(&self, v: &Value) -> bool {
         let each = |tests: &[Test], fields: &[Value]| {
             fields.len() == tests.len() && tests.iter().zip(fields).all(|(t, f)| t.passes(f))
         };

@@ -13,16 +13,23 @@ use crate::span::{FileId, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The functions that every file sees.
-pub const PRELUDE_VALUES: &[&str] = &["println", "eprintln", "panic", "show"];
+pub const PRELUDE_VALUES: &[&str] = &["println", "eprintln", "panic", "show", "derive"];
+
+/// What the names of the prelude's own values start with. Nothing is shown for it.
+pub const PRELUDE: &str = "~prelude";
 
 /// The types and constructors that every file sees, with the ones that are only planned.
 pub const PRELUDE_TYPES: &[&str] = &[
     "Add", "Any", "Applicative", "Args", "Atom", "Bool", "Break", "Clock", "Concat", "Cons", "Continue", "ControlFlow",
     "Div", "Entropy", "Eq", "Equal", "Err", "Error", "F64", "Fallible", "False", "Files", "Float", "Functor", "Greater",
     "Hash", "I64", "Int", "Interacts", "IoError", "Less", "List", "Logs", "Mul", "Neg", "Nil", "None", "Nullable",
-    "Number", "Ok", "Option", "Ord", "Ordering", "Pure", "Range", "Reads", "Rem", "Result", "Sequence", "Showable",
+    "Number", "Ok", "Option", "Ord", "Ordering", "Place", "Pure", "Range", "Reads", "Rem", "Result", "Sequence", "Showable",
     "Some", "Status", "String", "Sub", "Terminal", "True", "Try", "Type", "Void", "Writes",
 ];
+
+/// The body of the implicits that `deriving` stands for, and what `derive` is once it is known to
+/// be the prelude's. `derive.rs` replaces it.
+pub const DERIVE: &str = "~derive";
 
 /// The end of a name that means nothing in its file. No definition has such a name, so another
 /// file's can't be taken for it.
@@ -30,6 +37,21 @@ pub const UNBOUND: &str = "~unbound";
 
 /// Marks a path that starts at a top-level value, whatever its name means where it is used.
 pub const TOP: char = '^';
+
+/// What the name of an `implicit T = …` starts with, which has none in the source.
+pub const IMPLICIT: &str = "implicit~";
+
+/// The same for `implicit e`, which only counts from where it is.
+pub const IMPLICIT_FROM: &str = "implicit~from~";
+
+/// The same for one that `use` activates.
+pub const IMPLICIT_USED: &str = "implicit~used~";
+
+/// A name for the definition of `name` at `span` that nothing else has. Evidence is passed by it,
+/// because another definition may hide `name` where it is needed.
+pub fn evidence_name(name: &str, span: Span) -> String {
+    format!("{name}~at~{}~{}", span.file.0, span.start)
+}
 
 /// Why a name that people may expect to exist doesn't.
 pub fn unbound_note(name: &str) -> Option<&'static str> {

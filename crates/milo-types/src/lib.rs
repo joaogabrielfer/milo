@@ -10,7 +10,7 @@ mod table;
 mod types;
 
 use milo_syntax::ast::{File, TypeExpr};
-use milo_syntax::{Diagnostic, Span};
+use milo_syntax::{about_source, Diagnostic, Span};
 use milo_syntax::hash::{HashMap, HashSet};
 
 pub use table::{TypeAt, TypeTable};
@@ -68,6 +68,49 @@ pub struct Facts {
     /// Types to test for at run time that have types of their own (`{ T :: Int; x: T }`) or take
     /// types that take types (`HasBox Option`), with those replaced by what they are.
     pub tests: HashMap<Span, TypeExpr>,
+    /// The implicit arguments that a use is given, by the expression that takes them: the name of
+    /// what takes them, or all of `f.{…}`.
+    pub evidence: HashMap<Span, Vec<Evidence>>,
+    /// The implicit parameters that inference adds to a function, after the ones it declares, by
+    /// the name of its first clause.
+    pub forwarded: HashMap<Span, Vec<String>>,
+    /// Expressions that become a function of these implicit parameters, because of where they go.
+    pub receives: HashMap<Span, Vec<String>>,
+    /// The types of implicit parameters whose signature the prelude doesn't have yet. Nothing is
+    /// passed for them, as if they weren't there.
+    pub planned: HashSet<Span>,
+}
+
+/// A module for an implicit parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Evidence {
+    /// The argument of `f.{…}` at this place.
+    Given(usize),
+    /// A definition or a parameter, by its `evidence_name`, with the implicit arguments that it
+    /// takes itself.
+    Name(String, Vec<Evidence>),
+    /// A module for a union, made from the ones of its cases.
+    Cases(Cases, Vec<Evidence>),
+}
+
+/// How to tell the cases of a union apart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cases {
+    /// `Eq`, `Hash`, `Showable` or `Error`. `Ord` only for a type without values.
+    pub signature: &'static str,
+    /// The run-time test of each case. The last one is what is left.
+    pub tests: Vec<TypeExpr>,
+}
+
+impl Evidence {
+    /// The names in it.
+    pub fn names(&self) -> Vec<&str> {
+        match self {
+            Evidence::Given(_) => Vec::new(),
+            Evidence::Cases(_, args) => args.iter().flat_map(Evidence::names).collect(),
+            Evidence::Name(n, args) => std::iter::once(n.as_str()).chain(args.iter().flat_map(Evidence::names)).collect(),
+        }
+    }
 }
 
 /// A type or constructor in a module, in terms of what the file declares.
@@ -146,7 +189,7 @@ pub fn check_file(file: &File) -> CheckResult {
         .map(|b| (b.name.clone(), b.span, b.shown.clone()))
         .collect();
     let globals = c.top.iter().map(|b| (b.name.clone(), b.shown.clone())).collect();
-    let mut diagnostics = c.diags;
+    let mut diagnostics: Vec<Diagnostic> = c.diags.into_iter().map(|d| about_source(&file.derived, d)).collect();
     diagnostics.sort_by_key(|d| (d.span.file, d.span.start));
     diagnostics.iter_mut().for_each(|d| file.names.show_in(d));
     for e in &mut c.expected {

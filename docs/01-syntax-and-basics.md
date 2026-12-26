@@ -3,9 +3,9 @@
 ## Lexical Basics
 
 - **Comments:** `//` runs to the end of the line; `/* … */` is a block comment and may nest. `///` is a doc comment for the declaration below it (shorthand for `@doc`, see [Metadata](#compile-time-metadata-)).
-- **Literals:** integers (`42`, `1_000`, `0xff`), floats (`1.0`, `2.5e3`; digits are required on both sides of the dot), strings (`"hi"`, see [Strings](#strings)), atoms (`$timeout`, `$card`), and unit `()`.
+- **Literals:** integers (`42`, `1_000`, `0xff`), floats (`1.0`, `2.5e3`; digits are required on both sides of the dot), strings (`"hi"`, see [Strings](#strings)), atoms (`$timeout`, `$card`), and unit `()`. An integer literal has to fit in an `Int`. `9223372036854775808` may only be written directly after a unary `-`, in expressions, patterns and range bounds, for the smallest `Int`.
 - **Names:** values, functions and modules are `snake_case`, types and constructors `PascalCase`, constants `SCREAMING_SNAKE_CASE`, type variables `'PascalCase` (see the [naming table](./README.md#naming-conventions)). In patterns, a `PascalCase` name is always a constructor, never a variable binder.
-- **Keywords:** `case of with if then else is for in use import implicit except as and or not todo` (plus contextual `self` inside `use … { … }` and `module` as a file-level definition target). The full token list is in [§6](./06-reference.md).
+- **Keywords:** `case of with if then else is for in use import implicit deriving except as and or not todo` (plus contextual `self` inside `use … { … }` and `module` as a file-level definition target). The full token list is in [§6](./06-reference.md).
 
 ## Definition Operators
 
@@ -77,6 +77,7 @@ Shape ::=
 - **Every alternative introduces a new constructor:** payloads may be written as bare types (`Circle Float`) or named parameters (`Circle (radius: Float)`). Parameters on the type make its constructors generic (`Option T ::= Some T | None`).
 - **No mixing:** `::=` only introduces new constructors. To combine existing types, constructors, or atoms, use a plain union: `AppError :: FileError | NetError | $timeout`.
 - **Named construction** comes free from module parameters: `Rect { width: Float; height: Float }` is built as `Rect { width = 2.0; height = 3.0 }`.
+- **`deriving Eq, Ord`** at the end of a head, a `::=`, or the type of a module gives the type those instances ([§3](./03-implicits.md#derivation)).
 - **A leading `|`** is optional, as in matches and plain unions. Introducing a name already imported shadows it (flagged by the `shadowing` lint).
 
 ## Scope and Recursion
@@ -405,7 +406,7 @@ new x := …
 | `@lints.<name> = $allow \| $warn \| $deny` | Lint level for this declaration (or the whole file via `@module.lints.<name>`). |
 | `@hidden` | Omitted from generated documentation and from the enclosing module's `.@source` excerpts. |
 | `@test` | Run by `milo test` against a fake effect root. A test follows the same result protocol as `main` (see [§4](./04-patterns-and-errors.md#program-entry-point)). |
-| `@expect = value` | `milo test` evaluates the binding and compares it with `value` using `Eq`. |
+| `@expect = value` | `milo test` evaluates the binding and compares it with `value`, part by part. The type doesn't need an `Eq`. |
 | `@expect_type = Type` | `milo test` compares the binding's inferred type with `Type`. The only attribute whose value is a type. |
 | `@expect_error = $code` | The binding must fail to type-check with the diagnostic `$code`. It is excluded from the program but keeps its metadata. |
 | `@builtin` | The declaration has no body because the toolchain implements it. Only allowed in `std`. |

@@ -6,17 +6,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// A register: an index into the ones of the function that runs.
-pub(crate) type Reg = u32;
+pub type Reg = u32;
 
 /// Where an instruction reads a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Src(pub(crate) u32);
+pub struct Src(pub u32);
 
 impl Src {
     const KIND: u32 = 30;
-    pub(crate) const COPY: u32 = 0;
-    pub(crate) const TAKE: u32 = 1;
-    pub(crate) const CONST: u32 = 2;
+    pub const COPY: u32 = 0;
+    pub const TAKE: u32 = 1;
+    pub const CONST: u32 = 2;
 
     fn new(kind: u32, index: usize) -> Src {
         assert!(index < 1 << Self::KIND, "a function is too big");
@@ -24,38 +24,38 @@ impl Src {
     }
 
     /// A register that is still needed.
-    pub(crate) fn copy(r: Reg) -> Src {
+    pub fn copy(r: Reg) -> Src {
         Src::new(Self::COPY, r as usize)
     }
 
     /// A register that nobody reads later, so the value can move out of it.
-    pub(crate) fn take(r: Reg) -> Src {
+    pub fn take(r: Reg) -> Src {
         Src::new(Self::TAKE, r as usize)
     }
 
     /// An index into `Chunk::consts`.
-    pub(crate) fn constant(i: usize) -> Src {
+    pub fn constant(i: usize) -> Src {
         Src::new(Self::CONST, i)
     }
 
     /// An index into the captures of the closure that runs.
-    pub(crate) fn capture(i: u16) -> Src {
+    pub fn capture(i: u16) -> Src {
         Src::new(3, i as usize)
     }
 
     #[inline(always)]
-    pub(crate) fn kind(self) -> u32 {
+    pub fn kind(self) -> u32 {
         self.0 >> Self::KIND
     }
 
     #[inline(always)]
-    pub(crate) fn index(self) -> usize {
+    pub fn index(self) -> usize {
         (self.0 & ((1 << Self::KIND) - 1)) as usize
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cmp {
+pub enum Cmp {
     Eq,
     Ne,
     Lt,
@@ -67,7 +67,7 @@ pub(crate) enum Cmp {
 /// An instruction. `to` is the register for the result, or the instruction to jump to when it is
 /// called `at`. `first` is the first of some registers in a row.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Op {
+pub enum Op {
     Move { to: Reg, from: Src },
     Global { to: Reg, slot: u32 },
     /// A function that has the captures of the one that runs.
@@ -146,39 +146,39 @@ const _: () = assert!(std::mem::size_of::<Op>() == 16);
 
 /// The code of a function, or of a top-level value.
 #[derive(Debug)]
-pub(crate) struct Chunk {
-    pub(crate) name: String,
-    pub(crate) arity: u16,
+pub struct Chunk {
+    pub name: String,
+    pub arity: u16,
     /// How many registers it needs.
-    pub(crate) regs: u32,
-    pub(crate) code: Vec<Op>,
-    pub(crate) consts: Vec<Value>,
-    pub(crate) tests: Vec<Test>,
-    pub(crate) fields: Vec<FieldUse>,
-    pub(crate) modules: Vec<ModuleSpec>,
-    pub(crate) tables: Vec<Table>,
+    pub regs: u32,
+    pub code: Vec<Op>,
+    pub consts: Vec<Value>,
+    pub tests: Vec<Test>,
+    pub fields: Vec<FieldUse>,
+    pub modules: Vec<ModuleSpec>,
+    pub tables: Vec<Table>,
 }
 
 /// A place in the program that reads a field.
 #[derive(Debug)]
-pub(crate) struct FieldUse {
-    pub(crate) name: Name,
+pub struct FieldUse {
+    pub name: Name,
     /// The shape of the last module seen here, and where the field is in it.
-    pub(crate) seen: Cell<(u32, u32)>,
+    pub seen: Cell<[u32; 2]>,
 }
 
 #[derive(Debug)]
-pub(crate) struct ModuleSpec {
-    pub(crate) shape: Rc<Shape>,
+pub struct ModuleSpec {
+    pub shape: Rc<Shape>,
     /// The fields to copy from a module that may not have them; empty if there are none.
-    pub(crate) if_present: Vec<bool>,
+    pub if_present: Vec<bool>,
 }
 
 /// Where to go for each constructor.
 #[derive(Debug)]
-pub(crate) struct Table {
+pub struct Table {
     /// The tag of the first of `at`.
-    pub(crate) first: u32,
-    pub(crate) at: Vec<u32>,
-    pub(crate) other: u32,
+    pub first: u32,
+    pub at: Vec<u32>,
+    pub other: u32,
 }

@@ -42,16 +42,16 @@ struct Frame {
 /// How many calls can wait for the one that they made, and how many registers they can use
 /// together. Without a limit, a recursion that never ends would use all the memory of the
 /// machine. This is up to about 1 GB; a tail call doesn't wait, so loops have no limit.
-const MOST_CALLS: usize = 1_000_000;
+pub const MOST_CALLS: usize = 1_000_000;
 const MOST_REGISTERS: usize = 1 << 26;
 
 #[cold]
-fn too_deep<T>(calls: usize) -> Result<T> {
+pub fn too_deep<T>(calls: usize) -> Result<T> {
     fail(format!("stack overflow: {calls} calls are waiting for another one to return"))
 }
 
 #[cold]
-fn fail<T>(message: impl Into<String>) -> Result<T> {
+pub fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(RuntimeError { message: message.into() })
 }
 
@@ -393,14 +393,8 @@ impl Vm {
                     }
                     Op::ConcatAll { to, first, count } => {
                         let parts = &regs[first as usize..(first + count) as usize];
-                        let mut text = String::with_capacity(parts.iter().map(|p| if let Value::String(s) = p { s.len() } else { 0 }).sum());
-                        for p in parts {
-                            let Value::String(s) = p else {
-                                return fail(format!("cannot interpolate non-string `{p}`"));
-                            };
-                            text.push_str(s);
-                        }
-                        set(&mut regs[to as usize], Value::string(text));
+                        let text = concat_all(parts)?;
+                        set(&mut regs[to as usize], text);
                     }
                     Op::MatchFail => return fail("non-exhaustive pattern match"),
 
@@ -533,20 +527,25 @@ fn clear(regs: &mut [Value]) {
     }
 }
 
-fn check_arity(chunk: &Chunk, count: usize) -> Result<()> {
+pub fn check_arity(chunk: &Chunk, count: usize) -> Result<()> {
     if count == chunk.arity as usize {
         return Ok(());
     }
-    fail(format!("function `{}` expects {} argument(s), got {count}", chunk.name, chunk.arity))
+    wrong_arity(&chunk.name, chunk.arity, count)
 }
 
 #[cold]
-fn overflow<T>(a: i64, op: &str, b: i64) -> Result<T> {
+pub fn wrong_arity<T>(name: &str, arity: u16, count: usize) -> Result<T> {
+    fail(format!("function `{name}` expects {arity} argument(s), got {count}"))
+}
+
+#[cold]
+pub fn overflow<T>(a: i64, op: &str, b: i64) -> Result<T> {
     fail(format!("integer overflow in `{a} {op} {b}`"))
 }
 
 #[cold]
-fn wrong_operands<T>(op: &str, a: &Value, b: &Value) -> Result<T> {
+pub fn wrong_operands<T>(op: &str, a: &Value, b: &Value) -> Result<T> {
     fail(match op {
         "+" => format!("cannot add `{a}` and `{b}`"),
         "-" => format!("cannot subtract `{a}` and `{b}`"),
@@ -557,13 +556,13 @@ fn wrong_operands<T>(op: &str, a: &Value, b: &Value) -> Result<T> {
 }
 
 #[cold]
-fn not_bool<T>(v: &Value, not: bool) -> Result<T> {
+pub fn not_bool<T>(v: &Value, not: bool) -> Result<T> {
     let what = if not { "`not`" } else { "`if` condition" };
     fail(format!("{what} expects Bool, got `{v}`"))
 }
 
 #[inline(always)]
-fn compare(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
+pub fn compare(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
     let order = match (a, b) {
         (Value::Int(a), Value::Int(b)) => a.cmp(b),
         _ => return compare_others(cmp, a, b),
@@ -583,7 +582,7 @@ fn holds(cmp: Cmp, order: Ordering) -> bool {
     }
 }
 
-fn compare_others(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
+pub fn compare_others(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
     let order = match (a, b) {
         _ if cmp == Cmp::Eq => return Ok(a == b),
         _ if cmp == Cmp::Ne => return Ok(a != b),
@@ -594,7 +593,18 @@ fn compare_others(cmp: Cmp, a: &Value, b: &Value) -> Result<bool> {
     Ok(holds(cmp, order))
 }
 
-fn concat(a: Value, b: &Value) -> Result<Value> {
+pub fn concat_all(parts: &[Value]) -> Result<Value> {
+    let mut text = String::with_capacity(parts.iter().map(|p| if let Value::String(s) = p { s.len() } else { 0 }).sum());
+    for p in parts {
+        let Value::String(s) = p else {
+            return fail(format!("cannot interpolate non-string `{p}`"));
+        };
+        text.push_str(s);
+    }
+    Ok(Value::string(text))
+}
+
+pub fn concat(a: Value, b: &Value) -> Result<Value> {
     match (a, b) {
         (Value::String(mut a), Value::String(b)) => {
             // Text that nobody else has can grow where it is.
@@ -617,18 +627,18 @@ fn concat(a: Value, b: &Value) -> Result<Value> {
 
 /// Reads a field. The ones of a module are always in the same place if it has the same shape.
 #[inline]
-fn field_of(v: &Value, field: &FieldUse) -> Option<Value> {
+pub fn field_of(v: &Value, field: &FieldUse) -> Option<Value> {
     let Value::Module(m) = v else { return v.field(field.name) };
-    let (shape, at) = field.seen.get();
+    let [shape, at] = field.seen.get();
     if shape == m.shape.id {
         return Some(m.values.0[at as usize].clone());
     }
     let at = m.shape.index(field.name)?;
-    field.seen.set((m.shape.id, at as u32));
+    field.seen.set([m.shape.id, at as u32]);
     Some(m.values.0[at].clone())
 }
 
-fn module(spec: &ModuleSpec, values: impl Iterator<Item = Value>) -> Value {
+pub fn module(spec: &ModuleSpec, values: impl Iterator<Item = Value>) -> Value {
     if spec.if_present.is_empty() {
         return Value::Module(Rc::new(ModuleObj { shape: spec.shape.clone(), values: ManyFields(values.collect()) }));
     }
@@ -644,7 +654,7 @@ fn module(spec: &ModuleSpec, values: impl Iterator<Item = Value>) -> Value {
 }
 
 /// What a `for` keeps while it goes through `source`.
-fn iterator(source: Value) -> Result<Value> {
+pub fn iterator(source: Value) -> Result<Value> {
     let numbers = |next, end, inclusive| {
         let done = if inclusive { next > end } else { next >= end };
         Internal::Numbers { next, end, inclusive, done }
@@ -663,7 +673,7 @@ fn iterator(source: Value) -> Result<Value> {
 }
 
 #[inline]
-fn next(i: &mut Internal) -> Result<Option<Value>> {
+pub fn next(i: &mut Internal) -> Result<Option<Value>> {
     Ok(match i {
         Internal::Numbers { done: true, .. } => None,
         Internal::Numbers { next, end, inclusive, done } => {
@@ -694,7 +704,7 @@ fn next(i: &mut Internal) -> Result<Option<Value>> {
 }
 
 /// Calls something that isn't a closure.
-fn apply(callee: Value, args: Vec<Value>, io: &mut dyn RuntimeIo) -> Result<Value> {
+pub fn apply(callee: Value, args: Vec<Value>, io: &mut dyn RuntimeIo) -> Result<Value> {
     match callee {
         Value::Builtin(b) => match &args[..] {
             [arg] => run_builtin(b, arg, io),
@@ -708,7 +718,7 @@ fn apply(callee: Value, args: Vec<Value>, io: &mut dyn RuntimeIo) -> Result<Valu
     }
 }
 
-fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<Value> {
+pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<Value> {
     let line = || {
         let mut text = arg.show_text();
         text.push('\n');
@@ -723,7 +733,48 @@ fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<Valu
                 _ => Value::string(arg.show_text()),
             });
         }
+        BuiltinId::Quoted => {
+            let Value::String(s) = arg else { return fail(format!("`quoted` expects a string, got {arg}")) };
+            return Ok(Value::string(quoted(s)));
+        }
+        BuiltinId::HashOf => return hash_of(arg),
         BuiltinId::Panic => return fail(format!("panic: {arg}")),
     }
     Ok(Value::Unit)
+}
+
+/// `s` as the source writes it: `"a\"b"`.
+fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    let mut rest = s.chars().peekable();
+    while let Some(c) = rest.next() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            // `$(` would start an interpolation.
+            '$' if rest.peek() == Some(&'(') => out.push_str("\\$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The same for the same value in every run.
+fn hash_of(v: &Value) -> Result<Value> {
+    // FNV-1a.
+    let of = |bytes: &[u8]| bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+    let n = match v {
+        Value::Int(n) => of(&n.to_le_bytes()),
+        // `0.0 == -0.0`.
+        Value::Float(x) => of(&if *x == 0.0 { 0.0f64 } else { *x }.to_bits().to_le_bytes()),
+        Value::String(s) => of(s.as_bytes()),
+        Value::Atom(a) => of(a.text().as_bytes()),
+        other => return fail(format!("`{other}` can't be hashed")),
+    };
+    Ok(Value::Int((n >> 33) as i64))
 }

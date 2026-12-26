@@ -1,0 +1,315 @@
+//! Implicit arguments. The type checker chose them (`Facts::evidence`); here they become ordinary
+//! arguments, so the IR doesn't know about them.
+//!
+//! - A **definition** takes them first, in the same call as the others: `show .{S: …} x` is a
+//!   function of two arguments.
+//! - A **value** with such a type can come from anywhere, so all of them work the same way: it is a
+//!   function of the implicit arguments, which gives the function of the others. `lower_use` makes
+//!   one out of a definition where it isn't called.
+
+use crate::{sources, FnCtx, Lowerer};
+use milo_ir::{FnId, IrExpr, IrExprKind, IrFn, IrStmt};
+use milo_syntax::ast::*;
+use milo_syntax::{evidence_name, pun_expr, union_module, Span};
+use milo_types::Evidence;
+
+/// How many arguments a definition takes.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Takes {
+    pub implicit: usize,
+    pub params: usize,
+}
+
+/// One clause of a function.
+pub(crate) struct Clause<'a> {
+    /// The names of each implicit parameter.
+    pub implicits: Vec<Vec<String>>,
+    pub params: &'a [Pat],
+    pub body: &'a Expr,
+    pub span: Span,
+}
+
+impl Clause<'_> {
+    pub fn takes(&self) -> Takes {
+        Takes { implicit: self.implicits.len(), params: self.params.len() }
+    }
+}
+
+/// The ordinary arguments of a call, which are lowered already.
+pub(crate) struct Call {
+    pub args: Vec<IrExpr>,
+    pub span: Span,
+    pub is_tail: bool,
+}
+
+fn call(callee: IrExpr, args: Vec<IrExpr>, is_tail: bool, span: Span) -> IrExpr {
+    IrExprKind::Call { callee: Box::new(callee), args, is_tail }.at(span)
+}
+
+impl Lowerer {
+    /// `S`, and the name that evidence uses for it.
+    fn parameter_names(&self, implicits: &[SigMember]) -> Vec<Vec<String>> {
+        implicit_params(implicits)
+            .filter(|(_, te)| !self.facts.planned.contains(&te.span))
+            .map(|(id, _)| vec![id.name.clone(), evidence_name(&id.name, id.span)])
+            .collect()
+    }
+
+    // ---- Definitions ---------------------------------------------------------------------
+
+    /// The parameters that inference added to a function.
+    fn forwarded(&self, def: &Def) -> &[String] {
+        let DefLhs::Name(id) = &def.lhs else { return &[] };
+        self.facts.forwarded.get(&id.span).map_or(&[], Vec::as_slice)
+    }
+
+    /// What a function takes, by its first clause.
+    pub(crate) fn takes_of_def(&self, def: &Def) -> Takes {
+        Takes { implicit: self.parameter_names(&def.implicits).len() + self.forwarded(def).len(), params: def.params.len() }
+    }
+
+    pub(crate) fn note_takes(&mut self, id: FnId, takes: Takes) {
+        if takes.implicit > 0 {
+            self.fn_takes.insert(id, takes);
+        }
+    }
+
+    /// Notes what a local function is and takes.
+    pub(crate) fn note_local(&mut self, id: &Ident, slot: u16, fn_id: FnId) {
+        let (takes, key) = (self.fn_takes.get(&fn_id).copied(), self.evidence_key(id));
+        let ctx = self.fn_stack.last_mut().expect("inside a context");
+        if let Some(takes) = takes {
+            ctx.takes.insert(slot, takes);
+        }
+        if let Some(key) = key {
+            ctx.bind_existing(key, slot);
+        }
+    }
+
+    /// The name that evidence uses for the definition `id`, if any does.
+    pub(crate) fn evidence_key(&self, id: &Ident) -> Option<String> {
+        if self.evidence_names.is_empty() {
+            return None;
+        }
+        Some(evidence_name(&id.name, id.span)).filter(|key| self.evidence_names.contains(key))
+    }
+
+    /// Where the evidence `key` is used inside `span`.
+    pub(crate) fn evidence_uses(&self, key: &str, span: Span) -> Vec<Span> {
+        let inside = |s: &Span| s.file == span.file && span.start <= s.start && s.end <= span.end;
+        let uses = self.facts.evidence.iter().filter(|(s, all)| inside(s) && all.iter().any(|e| e.names().contains(&key)));
+        uses.map(|(s, _)| *s).collect()
+    }
+
+    /// The clauses of a function, with the names of all its implicit parameters.
+    pub(crate) fn clauses_of<'a>(&self, clauses: &[(&'a Def, Span)]) -> Vec<Clause<'a>> {
+        let first = clauses[0].0;
+        let added = self.forwarded(first);
+        let clause = |(def, span): &(&'a Def, Span)| {
+            let own = if def.implicits.is_empty() { &first.implicits } else { &def.implicits };
+            let mut implicits = self.parameter_names(own);
+            implicits.extend(added.iter().map(|key| vec![key.clone()]));
+            Clause { implicits, params: &def.params, body: &def.body, span: *span }
+        };
+        clauses.iter().map(clause).collect()
+    }
+
+    // ---- Uses ----------------------------------------------------------------------------
+
+    /// What the definition that `name` is here takes, if some of it is implicit.
+    fn takes_of(&self, name: &str) -> Option<Takes> {
+        for ctx in self.fn_stack.iter().rev() {
+            if let Some(slot) = ctx.lookup_local(name) {
+                return ctx.takes.get(&slot).copied();
+            }
+            if let Some(id) = ctx.lookup_sibling(name) {
+                return self.fn_takes.get(&id).copied();
+            }
+        }
+        let slot = *self.global_names.get(name)?;
+        self.fn_takes.get(&self.globals[slot as usize].fn_id?).copied()
+    }
+
+    /// Whether a call of `callee` passes it implicit arguments.
+    pub(crate) fn takes_implicitly(&self, callee: &Expr) -> bool {
+        match &callee.kind {
+            ExprKind::Paren(e) => !self.facts.receives.contains_key(&callee.span) && self.takes_implicitly(e),
+            ExprKind::Ident(_) | ExprKind::ImplicitApp { .. } => self.facts.evidence.contains_key(&callee.span),
+            _ => false,
+        }
+    }
+
+    /// The implicit arguments for the value of `e`.
+    pub(crate) fn evidence_at(&mut self, e: &Expr) -> Option<Vec<IrExpr>> {
+        let evidence = self.facts.evidence.get(&e.span)?.clone();
+        Some(evidence.iter().map(|x| self.lower_evidence(x, &[], e.span)).collect())
+    }
+
+    fn lower_evidence(&mut self, e: &Evidence, given: &[IrExpr], span: Span) -> IrExpr {
+        match e {
+            Evidence::Given(i) => given[*i].clone(),
+            Evidence::Name(key, args) => {
+                let args: Vec<IrExpr> = args.iter().map(|a| self.lower_evidence(a, given, span)).collect();
+                let evidence = Some(args).filter(|a| !a.is_empty());
+                self.lower_name(key, evidence, None, span)
+            }
+            Evidence::Cases(cases, args) => {
+                let args = args.iter().map(|a| self.lower_evidence(a, given, span)).collect();
+                self.with_evidence(args, span, |l, names| l.lower_expr(&union_module(cases.signature, &cases.tests, names), false))
+            }
+        }
+    }
+
+    /// Lowers a name, or `f.{…}`, with the implicit arguments that it is given.
+    pub(crate) fn lower_use(&mut self, e: &Expr, args: Option<Call>, exclude: Option<&[Ident]>) -> IrExpr {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.lower_use(inner, args, exclude),
+            ExprKind::ImplicitApp { target, args: given } => {
+                let given: Vec<IrExpr> = given
+                    .iter()
+                    .map(|a| match a {
+                        ImplicitArg::Positional(x) | ImplicitArg::Named { value: x, .. } => self.lower_expr_excluding(x, exclude, false),
+                        ImplicitArg::Pun(path, _) => self.lower_expr_excluding(&pun_expr(path), exclude, false),
+                    })
+                    .collect();
+                let evidence = self.facts.evidence.get(&e.span).cloned();
+                let evidence = evidence.map(|all| all.iter().map(|x| self.lower_evidence(x, &given, e.span)).collect());
+                let mut target = &**target;
+                while let ExprKind::Paren(inner) = &target.kind {
+                    target = inner;
+                }
+                match &target.kind {
+                    ExprKind::Ident(name) => self.lower_name(name, evidence, args, target.span),
+                    _ => {
+                        let value = self.lower_expr_excluding(target, exclude, false);
+                        self.apply_value(value, evidence, args, e.span)
+                    }
+                }
+            }
+            ExprKind::Ident(name) => {
+                let evidence = self.evidence_at(e);
+                self.lower_name(name, evidence, args, e.span)
+            }
+            _ => unreachable!("only names are used like this"),
+        }
+    }
+
+    pub(crate) fn lower_name(&mut self, name: &str, evidence: Option<Vec<IrExpr>>, args: Option<Call>, span: Span) -> IrExpr {
+        let Some(takes) = self.takes_of(name) else {
+            let value = self.resolve_ident(name, span);
+            return self.apply_value(value, evidence, args, span);
+        };
+        let Some(evidence) = evidence else {
+            // The value itself. A definition with no other parameters is one already.
+            if takes.params == 0 {
+                return self.resolve_ident(name, span);
+            }
+            return self.closure(takes.implicit, span, |l, evidence| {
+                l.closure(takes.params, span, |l, args| {
+                    let evidence = evidence.iter().map(|n| l.resolve_ident(n, span));
+                    let all = evidence.collect::<Vec<_>>().into_iter().chain(args.iter().map(|n| l.resolve_ident(n, span)));
+                    let all = all.collect();
+                    call(l.resolve_ident(name, span), all, true, span)
+                })
+            });
+        };
+        match args {
+            Some(c) if c.args.len() == takes.params => {
+                let all = evidence.into_iter().chain(c.args).collect();
+                call(self.resolve_ident(name, span), all, c.is_tail, c.span)
+            }
+            None if takes.params == 0 => call(self.resolve_ident(name, span), evidence, false, span),
+            args => {
+                // The evidence is made once, however often the function is called.
+                let value = self.with_evidence(evidence, span, |l, names| {
+                    l.closure(takes.params, span, |l, args| {
+                        let all = names.iter().chain(args).map(|n| l.resolve_ident(n, span)).collect();
+                        call(l.resolve_ident(name, span), all, true, span)
+                    })
+                });
+                match args {
+                    Some(c) => call(value, c.args, c.is_tail, c.span),
+                    None => value,
+                }
+            }
+        }
+    }
+
+    /// What `body` makes where the evidence has the names that it gets.
+    fn with_evidence(&mut self, evidence: Vec<IrExpr>, span: Span, body: impl FnOnce(&mut Self, &[String]) -> IrExpr) -> IrExpr {
+        let id = self.fresh_block();
+        self.fn_stack.last_mut().expect("inside a context").scopes.push(Default::default());
+        let mut stmts = Vec::new();
+        let mut names = Vec::new();
+        for value in evidence {
+            let n = self.fresh_name("evidence~");
+            let slot = self.fn_stack.last_mut().expect("still there").alloc_local(Some(n.clone()));
+            stmts.push(IrStmt::StoreLocal { slot, value });
+            names.push(n);
+        }
+        let value = body(self, &names);
+        self.fn_stack.last_mut().expect("still there").scopes.pop();
+        IrExprKind::Block { id, stmts, result: Box::new(value) }.at(span)
+    }
+
+    /// Calls a value with its implicit arguments, and then with the others.
+    fn apply_value(&mut self, value: IrExpr, evidence: Option<Vec<IrExpr>>, args: Option<Call>, span: Span) -> IrExpr {
+        let value = match evidence {
+            Some(evidence) => call(value, evidence, false, span),
+            None => value,
+        };
+        match args {
+            Some(c) => call(value, c.args, c.is_tail, c.span),
+            None => value,
+        }
+    }
+
+    // ---- Functions of implicit arguments ---------------------------------------------------
+
+    /// A function whose body `body` makes from the names of its parameters.
+    fn closure(&mut self, arity: usize, span: Span, body: impl FnOnce(&mut Self, &[String]) -> IrExpr) -> IrExpr {
+        let names: Vec<String> = (0..arity).map(|_| self.fresh_name("implicit~")).collect();
+        self.closure_of(&names, span, |l| body(l, &names))
+    }
+
+    fn closure_of(&mut self, params: &[String], span: Span, body: impl FnOnce(&mut Self) -> IrExpr) -> IrExpr {
+        let fn_id = FnId(self.functions.len() as u32);
+        let name = self.fresh_name("lambda");
+        let unit = IrExprKind::Unit.at(span);
+        self.functions.push(IrFn { id: fn_id, name, arity: params.len() as u16, num_locals: 0, body: unit, span });
+        self.fn_stack.push(FnCtx::new(Vec::new(), Vec::new()));
+        for n in params {
+            self.fn_stack.last_mut().expect("just pushed").alloc_local(Some(n.clone()));
+        }
+        let body = body(self);
+        let ctx = self.fn_stack.pop().expect("just pushed");
+        let f = &mut self.functions[fn_id.0 as usize];
+        (f.num_locals, f.body) = (ctx.next_local, body);
+        IrExprKind::MakeClosure { fn_id, captures: sources(ctx.captures) }.at(span)
+    }
+
+    /// Lowers `expr`, if what it goes to gives it implicit arguments.
+    pub(crate) fn lower_receiving(&mut self, expr: &Expr, exclude: Option<&[Ident]>) -> Option<IrExpr> {
+        let keys = self.facts.receives.remove(&expr.span)?;
+        let value = self.closure_of(&keys, expr.span, |l| l.lower_expr_excluding(expr, exclude, true));
+        self.facts.receives.insert(expr.span, keys);
+        Some(value)
+    }
+
+    /// `\.{L: Logs} x => …`
+    pub(crate) fn lower_taking_lambda(&mut self, implicits: &[SigMember], params: &[Pat], body: &Expr, span: Span) -> IrExpr {
+        if self.parameter_names(implicits).is_empty() {
+            return self.lower_lambda(params, body, span);
+        }
+        let name = self.fresh_name("lambda");
+        let outer = Clause { implicits: self.parameter_names(implicits), params: &[], body, span };
+        if params.is_empty() {
+            return self.lower_closure_clauses(&name, Vec::new(), &[outer], span);
+        }
+        let rest = Expr {
+            kind: ExprKind::Lambda { implicits: Vec::new(), params: params.to_vec(), ret: None, body: Box::new(body.clone()) },
+            span,
+        };
+        self.lower_closure_clauses(&name, Vec::new(), &[Clause { body: &rest, ..outer }], span)
+    }
+}

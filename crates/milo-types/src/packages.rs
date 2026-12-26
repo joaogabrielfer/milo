@@ -245,6 +245,7 @@ impl Solver {
         fn go(s: &Solver, t: &Ty, seen: &mut Vec<VarId>, out: &mut Vec<Vec<Ty>>) {
             match &t.kind {
                 TyKind::Fn(ps, _) => out.push(ps.clone()),
+                TyKind::Needs(_, r) => go(s, r, seen, out),
                 TyKind::Var(v) if !seen.contains(v) => {
                     seen.push(*v);
                     s.vars[v.0 as usize].upper.iter().for_each(|u| go(s, u, seen, out));

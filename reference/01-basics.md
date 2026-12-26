@@ -12,7 +12,7 @@ Milo supports three comment forms:
 
 | Type | Runtime Representation | Examples |
 |---|---|---|
-| `Int` (`I64`) | Signed 64-bit integer; arithmetic overflow and division/remainder by zero panic at runtime. | `42`, `1_000_000`, `0xff`, `0b1010`, `0o755` |
+| `Int` (`I64`) | Signed 64-bit integer; arithmetic overflow and division/remainder by zero panic at runtime. The smallest one is written with its `-`: without it, the number is one too many. | `42`, `1_000_000`, `0xff`, `0b1010`, `0o755`, `-9_223_372_036_854_775_808` |
 | `Float` (`F64`) | IEEE 754 64-bit floating-point number; digits are required on both sides of `.`. | `1.0`, `3.14159`, `2.5e3` |
 | `Bool` | Boolean constructors `True` and `False`. | `True`, `False` |
 | `String` | UTF-8 text with escapes `\n`, `\t`, `\r`, `\\`, `\"`, `\$` and `$(expr)` interpolation. | `"hello"`, `"sum = $(1 + 2)"` |

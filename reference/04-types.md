@@ -282,10 +282,20 @@ either (o: Option Int) := case o of
 none_case := either None
 ```
 
-- **Literals and ranges are exact.** After `| 0..=9 =>`, what is left of an `Int` is everything else, so the match needs a final `_`. The smallest `Int` can't be written yet (`std.int.MIN` arrives with modules), so ranges alone never cover `Int`.
+- **Literals and ranges are exact.** After `| 0..=9 =>`, what is left of an `Int` is everything else, so the match needs a final `_`, or ranges up to both ends of `Int`, as below.
 - **A guard may fail,** so a guarded branch covers nothing.
 - **An unannotated scrutinee** gets the type its branches describe: constructors stand for their whole sum, and literals for `Int`, `Float` or `String`.
 - **`with` never needs to cover everything:** the rest passes through.
+
+```milo
+size (n: Int) := case n of
+    | -9_223_372_036_854_775_808..<0 => "negative"
+    | 0..=9 => "digit"
+    | 10..=9_223_372_036_854_775_807 => "large"
+
+@expect = "digit"
+small := size 7
+```
 
 ## Branches Must Be Reachable
 
@@ -611,8 +621,8 @@ f9 x := (f8 x) with Some y => f8 y
 f10 x := (f9 x) with Some y => f9 y
 ```
 
-A definition with a written type ends the growth, because the next ones start from that. Ordinary code is far from the limit: it is 2,000 parts, and functions rarely have more than 40.
+A definition with a written type ends the growth, because the next ones start from that. Ordinary code is far from the limit: it is 2,000 parts, and functions rarely have more than 40. A module or a file has a higher limit, by its number of members.
 
 ## Not Yet Checked
 
-Implicits (`.{S: Showable 'T}`) have an unknown type for now, shown as `?`. An unknown type is compatible with everything, so it never causes an error. The same goes for names from the standard library that don't exist yet, such as `IoError`.
+Names from the standard library that don't exist yet, such as `IoError`, have an unknown type, shown as `?`. An unknown type is compatible with everything, so it never causes an error. [Implicits](./08-implicits.md#not-yet-implemented) of such signatures (`.{W: Writes $out}`) aren't passed.

@@ -1,14 +1,17 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
 use milo_ir::IrProgram;
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
-use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span};
-use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
+use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE};
+use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod backend;
 mod load;
+use backend::Machine;
+pub use backend::Backend;
 pub use load::imported_files;
 pub use milo_types::TypeAt;
 use milo_types::TypeMatch;
@@ -152,6 +155,12 @@ fn split_expect_errors(file: &File) -> (File, Vec<ExpectErrorGroup>) {
         };
         excluded[i] = true;
         i += 1;
+        // The instances that `deriving` makes for a type.
+        while file.items.get(i).is_some_and(|it| group.span.start <= it.span.start && it.span.end <= group.span.end) {
+            excluded[i] = true;
+            group.items.push(i);
+            i += 1;
+        }
         while i < file.items.len()
             && matches!(file.items[i].kind, ItemKind::Def(_))
             && item_def_name(&file.items[i]) == Some(name.as_str())
@@ -178,6 +187,7 @@ fn keep_items(file: &File, keep: impl Fn(usize) -> bool) -> File {
         hides_types: file.hides_types,
         imports: file.imports.iter().filter(|(_, span)| !is_left(span)).cloned().collect(),
         names: file.names.clone(),
+        derived: file.derived.clone(),
         span: file.span,
     }
 }
@@ -451,13 +461,18 @@ pub fn run_file(
 
 /// Runs `main ()` of an already compiled program. `warnings` are passed through to the
 /// output, so a caller can report them before running (as `milo run` does).
-pub fn run_program(
+pub fn run_program(program: IrProgram, io: &mut dyn RuntimeIo, warnings: Vec<Diagnostic>) -> Result<RunOutput, RunFailure> {
+    run_program_with(Backend::default(), program, io, warnings)
+}
+
+pub fn run_program_with(
+    backend: Backend,
     mut program: IrProgram,
     io: &mut dyn RuntimeIo,
     warnings: Vec<Diagnostic>,
 ) -> Result<RunOutput, RunFailure> {
     milo_opt::optimize(&mut program);
-    let mut vm = Vm::compile(&program);
+    let mut vm = Machine::new(backend, &program);
     match vm.run_main(io) {
         Ok(value) => Ok(RunOutput {
             value,
@@ -484,6 +499,10 @@ pub fn exit_status(result: &Value) -> (i32, Option<String>) {
 /// Run all `@expect`, `@expect_type`, `@test` and `@expect_error` bindings in `file` against a fake
 /// captured IO root. Warnings are returned in `diagnostics` but don't fail the report.
 pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
+    test_file_with(Backend::default(), db, file)
+}
+
+pub fn test_file_with(backend: Backend, db: &dyn SourceDb, file: FileId) -> TestReport {
     let (compiled, expected_types) = compile(db, file, &mut Stages::default());
     let Some(mut program) = compiled.program else {
         return TestReport {
@@ -510,7 +529,7 @@ pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
     results.extend(expected_types.iter().map(|e| check_expect_type(db.source(file), e)));
 
     milo_opt::optimize(&mut program);
-    let mut vm = Vm::compile(&program);
+    let mut vm = Machine::for_tests(backend, &program);
     let mut io = BufferedIo::default();
     if let Err(err) = vm.initialize(&mut io) {
         results.push(TestCaseResult {
@@ -524,9 +543,9 @@ pub fn test_file(db: &dyn SourceDb, file: FileId) -> TestReport {
         };
     }
 
-    for exp in &program.expects {
-        let actual = vm.get_global(exp.actual_global).clone();
-        match vm.eval_expr(&exp.expected, &mut io) {
+    for (i, exp) in program.expects.iter().enumerate() {
+        let actual = vm.global(exp.actual_global);
+        match vm.expected(&program, i, &mut io) {
             Ok(expected) => {
                 if actual == expected {
                     results.push(TestCaseResult {
@@ -608,9 +627,9 @@ pub fn render_diagnostics_with(
     // Finding the lines of a file takes as long as reading it, so each file does it once.
     let lines: RefCell<HashMap<FileId, Rc<LineIndex>>> = RefCell::default();
     let lookup = |file| {
-        let src = db.source(file);
+        let (name, src) = if file == PRELUDE_FILE { (PRELUDE_PATH, PRELUDE_SOURCE) } else { (db.file_name(file), db.source(file)) };
         let index = lines.borrow_mut().entry(file).or_insert_with(|| Rc::new(LineIndex::new(src))).clone();
-        (db.file_name(file), src, index)
+        (name, src, index)
     };
     for (i, d) in diagnostics.iter().enumerate() {
         if i > 0 {

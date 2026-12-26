@@ -1,12 +1,9 @@
-/// How derivation looks in a program, once implicits exist (M5). It parses today, and
-/// `by_hand.milo` runs the same design with everything passed by hand.
+/// How derivation looks in a program, once operators and `show` use implicits.
 
-use std.json { Json }
+// ---- Asking for instances -----------------------------------------------------------------------
 
-// ---- Nothing to write ---------------------------------------------------------------------------
-
-Server :: { host: String; port: Int }
-Priority ::= Low | Mid Int | Urgent
+Server :: { host: String; port: Int } deriving Eq, Showable
+Priority ::= Low | Mid Int | Urgent deriving Eq, Ord, Showable
 
 db: Server = { host = "db"; port = 80 }
 
@@ -23,45 +20,56 @@ nested := show (Some (Mid (-1)))
 @expect = True
 ordered := Low < Mid 1 and Mid 1 < Mid 2 and Mid 9 < Urgent
 
-// A generic function asks for the evidence, and the call derives it for `Server`.
-contains .{E: Eq 'T} (xs: List 'T) (x: 'T) -> Bool = case xs of
-    | [] => False
-    | [y, ..rest] => E.eq x y or contains rest x
+Date :: { year: Int; month: Int; day: Int } deriving Ord
+new_year: Date = { year = 2025; month = 1; day = 1 }
+eve: Date = { year = 2024; month = 12; day = 31 }
 
 @expect = True
-found := contains [db] db
+sooner := eve < new_year
 
-// ---- One hand-written part ----------------------------------------------------------------------
+// Tuples, atoms and unions don't ask.
+@expect = True
+composed := (db, $on) == (db, $on)
+
+// The long form is for types of other files, or for one instance of a type.
+Tree T ::= Leaf | Node (Tree T) T (Tree T)
+implicit .{E: Eq 'T} -> Eq (Tree 'T) = derive
+
+@expect = True
+trees := Node Leaf 1 Leaf == Node Leaf 1 Leaf
+
+// ---- A hand-written part ------------------------------------------------------------------------
 
 // `Name` ignores case, and so does everything that contains a `Name`.
-Name (text: String)
-
-implicit Eq Name = {
+Name ::= Name String
+@implicit
+eq_name: Eq Name = {
     eq (Name a) (Name b) = std.string.lower a == std.string.lower b
 }
+@implicit
+hash_name: Hash Name = {
+    equality = eq_name
+    hash (Name text) = std.string.hash (std.string.lower text)
+}
+
+Person :: { name: Name; age: Int } deriving Eq, Hash
+ana: Person = { name = Name "Ana"; age = 1 }
 
 @expect = True
-friends := (Name "Ana", 1) == (Name "ANA", 1)
+friends := ana == { ..ana; name = Name "ANA" }
 
-// A derived `Hash Name` would look at the case, so it can't agree with `Eq Name`.
+// ---- Errors -------------------------------------------------------------------------------------
+
+Point :: { x: Int; y: Int } deriving Eq
+Point3 :: { x: Int; y: Int; z: Int }
+
+// `Eq Point` doesn't fit, because it would ignore `z`.
+@expect_error = $unresolvedImplicit
+near (a: Point3) (b: Point3) := a == b
+
+// The field `run` is a function.
 @expect_error = $cannotDerive
-hashed := std.hash.hash (Name "Ana")
-
-// ---- Not derived --------------------------------------------------------------------------------
-
-Handler :: { name: String; run: () -> () }
-
-// the field `run` is a function
-@expect_error = $cannotDerive
-same_handler (a: Handler) (b: Handler) := a == b
-
-// Nobody wrote whether `day` or `year` comes first.
-Date :: { year: Int; month: Int; day: Int }
-
-@expect_error = $cannotDerive
-sooner (a: Date) (b: Date) := a < b
-
-implicit Ord Date = std.ord.by (\(d: Date) => (d.year, d.month, d.day))
+Handler :: { name: String; run: () -> () } deriving Eq
 
 // ---- Sealed types say what they share -----------------------------------------------------------
 
@@ -78,31 +86,7 @@ clock :> Clock = {
     ord_time = summon
     at hours minutes = hours * 60 + minutes
 }
+use implicit clock
 
 @expect = True
 earlier := clock.at 9 30 < clock.at 10 0
-
-// `Showable` isn't in the signature.
-@expect_error = $cannotDerive
-leaked := show (clock.at 9 30)
-
-// ---- Errors: only unions ------------------------------------------------------------------------
-
-ReadError ::= NotFound String | Denied
-
-implicit Error ReadError = {
-    error (NotFound path) = "no file $(path)"
-    error Denied = "not allowed"
-}
-implicit Error $timeout = { error _ = "too slow" }
-
-message (e: ReadError | $timeout) := std.error.error e
-
-@expect = "no file a.txt"
-missing := message (NotFound "a.txt")
-
-// ---- A signature from a library -----------------------------------------------------------------
-
-// `std.json` exports a `Derivable Json`, and `use` activates it.
-@expect = "{\"host\": \"db\", \"port\": 80}"
-sent := std.json.encode db

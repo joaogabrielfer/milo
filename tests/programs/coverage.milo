@@ -172,3 +172,58 @@ maybe_a_pair (v: Int * (Int -> Int) | String) := case v of
     | _ => 0
 @expect_error = $typeMismatch
 other_function (v: Int * (Int -> Int)) := case v of | ((n, f): Int * (Int -> String)) => f n
+
+// ---- Clauses cover the declared type, and no more ----
+
+Step ::= Stay | Turn | Move Int Int
+Short :: Step \ Move Int Int
+
+cost: Short -> Int
+cost Stay = 0
+cost Turn = 1
+@expect = [0, 1]
+costs := [cost Stay, cost Turn]
+
+in_place: (Step \ Move Int Int, Bool) -> Int
+in_place Stay True = 1
+in_place Turn _ = 2
+in_place _ False = 3
+@expect = [1, 2, 3]
+places := [in_place Stay True, in_place Turn True, in_place Stay False]
+
+written_out: Stay | Turn -> Int
+written_out Stay = 0
+written_out Turn = 1
+@expect = 1
+turned := written_out Turn
+
+// One pattern is enough when there is one case.
+inside: (Option 'A \ None) -> 'A
+inside (Some x) = x
+@expect = 3
+taken_out := inside (Some 3)
+
+in_a_list: List Short -> Int
+in_a_list [] = 0
+in_a_list [Stay, ..rest] = in_a_list rest
+in_a_list [Turn, ..rest] = 1 + in_a_list rest
+@expect = 2
+turns := in_a_list [Turn, Stay, Turn]
+
+Costs :: { cost_of: Short -> Int }
+member: Costs = {
+    cost_of Stay = 5
+    cost_of Turn = 6
+}
+@expect = 6
+of_a_member := member.cost_of Turn
+
+@expect_error = $unreachableBranch
+too_many: Short -> Int
+too_many Stay = 0
+too_many Turn = 1
+too_many (Move _ _) = 2
+
+@expect_error = $nonExhaustiveMatch
+too_few: Short -> Int
+too_few Stay = 0

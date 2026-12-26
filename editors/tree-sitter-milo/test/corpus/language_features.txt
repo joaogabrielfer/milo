@@ -303,3 +303,45 @@ g (x: geo.Shape) := x is geo.Dot
       (constructor_path
         (identifier)
         (upper_identifier)))))
+
+================================================================================
+Deriving
+================================================================================
+
+Server :: { port: Int } deriving Eq, Showable
+
+Mode ::= On | Off deriving Ord
+
+implicit Eq Mode = derive
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (type_definition
+    (upper_identifier)
+    (signature_type
+      (signature_member
+        (identifier)
+        (qualified_upper
+          (upper_identifier))))
+    (deriving
+      (qualified_upper
+        (upper_identifier))
+      (qualified_upper
+        (upper_identifier))))
+  (quick_enum_definition
+    (upper_identifier)
+    (constructor_variant
+      (upper_identifier))
+    (constructor_variant
+      (upper_identifier))
+    (deriving
+      (qualified_upper
+        (upper_identifier))))
+  (implicit_definition
+    (type_named
+      (qualified_upper
+        (upper_identifier))
+      (qualified_upper
+        (upper_identifier)))
+    (identifier)))

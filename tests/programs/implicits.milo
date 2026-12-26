@@ -1,0 +1,101 @@
+// Declaring implicits, finding them, giving them, and forwarding what is missing (docs/03).
+Showable T :: { show: T -> String }
+
+@implicit
+show_int: Showable Int = { show x = "i$(x)" }
+
+@implicit
+show_str: Showable String = { show x = "s$(x)" }
+
+@implicit
+showable_list .{S: Showable 'Item} -> Showable (List 'Item) = {
+    show xs = case xs of
+        | [] => "."
+        | [x, ..rest] => S.show x <> "," <> show_rest rest
+    show_rest ys := case ys of
+        | [] => "!"
+        | [y, ..more] => S.show y <> ";" <> show_rest more
+}
+
+implicit .{S: Showable 'T} -> Showable (Option 'T) = {
+    show = \
+        | Some x => "Some $(S.show x)"
+        | None => "None"
+}
+
+alt: Showable Int = { show x = "alt" }
+
+display .{S: Showable 'T} (x: 'T) := S.show x
+
+twice x := display x <> display x
+all xs := display [xs]
+
+@expect = "i42"
+resolved := display 42
+
+@expect = "alt"
+given_by_position := display.{alt} 42
+
+@expect = "alt"
+given_by_name := display.{S = alt} 42
+
+@expect = "alt,alt;!"
+given_to_a_producer := display.{showable_list.{alt}} [1, 2]
+
+@expect = "i1,i2;!"
+derived := display [1, 2]
+
+@expect = "Some i1,!,None,!;!"
+derived_twice := display [[Some 1], [None]]
+
+@expect = "sxsx"
+forwarded_string := twice "x"
+
+@expect = "i1i1"
+forwarded_int := twice 1
+
+@expect = "i3,!"
+forwarded_list := all 3
+
+show_all xs := case xs of
+    | [] => ""
+    | [x, ..r] => display x <> show_all r
+
+@expect = "i1i2"
+recursive := show_all [1, 2]
+
+map xs f := case xs of
+    | [] => []
+    | [x, ..r] => [f x, ..map r f]
+
+@expect = ["i1", "i2"]
+as_an_argument := map [1, 2] display
+
+@expect = ["i1", "i2"]
+in_a_lambda := map [1, 2] (\x => display x)
+
+dd := display
+
+@expect = "i5"
+as_a_value := dd 5
+
+@expect = "local5"
+declared_in_a_block := (
+    @implicit
+    loc: Showable Int = { show x = "local5" };
+    display 5
+)
+
+@expect = "i5"
+activated_after := (
+    r := display 5;
+    implicit alt;
+    r
+)
+
+@expect = "alt"
+activated_in_a_block := (
+    implicit alt;
+    first := twice 5;
+    display 5
+)

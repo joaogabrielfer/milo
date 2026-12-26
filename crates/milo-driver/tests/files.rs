@@ -76,9 +76,12 @@ fn assert_tests_pass(src: &str, expected: usize) {
 
 /// The program in `tests/programs/files`, loaded as the CLI does.
 fn sample() -> (InMemoryDb, FileId) {
+    program("tests/programs/files/main.milo")
+}
+
+fn program(name: &str) -> (InMemoryDb, FileId) {
     let read = |name: &str| fs::read_to_string(repo_root().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
     let mut db = InMemoryDb::new();
-    let name = "tests/programs/files/main.milo";
     let main = db.add_file(name, read(name));
     let mut waiting = vec![main];
     while let Some(file) = waiting.pop() {
@@ -103,6 +106,52 @@ fn a_program_of_several_files_checks_and_runs() {
     let mut io = BufferedIo::default();
     assert!(run_file(&db, main, &mut io).is_ok());
     assert_eq!(io.out, "<12.0> [1, 2]\n");
+}
+
+#[test]
+fn use_activates_implicits() {
+    let (db, main) = program("tests/programs/implicit_files/main.milo");
+    let report = test_file(&db, main);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), 14);
+    for r in &report.results {
+        assert!(r.passed, "failed {}: {:?}", r.name, r.detail);
+    }
+    let types = infer_types(&db, main).unwrap_or_else(|d| panic!("{}", render_diagnostics(&db, &d)));
+    assert!(types.iter().all(|b| !b.ty.contains('~')));
+}
+
+#[test]
+fn derived_instances_go_across_files() {
+    let (db, main) = program("tests/programs/deriving_files/main.milo");
+    let report = test_file(&db, main);
+    assert!(report.diagnostics.is_empty(), "{}", render_diagnostics(&db, &report.diagnostics));
+    assert_eq!(report.results.len(), 4);
+    assert!(report.results.iter().all(|r| r.passed), "{:?}", report.results.iter().map(|r| &r.detail).collect::<Vec<_>>());
+}
+
+#[test]
+fn golden_diagnostics_of_used_implicits() {
+    let show = "--- show.milo
+Shown T :: { shown: T -> String }
+display .{S: Shown 'T} (x: 'T) := S.shown x
+@implicit
+show_int: Shown Int = { shown x = \"$(x)\" }
+@private
+@implicit
+show_string: Shown String = { shown s = s }
+loud := { @implicit loud_int: Shown Int = { shown x = \"$(x)!\" } }
+";
+    let programs = [
+        ("only imported", "show := import \"./show.milo\"\nx := show.display 1\n"),
+        ("except implicit", "use \"./show.milo\" except implicit\nx := show.display 1\n"),
+        ("private", "use \"./show.milo\"\nx := show.display \"a\"\n"),
+        ("two in one scope", "use \"./show.milo\" { display, loud }\nuse loud\nx := display 1\n"),
+        ("not known", "f x := x\nm := f 1\nuse implicit m\n"),
+    ]
+    .map(|(name, main)| (name, format!("{main}{show}")));
+    let programs: Vec<(&str, &str)> = programs.iter().map(|(n, p)| (*n, p.as_str())).collect();
+    assert_golden("diag_used_implicits.golden", &all_diagnostics(&programs));
 }
 
 #[test]
