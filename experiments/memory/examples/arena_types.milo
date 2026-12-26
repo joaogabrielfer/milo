@@ -15,7 +15,7 @@ Arena T :: {
 
 nth (xs: List 'T) (i: Int) -> 'T = case xs of
     | [x, ..rest] => if i == 0 then x else nth rest (i - 1)
-    | [] => panic "can't happen: a pointer always points into its own heap"
+    | [] => unreachable "can't happen: a pointer always points into its own heap"
 
 set (xs: List 'T) (i: Int) (y: 'T) -> List 'T = case xs of
     | [x, ..rest] => if i == 0 then [y, ..rest] else [x, ..(set rest (i - 1) y)]

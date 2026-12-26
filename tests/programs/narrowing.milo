@@ -128,10 +128,9 @@ peel x := if x is None then 0 else x
 @expect = 5
 pl := peel 4 + 1
 
-@expect = 3
-loop_pat := (
+@test
+loop_pat () := (
     for (k, v) in [("a", 1)] => println "$(k)$(v + 1)";
     for i in 1..=2 => println "$(i + 1)";
-    for c in "ab" => println (c <> "!");
-    3
+    for c in "ab" => println (c <> "!")
 )

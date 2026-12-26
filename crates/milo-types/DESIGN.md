@@ -364,7 +364,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 ## Implicits and effects (M5)
 
-`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.3 and half of 5.4 are done: `infer/implicits.rs` and `infer/operators.rs` here, and `implicits.rs` in `milo-hir`.
+`docs/03` is the specification. This is how the compiler gets there. Slices 5.1 to 5.3 and half of 5.4 and 5.5 are done: `infer/implicits.rs` and `infer/operators.rs` here, and `implicits.rs` in `milo-hir`.
 
 **Evidence is an ordinary argument.** The checker writes down, by position in the source, which modules each use is given (`Facts::evidence`), which parameters inference added to a function (`Facts::forwarded`), and which ones a lambda receives (`Facts::receives`). `milo-hir` turns those into parameters and arguments. The IR, its passes and the VM don't know about implicits, so inlining works on them as on anything else.
 
@@ -395,7 +395,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 
 **A requirement whose type is settled skips the stand-ins** (`is_settled`): nothing that a caller chooses reaches it. Without this, a derived enum took cubic time.
 
-**Signatures that the prelude doesn't have yet** (`Writes`) are listed in `Facts::planned`. Nothing is passed for them, and reading from one is an error.
+**Signatures that the prelude doesn't have yet** (`Files`) are listed in `Facts::planned`. Nothing is passed for them, and reading from one is an error.
 
 | Slice | What | Needs |
 |---|---|---|
@@ -403,7 +403,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | **5.2** (done) | Forwarding from `:=` definitions and lambdas; wrappers as values (`map xs show`) | 5.1 |
 | **5.3** (done) | `use`, `use implicit`, `except implicit`; a prelude written in Milo, as the outermost scope | 5.1 |
 | **5.4** (started) | Done: derivation; `==`, `<`, `show`, `println` and `$(…)` through `Eq`, `Ord` and `Showable`. Next: result types that come from evidence (`S.R`), and the operators that need them | 5.2, 5.3 |
-| **5.5** | Effects: `Writes`, the root (`Interacts`), a fake root for `@test`, `Panics` | 5.3 |
+| **5.5** (started) | Done: `Writes`, `Terminal`, `Panics` and the root. Next: `Reads`, `Args`, `Clock` and `Entropy` | 5.3 |
 | **5.6** | `Pure` | 5.5 |
 | **5.7** | `Try`, `Sequence` and `Error` as signatures | 5.4 |
 
@@ -417,6 +417,15 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 - **An instance comes last inside its own definition** (`Candidate::body`). `show_int: Showable Int = { show x = "<$(x)>" }` shows `x` with the one that it wraps, and doesn't call itself forever. A recursive type still finds its own, because nothing else fits.
 - **`f := \x => …` is a definition like `f x := …`** for forwarding (`Def::is_lambda`), except that its body doesn't see its name.
 - **The type of a member comes from the signature** also when the literal is an argument, a branch of an `if` or the end of a block (`want`). Without it, `x` in `{ log x := println "$(x)" }` would need a `Showable` that nobody can pass.
+
+### Effects
+
+`println` needs a `Writes $out` next to its `Showable`, and `panic` and `!!` need a `Panics`. They are requirements like the others.
+
+- **The root is a candidate that only some definitions see.** `~prelude.root` is a module of `Interacts` in the prelude, and it isn't in any scope. The search looks at it last, for `main` and tests (`Root::Everything`), and for `Panics` in values outside of functions (`Root::Stops`).
+- **The prelude's writers wait for it** (`waits_for_the_root`). `terminal_out .{T: Terminal} -> Writes $out` fits anywhere, with its `Terminal` missing. A function would then forward `Terminal`, and no handler of `Writes $out` could get in between. So away from the root it doesn't fit, and the function forwards `Writes $out`. A producer that a file activates is used at once, and what it needs is forwarded.
+- **At the root, the runtime does it** (`Evidence::Native`), unless something in scope could be another `Terminal`. Then the prelude's writers are used with that one.
+- **A function that was given the root's modules** gets the same instructions back when it is copied for them (`Native::Out`, `Native::Root` in `milo-opt`).
 
 ## Recursive types
 

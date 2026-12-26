@@ -7,7 +7,7 @@
 use super::packages::{expr_path, applied_alias};
 use super::*;
 use crate::{Cases, Evidence};
-use milo_syntax::{evidence_name, is_derived, shown_name, Derived, DerivedPart, FileId, DERIVABLE, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, PRELUDE_FILE, TUPLES_FILE};
+use milo_syntax::{evidence_name, is_derived, shown_name, Derived, DerivedPart, FileId, DERIVABLE, IMPLICIT, IMPLICIT_FROM, IMPLICIT_USED, PRELUDE_FILE, ROOT, TUPLES_FILE};
 use std::cell::{Cell, OnceCell, RefCell};
 
 /// How deep producers can need each other (`Showable (List (List …))`).
@@ -109,6 +109,10 @@ pub(super) enum Unmet {
     Forward,
     /// It is an error.
     Refuse,
+    /// The same, for a value outside of functions. The root still lets it stop the program.
+    Value,
+    /// The root gives all effects: `main` and tests.
+    Root,
     /// The function around it decides.
     Defer,
 }
@@ -179,7 +183,7 @@ pub(super) struct Implicits {
     /// How many stand-ins got a name.
     stand_ins: u32,
     input_params: HashMap<String, Rc<[bool]>>,
-    /// The signatures with one parameter that were asked for.
+    /// The signatures that were asked for.
     templates: HashMap<String, Ty>,
     /// A derived module that would fit, but for a type with other fields.
     inexact: Option<Span>,
@@ -187,6 +191,34 @@ pub(super) struct Implicits {
     mixed: bool,
     /// What a case of a union has no module for.
     lacking: Option<String>,
+    /// How much of the root the search can use.
+    root: Root,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Root {
+    #[default]
+    Nothing,
+    /// Only `Panics`.
+    Stops,
+    Everything,
+}
+
+/// The effect that a signature of the prelude is, by its member.
+fn effect(module: &Ty) -> Option<Effect> {
+    let r = record(module)?;
+    let is = |n| r.get(n).is_some();
+    match r.fields.len() {
+        1 if is("write") => Some(Effect::Writes),
+        1 if is("panic") => Some(Effect::Panics),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    Writes,
+    Panics,
 }
 
 /// Which modules to use for a requirement.
@@ -432,12 +464,15 @@ impl Checker {
         for item in items {
             let ItemKind::Def(def) = &item.kind else { continue };
             let DefLhs::Name(id) = &def.lhs else { continue };
-            if !is_implicit(item) && !marked.contains(id.name.as_str()) || self.implicits.globals.contains_key(&id.name) {
+            if !is_implicit(item) && !marked.contains(id.name.as_str()) && id.name != ROOT || self.implicits.globals.contains_key(&id.name) {
                 continue;
             }
             let scheme = self.written_scheme(def, decls.get(&id.name).copied());
             let c = self.definition(id, &def.body, scheme);
             self.implicits.globals.insert(id.name.clone(), c.clone());
+            if id.name == ROOT {
+                continue;
+            }
             files.entry(id.span.file).or_default().push(c);
         }
         // The prelude is outside of every file.
@@ -511,7 +546,8 @@ impl Checker {
         let TyKind::Needs(needs, rest) = &t.kind else { return t };
         let what = what_takes(e);
         if matches!(&unwrap_parens(e).kind, ExprKind::Ident(n) if self.is_builtin(n)) {
-            self.require_native(needs[0].clone(), e.span, &what, None);
+            let slots = needs.iter().map(|n| self.native_slot(n.clone(), e.span, &what, None)).collect();
+            self.implicits.uses.insert(e.span, slots);
             return rest.clone();
         }
         let slots = needs.iter().map(|n| self.require(n.clone(), e.span, &what)).collect();
@@ -526,10 +562,15 @@ impl Checker {
 
     /// `require`, for an operator.
     pub(super) fn require_native(&mut self, need: Need, at: Span, what: &str, compared: Option<(Ty, Ty)>) {
+        let slot = self.native_slot(need, at, what, compared);
+        self.implicits.uses.insert(at, vec![slot]);
+    }
+
+    fn native_slot(&mut self, need: Need, at: Span, what: &str, compared: Option<(Ty, Ty)>) -> usize {
         let slot = self.require(need, at, &Rc::from(what));
         let r = self.implicits.requirements.last_mut().expect("just added");
         (r.native, r.compared) = (true, compared);
-        self.implicits.uses.insert(at, vec![slot]);
+        slot
     }
 
     fn require_in(&mut self, need: Need, at: Span, what: &Rc<str>, scope: Rc<Scope>, owner: usize, without: Vec<Rc<Candidate>>) -> usize {
@@ -810,6 +851,11 @@ impl Checker {
                 self.implicits.inexact = None;
                 self.implicits.mixed = false;
                 self.implicits.lacking = None;
+                self.implicits.root = match g.unmet {
+                    Unmet::Root => Root::Everything,
+                    Unmet::Value => Root::Stops,
+                    _ => Root::Nothing,
+                };
                 let goal = if r.without.is_empty() { String::new() } else { self.s.display_need(&r.need) };
                 let mut path = r.without.iter().map(|c| Step { goal: goal.clone(), trying: Some(c.clone()) }).collect();
                 Some(self.search(&r.need, r, &mut path))
@@ -826,7 +872,7 @@ impl Checker {
             Found::Partly(choice) if !endless => self.use_choice(&choice, r),
             _ => match g.unmet {
                 Unmet::Forward => self.forward(r, g),
-                Unmet::Refuse => self.report_unresolved(r, g, endless || !r.without.is_empty()),
+                Unmet::Refuse | Unmet::Value | Unmet::Root => self.report_unresolved(r, g, endless || !r.without.is_empty()),
                 Unmet::Defer => return false,
             },
         }
@@ -1153,9 +1199,12 @@ impl Checker {
         let mut found = None;
         while let Some(s) = scope {
             let mut here = Vec::new();
-            if r.native && path.len() == 1 && Rc::ptr_eq(&s, &self.implicits.prelude) {
-                let (signature, of) = self.subject(&need.ty).expect("an operator's signature");
-                if let Some(native) = self.native(signature, &of, &r.scope) {
+            if r.native && path.len() == 1 && partly.is_empty() && Rc::ptr_eq(&s, &self.implicits.prelude) {
+                let native = match self.subject(&need.ty) {
+                    Some((signature, of)) => self.native(signature, &of, &r.scope),
+                    None => self.is_the_roots(need, &r.scope).then_some(Evidence::Native),
+                };
+                if let Some(native) = native {
                     path.pop();
                     return Found::One(Choice::Native(native));
                 }
@@ -1168,6 +1217,9 @@ impl Checker {
                 break;
             }
             scope = s.outer.clone();
+        }
+        if found.is_none() && partly.is_empty() {
+            found = self.search_root(need, r, path);
         }
         if found.is_none() {
             let added: Vec<Rc<Candidate>> = self.implicits.added.iter().map(|(_, c)| c.clone()).collect();
@@ -1190,6 +1242,52 @@ impl Checker {
             1 => Found::Partly(partly.remove(0)),
             _ => Found::Nothing,
         })
+    }
+
+    /// The root, if what is being decided can use it for `need`.
+    fn search_root(&mut self, need: &Need, r: &Requirement, path: &mut Vec<Step>) -> Option<Found> {
+        match self.implicits.root {
+            Root::Nothing => return None,
+            Root::Stops if effect(&need.ty) != Some(Effect::Panics) => return None,
+            _ => {}
+        }
+        let root = self.implicits.globals.get(ROOT)?.clone();
+        match self.try_candidate(&root, need, r, path) {
+            Some((choice, true)) => Some(Found::One(choice)),
+            _ => None,
+        }
+    }
+
+    /// Whether an effect ends at the root, with nothing in `scope` in between. No candidate of
+    /// `scope` gives it.
+    fn is_the_roots(&self, need: &Need, scope: &Rc<Scope>) -> bool {
+        match effect(&need.ty) {
+            Some(Effect::Panics) => self.implicits.root != Root::Nothing,
+            Some(Effect::Writes) => self.implicits.root == Root::Everything && !self.has_terminal(scope),
+            None => false,
+        }
+    }
+
+    /// Whether something in scope may be a `Terminal`, which the prelude's writers use.
+    fn has_terminal(&self, scope: &Rc<Scope>) -> bool {
+        let mut scope = Some(scope);
+        while let Some(s) = scope.filter(|s| !Rc::ptr_eq(s, &self.implicits.prelude)) {
+            let may_be = |c: &Rc<Candidate>| match &*c.scheme.borrow() {
+                Some(Scheme::Mono(t) | Scheme::Poly { ty: t, .. }) => record(split_needs(t).1).is_none_or(|r| r.get("print").is_some()),
+                None => true,
+            };
+            if s.own.iter().any(may_be) {
+                return true;
+            }
+            scope = s.outer.as_ref();
+        }
+        false
+    }
+
+    /// Whether `c` is how the prelude does an effect with the root, and the root isn't here. Then the
+    /// function asks for the effect, not for what this one way of doing it needs.
+    fn waits_for_the_root(&self, c: &Candidate, need: &Need) -> bool {
+        self.implicits.root != Root::Everything && c.span.file == PRELUDE_FILE && need.written.as_ref().is_some_and(|w| w.args.is_empty())
     }
 
     /// The candidates that `r` is in the definition of. What is outside comes before them, so
@@ -1249,18 +1347,21 @@ impl Checker {
     /// The signature that an operator needs one member of.
     fn whole_signature(&mut self, need: &Need) -> Ty {
         let Some(Written { name, args }) = &need.written else { return need.ty.clone() };
+        if effect(&need.ty).is_some() {
+            return need.ty.clone();
+        }
         match self.template(name) {
             Some(t) => subst(&t, &[args[0].0.clone()]),
             None => need.ty.clone(),
         }
     }
 
-    /// The signature `name` for a parameter.
-    fn template(&mut self, name: &str) -> Option<Ty> {
+    /// The signature `name`, for its parameters.
+    pub(super) fn template(&mut self, name: &str) -> Option<Ty> {
         if let Some(t) = self.implicits.templates.get(name) {
             return Some(t.clone());
         }
-        let (params, body) = self.aliases.get(name).filter(|(params, _)| params.len() == 1).cloned()?;
+        let (params, body) = self.aliases.get(name).cloned()?;
         let t = applied_alias(self, name, &params, &body);
         self.implicits.templates.insert(name.to_string(), t.clone());
         Some(t)
@@ -1274,7 +1375,7 @@ impl Checker {
         }
         let cases = self.cases(&of)?;
         let name = need.written.as_ref().map_or_else(|| Rc::from(signature), |w| w.name.clone());
-        let template = self.template(&name)?;
+        let template = self.template(&name).filter(|_| need.written.as_ref().is_none_or(|w| w.args.len() == 1))?;
         let mut tests = Vec::new();
         let mut needs = Vec::new();
         for (test, t) in cases {
@@ -1484,6 +1585,7 @@ impl Checker {
             for n in needs {
                 let choice = match self.search(n, r, path) {
                     Found::One(choice) => choice,
+                    _ if self.waits_for_the_root(c, n) => return None,
                     _ => {
                         complete = false;
                         Choice::Missing(tried_for(path, &self.s.display_need(n)))
@@ -1700,8 +1802,12 @@ impl Checker {
 
     fn or_define_one(&mut self, d: Diagnostic, r: &Requirement, g: &Settling<'_>, shown: &str) -> Diagnostic {
         let module = split_needs(&g.ty).1;
-        let function = matches!(module.kind, TyKind::Fn(..)) && !matches!(g.name, "main");
+        let function = matches!(module.kind, TyKind::Fn(..)) && g.unmet != Unmet::Root;
         match function {
+            _ if effect(&r.need.ty).is_some() => match g.unmet {
+                Unmet::Value => d.with_note("a value outside of functions is made once, before `main`, so it can't have effects").with_help(format!("make it a function, or a producer that takes what it needs, as in `f .{{{}: {shown}}} -> …`", r.need.name)),
+                _ => d.with_help(format!("a function with its result type written lists its effects: `{} .{{{}: {shown}}}`", shown_name(g.name), r.need.name)),
+            },
             true if r.native && shown.contains('\'') && !self.implicits.written_vars.values().any(|n| shown.contains(&format!("'{n}"))) => d.with_help(format!("write the type of the parameter, or list what it needs: `{} .{{{}: {shown}}}`", shown_name(g.name), r.need.name)),
             true => d.with_help(format!(
                 "define one with `@implicit`, or list it as a parameter: `{} .{{{}: {shown}}}`",

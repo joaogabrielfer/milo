@@ -23,7 +23,11 @@ pub const PRELUDE_PATH: &str = "std/prelude.milo";
 pub const PRELUDE_SOURCE: &str = include_str!("../../../std/prelude.milo");
 
 /// The signatures that it has implicits of, each with a member that only it has.
-const SIGNATURES: &[(&str, &str)] = &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error")];
+const SIGNATURES: &[(&str, &str)] =
+    &[("Eq", "eq"), ("Ord", "compare"), ("Hash", "hash"), ("Showable", "show"), ("Error", "error"), ("Writes", "write")];
+
+/// What the root gives, which the type checker looks for by this name.
+pub const ROOT: &str = "~prelude.root";
 
 /// The functions that what is derived for `signature` uses, by their names in a program.
 fn parts(signature: &str) -> impl Iterator<Item = String> {
@@ -31,7 +35,7 @@ fn parts(signature: &str) -> impl Iterator<Item = String> {
 }
 
 /// Functions of the runtime that only the prelude uses.
-pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted"];
+pub(crate) const PRIMITIVE_PARTS: &[&str] = &["hash_of", "quoted", "print_out", "print_err", "stop"];
 
 struct Prelude {
     items: Vec<Item>,
@@ -41,6 +45,9 @@ struct Prelude {
     reads: Vec<Vec<String>>,
     /// The implicits of each signature.
     implicits: HashMap<String, Vec<usize>>,
+    /// The implicits for a type that the prelude declares, and that type. A program that doesn't use
+    /// the type has no use for them.
+    about: HashMap<usize, String>,
     /// Whether an item takes implicit arguments.
     takes: Vec<bool>,
     /// The names that programs can't use, because they are `@private`.
@@ -73,15 +80,21 @@ impl Prelude {
         let is_implicit = |i: &&usize| items[**i].attrs.iter().any(|a: &Attr| a.is("implicit"));
         let all: Vec<usize> = (0..items.len()).collect();
         let mut implicits: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut about = HashMap::new();
         for i in all.iter().filter(is_implicit) {
             let ItemKind::Def(Def { ret: Some((_, ty)), .. }) = &items[*i].kind else { panic!("an implicit without a type") };
-            let TypeKind::Named { path, .. } = &ty.kind else { panic!("an implicit for no signature") };
+            let TypeKind::Named { path, args } = &ty.kind else { panic!("an implicit for no signature") };
+            if let Some(TypeKind::Named { path, .. }) = args.first().map(|a| &a.kind) {
+                if by_name.contains_key(&path[0].name) {
+                    about.insert(*i, path[0].name.clone());
+                }
+            }
             implicits.entry(path[0].name.clone()).or_default().push(*i);
         }
         let takes = items.iter().map(|i| matches!(&i.kind, ItemKind::Def(d) if !d.implicits.is_empty())).collect();
         let reads = items.iter().map(reads_of_item).collect();
         let private = by_name.iter().filter(|(_, of)| of.iter().any(|i| is_private(&items[*i]))).map(|(n, _)| n.clone()).collect();
-        Self { private, items, by_name, reads, implicits, takes }
+        Self { private, items, by_name, reads, implicits, about, takes }
     }
 }
 
@@ -138,6 +151,12 @@ impl Wanted {
         self.names.extend(parts(signature));
     }
 
+    /// `println` and `panic` ask for `signature`, and the root may give it.
+    pub fn effect(&mut self, signature: &str) {
+        self.implicits = true;
+        self.names.extend([signature.to_string(), ROOT.to_string()]);
+    }
+
     /// `==`, `<` and `show` can be for anything. The type checker leaves out what isn't used.
     pub fn operators(&mut self) {
         self.implicits = true;
@@ -163,6 +182,7 @@ impl Wanted {
         let mut implicits = self.implicits;
         // Only what mentions a signature can need a module of it.
         let mut signatures: Vec<&str> = Vec::new();
+        let mut about: Vec<usize> = Vec::new();
         loop {
             while let Some(i) = waiting.pop() {
                 if !std::mem::replace(&mut needed[i], true) {
@@ -173,12 +193,22 @@ impl Wanted {
             for (name, _) in SIGNATURES {
                 if implicits && !signatures.contains(name) && of(name).any(|i| needed[i]) {
                     signatures.push(name);
-                    waiting.extend(p.implicits.get(*name).into_iter().flatten());
+                    let of_all = p.implicits.get(*name).into_iter().flatten();
+                    let (later, now): (Vec<usize>, Vec<usize>) = of_all.partition(|i| p.about.contains_key(i));
+                    waiting.extend(now);
+                    about.extend(later);
                     if self.tuples != 0 && DERIVABLE.contains(name) {
                         waiting.extend(parts(name).flat_map(|n| of(&n).collect::<Vec<_>>()));
                     }
                 }
             }
+            about.retain(|i| {
+                let is_used = of(&p.about[i]).any(|t| needed[t]);
+                if is_used {
+                    waiting.push(*i);
+                }
+                !is_used
+            });
             if waiting.is_empty() {
                 break;
             }

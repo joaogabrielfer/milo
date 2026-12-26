@@ -242,6 +242,11 @@ pub enum PostfixOp {
     Unwrap,   // !!
 }
 
+/// The `!!` of the expression at `span`, for the module that it needs to stop the program.
+pub fn unwrap_span(span: Span) -> Span {
+    Span { start: span.end - 2, ..span }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Branch {
     pub patterns: Vec<Pat>,

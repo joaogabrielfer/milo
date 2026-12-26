@@ -161,12 +161,12 @@
 25:36 same 1 : Int
 25:36 same : 'B -> 'B
 25:41 1 : Int
-27:1 loop : Any -> () | Err ?
+27:1 loop : .{W: Writes $out} -> Any -> () | Err IoError
 27:6 ns : Any
-27:12 for n in ns => println "$(n)" : () | Err ?
+27:12 for n in ns => println "$(n)" : () | Err IoError
 27:16 n : ?
 27:21 ns : Any
-27:27 println "$(n)" : () | Err ?
-27:27 println : .{S: Showable ('A | String)} -> 'A -> () | Err ?
+27:27 println "$(n)" : () | Err IoError
+27:27 println : .{S: Showable ('A | String); W: Writes $out} -> 'A -> () | Err IoError
 27:35 "$(n)" : String
 27:38 n : ?

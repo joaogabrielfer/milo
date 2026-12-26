@@ -338,22 +338,45 @@ e (s: g.Shape) := case s of
 
 #[test]
 fn files_run_once_and_in_the_order_of_their_imports() {
-    let src = "use \"./a.milo\"
+    // A value outside of functions can't print, but it can stop the program. The first one that
+    // does says what came first.
+    let order = ["c", "a 3", "b", "main"];
+    for first in 0..=order.len() {
+        let run = |i: usize| if i >= first { "panic" } else { "id" };
+        let src = format!(
+            "use \"./a.milo\"
 use \"./b.milo\"
-v := (_ := println \"main\"; 1)
+id (s: String) := s
+v := (_ := {} \"main\"; 1)
 main () := println (show (v + a.v + b.v))
 --- a.milo
+id (s: String) := s
 one := 1
 two := one + 1
 three := two + 1
-v := (_ := println \"a $(three)\"; import \"./c.milo\").v
+v := (_ := {} \"a $(three)\"; import \"./c.milo\").v
 --- b.milo
 use \"./c.milo\"
-v := (_ := println \"b\"; c.v)
+id (s: String) := s
+v := (_ := {} \"b\"; c.v)
 --- c.milo
-v := (_ := println \"c\"; 1)
-";
-    assert_eq!(output(src), "c\na 3\nb\nmain\n3\n");
+id (s: String) := s
+v := (_ := {} \"c\"; 1)
+",
+            run(3),
+            run(1),
+            run(2),
+            run(0)
+        );
+        match order.get(first) {
+            Some(name) => {
+                let (db, id) = files(&src);
+                let error = run_file(&db, id, &mut BufferedIo::default()).unwrap_err();
+                assert!(format!("{error:?}").contains(&format!("panic: {name}")), "{error:?}");
+            }
+            None => assert_eq!(output(&src), "3\n"),
+        }
+    }
 }
 
 #[test]

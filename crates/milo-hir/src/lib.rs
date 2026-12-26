@@ -2717,12 +2717,7 @@ impl Lowerer {
             }
             let shown = this.wrap_show(failure);
             let msg = IrExprKind::ConcatAll(vec![IrExprKind::String("unwrap `!!` failed on ".into()).at(span), shown]).at(span);
-            IrExprKind::Call {
-                callee: Box::new(IrExprKind::Builtin(BuiltinId::Panic).at(span)),
-                args: vec![msg],
-                is_tail: false,
-            }
-            .at(span)
+            this.lower_panic(msg, unwrap_span(span), span)
         };
         self.split_try(scrutinee, row, on_failure, span)
     }
@@ -3257,6 +3252,9 @@ impl Lowerer {
             "show" => Some(BuiltinId::Show),
             "~quoted" => Some(BuiltinId::Quoted),
             "~hash_of" => Some(BuiltinId::HashOf),
+            "~print_out" => Some(BuiltinId::PrintOut),
+            "~print_err" => Some(BuiltinId::PrintErr),
+            "~stop" => Some(BuiltinId::Panic),
             _ => None,
         } {
             return IrExpr {

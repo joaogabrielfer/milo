@@ -214,6 +214,8 @@ impl Specializer<'_> {
             Native::Show => "show",
             Native::Eq => "eq",
             Native::Order => "compare",
+            Native::Out | Native::Err => "write",
+            Native::Root => "panic",
         };
         if let Some(Known::Global(f)) = fields.get(member) {
             self.native.insert(*f, native);
@@ -631,6 +633,20 @@ impl Specializer<'_> {
                         let (rhs, lhs) = (args.pop()?, args.pop()?);
                         return Some(IrExprKind::Binary { op: IrBinOp::Eq, lhs: Box::new(lhs), rhs: Box::new(rhs) });
                     }
+                    (Some(Native::Root), [_]) => {
+                        callee.kind = IrExprKind::Builtin(BuiltinId::Panic);
+                        return None;
+                    }
+                    (Some(channel @ (Native::Out | Native::Err)), [text]) => {
+                        let is_line = line(text);
+                        callee.kind = IrExprKind::Builtin(match (channel, is_line) {
+                            (Native::Out, true) => BuiltinId::Println,
+                            (Native::Out, false) => BuiltinId::PrintOut,
+                            (_, true) => BuiltinId::Eprintln,
+                            (_, false) => BuiltinId::PrintErr,
+                        });
+                        return None;
+                    }
                     _ => {}
                 }
                 let params = self.known_args(id, args)?;
@@ -942,4 +958,20 @@ fn drop_in(e: &mut IrExpr, read: &HashMap<u16, usize>) {
             *e = std::mem::replace(result, IrExprKind::Unit.at(e.span));
         }
     }
+}
+
+/// Changes a text that ends a line to what `println` prints as that line.
+fn line(text: &mut IrExpr) -> bool {
+    let IrExprKind::ConcatAll(parts) = &mut text.kind else { return false };
+    if !matches!(&parts[..], [_, .., IrExpr { kind: IrExprKind::String(end), .. }] if end == "\n") {
+        return false;
+    }
+    parts.pop();
+    if let [part] = &mut parts[..] {
+        *text = match &mut part.kind {
+            IrExprKind::Call { callee, args, .. } if matches!(callee.kind, IrExprKind::Builtin(BuiltinId::Show)) => args.remove(0),
+            _ => std::mem::replace(part, IrExprKind::Unit.at(part.span)),
+        };
+    }
+    true
 }

@@ -132,8 +132,8 @@ abs n := if n < 0 then -n else n
 @expect = 9
 pos := abs (-9)
 
-@expect = ()
-no_else := if False then println "never"
+@test
+no_else () := if False then println "never"
 ```
 
 `todo` (or `todo "note"`) acts as a development hole that panics with the note if reached at runtime.

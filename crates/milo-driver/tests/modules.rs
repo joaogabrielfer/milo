@@ -258,7 +258,7 @@ main () := println m.total
 
 #[test]
 fn module_pattern_programs_check_and_run() {
-    assert_program_passes("tests/programs/module_patterns.milo", 49);
+    assert_program_passes("tests/programs/module_patterns.milo", 50);
 }
 
 #[test]
@@ -283,9 +283,9 @@ fn defaults_run_only_when_needed() {
     let src = r#"say x := (_ := println "default $(x)"; x)
 pick { a := say 1; b := say (a + 1) } (Some n) := a + b + n
 pick { a := say 10 } None := a
-(p, q) := (say 5, say 6)
-{ r := say (p + q) } := {}
 main () := (
+    (p, q) := (say 5, say 6);
+    { r := say (p + q) } := {};
     _ := println (pick {} (Some 0));
     _ := println (pick { a = 7 } (Some 0));
     _ := println (pick {} None);

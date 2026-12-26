@@ -375,7 +375,11 @@ impl Lift {
             }
             // The file that is run could have such a name, which isn't meant.
             None if self.is_imported() && !PRELUDE_VALUES.contains(&id.name.as_str()) => id.name.push_str(UNBOUND),
-            None => {}
+            None => match id.name.as_str() {
+                "println" | "eprintln" => self.wanted.effect("Writes"),
+                "panic" => self.wanted.effect("Panics"),
+                _ => {}
+            },
         }
     }
 
@@ -998,9 +1002,13 @@ impl Lift {
                 self.expr(expr, "");
                 self.ty(ty);
             }
-            ExprKind::MetaRead { target: x, .. } | ExprKind::Unary { expr: x, .. } | ExprKind::Postfix { expr: x, .. } => {
+            ExprKind::Postfix { op, expr: x } => {
+                if *op == PostfixOp::Unwrap {
+                    self.wanted.effect("Panics");
+                }
                 self.expr(x, "");
             }
+            ExprKind::MetaRead { target: x, .. } | ExprKind::Unary { expr: x, .. } => self.expr(x, ""),
             ExprKind::Todo(x) => x.iter_mut().for_each(|x| self.expr(x, "")),
             ExprKind::String(parts) => {
                 for p in parts {

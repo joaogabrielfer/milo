@@ -33,6 +33,33 @@ impl Checker {
         needing(mk(TyKind::Fn(vec![t], result), at), vec![need])
     }
 
+    /// The type of `println`, for one of the channels.
+    pub(super) fn printing(&mut self, channel: &str, at: Span) -> Ty {
+        let status = self.status_of_io(at);
+        let shown = self.showing(status, at);
+        let TyKind::Needs(needs, rest) = &shown.kind else { unreachable!("it needs a `Showable`") };
+        let channel = mk(TyKind::AtomLit(Rc::from(channel)), at);
+        needing(rest.clone(), needs.iter().cloned().chain(self.effect_need("Writes", &[channel])).collect())
+    }
+
+    /// `Status IoError`.
+    pub(super) fn status_of_io(&self, at: Span) -> Ty {
+        let why = mk(TyKind::Sum(Rc::from("IoError"), vec![]), at);
+        mk(TyKind::Union(vec![prim(Prim::Unit, at), mk(TyKind::Ctor(Rc::from("Err"), vec![why]), at)]), at)
+    }
+
+    /// The type of what stops the program with a message.
+    pub(super) fn stopping(at: Span) -> Ty {
+        mk(TyKind::Fn(vec![prim(Prim::String, at)], mk(TyKind::Void, at)), at)
+    }
+
+    /// The effect `signature` of the prelude.
+    pub(super) fn effect_need(&mut self, signature: &'static str, args: &[Ty]) -> Option<Need> {
+        let ty = subst(&self.template(signature)?, args);
+        let written = Written { name: Rc::from(signature), args: args.iter().map(|a| (a.clone(), true)).collect() };
+        Some(Need { name: Rc::from(&signature[..1]), ty, written: Some(written), from: None })
+    }
+
     /// Asks for the module that shows a value of the type `t`, for the expression at `at`.
     pub(super) fn ask_to_show(&mut self, t: &Ty, at: Span, what: &str) {
         if let Some(native) = self.native("Showable", t, &self.implicit_scope()).filter(|_| !t.has(Has::VAR)) {

@@ -293,6 +293,75 @@ received := (
 captures name := apply (\n => log n) name
 ```
 
+### Printing and Panics
+
+The prelude has the effects that every program needs:
+
+| Expression | What it needs |
+|---|---|
+| `println x` | `Writes $out`, and `Showable T` for the text |
+| `eprintln x` | `Writes $err`, and `Showable T` |
+| `panic "why"`, `x !!` | `Panics` |
+
+`main` and tests are where they come from (the **root**). Everything in between passes them on: an inferred function takes them by itself, and one with a written type lists them.
+
+```milo
+@expect_type = .{W: Writes $out} -> String -> Status IoError
+greet (name: String) := println "hello, $(name)"
+
+listed .{W: Writes $out} (n: Int) -> Status IoError = println n
+
+@expect_error = $unresolvedImplicit
+not_listed (n: Int) -> Status IoError = println n
+
+@expect_type = .{P: Panics} -> Option Int -> Int
+force (o: Option Int) := o !!
+
+@test
+at_the_root () := (greet "ana"; listed 1; force (Some 2) == 2)
+```
+
+**A value outside of functions can't print,** because it is made once, before `main`. It can stop the program:
+
+```milo
+@expect_error = $unresolvedImplicit
+printed := println 1
+
+@expect = 3
+forced := Some 3 !!
+```
+
+**A module of `Writes $out` takes the place of the terminal.** `Channel` is what keeps the two outputs apart, so it has to be there:
+
+```milo
+discard: Writes $out = { Channel :: $out; write _ = () }
+refuse: Writes $out = { Channel :: $out; write text = Err (IoFailed text) }
+
+greet name := println "hello, $(name)"
+
+@expect = ()
+quiet := (implicit discard; greet "ana")
+
+@expect = Err (IoFailed "hello, ana\n")
+refused := (implicit refuse; greet "ana")
+
+@expect_error = $missingField
+no_channel: Writes $out = { write _ = () }
+```
+
+`Writes $out` comes from a `Terminal`, so a module of that one replaces both outputs at once.
+
+**A handler of `Panics` can say more, but not go on:** `panic` gives a `Void`, which nothing is.
+
+```milo
+in_brackets .{P: Panics} -> Panics = { panic message = P.panic "[$(message)]" }
+
+@expect_error = $typeMismatch
+goes_on: Panics = { panic _ = () }
+```
+
+`unreachable "why"` stops the program too, and needs nothing. It is for a place that is never reached.
+
 ## Implicits of Other Modules
 
 `use` activates the implicits that a module exports, in the scope that it is in. `import` doesn't, since it only gives a value.
@@ -413,7 +482,7 @@ fits := pretty 42
 |---|---|
 | `a == b`, `a != b` | `Eq T` |
 | `a < b`, `a <= b`, `a > b`, `a >= b` | `Ord T` |
-| `show x`, `println x`, `eprintln x`, `"$(x)"` | `Showable T` |
+| `show x`, `println x`, `eprintln x`, `"$(x)"` | `Showable T`, and [an effect](#printing-and-panics) to print |
 
 They find an implicit like any function that asks for one, so a type of yours needs an instance. [`deriving`](#deriving-instances) writes it:
 
@@ -717,8 +786,9 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **The other signatures of the standard library.** `Writes`, `Sequence` and the others don't exist yet. A parameter such as `.{W: Writes $out}` is accepted and does nothing, and using `W` is `$unknownType`. A file can declare its own.
+- **The other signatures of the standard library.** `Reads`, `Clock`, `Sequence` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
+- **Writing never fails yet.** The type says that it can, but the runtime never gives an `IoError`.
 - **The signatures of the other operators** (`Add`, `Mul`, `Concat`, …). Those operators are still built in.
 - **`!!` and errors of `main`** still show any value, with or without a `Showable`.
 - **Types from an implicit** (`S.R`), and **signatures of types that take types** (`Functor 'F`).
-- **`Interacts` and `Pure`.**
+- **`Pure`,** and the parts of `Interacts` other than `Terminal` and `Panics`.

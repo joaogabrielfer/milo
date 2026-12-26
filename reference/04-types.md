@@ -239,7 +239,7 @@ same x := x
 
 @expect_type = () -> ()
 greet () := println "hi"
-// expected the type `() -> ()`, got `() -> () | Err ?`, where `?` is what the compiler doesn't know yet
+// expected the type `() -> ()`, got `.{W: Writes $out} -> () -> () | Err IoError`
 ```
 
 - **"Fits it but says more"** means that the inferred type could be used wherever the expected one is, but not the other way around. `same` works on every type, and the test only claims `Int`. To make a type *less* general on purpose, annotate the binding instead: `same (x: Int) := x`.
@@ -567,16 +567,16 @@ state busy := if busy then $busy else $idle
 
 ### Printing Can Fail
 
-`println` returns `() | Err ?`: writing to the output may fail, and the type of that error arrives with the standard library. A loose statement passes errors on, so a block that prints has the `Err ?` too. Put `_ :=` in front to drop the error:
+`println` returns `Status IoError`, which is `() | Err IoError`: writing to the output may fail. A loose statement passes errors on, so a block that prints has the `Err IoError` too. Put `_ :=` in front to drop the error:
 
 ```milo
-// greet : String -> Int | Err ?
+@expect_type = .{W: Writes $out} -> String -> Int | Err IoError
 greet (name: String) := (
     println "hi $(name)";
     1
 )
 
-@expect_type = String -> Int
+@expect_type = .{W: Writes $out} -> String -> Int
 quiet (name: String) := (
     _ := println "hi $(name)";
     1
@@ -594,8 +594,8 @@ loose ns := for n in ns => println (n + 1)
 // `n` is `Int`
 strict (ns: List Int) := for n in ns => println (n + 1)
 
-@expect = ()
-counted := strict [1, 2]
+@test
+counted () := strict [1, 2]
 
 @expect_error = $typeMismatch
 wrong_body (ns: List Int) := for n in ns => println (n <> "!")
@@ -625,4 +625,4 @@ A definition with a written type ends the growth, because the next ones start fr
 
 ## Not Yet Checked
 
-Names from the standard library that don't exist yet, such as `IoError`, have an unknown type, shown as `?`. An unknown type is compatible with everything, so it never causes an error. [Implicits](./08-implicits.md#not-yet-implemented) of such signatures (`.{W: Writes $out}`) aren't passed.
+Names from the standard library that don't exist yet, such as `Files`, have an unknown type, shown as `?`. An unknown type is compatible with everything, so it never causes an error. [Implicits](./08-implicits.md#not-yet-implemented) of such signatures (`.{F: Files}`) aren't passed.

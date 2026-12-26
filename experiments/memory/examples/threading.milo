@@ -18,7 +18,7 @@ new_counter (start: Int) :> Counter = {
     count = ()
     read h _ = case h of
         | [n, .._] => (h, n)
-        | [] => panic "a counter always has its number"
+        | [] => unreachable "a counter always has its number"
     write _ _ n = [n]
 }
 

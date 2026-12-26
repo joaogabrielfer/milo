@@ -37,18 +37,18 @@ error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
   |                                  ^^^^^^^^^^ this is `String`
 
 error[$typeMismatch]: `for` can't loop over `Int`
-  --> narrowing.milo:6:27
+  --> narrowing.milo:6:30
   |
-6 | loop_over_int := for x in 5 => println x
-  |                           ^ this is `Int`
+6 | loop_over_int () := for x in 5 => println x
+  |                              ^ this is `Int`
   |
   = help: `for` walks a list, a range (`1..=10`) or a `String`
 
 error[$typeMismatch]: `+` works on numbers (`Int` or `Float`), not `String`
-  --> narrowing.milo:7:41
+  --> narrowing.milo:7:44
   |
-7 | element := for x in ["a"] => println "$(x + 1)"
-  |                                         ^ this is `String`
+7 | element () := for x in ["a"] => println "$(x + 1)"
+  |                                            ^ this is `String`
 
 error[$typeMismatch]: mismatched types in argument 1 of `not_int`
   --> narrowing.milo:9:19

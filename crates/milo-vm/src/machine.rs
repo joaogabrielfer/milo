@@ -727,6 +727,10 @@ pub fn run_builtin(b: BuiltinId, arg: &Value, io: &mut dyn RuntimeIo) -> Result<
     match b {
         BuiltinId::Println => io.write_out(&line()),
         BuiltinId::Eprintln => io.write_err(&line()),
+        BuiltinId::PrintOut | BuiltinId::PrintErr => {
+            let Value::String(s) = arg else { return fail(format!("`{}` expects a string, got {arg}", b.name())) };
+            if b == BuiltinId::PrintOut { io.write_out(s) } else { io.write_err(s) }
+        }
         BuiltinId::Show => {
             return Ok(match arg {
                 Value::String(_) => arg.clone(),

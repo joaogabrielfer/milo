@@ -3,7 +3,7 @@
 ///
 /// The compiler has this file inside it, and a program gets the parts that it uses. The types and
 /// functions that aren't here yet are built in: `Bool`, `Option`, `List`, `Range`, `Fallible`,
-/// `Ordering`, …, `println`, `panic` and `derive`. `later/prelude.milo` has drafts of the
+/// `Ordering`, …, `println`, `eprintln`, `panic` and `derive`. `later/prelude.milo` has drafts of the
 /// next ones.
 
 // ---- Signatures ----------------------------------------------------------------
@@ -30,6 +30,46 @@ Ord T :: { compare: (T, T) -> Ordering }
 /// Values that are equal by `equality` have the same `hash`.
 Hash T :: { equality: Eq T; hash: T -> Int }
 
+// ---- Effects -------------------------------------------------------------------
+
+/// Why reading or writing failed.
+IoError ::= BrokenPipe | IoFailed String
+
+/// Writing text somewhere. `Channel` keeps `Writes $out` and `Writes $err` apart.
+Writes C :: {
+    Channel :: C
+    write: String -> Status IoError
+}
+
+/// Stopping the program with a message.
+Panics :: { panic: String -> Void }
+
+/// The raw terminal.
+Terminal :: { print: ($out | $err, String) -> Status IoError }
+
+/// What the world outside gives a program. Only `main` and tests get one.
+Interacts :: Terminal & Panics
+
+@private
+root: Interacts = {
+    print channel text = case channel of
+        | $out => print_out text
+        | $err => print_err text
+    panic message = stop message
+}
+
+@implicit
+terminal_out .{T: Terminal} -> Writes $out = {
+    Channel :: $out
+    write text = T.print $out text
+}
+
+@implicit
+terminal_err .{T: Terminal} -> Writes $err = {
+    Channel :: $err
+    write text = T.print $err text
+}
+
 // ---- Errors --------------------------------------------------------------------
 
 /// Works on `Fallible`, `Status`, and `Result`, because all three share `Err`.
@@ -37,7 +77,14 @@ map_err (x: 'T | Err 'E) (f: 'E -> 'F) -> 'T | Err 'F =
     x with Err e => Err (f e)
 
 /// Marks a place that is never reached, and says why.
-unreachable (why: String) -> Void = panic "this was reached: $(why)"
+unreachable (why: String) -> Void = stop "this was reached: $(why)"
+
+@implicit
+io_error: Error IoError = {
+    error e = case e of
+        | BrokenPipe => "broken pipe"
+        | IoFailed why => why
+}
 
 // ---- Implicits -----------------------------------------------------------------
 
@@ -78,6 +125,8 @@ show_range: Showable Range = {
     show x = "$(x)"
     inside x place = in_parentheses place (show x)
 }
+
+implicit Showable IoError = derive
 
 implicit .{S: Showable 'T} -> Showable (Option 'T) = derive
 
@@ -134,6 +183,8 @@ implicit Eq Ordering = derive
 
 @implicit
 eq_range: Eq Range = { eq a b = a.first == b.first and a.last == b.last }
+
+implicit Eq IoError = derive
 
 implicit .{E: Eq 'T} -> Eq (Option 'T) = derive
 
@@ -202,6 +253,8 @@ implicit Hash () = derive
 implicit Hash Bool = derive
 
 implicit Hash Ordering = derive
+
+implicit Hash IoError = derive
 
 implicit .{H: Hash 'T} -> Hash (Option 'T) = derive
 

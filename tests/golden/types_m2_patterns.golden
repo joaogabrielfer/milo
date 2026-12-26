@@ -39,5 +39,5 @@ block_try_ok : Int
 block_try_err : Int
 abort_fn : .{E: Eq ('A | Int)} -> ('A & 'B & Number) -> 'B | Int | Err $divByZero
 fn_try_err : Int | Err $divByZero
-for_loops_and_destructuring : () -> Bool | Err ?
-main : () -> () | Err ?
+for_loops_and_destructuring : () -> Bool | Err IoError
+main : () -> () | Err IoError

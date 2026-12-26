@@ -301,7 +301,7 @@ Four operators separate a value's success from its failure:
 - **`expr ?`** — **block-scoped** propagation: gives the success, or exits the nearest enclosing `( … )` block with the failure.
 - **`expr ?!`** — **function-scoped** propagation: exits the entire enclosing function, even from inside nested blocks.
 - **`expr ?? default`** — gives the success, or evaluates `default` on a failure.
-- **`expr !!`** — gives the success, or panics on a failure.
+- **`expr !!`** — gives the success, or panics on a failure. It needs [`Panics`](./08-implicits.md#printing-and-panics), so a function with a written type lists it.
 
 ```milo
 safe_div a b := if b == 0 then Err $divByZero else a / b

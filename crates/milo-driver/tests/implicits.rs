@@ -55,6 +55,7 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);
     assert_program_passes("tests/programs/deriving.milo", 12);
+    assert_program_passes("tests/programs/writes.milo", 25);
 }
 
 /// The definitions in the IR, by the names that a file writes.
@@ -234,8 +235,8 @@ fn requirements_stay_apart_in_files_with_type_members() {
 fn handlers_run_in_order() {
     let src = "Logs :: { log: String -> () }
 log .{L: Logs} (s: String) := L.log s
-loud: Logs = { log s = println s !! }
-tagged .{L: Logs} (tag: String) -> Logs = (
+loud .{W: Writes $out; P: Panics} -> Logs = { log s = println s !! }
+tagged .{L: Logs; W: Writes $out; P: Panics} (tag: String) -> Logs = (
     println \"making $(tag)\" !!;
     { log s := L.log \"$(tag): $(s)\" }
 )
@@ -378,6 +379,66 @@ abstract := ids.first == ids.first
 }
 
 #[test]
+fn golden_effect_diagnostics() {
+    let src = "printed := println 1
+declared (n: Int) -> Status IoError = println n
+forced (o: Option Int) -> Int = o !!
+stopped (n: Int) -> Int = if n < 0 then panic \"negative\" else n
+without_the_error .{W: Writes $out} (n: Int) -> Int = (println n; n)
+greet name := println name
+greeted := greet \"ana\"
+loud: Writes $out = { Channel :: $out; write text = println text }
+no_channel: Writes $out = { write _ = () }
+wrong_channel () := (implicit to_err; println 1)
+to_err: Writes $err = { Channel :: $err; write _ = () }
+only_err .{W: Writes $err} (n: Int) -> Status IoError = println n
+goes_on: Panics = { panic _ = () }
+@expect = Err 1
+in_the_test := println 1
+members: { run: () -> Status IoError } = { run () = println 1 }
+";
+    assert_golden("diag_effects.golden", &diagnostics("main.milo", src));
+}
+
+/// The defaults end at the root, and a handler in between gets everything.
+#[test]
+fn effects_reach_the_root() {
+    let src = "noisy .{W: Writes $out} -> Writes $out = { Channel :: $out; write text = W.write \"> $(text)\" }
+to_err: Terminal = { print _ text = eprintln_raw text }
+eprintln_raw text := ()
+both n := (println n; eprintln \"e$(n)\")
+main () := (
+    both 1;
+    (implicit noisy; both 2);
+    (implicit to_err; both 3);
+    say := println;
+    say 4;
+    if [Some 5] == [None] then panic \"never\" else ()
+)
+";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", src);
+    let mut io = BufferedIo::default();
+    run_file(&db, id, &mut io).unwrap();
+    assert_eq!((io.out.as_str(), io.err.as_str()), ("1\n> 2\n4\n", "e1\ne2\n"));
+}
+
+#[test]
+fn a_panic_goes_through_its_handlers() {
+    let src = "tagged .{P: Panics} -> Panics = { panic why = P.panic \"[$(why)]\" }
+get x := x !!
+main () := (
+    implicit tagged;
+    get (Err \"no\")
+)
+";
+    let mut db = InMemoryDb::new();
+    let id = db.add_file("run.milo", src);
+    let error = format!("{:?}", run_file(&db, id, &mut BufferedIo::default()).unwrap_err());
+    assert!(error.contains("panic: [unwrap `!!` failed on Err \\\"no\\\"]"), "{error}");
+}
+
+#[test]
 fn golden_implicit_argument_diagnostics() {
     let src = format!(
         "{SHOWABLE}{}",
@@ -409,8 +470,8 @@ clauses .{A: Showable 'T; B: Showable Int} x := \"b\"
 /// A signature that the prelude will have, and doesn't yet, only matters to code that uses it.
 #[test]
 fn golden_planned_signatures() {
-    let src = "unused .{W: Writes $out} x := x + 1
-used .{W: Writes $out} x := W.write x
+    let src = "unused .{F: Files} x := x + 1
+used .{F: Files} x := F.read x
 @test
 fine := unused 1 == 2
 ";

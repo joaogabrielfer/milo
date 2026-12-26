@@ -22,8 +22,8 @@ pub const PRELUDE: &str = "~prelude";
 pub const PRELUDE_TYPES: &[&str] = &[
     "Add", "Any", "Applicative", "Args", "Atom", "Bool", "Break", "Clock", "Concat", "Cons", "Continue", "ControlFlow",
     "Div", "Entropy", "Eq", "Equal", "Err", "Error", "F64", "Fallible", "False", "Files", "Float", "Functor", "Greater",
-    "Hash", "I64", "Int", "Interacts", "IoError", "Less", "List", "Logs", "Mul", "Neg", "Nil", "None", "Nullable",
-    "Number", "Ok", "Option", "Ord", "Ordering", "Place", "Pure", "Range", "Reads", "Rem", "Result", "Sequence", "Showable",
+    "Hash", "I64", "Int", "Interacts", "IoError", "BrokenPipe", "IoFailed", "Less", "List", "Logs", "Mul", "Neg", "Nil", "None", "Nullable",
+    "Number", "Ok", "Option", "Ord", "Ordering", "Panics", "Place", "Pure", "Range", "Reads", "Rem", "Result", "Sequence", "Showable",
     "Some", "Status", "String", "Sub", "Terminal", "True", "Try", "Type", "Void", "Writes",
 ];
 

@@ -58,6 +58,9 @@ pub enum BuiltinId {
     Eprintln,
     Panic,
     Show,
+    /// Writes a string to the output, without a new line.
+    PrintOut,
+    PrintErr,
     /// A string as the source writes it, with its quotes.
     Quoted,
     /// A number for an `Int`, `Float`, `String` or atom. Equal ones have the same.
@@ -65,8 +68,16 @@ pub enum BuiltinId {
 }
 
 impl BuiltinId {
-    pub const ALL: [BuiltinId; 6] =
-        [BuiltinId::Println, BuiltinId::Eprintln, BuiltinId::Panic, BuiltinId::Show, BuiltinId::Quoted, BuiltinId::HashOf];
+    pub const ALL: [BuiltinId; 8] = [
+        BuiltinId::Println,
+        BuiltinId::Eprintln,
+        BuiltinId::Panic,
+        BuiltinId::Show,
+        BuiltinId::PrintOut,
+        BuiltinId::PrintErr,
+        BuiltinId::Quoted,
+        BuiltinId::HashOf,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -74,6 +85,8 @@ impl BuiltinId {
             BuiltinId::Eprintln => "eprintln",
             BuiltinId::Panic => "panic",
             BuiltinId::Show => "show",
+            BuiltinId::PrintOut => "print_out",
+            BuiltinId::PrintErr => "print_err",
             BuiltinId::Quoted => "quoted",
             BuiltinId::HashOf => "hash_of",
         }
@@ -230,7 +243,7 @@ pub struct IrGlobal {
     pub span: Span,
 }
 
-/// What an instance of the prelude for a built-in type is the same as.
+/// What a module of the prelude is the same as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Native {
     /// `show` is `BuiltinId::Show`.
@@ -239,6 +252,12 @@ pub enum Native {
     Eq,
     /// `compare` gives `Less` if `IrBinOp::Lt` holds, and so on.
     Order,
+    /// `write` is `BuiltinId::PrintOut`, if it was made from the root.
+    Out,
+    /// `write` is `BuiltinId::PrintErr`, if it was made from the root.
+    Err,
+    /// `panic` is `BuiltinId::Panic`.
+    Root,
 }
 
 #[derive(Debug, Clone)]

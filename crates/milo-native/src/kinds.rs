@@ -561,7 +561,7 @@ impl Facts {
                 let k = match builtin {
                     BuiltinId::Show | BuiltinId::Quoted => only(STRING),
                     BuiltinId::HashOf => only(INT),
-                    BuiltinId::Println | BuiltinId::Eprintln | BuiltinId::Panic => only(UNIT),
+                    BuiltinId::Println | BuiltinId::Eprintln | BuiltinId::PrintOut | BuiltinId::PrintErr | BuiltinId::Panic => only(UNIT),
                 };
                 set!(to, k);
             }

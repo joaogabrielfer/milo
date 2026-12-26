@@ -247,8 +247,8 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
     "Add", "Applicative", "Args", "Clock", "Concat", "Div", "Entropy", "Files", "Functor", "Hash",
-    "Interacts", "IoError", "Logs", "Mul", "Neg", "Pure", "Reads", "Rem", "Sequence", "Sub",
-    "Terminal", "Try", "Type", "Writes",
+    "Logs", "Mul", "Neg", "Pure", "Reads", "Rem", "Sequence", "Sub",
+    "Try", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -844,28 +844,32 @@ impl Checker {
 
     fn builtin(&mut self, name: &str, span: Span) -> Ty {
         match name {
-            "println" | "eprintln" | "print" => {
-                let status = mk(
-                    TyKind::Union(vec![prim(Prim::Unit, span), mk(TyKind::Ctor(Rc::from("Err"), vec![unknown()]), span)]),
-                    span,
-                );
-                self.showing(status, span)
-            }
+            "println" => self.printing("out", span),
+            "eprintln" => self.printing("err", span),
             "show" => self.showing(prim(Prim::String, span), span),
+            "~print_out" | "~print_err" => {
+                let status = self.status_of_io(span);
+                mk(TyKind::Fn(vec![prim(Prim::String, span)], status), span)
+            }
             "~quoted" => mk(TyKind::Fn(vec![prim(Prim::String, span)], prim(Prim::String, span)), span),
             "~hash_of" => {
                 let takes = [Prim::Int, Prim::Float, Prim::String, Prim::Atom].map(|p| prim(p, span)).to_vec();
                 mk(TyKind::Fn(vec![mk(TyKind::Union(takes), span)], prim(Prim::Int, span)), span)
             }
-            "panic" => mk(TyKind::Fn(vec![prim(Prim::String, span)], mk(TyKind::Void, span)), span),
+            "~stop" => Self::stopping(span),
+            "panic" => {
+                let need = self.effect_need("Panics", &[]);
+                needing(Self::stopping(span), need.into_iter().collect())
+            }
             _ => unknown(),
         }
     }
 
-    /// Whether `name` is a function of the runtime here that shows something.
+    /// Whether `name` is a function of the runtime here that needs a module, or none if the
+    /// runtime does it itself.
     fn is_builtin(&self, name: &str) -> bool {
         let is_bound = || self.globals.contains_key(name) || self.scopes.iter().any(|s| s.contains_key(name));
-        matches!(name, "show" | "println" | "eprintln" | "print") && !is_bound()
+        matches!(name, "show" | "println" | "eprintln" | "panic") && !is_bound()
     }
 
     fn bool_ty(span: Span) -> Ty {
@@ -1131,7 +1135,7 @@ impl Checker {
                         self.enter_file(v.span);
                         let from = self.enter_recursive(Vec::new());
                         let ty = self.infer(v);
-                        self.settle(from, &[Settling { name: "@expect", span: v.span, unmet: Unmet::Refuse, ty }]);
+                        self.settle(from, &[Settling { name: "@expect", span: v.span, unmet: Unmet::Value, ty }]);
                         self.implicits.given.clear();
                     }
                 }
@@ -1179,7 +1183,7 @@ impl Checker {
         for (name, t) in &mut binds {
             *t = self.opened_as(name, t);
         }
-        let settling = [Settling { name: "this", span: item.span, unmet: Unmet::Refuse, ty: unknown() }];
+        let settling = [Settling { name: "this", span: item.span, unmet: Unmet::Value, ty: unknown() }];
         self.settle_known(from, &settling);
         self.decide_failures(outer + 1);
         self.settle(from, &settling);
@@ -1271,8 +1275,12 @@ impl Checker {
                 let (name, clauses) = &groups[i];
                 let (item, def) = clauses[0];
                 let root = name == "main" || item.attrs.iter().any(|a| a.is("test"));
-                let forward = (def.is_function() || def.is_lambda()) && def.ret.is_none() && vars[k].is_some() && !root;
-                let unmet = if forward { Unmet::Forward } else { Unmet::Refuse };
+                let unmet = match def.is_function() || def.is_lambda() {
+                    false => Unmet::Value,
+                    true if root => Unmet::Root,
+                    true if def.ret.is_none() && vars[k].is_some() => Unmet::Forward,
+                    true => Unmet::Refuse,
+                };
                 Settling { name, span: def_name_span(def).unwrap_or(item.span), unmet, ty: inferred[k].clone() }
             })
             .collect();
@@ -1994,6 +2002,11 @@ impl Checker {
                     PostfixOp::TryFn => "?!",
                     PostfixOp::Unwrap => "!!",
                 };
+                if *op == PostfixOp::Unwrap {
+                    if let Some(need) = self.effect_need("Panics", &[]) {
+                        self.require_native(need, milo_syntax::ast::unwrap_span(sp), "!!", None);
+                    }
+                }
                 self.try_expr(sym, t, expr.span, sp)
             }
             ExprKind::Lambda { implicits, params, ret, body } => self.infer_lambda(implicits, params, ret.as_ref(), body, sp),

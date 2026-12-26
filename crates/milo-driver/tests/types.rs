@@ -275,7 +275,7 @@ declared (x: Fallible Int $bad) -> Fallible Int $bad = (x ?) + 1
             ("me", "(Int | Err String) -> Int | Err String"),
             ("safe_div", ".{E: Eq ('A | Int)} -> ('B & Number, 'A & 'B & Number) -> 'B | Err $divByZero"),
             ("handled", "Int"),
-            ("forced", "Option Int -> Int"),
+            ("forced", ".{P: Panics} -> Option Int -> Int"),
             ("default", "Option Int -> Int | String"),
             ("returned", "(Ok Int | Err String) -> Int | Err String"),
             // The failure isn't a number, so `'A & Number` must not hide it.
@@ -343,8 +343,8 @@ wrong_side (x: Nullable Int) := if x is Int then "a" else x + 1
 undeclared (x: Fallible Int String) -> Int = (x ?) + 1
 wrong_with (x: Fallible Int String) -> Int = x with Err _ => "none"
 wrong_default (x: Option Int) := (x ?? "a") + 1
-loop_over_int := for x in 5 => println x
-element := for x in ["a"] => println "$(x + 1)"
+loop_over_int () := for x in 5 => println x
+element () := for x in ["a"] => println "$(x + 1)"
 not_int (x: Any \ Int) := x
 is_int := not_int 3
 payload (o: Option String) := case o of
@@ -706,8 +706,8 @@ says_much_more := 1
 @expect_type = Int
 says_less: Int | String = 1
 
-@expect_type = () -> ()
-unknown_part () := println "x"
+@expect_type = () -> Int
+unknown_part (x: Files) := x
 
 @expect_type
 no_type := 1
@@ -834,7 +834,7 @@ state := $idle
             ("declared", "(Int | None) -> Int"),
             ("nothing", "Int | None"),
             ("nested", "(Option Int | Err $e) -> Option Int"),
-            ("greet", "() -> () | Err ?"),
+            ("greet", ".{W: Writes $out} -> () -> () | Err IoError"),
             ("state", "$idle"),
         ],
     );

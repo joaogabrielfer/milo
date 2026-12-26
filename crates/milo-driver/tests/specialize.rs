@@ -35,6 +35,16 @@ fn types_that_are_left_out_cost_nothing() {
     }
 }
 
+/// A function that prints or stops for whoever calls it does it like `main` would.
+#[test]
+fn effects_of_the_root_are_instructions() {
+    let src = "say x := println \"<$(x)>\"\nwarn x := eprintln x\nforce o := o !!\nmain () := (say 1; warn 2; println (force (Ok 3)))\n";
+    assert_eq!(output(src), "<1>\nOk 3\n");
+    let ir = ir(src);
+    assert!(ir.contains("builtin:println") && ir.contains("builtin:eprintln") && ir.contains("builtin:panic"), "{ir}");
+    assert!(!ir.contains(".write") && !ir.contains(".panic") && !ir.contains("\\n"), "{ir}");
+}
+
 /// A function that is an argument is called directly, and then put in place.
 #[test]
 fn functions_as_arguments_are_known() {
@@ -73,6 +83,6 @@ fn effects_keep_their_order() {
     assert_eq!(output(src), "1\n2\nTrue\nb\na\nFalse\n");
     // What a handler prints is still printed when it is used, not when it is made.
     let src = "Logs :: { log: String -> () }\nwork .{L: Logs} (n: Int) -> Int = if n == 0 then 0 else (L.log \"at $(n)\"; work (n - 1))\n\
-               loud: Logs = { log s = (_ := println s; ()) }\nmain () := println (work.{loud} 2)\n";
+               loud .{W: Writes $out} -> Logs = { log s = (_ := println s; ()) }\nmain () := println (work.{loud} 2)\n";
     assert_eq!(output(src), "at 2\nat 1\n0\n");
 }
