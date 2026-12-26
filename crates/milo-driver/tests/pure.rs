@@ -15,7 +15,7 @@ fn compiled(name: &str, src: &str) -> Option<IrProgram> {
 /// The lines for the functions of `src`, without the ones of the prelude.
 fn dump(src: &str) -> Vec<String> {
     let program = compiled("test.milo", src).unwrap_or_else(|| panic!("{src}\ndoesn't compile"));
-    pure_as_json(program, &Passes::default()).lines().skip(1).map(str::to_string).collect()
+    pure_as_json(program, &Passes::default(), false).lines().skip(1).map(str::to_string).collect()
 }
 
 fn line<'a>(lines: &'a [String], name: &str) -> &'a str {
@@ -129,4 +129,18 @@ fn only_some_of_many_calls() {
     // The first calls had the whole list, so only later ones are there.
     let last = line(&lines, "last");
     assert!(last.contains(r#""result":["Int",1000]"#) && !last.contains(r#"["Int",1],["Int",2]"#), "{last}");
+}
+
+/// How long a call takes isn't the same every time, but everything else is.
+#[test]
+fn functions_with_what_they_cost() {
+    let src = "area w h := w * h + 1\nshifted n := (add := \\y => y + n; add)\nmain () := (\n    println (show (area 3 4));\n    println (show ((shifted 1) 2))\n)\n";
+    let program = compiled("test.milo", src).unwrap();
+    let lines: Vec<String> = pure_as_json(program, &Passes::without("all").unwrap(), true).lines().skip(1).map(str::to_string).collect();
+    let area = line(&lines, "area");
+    assert!(area.contains(r#""bytecode":{"Add":1,"Mul":1,"Return":1},"machine_code":"#), "{area}");
+    let time = area.split("\"ns\":").nth(1).and_then(|s| s.split('}').next()).unwrap();
+    assert!(time.parse::<f64>().is_ok_and(|ns| (0.0..1e6).contains(&ns)), "{area}");
+    // Making a closure would be a part of the time, so there is none.
+    assert!(lines.iter().any(|l| l.contains(r#""captures":[["Int",1]],"result":["Int",3],"ns":null"#)), "{lines:#?}");
 }

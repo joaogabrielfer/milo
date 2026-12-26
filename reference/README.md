@@ -27,7 +27,7 @@ milo build <file> [-o <out>]       # Make an executable that runs `main ()`, in 
 milo test <file...>                # Run `@expect`, `@expect_type`, `@test`, and `@expect_error` bindings
 milo test --native <file...>       # The same, in machine code
 milo type-at <file>:<line>:<col>   # Show the type of what is at a position
-milo dump <tokens|ast|ir|optimized-ir|passes|pure-ir|types|all-types> <file>   # Inspect compiler representations
+milo dump <tokens|ast|ir|optimized-ir|passes|pure-ir|costs|types|all-types> <file>   # Inspect compiler representations
 milo run --without <pass,...> <file>   # Leave out passes of the optimizer, to measure them
 ```
 
@@ -40,6 +40,8 @@ milo run --without <pass,...> <file>   # Leave out passes of the optimizer, to m
 **`milo dump passes` shows what each pass changed,** as one line of JSON for the lowered program and one more after each pass, with the functions and values that are different. The body of a function that nothing uses any more is `["Unit"]`. The top of [`crates/milo-ir/src/json.rs`](../crates/milo-ir/src/json.rs) says how expressions are written.
 
 **`milo dump pure-ir` gives the pure functions with values that they had,** as lines of JSON. The first line has the constructors and top-level values. Each other one is a function: its Core IR, and up to a few dozen calls with their arguments, captures, and result or error. The values come from running the file's `@expect`s, its `@test`s and `main ()` with a fake root, so a program without tests has some too. They are written as the expressions that make them. A pure part of a function that isn't pure is a function here, with that one's name in `part_of`. Values with more than 256 parts are left out.
+
+**`milo dump costs` is `pure-ir` with what each function costs:** how many instructions of each kind its bytecode has, how many bytes its machine code has, and in `ns` how long each call takes in machine code. That time is the best of a few loops, without the loop itself. The arguments are made once and stay, so a function that could update them in place copies them here. It is `null` for closures with captures and for calls that stop the program.
 
 ## Implementation Status
 

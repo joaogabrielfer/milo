@@ -211,7 +211,7 @@ fn run_command() {
         }
         "dump" => {
             if args.len() < 3 {
-                eprintln!("usage: milo dump <tokens|ast|ir|optimized-ir|passes|pure-ir|types|all-types> <file>");
+                eprintln!("usage: milo dump <tokens|ast|ir|optimized-ir|passes|pure-ir|costs|types|all-types> <file>");
                 process::exit(2);
             }
             let mode = args[1].as_str();
@@ -239,10 +239,10 @@ fn run_command() {
                         process::exit(1);
                     }
                 }
-                "ir" | "optimized-ir" | "passes" | "pure-ir" => {
+                "ir" | "optimized-ir" | "passes" | "pure-ir" | "costs" => {
                     let res = if mode == "optimized-ir" { optimized_file_with(&db, file, &setup.passes) } else { compile_file(&db, file) };
                     match res.program {
-                        Some(prog) if mode == "pure-ir" => print!("{}", pure_as_json(prog, &setup.passes)),
+                        Some(prog) if mode == "pure-ir" || mode == "costs" => print!("{}", pure_as_json(prog, &setup.passes, mode == "costs")),
                         Some(prog) if mode == "passes" => print!("{}", passes_as_json(prog, &setup.passes)),
                         Some(prog) => {
                             let effects = EffectsOf::new(&prog);
@@ -280,7 +280,7 @@ fn run_command() {
                     }
                 },
                 other => {
-                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, ir, optimized-ir, passes, pure-ir, types, or all-types)");
+                    eprintln!("unknown dump mode `{other}` (expected tokens, ast, ir, optimized-ir, passes, pure-ir, costs, types, or all-types)");
                     process::exit(2);
                 }
             }
@@ -372,7 +372,7 @@ fn print_usage() {
     eprintln!("  milo run --time                    Also print how long each stage took");
     eprintln!("  milo run --without <pass,...>      Leave out passes of the optimizer, or `all`; also for test, build and dump");
     eprintln!("  milo type-at <file>:<line>:<col>   Show the type of what is at a position");
-    eprintln!("  milo dump <tokens|ast|ir|optimized-ir|passes|pure-ir|types|all-types> <file>   Inspect compiler representations");
+    eprintln!("  milo dump <tokens|ast|ir|optimized-ir|passes|pure-ir|costs|types|all-types> <file>   Inspect compiler representations");
 }
 
 #[cfg(test)]
