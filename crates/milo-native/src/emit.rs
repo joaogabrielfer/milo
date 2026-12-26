@@ -1569,6 +1569,7 @@ impl Emit<'_, '_> {
                 self.release_captures();
                 self.b.ins().return_(&[v.w0, v.w1]);
             }
+            Op::Enter | Op::Leave { .. } => unreachable!("only the VM watches functions"),
             Op::Todo => {
                 let runtime = self.runtime();
                 helper!(self, todo, [runtime], 0);

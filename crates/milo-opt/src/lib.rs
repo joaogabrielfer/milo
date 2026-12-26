@@ -10,10 +10,12 @@ mod constants;
 mod effects;
 mod fold;
 mod inline;
+mod pieces;
 mod specialize;
 
 pub use check::check;
 pub use effects::{EffectsOf, Effects};
+pub use pieces::split;
 
 use milo_ir::{IrExpr, IrExprKind, IrProgram, CTOR_CONS};
 

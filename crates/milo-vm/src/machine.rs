@@ -2,10 +2,12 @@
 
 use crate::cells::{self, row, set};
 use crate::code::{Chunk, Cmp, FieldUse, ModuleSpec, Op, Src};
-use crate::compile::{compile, function, Program};
+use crate::compile::{compile, compile_with, function, Program};
 use crate::value::{last, list, write_quoted, Captures, ClosureObj, Fields, Internal, ManyFields, ModuleObj, Name, RangeObj, Shape, Tag, Value, CONS, NIL};
+use crate::watch::{Call, Watch};
 use crate::{RuntimeError, RuntimeIo};
 use milo_ir::{BuiltinId, CtorId, FnId, IrExpr, IrProgram, CTOR_BROKEN_PIPE, CTOR_ERR, CTOR_NONE, CTOR_OTHER, CTOR_SOME};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::mem::take;
 use std::rc::Rc;
@@ -26,6 +28,8 @@ pub struct Vm {
     value_inits: Vec<(u16, usize)>,
     main_fn: Option<FnId>,
     max_frame_depth: usize,
+    /// What the watched functions did, if there are any.
+    watch: RefCell<Watch>,
 }
 
 /// A function that waits for the one it called.
@@ -57,9 +61,15 @@ pub fn fail<T>(message: impl Into<String>) -> Result<T> {
 
 impl Vm {
     pub fn compile(program: &IrProgram) -> Self {
+        Self::watching(program, |_| false)
+    }
+
+    /// `compile`, for a machine that keeps some of the calls of the `watched` functions. All
+    /// functions that a watched one calls have to be watched too.
+    pub fn watching(program: &IrProgram, watched: impl Fn(FnId) -> bool) -> Self {
         let info = Program::new(program);
         let mut chunks = Vec::with_capacity(program.functions.len() + program.init_order.len());
-        chunks.extend(program.functions.iter().map(|f| compile(&info, &f.name, f.arity, &f.body)));
+        chunks.extend(program.functions.iter().map(|f| compile_with(&info, &f.name, f.arity, &f.body, watched(f.id))));
         let mut value_inits = Vec::with_capacity(program.init_order.len());
         for &slot in &program.init_order {
             let g = &program.globals[slot as usize];
@@ -87,6 +97,7 @@ impl Vm {
             value_inits,
             main_fn: program.main_fn,
             max_frame_depth: 0,
+            watch: RefCell::new(Watch::new(program.functions.len())),
         }
     }
 
@@ -134,7 +145,32 @@ impl Vm {
         let mut depth = self.max_frame_depth;
         let result = self.run(chunk, args, io, &mut depth);
         self.max_frame_depth = depth;
+        if let Err(e) = &result {
+            // How deep calls can go depends on the ones around them, and what has a value yet on
+            // when they run.
+            let says_why = self.initialized && !e.message.starts_with("stack overflow");
+            self.watch.get_mut().stop(&e.message, says_why);
+        }
         result
+    }
+
+    // These are away from `run`, whose speed depends on its size.
+    #[cold]
+    #[inline(never)]
+    fn enter(&self, function: usize, depth: usize, args: &[Value], captures: &[Value]) {
+        self.watch.borrow_mut().enter(function, depth, args, captures);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn leave(&self, depth: usize, value: &Value) {
+        self.watch.borrow_mut().leave(depth, value);
+    }
+
+    /// The calls of the watched functions so far, in the order in which they ended.
+    pub fn take_calls(&mut self) -> Vec<Call> {
+        let functions = self.chunks.len();
+        self.watch.replace(Watch::new(functions)).into_calls()
     }
 
     fn run(&self, entry: usize, args: Vec<Value>, io: &mut dyn RuntimeIo, max_depth: &mut usize) -> Result<Value> {
@@ -490,6 +526,10 @@ impl Vm {
                         replace!(id, first, self.chunks[id as usize].arity, take(&mut captures))
                     }
                     Op::Return { value } => give_back!(get!(value)),
+                    Op::Enter => {
+                        self.enter(current, frames.len(), &regs[..chunk.arity as usize], captured);
+                    }
+                    Op::Leave { value } => self.leave(frames.len(), see!(value)),
                     Op::Todo => return fail("todo: not yet implemented"),
                     Op::TodoText { text } => return fail(format!("todo: {}", see!(text))),
                 }

@@ -139,6 +139,9 @@ pub enum Op {
     TailFn { id: u32, first: Reg },
     TailSibling { id: u32, first: Reg },
     Return { value: Src },
+    /// The first instruction of a watched function, and the one before each `Return` in it.
+    Enter,
+    Leave { value: Src },
     Todo,
     TodoText { text: Src },
 }

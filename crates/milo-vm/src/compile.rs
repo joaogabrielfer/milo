@@ -49,6 +49,12 @@ pub fn function(id: FnId) -> Value {
 
 /// Compiles the body of a function, or a top-level value if `arity` is 0.
 pub fn compile(program: &Program, name: &str, arity: u16, body: &IrExpr) -> Chunk {
+    compile_with(program, name, arity, body, false)
+}
+
+/// `compile`, which also makes the function say when it is called and what it gives, if it is
+/// `watched`.
+pub fn compile_with(program: &Program, name: &str, arity: u16, body: &IrExpr, watched: bool) -> Chunk {
     let locals = count_locals(body).max(arity as u32);
     let uses = Uses::find(body, locals);
     let mut regs = vec![None; uses.locals as usize];
@@ -73,7 +79,11 @@ pub fn compile(program: &Program, name: &str, arity: u16, body: &IrExpr) -> Chun
         top: arity as u32,
         exits: Vec::new(),
         cells: Cells::default(),
+        watched,
     };
+    if watched {
+        c.emit(Op::Enter);
+    }
     c.expr(body, Out::Return);
     c.chunk.regs = c.chunk.regs.max(c.top);
     follow_jumps(&mut c.chunk);
@@ -138,6 +148,7 @@ struct Compiler<'p> {
     /// The open blocks, and the jumps to the end of each.
     exits: Vec<(BlockId, Out, Jumps)>,
     cells: Cells,
+    watched: bool,
 }
 
 /// The cells of constructors and tuples that later ones may be built in. This only says where to
@@ -197,6 +208,9 @@ impl Compiler<'_> {
     // ---- Registers and code --------------------------------------------------------------------
 
     fn emit(&mut self, op: Op) -> usize {
+        if let (true, Op::Return { value }) = (self.watched, op) {
+            self.chunk.code.push(Op::Leave { value });
+        }
         self.chunk.code.push(op);
         self.chunk.code.len() - 1
     }
@@ -636,6 +650,9 @@ impl Compiler<'_> {
         } else {
             let callee = self.operand(callee);
             let first = self.in_row(args);
+            // What isn't a function of the program wouldn't say what it gives.
+            let is_tail = is_tail && !self.watched;
+            returned = is_tail;
             self.emit(if is_tail { Op::TailCall { callee, first, count } } else { Op::Call { to, callee, first, count } });
         }
         if matches!(out, Out::Return) && !returned {

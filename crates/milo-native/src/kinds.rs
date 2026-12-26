@@ -506,6 +506,7 @@ impl Facts {
             }
             Op::ConcatAll { to, .. } => set!(to, only(STRING)),
             Op::MatchFail | Op::Todo | Op::TodoText { .. } => return false,
+            Op::Enter | Op::Leave { .. } => unreachable!("only the VM watches functions"),
             Op::Neg { to, a } => {
                 let k = see!(a) & NUMBERS;
                 refine!(a, NUMBERS);

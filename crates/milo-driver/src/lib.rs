@@ -1,10 +1,11 @@
 use milo_hir::{lower_checked, lower_file, LowerResult};
-use milo_ir::{json, IrProgram};
+use milo_ir::{json, FnId, IrExpr, IrExprKind, IrProgram};
 use milo_syntax::ast::{ExprKind, File, Item, ItemKind};
 use milo_syntax::{lex, link, parse, Diagnostic, FileId, LexResult, LineIndex, ParseResult, Severity, Span, PRELUDE_FILE, PRELUDE_PATH, PRELUDE_SOURCE};
-use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value};
+use milo_vm::watch::Call;
+use milo_vm::{BufferedIo, RuntimeError, RuntimeIo, Value, Vm};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -435,6 +436,60 @@ pub fn passes_as_json(mut program: IrProgram, passes: &Passes) -> String {
         before = (functions, globals);
     });
     out
+}
+
+/// The pure functions of a program after its passes, as lines of JSON, with some of the arguments
+/// that they got and what they gave while its tests and `main ()` ran with a fake root. A pure part
+/// of any other function is a function here too. The first line has what they refer to.
+pub fn pure_as_json(mut program: IrProgram, passes: &Passes) -> String {
+    milo_opt::optimize(&mut program, passes);
+    let part_of = milo_opt::split(&mut program);
+    let effects = EffectsOf::new(&program);
+    let is_pure = |id| effects.function(id).is_pure();
+
+    let mut calls = vec![Vec::new(); program.functions.len()];
+    let mut seen = HashSet::new();
+    for c in values_seen(&program, is_pure) {
+        let values = |vs: &[IrExpr]| json::array(vs.iter().map(json::expr));
+        let given = format!("\"args\":{},\"captures\":{}", values(&c.args), values(&c.captures));
+        if seen.insert((c.function, given.clone())) {
+            let result = match &c.result {
+                Ok(v) => format!("\"result\":{}", json::expr(v)),
+                Err(e) => format!("\"error\":{}", json::text(e)),
+            };
+            calls[c.function].push(format!("{{{given},{result}}}"));
+        }
+    }
+
+    let constructors = program.constructors.iter().map(|c| json::array([json::text(&c.name), c.arity.to_string()]));
+    let globals = program.globals.iter().map(json::global);
+    let mut out = format!("{{\"constructors\":{},\"globals\":{}}}\n", json::array(constructors), json::array(globals));
+    for (f, calls) in program.functions.iter().zip(calls) {
+        // A function that isn't called any more has nothing in it.
+        if !is_pure(f.id) || matches!(f.body.kind, IrExprKind::Unit) {
+            continue;
+        }
+        let whole = part_of[f.id.0 as usize].map_or("null".to_string(), |id| json::text(&program.functions[id.0 as usize].name));
+        let function = json::function(f, Some(&mut effects.function(f.id).names()));
+        let _ = writeln!(out, "{{\"function\":{function},\"part_of\":{whole},\"calls\":{}}}", json::array(calls));
+    }
+    out
+}
+
+/// Runs all that `program` has with a fake root, and gives calls of the `watched` functions. A test
+/// that fails is as good as any other.
+pub fn values_seen(program: &IrProgram, watched: impl Fn(FnId) -> bool) -> Vec<Call> {
+    let mut vm = Vm::watching(program, watched);
+    if vm.initialize(&mut BufferedIo::default()).is_ok() {
+        for e in &program.expects {
+            let _ = vm.eval_expr(&e.expected, &mut BufferedIo::default());
+        }
+        for id in program.tests.iter().map(|t| t.fn_id).chain(program.main_fn) {
+            let args = vec![Value::Unit; program.functions[id.0 as usize].arity as usize];
+            let _ = vm.call_fn(id, args, &mut BufferedIo::default());
+        }
+    }
+    vm.take_calls()
 }
 
 /// `compile_file`, with what `milo test` needs to check `@expect_type`.

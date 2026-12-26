@@ -13,6 +13,7 @@ pub mod machine;
 mod uses;
 #[doc(hidden)]
 pub mod value;
+pub mod watch;
 
 #[cfg(debug_assertions)]
 pub use cells::reused_cells;
