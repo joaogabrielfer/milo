@@ -43,9 +43,9 @@
   "program": "JSON query",
   "kind": "python",
   "tool": "Python (json)",
-  "ms": 70.0,
-  "vm_times": 6.8,
-  "native_times": 2.6
+  "ms": 65.3,
+  "vm_times": 7.3,
+  "native_times": 2.8
  },
  {
   "program": "JSON query",

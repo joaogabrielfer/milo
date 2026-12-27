@@ -16,8 +16,8 @@
   "clear_native": 181.2,
   "fast_native": 174.0,
   "tool": "Python (json)",
-  "tool_ms": 70.0,
-  "slower": 2.5
+  "tool_ms": 65.3,
+  "slower": 2.7
  },
  {
   "program": "Chess search",
