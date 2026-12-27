@@ -1,5 +1,5 @@
 // The orbits of the Sun and four planets, as in the Computer Language Benchmarks Game.
-list := import "../std/list.milo"
+use std { list }
 
 Body :: { x: Float; y: Float; z: Float; vx: Float; vy: Float; vz: Float; mass: Float }
 
