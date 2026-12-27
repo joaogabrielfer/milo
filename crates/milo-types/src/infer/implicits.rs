@@ -979,7 +979,7 @@ impl Checker {
             let mut awaited: Vec<(usize, Vec<VarId>)> = Vec::new();
             if waiting.len() > 1 {
                 for r in &waiting {
-                    let gets = said_vars(&r.need.ty).into_iter().flat_map(|v| self.flows_to(v).0).collect::<Vec<_>>();
+                    let gets = self.said_vars(&r.need.ty).into_iter().flat_map(|v| self.flows_to(v).0).collect::<Vec<_>>();
                     awaited.extend((!gets.is_empty()).then_some((r.slot, gets)));
                 }
             }
@@ -1186,7 +1186,7 @@ impl Checker {
         let mut own = Vec::new();
         vars_in(need, &mut own);
         // The module says what its types are.
-        let says = said_vars(need);
+        let says = self.said_vars(need);
         own.retain(|v| !says.contains(v));
         if self.waits_for_failures(&own) {
             return false;
@@ -1673,6 +1673,17 @@ impl Checker {
     pub(super) fn holds_nothing(&self, t: &Ty) -> bool {
         let of = if let TyKind::Filter(b, _) = &t.kind { b } else { t };
         matches!(of.kind, TyKind::Var(v) if !self.s.has_values(t) && self.flows_to(v).1.is_empty())
+    }
+
+    /// `said_vars`, without the type that the module is for: that `R` is `'T` in
+    /// `Add 'T 'T & { R :: 'T }` doesn't say what `'T` is.
+    fn said_vars(&self, need: &Ty) -> Vec<VarId> {
+        let mut says = said_vars(need);
+        let of = self.operands(need).map(|(_, of)| of).or_else(|| Some(vec![self.subject(need)?.1]));
+        let mut about = Vec::new();
+        of.iter().flatten().for_each(|t| vars_in(t, &mut about));
+        says.retain(|v| !about.contains(v));
+        says
     }
 
     /// The signature that an operator needs one member of.
