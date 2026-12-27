@@ -1,7 +1,7 @@
 //! How values are in memory. `Value` has a fixed layout (`repr(u32)`); what the standard library
 //! decides is looked at once, in `check`, so a change there is an error and not a wrong program.
 
-use milo_vm::value::{ClosureObj, Fields, ManyFields, ModuleObj, Shape, Tag, Value};
+use milo_vm::value::{ClosureObj, Fields, Internal, ManyFields, ModuleObj, RangeObj, Shape, Tag, Value};
 use std::mem::{offset_of, transmute, ManuallyDrop, MaybeUninit};
 use std::rc::Rc;
 
@@ -19,14 +19,16 @@ pub const STRING: u32 = 8;
 pub const CTOR1: u32 = 9;
 pub const CTOR2: u32 = 10;
 pub const CTOR3: u32 = 11;
-pub const CTOR_N: u32 = 12;
-pub const TUPLE2: u32 = 13;
-pub const TUPLE3: u32 = 14;
-pub const TUPLE_N: u32 = 15;
-pub const RANGE: u32 = 16;
-pub const MODULE: u32 = 17;
-pub const CLOSURE: u32 = 18;
-pub const INTERNAL: u32 = 19;
+pub const CTOR4: u32 = 12;
+pub const CTOR_N: u32 = 13;
+pub const TUPLE2: u32 = 14;
+pub const TUPLE3: u32 = 15;
+pub const TUPLE4: u32 = 16;
+pub const TUPLE_N: u32 = 17;
+pub const RANGE: u32 = 18;
+pub const MODULE: u32 = 19;
+pub const CLOSURE: u32 = 20;
+pub const INTERNAL: u32 = 21;
 
 // What is in the place of a kind when there is no value.
 /// The end of a `for`, or a field that isn't there.
@@ -149,9 +151,42 @@ pub fn check() {
         same("Box<[T]>", *at == many.0.as_ptr() as usize && *at.add(1) == many.0.len());
 
         same("Option<Rc>", transmute::<Option<Rc<ManyFields>>, usize>(None) == 0);
+        let many_cell = || Rc::new(ManyFields(vec![Value::Unit].into()));
+        let kinds = [
+            (Value::Unit, UNIT),
+            (Value::Int(0), INT),
+            (Value::Float(0.0), FLOAT),
+            (Value::Bool(false), BOOL),
+            (Value::Atom(milo_vm::value::Name(0)), ATOM),
+            (Value::Ctor0(Tag(0)), CTOR0),
+            (Value::CtorFn(Tag(0), 0), CTOR_FN),
+            (Value::Builtin(milo_ir::BuiltinId::Show), BUILTIN),
+            (Value::String(Rc::new(String::new())), STRING),
+            (Value::Ctor1(Tag(0), Rc::new(Fields([Value::Unit]))), CTOR1),
+            (Value::Ctor2(Tag(0), Rc::new(Fields([Value::Unit, Value::Unit]))), CTOR2),
+            (Value::Ctor3(Tag(0), Rc::new(Fields([Value::Unit, Value::Unit, Value::Unit]))), CTOR3),
+            (Value::Ctor4(Tag(0), Rc::new(Fields([Value::Unit, Value::Unit, Value::Unit, Value::Unit]))), CTOR4),
+            (Value::CtorN(Tag(0), many_cell()), CTOR_N),
+            (Value::Tuple2(Rc::new(Fields([Value::Unit, Value::Unit]))), TUPLE2),
+            (Value::Tuple3(Rc::new(Fields([Value::Unit, Value::Unit, Value::Unit]))), TUPLE3),
+            (Value::Tuple4(Rc::new(Fields([Value::Unit, Value::Unit, Value::Unit, Value::Unit]))), TUPLE4),
+            (Value::TupleN(many_cell()), TUPLE_N),
+            (Value::Range(Rc::new(RangeObj { start: 0, end: 0, inclusive: false })), RANGE),
+            (Value::Module(Rc::new(ModuleObj { shape: Rc::new(Shape::new(Vec::new())), values: ManyFields(vec![].into()) })), MODULE),
+            (Value::Closure(Rc::new(ClosureObj { fn_id: milo_ir::FnId(0), captures: None })), CLOSURE),
+            (Value::Internal(Box::new(Internal::Numbers { next: 0, end: 0, inclusive: false, done: true })), INTERNAL),
+        ];
+        for (v, kind) in &kinds {
+            same("Value", kind_of(v) == *kind);
+        }
         same("Value", kind_of(&Value::Closure(Rc::new(ClosureObj { fn_id: milo_ir::FnId(0), captures: None }))) == CLOSURE);
         same("Value", kind_of(&Value::Builtin(milo_ir::BuiltinId::Show)) == BUILTIN);
         let v = Value::Ctor2(Tag(9), cell);
         same("Value", *std::ptr::from_ref(&v).cast::<u32>().add(1) == 9 && words(&v).0 == u64::from(CTOR2) | 9 << 32);
+        let quad = Rc::new(Fields([Value::Int(1), Value::Int(2), Value::Int(3), Value::Int(4)]));
+        let v4 = Value::Ctor4(Tag(9), quad);
+        same("Value", *std::ptr::from_ref(&v4).cast::<u32>().add(1) == 9 && words(&v4).0 == u64::from(CTOR4) | 9 << 32);
+        let t4 = Value::Tuple4(Rc::new(Fields([Value::Int(1), Value::Int(2), Value::Int(3), Value::Int(4)])));
+        same("Value", kind_of(&t4) == TUPLE4 && words(&t4).0 == u64::from(TUPLE4));
     }
 }

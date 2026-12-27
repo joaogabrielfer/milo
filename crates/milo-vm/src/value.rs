@@ -114,10 +114,12 @@ pub enum Value {
     Ctor1(Tag, Rc<Fields<1>>),
     Ctor2(Tag, Rc<Fields<2>>),
     Ctor3(Tag, Rc<Fields<3>>),
-    /// Four or more.
+    Ctor4(Tag, Rc<Fields<4>>),
+    /// Five or more.
     CtorN(Tag, Rc<ManyFields>),
     Tuple2(Rc<Fields<2>>),
     Tuple3(Rc<Fields<3>>),
+    Tuple4(Rc<Fields<4>>),
     TupleN(Rc<ManyFields>),
     Range(Rc<RangeObj>),
     Module(Rc<ModuleObj>),
@@ -215,14 +217,21 @@ pub type Captures = Option<Rc<ManyFields>>;
 // ---- Freeing -----------------------------------------------------------------------------------
 
 impl<const N: usize> Drop for Fields<N> {
+    #[inline]
     fn drop(&mut self) {
-        free(&mut self.0);
+        // Most payloads hold only plain values, which need no walking.
+        if self.0.iter().any(Value::has_values) {
+            free(&mut self.0);
+        }
     }
 }
 
 impl Drop for ManyFields {
+    #[inline]
     fn drop(&mut self) {
-        free(&mut self.0);
+        if self.0.iter().any(Value::has_values) {
+            free(&mut self.0);
+        }
     }
 }
 
@@ -237,6 +246,7 @@ fn free(fields: &mut [Value]) {
             Value::Ctor1(_, f) => found.take(f, |f| &mut f.0),
             Value::Ctor2(_, f) | Value::Tuple2(f) => found.take(f, |f| &mut f.0),
             Value::Ctor3(_, f) | Value::Tuple3(f) => found.take(f, |f| &mut f.0),
+            Value::Ctor4(_, f) | Value::Tuple4(f) => found.take(f, |f| &mut f.0),
             Value::CtorN(_, f) | Value::TupleN(f) => found.take(f, |f| &mut f.0),
             Value::Module(m) => found.take(m, |m| &mut m.values.0),
             Value::Closure(c) => {
@@ -288,6 +298,7 @@ impl Value {
             1 => Value::Ctor1(tag, Rc::new(Fields(array(fields)))),
             2 => Value::Ctor2(tag, Rc::new(Fields(array(fields)))),
             3 => Value::Ctor3(tag, Rc::new(Fields(array(fields)))),
+            4 => Value::Ctor4(tag, Rc::new(Fields(array(fields)))),
             _ => Value::CtorN(tag, Rc::new(ManyFields(fields.collect()))),
         }
     }
@@ -296,6 +307,7 @@ impl Value {
         match fields.len() {
             2 => Value::Tuple2(Rc::new(Fields(array(fields)))),
             3 => Value::Tuple3(Rc::new(Fields(array(fields)))),
+            4 => Value::Tuple4(Rc::new(Fields(array(fields)))),
             _ => Value::TupleN(Rc::new(ManyFields(fields.collect()))),
         }
     }
@@ -308,9 +320,10 @@ impl Value {
     }
 
     /// Whether freeing it can free other values.
+    #[inline(always)]
     fn has_values(&self) -> bool {
         use Value::*;
-        matches!(self, Ctor1(..) | Ctor2(..) | Ctor3(..) | CtorN(..) | Tuple2(_) | Tuple3(_) | TupleN(_) | Module(_) | Closure(_))
+        matches!(self, Ctor1(..) | Ctor2(..) | Ctor3(..) | Ctor4(..) | CtorN(..) | Tuple2(_) | Tuple3(_) | Tuple4(_) | TupleN(_) | Module(_) | Closure(_))
     }
 
     /// The constructor of a value, and its payload.
@@ -321,7 +334,7 @@ impl Value {
     #[inline]
     pub fn tag(&self) -> Option<Tag> {
         match self {
-            Value::Ctor0(t) | Value::Ctor1(t, _) | Value::Ctor2(t, _) | Value::Ctor3(t, _) | Value::CtorN(t, _) => Some(*t),
+            Value::Ctor0(t) | Value::Ctor1(t, _) | Value::Ctor2(t, _) | Value::Ctor3(t, _) | Value::Ctor4(t, _) | Value::CtorN(t, _) => Some(*t),
             _ => None,
         }
     }
@@ -338,6 +351,7 @@ impl Value {
             Value::Ctor1(_, f) => Some(&f.0),
             Value::Ctor2(_, f) | Value::Tuple2(f) => Some(&f.0),
             Value::Ctor3(_, f) | Value::Tuple3(f) => Some(&f.0),
+            Value::Ctor4(_, f) | Value::Tuple4(f) => Some(&f.0),
             Value::CtorN(_, f) | Value::TupleN(f) => Some(&f.0),
             _ => None,
         }
@@ -345,7 +359,7 @@ impl Value {
 
     pub fn as_tuple(&self) -> Option<&[Value]> {
         match self {
-            Value::Tuple2(_) | Value::Tuple3(_) | Value::TupleN(_) => self.payload(),
+            Value::Tuple2(_) | Value::Tuple3(_) | Value::Tuple4(_) | Value::TupleN(_) => self.payload(),
             _ => None,
         }
     }
@@ -506,12 +520,12 @@ impl Value {
                 Value::String(s) => out.write_str(s),
                 Value::Atom(a) => write!(out, "${}", a.text()),
                 Value::Unit => out.write_str("()"),
-                Value::Tuple2(_) | Value::Tuple3(_) | Value::TupleN(_) => {
+                Value::Tuple2(_) | Value::Tuple3(_) | Value::Tuple4(_) | Value::TupleN(_) => {
                     left.push(Part::Text(")"));
                     push_all(&mut left, v.as_tuple().unwrap_or(&[]).iter().map(Part::Item), ", ");
                     out.write_str("(")
                 }
-                Value::Ctor0(_) | Value::Ctor1(..) | Value::Ctor2(..) | Value::Ctor3(..) | Value::CtorN(..) => {
+                Value::Ctor0(_) | Value::Ctor1(..) | Value::Ctor2(..) | Value::Ctor3(..) | Value::Ctor4(..) | Value::CtorN(..) => {
                     let (tag, fields) = v.tagged().expect("a constructor has a tag");
                     match v.as_proper_list() {
                         Some(items) => {

@@ -4,7 +4,7 @@
 //! where it wants. Who owns what is as in the VM: writing to a register frees what is there,
 //! `Src::TAKE` moves out of one, and a function frees what is left when it returns.
 
-use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, MANYS, PAIRS, PLAIN, SHARED, TRIPLES, TUPLES};
+use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, MANYS, PAIRS, PLAIN, QUADS, SHARED, TRIPLES, TUPLES};
 use crate::layout::*;
 use crate::image::Address;
 use crate::runtime::Helper;
@@ -621,10 +621,10 @@ impl Emit<'_, '_> {
 
     // ---- Cells ---------------------------------------------------------------------------------
 
-    /// A cell of 1, 2 or 3 values, in the place of the one that is in `to` if it has no other
+    /// A cell of 1 to 4 values, in the place of the one that is in `to` if it has no other
     /// owner. Then `to` has nothing any more.
     fn cell(&mut self, to: Reg, vals: &[Val]) -> V {
-        let same = [only(CTOR1), PAIRS, TRIPLES][vals.len() - 1];
+        let same = [only(CTOR1), PAIRS, TRIPLES, QUADS][vals.len() - 1];
         if self.is_borrowed(to) {
             return self.new_cell(vals);
         }
@@ -714,10 +714,15 @@ impl Emit<'_, '_> {
         match vals {
             [a] => helper!(self, cell1, [a.w0, a.w1], 1)[0],
             [a, b] => helper!(self, cell2, [a.w0, a.w1, b.w0, b.w1], 1)[0],
-            _ => {
+            [_, _, _] => {
                 let at = self.put_row(vals);
                 helper!(self, cell3, [at], 1)[0]
             }
+            [_, _, _, _] => {
+                let at = self.put_row(vals);
+                helper!(self, cell4, [at], 1)[0]
+            }
+            _ => unreachable!("a cell has 1 to 4 values"),
         }
     }
 
@@ -734,7 +739,7 @@ impl Emit<'_, '_> {
                 }
                 Val { w0: self.int(w0), w1: self.int(0), k: only(kind) }
             }
-            1..=3 => {
+            1..=4 => {
                 let w1 = self.cell(to, vals);
                 Val { w0: self.int(w0), w1, k: only(kind) | FULL }
             }
@@ -760,7 +765,7 @@ impl Emit<'_, '_> {
             }
         }
         let k = v.k & !FULL;
-        let small = [(only(CTOR1), 1), (PAIRS, 2), (TRIPLES, 3)].into_iter().find(|(of, _)| k & !of == 0);
+        let small = [(only(CTOR1), 1), (PAIRS, 2), (TRIPLES, 3), (QUADS, 4)].into_iter().find(|(of, _)| k & !of == 0);
         // Where the parts start, and how many there are.
         let (at, offset, count) = match small {
             Some((_, count)) => (v.w1, OWNED, count),
@@ -812,7 +817,7 @@ impl Emit<'_, '_> {
         let parts: Vec<Reg> = (0..32).filter(|i| mask >> i & 1 == 1).collect();
         let out_borrowed = self.writes_borrowed(at);
         let k = v.k & !FULL;
-        let small = only(CTOR1) | PAIRS | TRIPLES;
+        let small = only(CTOR1) | PAIRS | TRIPLES | QUADS;
         let (ptr, offset) = if k & !small == 0 {
             (Some(v.w1), OWNED)
         } else if k & !MANYS == 0 {
@@ -1505,7 +1510,7 @@ impl Emit<'_, '_> {
             Op::TupleGet { to, tuple: from, index } => {
                 let v = self.see(from);
                 let done = self.join();
-                for of in [only(TUPLE2) | only(TUPLE3), only(TUPLE_N)].into_iter().filter(|of| v.k & of != 0) {
+                for of in [only(TUPLE2) | only(TUPLE3) | only(TUPLE4), only(TUPLE_N)].into_iter().filter(|of| v.k & of != 0) {
                     if index >= 4 && of != only(TUPLE_N) {
                         continue;
                     }
@@ -1576,7 +1581,7 @@ impl Emit<'_, '_> {
             Op::Part { to, of, index } => {
                 let v = self.reg(of);
                 let borrowed = self.writes_borrowed(at);
-                let small = only(CTOR1) | PAIRS | TRIPLES;
+                let small = only(CTOR1) | PAIRS | TRIPLES | QUADS;
                 let part = if v.k & !small & !FULL == 0 {
                     let part = self.value_at(v.w1, OWNED + 16 * index as i32, ANY);
                     if !borrowed {
@@ -1606,7 +1611,7 @@ impl Emit<'_, '_> {
             Op::JumpNotTuple { value, len, at } => {
                 let v = self.reg(value);
                 let is = self.is(v, only(tuple(len)));
-                if len > 3 && v.k & only(TUPLE_N) != 0 {
+                if len > 4 && v.k & only(TUPLE_N) != 0 {
                     if let Some(is) = is {
                         let many = self.b.create_block();
                         let at = self.blocks[&at];

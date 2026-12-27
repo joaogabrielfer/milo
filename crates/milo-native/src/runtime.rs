@@ -129,7 +129,7 @@ pub const ABI_MARK: [u8; 24] = {
 };
 
 helpers! {
-    drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 many
+    drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 cell4 many
     module closure sibling range list_start list_push list_end tuple_get
     get_field get_field_borrowed has_field part part_borrowed unpack passes iterator next
     arithmetic negate not_bool compare concat concat_all apply builtin
@@ -191,7 +191,12 @@ pub unsafe extern "C" fn cell3(at: *mut Value) -> Rc<Fields<3>> {
     Rc::new(Fields([take(&mut v[0]), take(&mut v[1]), take(&mut v[2])]))
 }
 
-/// A constructor of four or more, or a tuple if `tag` is `u32::MAX`. Takes `old`, for its cell.
+pub unsafe extern "C" fn cell4(at: *mut Value) -> Rc<Fields<4>> {
+    let v = unsafe { row(at, 4) };
+    Rc::new(Fields([take(&mut v[0]), take(&mut v[1]), take(&mut v[2]), take(&mut v[3])]))
+}
+
+/// A constructor of five or more, or a tuple if `tag` is `u32::MAX`. Takes `old`, for its cell.
 pub unsafe extern "C" fn many(tag: u64, at: *mut Value, count: u64, old: Raw) -> Raw {
     let tag = (tag != u64::from(u32::MAX)).then_some(Tag(tag as u32));
     raw(cells::make_other(unsafe { own(old) }, tag, unsafe { row(at, count) }.iter_mut().map(take)))

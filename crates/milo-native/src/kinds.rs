@@ -29,12 +29,13 @@ pub const PLAIN: Kinds = (1 << STRING) - 1;
 pub const ANY: Kinds = (1 << INTERNAL) - 1 | FULL;
 /// Anything that a register can have.
 const ALL: Kinds = ANY | 1 << INTERNAL;
-pub const CTORS: Kinds = only(CTOR0) | only(CTOR1) | only(CTOR2) | only(CTOR3) | only(CTOR_N);
-pub const TUPLES: Kinds = only(TUPLE2) | only(TUPLE3) | only(TUPLE_N);
+pub const CTORS: Kinds = only(CTOR0) | only(CTOR1) | only(CTOR2) | only(CTOR3) | only(CTOR4) | only(CTOR_N);
+pub const TUPLES: Kinds = only(TUPLE2) | only(TUPLE3) | only(TUPLE4) | only(TUPLE_N);
 /// Those that have their parts in a place of their own.
 pub const MANYS: Kinds = only(CTOR_N) | only(TUPLE_N);
 pub const PAIRS: Kinds = only(CTOR2) | only(TUPLE2);
 pub const TRIPLES: Kinds = only(CTOR3) | only(TUPLE3);
+pub const QUADS: Kinds = only(CTOR4) | only(TUPLE4);
 const LISTS: Kinds = only(CTOR0) | only(CTOR2);
 const NUMBERS: Kinds = only(INT) | only(FLOAT);
 
@@ -44,11 +45,11 @@ pub fn of_value(v: &Value) -> Kinds {
 }
 
 pub fn ctor(arity: u32) -> u32 {
-    if arity == 0 { CTOR0 } else { CTOR0 + 3 + arity.min(4) }
+    if arity == 0 { CTOR0 } else { CTOR0 + 3 + arity.min(5) }
 }
 
 pub fn tuple(len: u32) -> u32 {
-    TUPLE2 + len.clamp(2, 4) - 2
+    TUPLE2 + len.clamp(2, 5) - 2
 }
 
 /// `k` where a value of it passed a test for `of`.

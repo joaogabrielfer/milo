@@ -99,7 +99,17 @@ pub fn tuple2(to: &mut Value, fields: [Value; 2]) {
 #[inline]
 pub fn make(regs: &mut [Value], to: u32, tag: Option<Tag>, first: u32, count: u32) {
     let old = take(&mut regs[to as usize]);
-    let new = if let Some([a, b, c]) = regs[first as usize..(first + count) as usize].as_mut_array() {
+    let new = if let Some([a, b, c, d]) = regs[first as usize..(first + count) as usize].as_mut_array() {
+        let fields = [take(a), take(b), take(c), take(d)];
+        let cell = match old {
+            Value::Ctor4(_, old) | Value::Tuple4(old) => fill(old, fields),
+            _ => Rc::new(Fields(fields)),
+        };
+        match tag {
+            Some(tag) => Value::Ctor4(tag, cell),
+            None => Value::Tuple4(cell),
+        }
+    } else if let Some([a, b, c]) = regs[first as usize..(first + count) as usize].as_mut_array() {
         let fields = [take(a), take(b), take(c)];
         let cell = match old {
             Value::Ctor3(_, old) | Value::Tuple3(old) => fill(old, fields),
@@ -117,8 +127,8 @@ pub fn make(regs: &mut [Value], to: u32, tag: Option<Tag>, first: u32, count: u3
 
 pub fn make_other(old: Value, tag: Option<Tag>, fields: impl ExactSizeIterator<Item = Value>) -> Value {
     match (old, tag) {
-        (Value::CtorN(_, old) | Value::TupleN(old), Some(tag)) if fields.len() > 3 => Value::CtorN(tag, fill_many(old, fields)),
-        (Value::CtorN(_, old) | Value::TupleN(old), None) if fields.len() > 3 => Value::TupleN(fill_many(old, fields)),
+        (Value::CtorN(_, old) | Value::TupleN(old), Some(tag)) if fields.len() > 4 => Value::CtorN(tag, fill_many(old, fields)),
+        (Value::CtorN(_, old) | Value::TupleN(old), None) if fields.len() > 4 => Value::TupleN(fill_many(old, fields)),
         (_, Some(tag)) => Value::ctor(tag, fields),
         (_, None) => Value::tuple(fields),
     }
@@ -153,6 +163,7 @@ pub fn unpack(regs: &mut [Value], of: u32, first: u32, mask: u32) {
         Value::Ctor1(_, f) => parts(Rc::get_mut(f).map(|f| &mut f.0[..]), to, mask),
         Value::Ctor2(_, f) | Value::Tuple2(f) => parts(Rc::get_mut(f).map(|f| &mut f.0[..]), to, mask),
         Value::Ctor3(_, f) | Value::Tuple3(f) => parts(Rc::get_mut(f).map(|f| &mut f.0[..]), to, mask),
+        Value::Ctor4(_, f) | Value::Tuple4(f) => parts(Rc::get_mut(f).map(|f| &mut f.0[..]), to, mask),
         Value::CtorN(_, f) | Value::TupleN(f) => parts(Rc::get_mut(f).map(|f| &mut f.0[..]), to, mask),
         // It has moved out already.
         _ => return,
@@ -211,6 +222,24 @@ mod tests {
         assert_eq!(regs, [Value::Unit, Value::Unit, Value::Int(2)]);
         tuple2(&mut regs[0], [Value::Int(3), Value::Int(4)]);
         assert_eq!((&regs[0], &other), (&pair(3, 4), &pair(1, 2)));
+    }
+
+    fn quad(values: [i64; 4]) -> Value {
+        Value::tuple(values.map(Value::Int).into_iter())
+    }
+
+    #[test]
+    fn a_four_field_value_gives_its_cell() {
+        let mut regs = vec![quad([1, 2, 3, 4]), Value::Unit, Value::Unit, Value::Unit, Value::Unit];
+        let at = address(&regs[0]);
+        unpack(&mut regs, 0, 1, 0b1111);
+        assert_eq!(regs[1..], [Value::Int(1), Value::Int(2), Value::Int(3), Value::Int(4)]);
+        for (r, v) in regs[1..].iter_mut().zip([5, 6, 7, 8].map(Value::Int)) {
+            *r = v;
+        }
+        make(&mut regs, 0, None, 1, 4);
+        assert_eq!(regs[0], quad([5, 6, 7, 8]));
+        assert_eq!(address(&regs[0]), at);
     }
 
     #[test]
