@@ -1,7 +1,7 @@
 // What every page has.
 use "./html.milo".*
 use "./css.milo".*
-list := import "../../std/list.milo"
+use std { list }
 
 Page :: { slug: String; title: String; body: List Html }
 
