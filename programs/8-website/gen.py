@@ -28,7 +28,7 @@ for file in sorted((HERE / "content").glob("*_examples.milo")):
         lines = part.split("\n")
         source = "\n".join(l for l in lines if not l.startswith("@"))
         name = re.search(r"^(\w+)", re.sub(r"^///.*\n", "", source, flags=re.M))[1]
-        if " := import" in source:
+        if " := import" in source or source.startswith("use "):
             continue
         error = ""
         if "@expect_error" in part:
