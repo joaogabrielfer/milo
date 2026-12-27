@@ -1,6 +1,6 @@
 // Core JSON values, errors, and numeric formatting helpers.
 
-list := import "../std/list.milo"
+use std { list }
 
 /// One key-value member of a JSON object, keeping decoded code points for escaping.
 Entry :: { key: String; codes: List Int; value: Json }
