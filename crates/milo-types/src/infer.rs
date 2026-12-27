@@ -16,7 +16,7 @@ use crate::solve::*;
 use crate::table::{Local, Noted, Owner};
 use crate::types::*;
 use crate::{interpolated, ExpectedType, Facts};
-use coverage::{has_unknown, Match, Site};
+use coverage::{has_unknown, Match, Reach, Site};
 use failure::{Failing, Loose};
 use implicits::{leave_needs, needed_type, is_implicit, Implicits, Settling, Unmet};
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
@@ -192,6 +192,7 @@ pub struct Checker {
     exits: Vec<FnExits>,
     /// The parameters of the functions being inferred.
     params: Vec<VarId>,
+    known_inputs: Reach,
     /// The parameters of the lambdas in them.
     lambda_params: Vec<VarId>,
     /// Inferred defaults with a single value, like `False`: the field, where its type would go,
@@ -305,6 +306,7 @@ impl Checker {
             fresh_names: 0,
             exits: Vec::new(),
             params: Vec::new(),
+            known_inputs: Reach::default(),
             lambda_params: Vec::new(),
             narrow_defaults: HashMap::default(),
             options: HashSet::default(),
@@ -1236,7 +1238,7 @@ impl Checker {
                         let from = self.enter_recursive(Vec::new());
                         let ty = self.infer(v);
                         self.settle(from, &[Settling { name: "@expect", span: v.span, unmet: Unmet::Value, ty }]);
-                        self.implicits.given.clear();
+                        self.implicits.forget(self.implicits.generic.len(), 0);
                     }
                 }
             }
@@ -1289,8 +1291,7 @@ impl Checker {
         self.settle_known(from, &settling);
         self.decide_failures(outer + 1);
         self.settle(from, &settling);
-        self.implicits.generic.clear();
-        self.implicits.given.clear();
+        self.implicits.forget(0, 0);
         self.check_matches();
         self.record_failures();
         let shown = mk(TyKind::Tuple(binds.iter().map(|(_, t)| t.clone()).collect()), item.span);
@@ -1301,7 +1302,7 @@ impl Checker {
         }
         let lambda_inputs = Rc::new(self.reached_from(&self.lambda_params));
         self.owners.push(Owner { ty: shown, inputs: Rc::default(), lambda_inputs });
-        self.params.clear();
+        self.forget_params();
         self.declared_params.clear();
         self.said.clear();
         self.lambda_params.clear();
@@ -1420,8 +1421,7 @@ impl Checker {
             inferred[k] = needing(g.ty.clone(), added.clone());
             shown[k] = inferred[k].clone();
         }
-        self.implicits.generic.clear();
-        self.implicits.given.clear();
+        self.implicits.forget(0, 0);
         self.check_matches();
         self.record_failures();
         let inputs = Rc::new(self.inputs());
@@ -1442,7 +1442,7 @@ impl Checker {
                 }
             }
         }
-        self.params.clear();
+        self.forget_params();
         self.declared_params.clear();
         self.lambda_params.clear();
         self.written.clear();
@@ -2853,8 +2853,7 @@ impl Checker {
             *t = needing(t.clone(), added.clone());
         }
         if settling.iter().all(|g| g.unmet != Unmet::Defer) {
-            self.implicits.generic.truncate(generic);
-            self.implicits.given.truncate(given);
+            self.implicits.forget(generic, given);
         }
         self.s.level = outer;
         for (g, ty) in groups.iter().zip(&types) {

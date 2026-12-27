@@ -204,12 +204,17 @@ fn drop_unread(items: &mut Vec<Item>) {
         found.into_iter().chain(attrs).map(|(name, _)| name).collect()
     };
     let mut needed: HashSet<String> = HashSet::new();
+    let mut modules: HashMap<String, &Item> = HashMap::new();
+    for item in items.iter() {
+        if let Some(name) = of_file(item) {
+            modules.entry(name).or_insert(item);
+        }
+    }
     let mut waiting: Vec<String> = items.iter().filter(|i| of_file(i).is_none()).flat_map(reads).collect();
     while let Some(name) = waiting.pop() {
-        if let Some(item) = items.iter().find(|i| of_file(i).as_ref() == Some(&name)) {
-            if needed.insert(name) {
-                waiting.extend(reads(item));
-            }
+        if let Some(item) = modules.remove(&name) {
+            waiting.extend(reads(item));
+            needed.insert(name);
         }
     }
     items.retain(|i| of_file(i).is_none_or(|name| needed.contains(&name)));
