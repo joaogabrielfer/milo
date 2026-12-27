@@ -1,7 +1,7 @@
 // RFC 1952 (gzip) + RFC 1951 (deflate) decompressor.
 
 array := import "../std/array.milo"
-list := import "../std/list.milo"
+use std { list }
 crc := import "./crc.milo"
 use "./bits.milo" { BitReader, new_reader, read_bits, align_byte, read_byte, read_uint16, read_uint32 }
 use "./huffman.milo" { Table, build_table, decode, fixed_literal_table, fixed_distance_table }

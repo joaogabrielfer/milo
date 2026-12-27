@@ -1,7 +1,7 @@
 // Decompress `data.gz_bytes`, verify against `data.raw_bytes`, then compress `data.raw_bytes`,
 // decompress the result, verify byte-for-byte, and report sizes and CRCs.
 
-list := import "../std/list.milo"
+use std { list }
 crc := import "./crc.milo"
 use "./data.milo" { raw_bytes, gz_bytes }
 use "./inflate.milo" { gunzip }

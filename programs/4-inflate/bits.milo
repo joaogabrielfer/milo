@@ -1,6 +1,6 @@
 // Bit-level integer helpers, LSB-first BitReader with multi-byte refill, and BitWriter.
 
-list := import "../std/list.milo"
+use std { list }
 
 @private
 power_of_two_low (n: Int) -> Int =

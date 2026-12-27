@@ -1,7 +1,7 @@
 // IEEE 802.3 CRC-32 (polynomial 0xEDB88320).
 
 array := import "../std/array.milo"
-list := import "../std/list.milo"
+use std { list }
 use "./bits.milo" { xor8, xor24, xor32 }
 
 @private

@@ -2,7 +2,7 @@
 // LZ77 with 3-byte hash table + chain, and dynamic Huffman codes limited to 15 bits.
 
 array := import "../std/array.milo"
-list := import "../std/list.milo"
+use std { list }
 crc := import "./crc.milo"
 use "./bits.milo" { BitWriter, new_writer, write_bits, write_byte, write_uint32, align_writer, finish_writer }
 use "./huffman.milo" { build_code_lengths, build_encode_codes, code_bits, code_length }
