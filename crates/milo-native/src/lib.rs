@@ -11,6 +11,7 @@ mod emit;
 mod image;
 mod kinds;
 mod layout;
+mod loader;
 mod parallel;
 mod runtime;
 
@@ -18,22 +19,22 @@ use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_codegen::Context;
 use cranelift_frontend::FunctionBuilderContext;
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, Module, ModuleReloc, ModuleRelocTarget};
-use image::{Address, Image, Target};
+use image::{Address, Image};
 use layout::{Raw, NOT_READY, STOPPED};
+use loader::CodeMemory;
 use milo_ir::{FnId, IrProgram};
 use milo_vm::code::Chunk;
 use milo_vm::compile::{compile, function, Program};
 use milo_vm::{RuntimeError, RuntimeIo, Value};
+pub use runtime::ABI_MARK;
 use runtime::{Entry, Runtime};
 
 type Result<T> = std::result::Result<T, RuntimeError>;
 
 /// A program in machine code. It has to be used in the thread that made it.
 pub struct Native {
-    /// `None` only while it is dropped.
-    module: Option<JITModule>,
+    /// Executable memory holding the machine code. Dropped last after globals are freed.
+    _memory: CodeMemory,
     /// Machine code has pointers into these.
     chunks: Vec<Chunk>,
     runtime: Box<Runtime>,
@@ -101,17 +102,17 @@ impl Native {
 
     fn new(program: &IrProgram, tests: bool) -> Self {
         let good = machine("speed", "backtracking", true);
-        Self::start(image(program, tests, &good, &machine("none", "single_pass", true)), good)
+        Self::start(image(program, tests, &good, &machine("none", "single_pass", true)))
     }
 
     /// Gets a program from `build` ready. It has to be the first one in its thread.
     pub fn load(built: &[u8]) -> Self {
         layout::check();
-        Self::start(Image::load(built), machine("speed", "backtracking", false))
+        Self::start(Image::load(built))
     }
 
     /// Fills in the addresses.
-    fn start(image: Image, isa: OwnedTargetIsa) -> Self {
+    fn start(image: Image) -> Self {
         let Image { chunks, code, globals, values, main, expects } = image;
         // What the code has pointers to is made first, and doesn't move after that.
         let values_of = globals.iter().map(|(_, id)| id.map_or(Raw::mark(NOT_READY), |id| layout::raw(function(id))));
@@ -141,39 +142,11 @@ impl Native {
 
         let mut sizes: Vec<_> = code.iter().map(|c| c.as_ref().map(|c| c.bytes.len())).collect();
         sizes.truncate(chunks.len());
-        let mut module = JITModule::new(JITBuilder::with_isa(isa, default_libcall_names()));
-        // How the code is called was decided when it was made.
-        let any = module.make_signature();
-        let mut declare = || module.declare_anonymous_function(&any).expect("a new function");
-        let ids: Vec<_> = code.iter().map(|c| c.as_ref().map(|_| declare())).collect();
-        for (i, code) in code.into_iter().enumerate() {
-            let (Some(mut code), Some(id)) = (code, ids[i]) else { continue };
-            let mut calls = Vec::new();
-            for hole in &code.holes {
-                match hole.of {
-                    Target::Function(f) => calls.push(ModuleReloc {
-                        offset: hole.offset,
-                        kind: hole.kind,
-                        name: ModuleRelocTarget::from(ids[f as usize].expect("what is called is used")),
-                        addend: hole.addend,
-                    }),
-                    Target::Address(a) => {
-                        assert_eq!(hole.kind, cranelift_codegen::binemit::Reloc::Abs8, "{hole:?}");
-                        let at = hole.offset as usize;
-                        let to = address(a, i) as i64 + hole.addend;
-                        code.bytes[at..at + 8].copy_from_slice(&to.to_ne_bytes());
-                    }
-                }
-            }
-            module.define_function_bytes(id, code.alignment, &code.bytes, &calls).expect("a new function");
-        }
-        module.finalize_definitions().expect("memory for the code");
-        let mut code: Vec<_> =
-            ids.into_iter().map(|id| id.map_or(std::ptr::null(), |id| module.get_finalized_function(id))).collect();
-        let enter = [code[chunks.len()], code[chunks.len() + 1]];
-        code.truncate(chunks.len());
-        runtime.entries.iter_mut().zip(&code).for_each(|(e, c)| e.code = *c);
-        Native { module: Some(module), chunks, runtime, values, main, expects, code, sizes, enter }
+        let (memory, mut addrs) = CodeMemory::load(&code, address);
+        let enter = [addrs[chunks.len()], addrs[chunks.len() + 1]];
+        addrs.truncate(chunks.len());
+        runtime.entries.iter_mut().zip(&addrs).for_each(|(e, c)| e.code = *c);
+        Native { _memory: memory, chunks, runtime, values, main, expects, code: addrs, sizes, enter }
     }
 
     /// What the machine code of a function was made from.
@@ -247,10 +220,6 @@ impl Drop for Native {
                 // SAFETY: nothing runs any more, and these are values.
                 drop(unsafe { layout::own(v) });
             }
-        }
-        if let Some(module) = self.module.take() {
-            // SAFETY: values don't have pointers to code, and nothing else could call it.
-            unsafe { module.free_memory() };
         }
     }
 }

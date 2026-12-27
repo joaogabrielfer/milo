@@ -68,8 +68,65 @@ macro_rules! helpers {
         pub fn helper(n: u32) -> usize {
             [$($name as *const () as usize),*][n as usize]
         }
+
+        const HELPER_NAMES: &[&str] = &[$(stringify!($name)),*];
     };
 }
+
+/// Fingerprint of the runtime ABI embedded in `milo-runtime` so `milo build` never pairs a built
+/// program with an out-of-date stub.
+pub const ABI_MARK: [u8; 24] = {
+    const fn mix_byte(mut h: u64, b: u8) -> u64 {
+        h ^= b as u64;
+        h.wrapping_mul(0x0000_0100_0000_01b3)
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < HELPER_NAMES.len() {
+        let bytes = HELPER_NAMES[i].as_bytes();
+        let mut j = 0;
+        while j < bytes.len() {
+            h = mix_byte(h, bytes[j]);
+            j += 1;
+        }
+        h = mix_byte(h, 0);
+        i += 1;
+    }
+    let layout_nums: [i32; 8] = [
+        crate::layout::OWNED,
+        crate::layout::MANY,
+        crate::layout::MANY_COUNT,
+        crate::layout::MODULE_SHAPE,
+        crate::layout::MODULE_VALUES,
+        crate::layout::SHAPE_ID,
+        crate::layout::CLOSURE_FN,
+        crate::layout::CLOSURE_CAPTURES,
+    ];
+    let mut k = 0;
+    while k < layout_nums.len() {
+        let bytes = layout_nums[k].to_le_bytes();
+        let mut j = 0;
+        while j < bytes.len() {
+            h = mix_byte(h, bytes[j]);
+            j += 1;
+        }
+        k += 1;
+    }
+    let prefix = b"MILO_RUNTIME_ABI";
+    let hash = h.to_le_bytes();
+    let mut out = [0u8; 24];
+    let mut p = 0;
+    while p < 16 {
+        out[p] = prefix[p];
+        p += 1;
+    }
+    let mut q = 0;
+    while q < 8 {
+        out[16 + q] = hash[q];
+        q += 1;
+    }
+    out
+};
 
 helpers! {
     drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 many

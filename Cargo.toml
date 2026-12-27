@@ -21,10 +21,14 @@ license = "MIT"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+[profile.release]
+strip = "symbols"
+
 # For a profiler: as fast as a release, with the names of functions and lines.
 [profile.profiling]
 inherits = "release"
 debug = 1
+strip = "none"
 
 # Cranelift is too slow without optimizations, and nobody debugs it here.
 [profile.dev.package."*"]

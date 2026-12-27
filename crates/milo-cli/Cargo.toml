@@ -3,13 +3,20 @@ name = "milo-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "milo"
 
 [[bin]]
 name = "milo"
 path = "src/main.rs"
 
+[[bin]]
+name = "milo-runtime"
+path = "src/runtime.rs"
+
 [dependencies]
 milo-driver = { path = "../milo-driver" }
+milo-ir = { path = "../milo-ir" }
+milo-native = { path = "../milo-native" }
 milo-syntax = { path = "../milo-syntax" }
 milo-vm = { path = "../milo-vm" }
 

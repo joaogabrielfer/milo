@@ -9,8 +9,6 @@ milo-ir = { path = "../milo-ir" }
 milo-vm = { path = "../milo-vm" }
 cranelift-codegen = { version = "0.139", default-features = false, features = ["std", "host-arch"] }
 cranelift-frontend = "0.139"
-cranelift-jit = "0.139"
-cranelift-module = "0.139"
 cranelift-native = "0.139"
 libc = "0.2"
 

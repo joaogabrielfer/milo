@@ -91,7 +91,7 @@ pub fn one(isa: &dyn TargetIsa, ctx: &mut Context, addresses: &[Address]) -> Cod
             FUNCTIONS => Target::Function(name.index),
             _ => Target::Address(addresses[name.index as usize]),
         };
-        Hole { offset: r.offset, kind: r.kind, of, addend: r.addend }
+        Hole { offset: r.offset, kind: crate::image::Reloc::from_cranelift(r.kind), of, addend: r.addend }
     });
     Code {
         bytes: code.code_buffer().to_vec(),
