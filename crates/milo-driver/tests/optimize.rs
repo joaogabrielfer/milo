@@ -332,3 +332,54 @@ fn pass_plan_controls_inlining_and_specialization() {
     assert!(res.is_ok());
     assert_eq!(io.out, "6\n");
 }
+
+/// `inline_calls` allows force-inlining a helper at a hot callsite while keeping cold callsites
+/// out-of-line, and forbidding inlining of a tiny helper at a specific callsite.
+#[test]
+fn pass_plan_inline_calls_are_per_callsite() {
+    let opt = |src: &str, plan_json: &str| {
+        let mut db = InMemoryDb::new();
+        let file = db.add_file("test.milo", src);
+        let plan = PassPlan::from_json(plan_json).unwrap();
+        let passes = Passes::default().with_plan(plan);
+        optimized_file_with(&db, file, &passes).program.unwrap().dump()
+    };
+    let fn_body = |dump: &str, name: &str| -> String {
+        let header = format!(" {name} (arity");
+        let mut lines = dump.lines().skip_while(|l| !l.contains(&header));
+        lines.nth(1).unwrap_or_else(|| panic!("no `{name}` in {dump}")).trim().to_string()
+    };
+
+    // Medium callee (> 12 exprs) with `inline_limit: 0`, force-inlined ONLY in `hot`.
+    let src = "\
+mix x := (a := x + 1; b := a * 3; c := b - 2; d := c + a; d * 2 + b)
+tiny x := x * 2
+hot y := mix y + tiny y
+cold y := mix y + tiny y
+main () := println (show (hot 5 + cold 5))
+";
+    let plan = r#"{
+        "by_name": {"mix": {"inline_limit": 0}},
+        "inline_calls": {
+            "hot": {"mix": true},
+            "cold": {"tiny": false}
+        }
+    }"#;
+    let dump = opt(src, plan);
+    let hot = fn_body(&dump, "hot");
+    let cold = fn_body(&dump, "cold");
+    // `hot` inlined BOTH `mix` (forced) and `tiny` (default small) -> no calls left.
+    assert!(!hot.contains("call global#"), "expected `hot` to inline `mix` and `tiny`: {hot}\nfull:\n{dump}");
+    // `cold` kept BOTH `mix` (`inline_limit: 0`, not forced) and `tiny` (force-noinline) as calls.
+    assert_eq!(cold.matches("call global#").count(), 2, "expected `cold` to keep both calls: {cold}\nfull:\n{dump}");
+
+    // Behaviour matches default execution.
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    let setup = Setup { passes: Passes::default().with_plan(PassPlan::from_json(plan).unwrap()), ..Setup::default() };
+    let program = compile_file(&db, file).program.unwrap();
+    let mut io = BufferedIo::default();
+    let (res, _) = milo_driver::run_stages(&setup, program, &mut io, Vec::new());
+    assert!(res.is_ok());
+    assert_eq!(io.out, run(src));
+}

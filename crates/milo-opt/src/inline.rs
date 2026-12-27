@@ -2,7 +2,7 @@
 //! locals already go to new locals, so they are still evaluated once, in order, before the body.
 
 use crate::fold::is_constant;
-use crate::plan::{PassPlan, DEFAULT_INLINE_LIMIT, DEFAULT_INLINE_MAX_ADDED};
+use crate::plan::{body_hash, PassPlan, DEFAULT_INLINE_LIMIT, DEFAULT_INLINE_MAX_ADDED};
 use crate::{after_items, bottom_up};
 use milo_ir::{BlockId, CaptureSource, FnId, IrExpr, IrExprKind, IrFn, IrPat, IrProgram, IrStmt};
 use std::collections::HashMap;
@@ -19,9 +19,17 @@ pub(crate) fn run(program: &mut IrProgram, plan: Option<&PassPlan>) {
         program.globals.iter().for_each(|g| by_slot[g.slot as usize] = g.fn_id);
         by_slot
     };
+    let n = program.functions.len();
     let limits: Vec<usize> = program.functions.iter().map(|f| plan.map_or(SMALL, |p| p.inline_limit(f))).collect();
     let most_added = plan.map_or(MOST_ADDED, PassPlan::inline_max_added);
-    let mut small: Vec<Option<Small>> = program.functions.iter().zip(&limits).map(|(f, &limit)| Small::new(f, &functions, limit)).collect();
+
+    let (call_hints, forced_callees) = build_call_hints(program, plan);
+    let mut small: Vec<Option<Small>> = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(i, f)| make_small(f, &functions, limits[i], forced_callees[i], most_added))
+        .collect();
     if small.iter().all(Option::is_none) {
         return;
     }
@@ -31,20 +39,69 @@ pub(crate) fn run(program: &mut IrProgram, plan: Option<&PassPlan>) {
     for i in callees_first(&small) {
         let f = &mut program.functions[i];
         let limit = limits[i];
-        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left: limit.max(max_small), me: Some(f.id) }
+        let normal = small[i].as_ref().is_some_and(|s| s.normal);
+        let left = if normal { limit.max(max_small) } else { most_added };
+        let hints = call_hints.get(i).filter(|m| !m.is_empty());
+        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left, me: Some(f.id), hints }
             .expr(&mut f.body);
-        small[i] = Small::new(f, &functions, limit);
+        small[i] = make_small(f, &functions, limit, forced_callees[i], most_added);
     }
     let is_small: Vec<bool> = small.iter().map(Option::is_some).collect();
-    for (f, _) in program.functions.iter_mut().zip(is_small).filter(|(_, small)| !small) {
-        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left: most_added, me: Some(f.id) }
+    for i in 0..n {
+        if is_small[i] {
+            continue;
+        }
+        let f = &mut program.functions[i];
+        let hints = call_hints.get(i).filter(|m| !m.is_empty());
+        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left: most_added, me: Some(f.id), hints }
             .expr(&mut f.body);
     }
     for init in program.globals.iter_mut().filter_map(|g| g.init.as_mut()) {
         let mut locals = locals_of(init);
-        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut locals, left: most_added, me: None }
+        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut locals, left: most_added, me: None, hints: None }
             .expr(init);
     }
+}
+
+/// Resolves `plan.inline_calls` onto `(caller -> callee -> bool)` maps and flags callees that at
+/// least one caller wants force-inlined.
+fn build_call_hints(program: &IrProgram, plan: Option<&PassPlan>) -> (Vec<HashMap<FnId, bool>>, Vec<bool>) {
+    let n = program.functions.len();
+    let Some(plan) = plan.filter(|p| !p.inline_calls.is_empty()) else {
+        return (Vec::new(), vec![false; n]);
+    };
+    let hashes: Vec<String> = program.functions.iter().map(|f| body_hash(&f.body)).collect();
+    let mut call_hints = vec![HashMap::new(); n];
+    let mut forced_callees = vec![false; n];
+    for (ci, caller) in program.functions.iter().enumerate() {
+        let has_caller = plan.inline_calls.contains_key(&hashes[ci])
+            || (!caller.name.is_empty() && plan.inline_calls.contains_key(&caller.name));
+        if !has_caller {
+            continue;
+        }
+        for (gi, callee) in program.functions.iter().enumerate() {
+            if ci == gi {
+                continue;
+            }
+            if let Some(allow) = plan.inline_call(&hashes[ci], &caller.name, &hashes[gi], &callee.name) {
+                call_hints[ci].insert(callee.id, allow);
+                if allow {
+                    forced_callees[gi] = true;
+                }
+            }
+        }
+    }
+    (call_hints, forced_callees)
+}
+
+fn make_small(f: &IrFn, functions: &[Option<FnId>], limit: usize, forced: bool, most_added: usize) -> Option<Small> {
+    if let Some(s) = Small::new(f, functions, limit, true) {
+        return Some(s);
+    }
+    if forced {
+        return Small::new(f, functions, most_added, false);
+    }
+    None
 }
 
 /// The small functions, each after the ones it calls. If some call each other, one of them has to
@@ -72,6 +129,8 @@ struct Small {
     arity: u16,
     num_locals: u16,
     size: usize,
+    /// `true` if eligible for normal inlining; `false` if only kept for forced `inline_calls` sites.
+    normal: bool,
     /// The functions that it refers to.
     calls: Vec<FnId>,
     body: IrExpr,
@@ -80,7 +139,7 @@ struct Small {
 }
 
 impl Small {
-    fn new(f: &IrFn, functions: &[Option<FnId>], limit: usize) -> Option<Small> {
+    fn new(f: &IrFn, functions: &[Option<FnId>], limit: usize, normal: bool) -> Option<Small> {
         if limit == 0 {
             return None;
         }
@@ -88,6 +147,7 @@ impl Small {
             arity: f.arity,
             num_locals: f.num_locals.max(f.arity),
             size: 0,
+            normal,
             calls: Vec::new(),
             body: IrExprKind::Unit.at(f.span),
             captured: vec![false; f.arity as usize],
@@ -137,6 +197,8 @@ struct Inliner<'a> {
     /// How many more expressions it can get.
     left: usize,
     me: Option<FnId>,
+    /// Per-callee force-inline (`true`) / force-noinline (`false`) hints for the current caller.
+    hints: Option<&'a HashMap<FnId, bool>>,
 }
 
 impl Inliner<'_> {
@@ -147,7 +209,14 @@ impl Inliner<'_> {
         let IrExprKind::Call { callee, args, is_tail } = &mut e.kind else { return };
         let IrExprKind::Global(g) = callee.kind else { return };
         let Some(id) = self.functions[g as usize].filter(|id| Some(*id) != self.me) else { return };
+        let hint = self.hints.and_then(|h| h.get(&id).copied());
+        if hint == Some(false) {
+            return;
+        }
         let Some(f) = self.small[id.0 as usize].as_ref() else { return };
+        if !f.normal && hint != Some(true) {
+            return;
+        }
         let more_locals = self.locals.checked_add(f.num_locals);
         let (Some(end), true) = (more_locals, f.arity as usize == args.len() && f.size <= self.left) else { return };
         self.left -= f.size;

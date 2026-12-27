@@ -13,7 +13,7 @@ use core_lang::Type;
 use milo_driver::{all_types, compile_file, exit_status, has_errors, imported_files, render_diagnostics, InMemoryDb, SourceDb};
 use milo_ir::IrProgram;
 use milo_syntax::FileId;
-use milo_opt::Passes;
+use milo_opt::{PassPlan, Passes};
 use milo_vm::{BufferedIo, StdIo, Vm};
 use regions::{apply, find, show, Types};
 use std::collections::{HashMap, HashSet};
@@ -26,9 +26,9 @@ milo-superopt run <file> [--superopt[=egg|hybrid]] [--cache <file>]   run, with 
 milo-superopt optimize <file> [--no-model]                            look for better code and prove it
 milo-superopt bench <file> [--rounds <n>]                             time no-opt, egg and hybrid on the VM
 milo-superopt report <file>                                           list the regions and the changes
-milo-superopt --dump-pure-ir <out.json> <file>... [--limit <s>]       run each and write what to train on
-milo-superopt --dump-v4 <out.json> <file>... [--limit <s>]            the same with wider regions, for the next model
-milo-superopt native <file> --rewrites <r.json> [--rounds <n>] [--sets egg/egg,model]  time wider parts with proven versions, as machine code
+milo-superopt --dump-pure-ir <out.json> <file>... [--pass-plan <p.json>] [--limit <s>]  run each and write what to train on
+milo-superopt --dump-v4 <out.json> <file>... [--pass-plan <p.json>] [--limit <s>]       the same with wider regions, for the next model
+milo-superopt native <file> [--pass-plan <p.json>] [--rewrites <r.json>] [--rounds <n>] [--sets egg/egg,model]  time wider parts with proven versions, as machine code
 milo-superopt --lift <in.json> <out.json>                             tokens back to code
 milo-superopt --clif <in.json> <out.json> [--object <o>]              what each function costs as machine code
 milo-superopt --tokens <in.json> <out.json>                           lists of functions, as tokens of the model
@@ -57,7 +57,7 @@ fn args() -> Args {
     let mut rest = std::env::args().skip(1).peekable();
     while let Some(a) = rest.next() {
         match a.strip_prefix("--") {
-            Some(o) if ["dump-pure-ir", "dump-v4", "clif", "object", "tokens", "versions", "lift", "rewrites", "sets", "pair", "cache", "rounds", "limit"].contains(&o) => {
+            Some(o) if ["dump-pure-ir", "dump-v4", "clif", "object", "tokens", "versions", "lift", "rewrites", "sets", "pair", "cache", "rounds", "limit", "pass-plan"].contains(&o) => {
                 options.insert(o.to_string(), rest.next().unwrap_or_else(|| fail(format!("--{o} needs a value"))));
             }
             Some(o) => {
@@ -72,15 +72,20 @@ fn args() -> Args {
 
 fn command() {
     let mut a = args();
+    let mut passes = Passes::default();
+    if let Some(plan_path) = a.options.get("pass-plan") {
+        let plan = PassPlan::from_file(std::path::Path::new(plan_path)).unwrap_or_else(|e| fail(format!("--pass-plan: {e}")));
+        passes.set_plan(plan);
+    }
     if let Some(out) = a.options.get("dump-pure-ir") {
         let limit = a.options.get("limit").map_or(60, |n| n.parse().unwrap_or(60));
-        return dump(&a.files, out, Duration::from_secs(limit));
+        return dump(&a.files, out, Duration::from_secs(limit), &passes);
     }
     if let Some(out) = a.options.get("dump-v4") {
         let limit = a.options.get("limit").map_or(60, |n| n.parse().unwrap_or(60));
         let mut h = v4::Harvest::default();
         for path in &a.files {
-            let Some((_, program, types)) = load(path) else { continue };
+            let Some((_, program, types)) = load(path, &passes) else { continue };
             h.read(path.trim_end_matches(".milo"), &program, &types, Duration::from_secs(limit));
         }
         return write_list(out, h.functions());
@@ -107,7 +112,7 @@ fn command() {
         return write_list(&out, clif::costs(&all, a.options.get("object").map(PathBuf::from)));
     }
     if let Some(out) = a.options.get("pair") {
-        return pairs(&a.files, out);
+        return pairs(&a.files, out, &passes);
     }
     if a.files.len() < 2 {
         fail(format!("usage:\n{USAGE}"));
@@ -115,11 +120,11 @@ fn command() {
     let what = a.files.remove(0);
     let path = a.files[0].clone();
     let cache = a.options.get("cache").map_or_else(|| home().join("proven.jsonl"), PathBuf::from);
-    let (_, mut program, types) = load(&path).unwrap_or_else(|| exit(1));
+    let (raw, mut program, types) = load(&path, &passes).unwrap_or_else(|| exit(1));
     match what.as_str() {
         "run" => {
             if let Some(mode) = a.options.get("superopt") {
-                improve(&mut program, &types, &Proven::read(&cache), mode != "egg");
+                improve(&mut program, &types, &Proven::read(&cache), mode != "egg", &passes);
             }
             match Vm::compile(&program).run_main(&mut StdIo::default()) {
                 Ok(v) => {
@@ -153,17 +158,37 @@ fn command() {
             }
             for (name, model) in [("egg", false), ("hybrid", true)] {
                 let mut p = program.clone();
-                let r = improve(&mut p, &types, &Proven::read(&cache), model);
+                let r = improve(&mut p, &types, &Proven::read(&cache), model, &passes);
                 println!("\n{name}: {} of {} regions are better", r.improved, r.regions);
                 r.changes.iter().for_each(|c| println!("  {c}"));
             }
         }
         "native" => {
-            let file = a.options.get("rewrites").unwrap_or_else(|| fail("it needs --rewrites <file>"));
-            let all: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_else(|e| fail(e))).unwrap_or_else(|e| fail(e));
-            native(&program, &types, &apply::Rewrites::read(&all), a.options.get("rounds").map_or(9, |n| n.parse().unwrap_or(9)), a.options.contains_key("vm"), a.options.get("sets").map(String::as_str));
+            let rewrites = match a.options.get("rewrites") {
+                Some(file) => {
+                    let all: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap_or_else(|e| fail(e))).unwrap_or_else(|e| fail(e));
+                    Some(apply::Rewrites::read(&all))
+                }
+                None if passes.plan().is_some() => None,
+                None => fail("it needs --rewrites <file> (or --pass-plan <plan.json>)"),
+            };
+            let baseline = passes.plan().map(|_| {
+                let mut p = raw.clone();
+                milo_opt::optimize(&mut p, &Passes::default());
+                p
+            });
+            native(
+                baseline.as_ref(),
+                &program,
+                &types,
+                rewrites.as_ref(),
+                a.options.get("rounds").map_or(9, |n| n.parse().unwrap_or(9)),
+                a.options.contains_key("vm"),
+                a.options.get("sets").map(String::as_str),
+                &passes,
+            );
         }
-        "bench" => bench(&program, &types, &cache, a.options.get("rounds").map_or(7, |n| n.parse().unwrap_or(7))),
+        "bench" => bench(&program, &types, &cache, a.options.get("rounds").map_or(7, |n| n.parse().unwrap_or(7)), &passes),
         _ => fail(format!("usage:\n{USAGE}")),
     }
 }
@@ -174,7 +199,7 @@ fn home() -> PathBuf {
 }
 
 /// The program before the compiler's passes, as it would run, and what the checker says about the types in it.
-fn load(path: &str) -> Option<(IrProgram, IrProgram, Types)> {
+fn load(path: &str, passes: &Passes) -> Option<(IrProgram, IrProgram, Types)> {
     let read = |p: &str| std::fs::read_to_string(p);
     let mut db = InMemoryDb::new();
     let root = db.add_file(path, read(path).unwrap_or_else(|e| fail(format!("could not read `{path}`: {e}"))));
@@ -199,7 +224,7 @@ fn load(path: &str) -> Option<(IrProgram, IrProgram, Types)> {
         return None;
     };
     let raw = program.clone();
-    milo_opt::optimize(&mut program, &Passes::default());
+    milo_opt::optimize(&mut program, passes);
     Some((raw, program, types(&db, &files)))
 }
 
@@ -253,13 +278,13 @@ fn tokens(v: &serde_json::Value) -> Vec<u8> {
     v.as_array().into_iter().flatten().filter_map(|n| n.as_u64()).map(|n| n as u8).collect()
 }
 
-fn improve(program: &mut IrProgram, types: &Types, proven: &Proven, model: bool) -> regions::Report {
+fn improve(program: &mut IrProgram, types: &Types, proven: &Proven, model: bool, passes: &Passes) -> regions::Report {
     let report = apply(program, types, &|l| {
         let all = proven.0.get(&l.core_tokens).into_iter().flatten();
         all.filter(|(by, _)| model || by == "egg").map(|(_, t)| t.clone()).collect()
     });
     // Folds what it left behind. In a debug build this also checks the new code.
-    milo_opt::optimize(program, &Passes::default());
+    milo_opt::optimize(program, passes);
     report
 }
 
@@ -276,10 +301,10 @@ fn write_regions(found: &[regions::Region], out: &PathBuf) -> usize {
 }
 
 /// Two files: `out`, in the form that `data-gen --milo-kernels` reads, and `out` with `.pairs`.
-fn dump(files: &[String], out: &str, limit: Duration) {
+fn dump(files: &[String], out: &str, limit: Duration, passes: &Passes) {
     let mut h = harvest::Harvest::default();
     for path in files {
-        let Some((raw, program, types)) = load(path) else { continue };
+        let Some((raw, program, types)) = load(path, passes) else { continue };
         h.read(path.trim_end_matches(".milo"), &raw, &program, &types, limit);
     }
     write_list(out, h.functions());
@@ -292,9 +317,9 @@ fn write_list(to: &str, all: Vec<serde_json::Value>) {
     println!("{} in {to}", all.len());
 }
 
-fn pairs(files: &[String], out: &str) {
+fn pairs(files: &[String], out: &str, passes: &Passes) {
     let mut all = Vec::new();
-    let mut programs = files.iter().filter_map(|f| load(f).map(|(_, p, t)| (f, find(&p, &t))));
+    let mut programs = files.iter().filter_map(|f| load(f, passes).map(|(_, p, t)| (f, find(&p, &t))));
     let Some((_, before)) = programs.next() else { return };
     for (file, after) in programs {
         let some = regions::pair_functions(&before, &after);
@@ -304,13 +329,13 @@ fn pairs(files: &[String], out: &str) {
     std::fs::write(out, format!("[\n{}\n]\n", all.join(",\n"))).unwrap_or_else(|e| fail(e));
 }
 
-fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {
+fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize, passes: &Passes) {
     let proven = Proven::read(cache);
     let mut versions = vec![("no-opt", program.clone(), 0)];
     let mut regions = 0;
     for (name, model) in [("egg + Z3", false), ("hybrid", true)] {
         let mut p = program.clone();
-        let r = improve(&mut p, types, &proven, model);
+        let r = improve(&mut p, types, &proven, model, passes);
         regions = r.regions;
         versions.push((name, p, r.improved));
     }
@@ -338,29 +363,62 @@ fn bench(program: &IrProgram, types: &Types, cache: &PathBuf, rounds: usize) {
 
 /// Times the program as machine code: as it is, with small functions put into their callers (`in`),
 /// and each of the two with the versions that egg, the model and LLVM found, at last also of parts that end
-/// with a call. The order changes in every round.
-fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds: usize, vm: bool, sets: Option<&str>) {
-    let mut inlined = program.clone();
-    v4::inline(&mut inlined);
-    let mut versions = vec![("as it is", program.clone(), Vec::new()), ("in", inlined.clone(), Vec::new())];
-    let (egg, model, all) = (&["egg"][..], &["egg", "model"][..], &["egg", "model", "llvm"][..]);
-    let tries = [
-        ("egg", program, egg, false),
-        ("+ model", program, model, false),
-        ("+ LLVM", program, all, false),
-        ("+ calls", program, all, true),
-        ("in: + LLVM", &inlined, all, false),
-        ("in: + calls", &inlined, all, true),
-    ];
-    // Others in place of those: who found them, by `,`, and the sets by `/`.
-    let given: Vec<Vec<&str>> = sets.into_iter().flat_map(|s| s.split('/')).map(|s| s.split(',').collect()).collect();
-    let tries: Vec<_> = if given.is_empty() { tries.to_vec() } else { given.iter().map(|by| (sets.map_or("", |s| s.split('/').nth(given.iter().position(|g| g == by).unwrap_or(0)).unwrap_or("")), program, &by[..], false)).collect() };
-    for (name, from, by, exits) in tries {
-        let mut p = from.clone();
-        let changed = apply::apply(&mut p, types, rewrites, by, exits);
-        versions.push((name, p, changed));
+/// with a call. With `--pass-plan`, `baseline` is the default-optimized program and `program` is the
+/// pass-planned one on which rewrites run (2-step sandwich). The order changes in every round.
+fn native(
+    baseline: Option<&IrProgram>,
+    program: &IrProgram,
+    types: &Types,
+    rewrites: Option<&apply::Rewrites>,
+    rounds: usize,
+    vm: bool,
+    sets: Option<&str>,
+    passes: &Passes,
+) {
+    let mut versions: Vec<(&str, IrProgram, Vec<String>, bool)> = Vec::new();
+    if let Some(base) = baseline {
+        versions.push(("as it is", base.clone(), Vec::new(), true));
+        versions.push(("pass-plan", program.clone(), Vec::new(), false));
+    } else {
+        versions.push(("as it is", program.clone(), Vec::new(), false));
     }
-    versions.iter_mut().for_each(|(_, p, _)| milo_opt::optimize(p, &Passes::default()));
+    if let Some(rewrites) = rewrites {
+        let mut inlined = program.clone();
+        v4::inline(&mut inlined);
+        if baseline.is_none() {
+            versions.push(("in", inlined.clone(), Vec::new(), false));
+        }
+        let (egg, model, all) = (&["egg"][..], &["egg", "model"][..], &["egg", "model", "llvm"][..]);
+        let tries = [
+            ("egg", program, egg, false),
+            ("+ model", program, model, false),
+            ("+ LLVM", program, all, false),
+            ("+ calls", program, all, true),
+            ("in: + LLVM", &inlined, all, false),
+            ("in: + calls", &inlined, all, true),
+        ];
+        // Others in place of those: who found them, by `,`, and the sets by `/`.
+        let given: Vec<Vec<&str>> = sets.into_iter().flat_map(|s| s.split('/')).map(|s| s.split(',').collect()).collect();
+        let tries: Vec<_> = if given.is_empty() {
+            tries.to_vec()
+        } else {
+            given
+                .iter()
+                .map(|by| (sets.map_or("", |s| s.split('/').nth(given.iter().position(|g| g == by).unwrap_or(0)).unwrap_or("")), program, &by[..], false))
+                .collect()
+        };
+        for (name, from, by, exits) in tries {
+            let mut p = from.clone();
+            let changed = apply::apply(&mut p, types, rewrites, by, exits);
+            versions.push((name, p, changed, false));
+        }
+    }
+    let default_passes = Passes::default();
+    let fold_only = Passes::without("specialize,inline").expect("known passes");
+    for (_, p, _, is_default_base) in &mut versions {
+        let post = if *is_default_base || passes.plan().is_none() { &default_passes } else { &fold_only };
+        milo_opt::optimize(p, post);
+    }
     let mut times = vec![Vec::new(); versions.len()];
     let mut printed: Vec<String> = vec![String::new(); versions.len()];
     for round in 0..rounds {
@@ -383,7 +441,7 @@ fn native(program: &IrProgram, types: &Types, rewrites: &apply::Rewrites, rounds
         }
     }
     times.iter_mut().for_each(|t| t.sort());
-    for (i, (name, _, changed)) in versions.iter().enumerate() {
+    for (i, (name, _, changed, _)) in versions.iter().enumerate() {
         let (least, middle) = (times[i][0].as_secs_f64() * 1e3, times[i][rounds / 2].as_secs_f64() * 1e3);
         let gain = 100.0 * (1.0 - least / (times[0][0].as_secs_f64() * 1e3));
         println!("{name:12} {least:9.2} ms, median {middle:9.2}  {gain:+5.1}%  {} places", changed.len());

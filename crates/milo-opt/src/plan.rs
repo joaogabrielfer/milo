@@ -21,7 +21,8 @@ pub struct FnPlan {
     pub inline_limit: Option<usize>,
 }
 
-/// Optimizer hints keyed by canonical IR body hash (`by_hash`) and function name (`by_name`).
+/// Optimizer hints keyed by canonical IR body hash (`by_hash`), function name (`by_name`),
+/// and optional callsite-level inline overrides (`inline_calls`: `caller -> callee -> bool`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PassPlan {
     pub default_inline_limit: usize,
@@ -29,6 +30,10 @@ pub struct PassPlan {
     pub default_allow_specialize: bool,
     pub by_hash: HashMap<String, FnPlan>,
     pub by_name: HashMap<String, FnPlan>,
+    /// Per-callsite inline overrides: outer key is caller (hash or name), inner key is callee
+    /// (hash or name). `true` forces inlining at that caller->callee edge (up to `inline_max_added`,
+    /// even if the callee's own `inline_limit` is smaller or `0`); `false` forbids inlining there.
+    pub inline_calls: HashMap<String, HashMap<String, bool>>,
 }
 
 impl Default for PassPlan {
@@ -39,6 +44,7 @@ impl Default for PassPlan {
             default_allow_specialize: true,
             by_hash: HashMap::new(),
             by_name: HashMap::new(),
+            inline_calls: HashMap::new(),
         }
     }
 }
@@ -96,6 +102,22 @@ impl PassPlan {
                     Ok(())
                 })
             }
+            "inline_calls" => {
+                if p.try_null() {
+                    return Ok(());
+                }
+                p.parse_object(|caller, p| {
+                    let mut callees = HashMap::new();
+                    p.parse_object(|callee, p| {
+                        if !p.try_null() {
+                            callees.insert(callee.to_string(), p.parse_bool()?);
+                        }
+                        Ok(())
+                    })?;
+                    plan.inline_calls.insert(caller.to_string(), callees);
+                    Ok(())
+                })
+            }
             _ => p.skip_value(),
         })?;
         p.finish()?;
@@ -131,6 +153,42 @@ impl PassPlan {
     /// Maximum expressions added by inlining into one caller.
     pub fn inline_max_added(&self) -> usize {
         self.default_inline_max_added
+    }
+
+    /// Callsite-level inline hint for `(caller_hash, caller_name) -> (callee_hash, callee_name)`.
+    /// Hash matches take precedence over name matches at both caller and callee levels.
+    pub fn inline_call(&self, caller_hash: &str, caller_name: &str, callee_hash: &str, callee_name: &str) -> Option<bool> {
+        if self.inline_calls.is_empty() {
+            return None;
+        }
+        let lookup = |map: &HashMap<String, bool>| {
+            if !callee_hash.is_empty() {
+                if let Some(&v) = map.get(callee_hash) {
+                    return Some(v);
+                }
+            }
+            if !callee_name.is_empty() {
+                if let Some(&v) = map.get(callee_name) {
+                    return Some(v);
+                }
+            }
+            None
+        };
+        if !caller_hash.is_empty() {
+            if let Some(map) = self.inline_calls.get(caller_hash) {
+                if let Some(v) = lookup(map) {
+                    return Some(v);
+                }
+            }
+        }
+        if !caller_name.is_empty() {
+            if let Some(map) = self.inline_calls.get(caller_name) {
+                if let Some(v) = lookup(map) {
+                    return Some(v);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -657,6 +715,24 @@ mod tests {
         assert!(PassPlan::from_json("{").is_err());
         assert!(PassPlan::from_json(r#"{"by_name": {"f": {"inline_limit": -1}}}"#).is_err());
         assert!(PassPlan::from_json(r#"{"by_name": {"f": {"allow_specialize": "yes"}}}"#).is_err());
+        assert!(PassPlan::from_json(r#"{"inline_calls": {"f": {"g": 1}}}"#).is_err());
         assert!(PassPlan::from_json(r#"{} trailing"#).is_err());
+    }
+
+    #[test]
+    fn parses_inline_calls_with_hash_precedence() {
+        let text = r#"{
+            "inline_calls": {
+                "hot": {"helper": true, "cold_h": false},
+                "aaaa1111bbbb2222": {"helper": false, "cccc3333dddd4444": true}
+            }
+        }"#;
+        let plan = PassPlan::from_json(text).unwrap();
+        assert_eq!(plan.inline_call("other", "hot", "x", "helper"), Some(true));
+        assert_eq!(plan.inline_call("other", "hot", "x", "cold_h"), Some(false));
+        assert_eq!(plan.inline_call("other", "hot", "x", "missing"), None);
+        // Caller hash overrides caller name; callee hash overrides callee name.
+        assert_eq!(plan.inline_call("aaaa1111bbbb2222", "hot", "x", "helper"), Some(false));
+        assert_eq!(plan.inline_call("aaaa1111bbbb2222", "hot", "cccc3333dddd4444", "helper"), Some(true));
     }
 }

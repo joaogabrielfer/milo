@@ -138,3 +138,49 @@ int main(int argc, char **argv) {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dump_v4_and_native_accept_pass_plan() {
+    let dir = std::env::temp_dir().join(format!("milo-superopt-plan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let src = dir.join("prog.milo");
+    std::fs::write(
+        &src,
+        "mix x := (a := x + 1; b := a * 3; c := b - 2; d := c + a; d * 2 + b)\n\
+         f y := mix y + 1\n\
+         main () := println (show (f 7))\n",
+    )
+    .unwrap();
+    let plan = dir.join("plan.json");
+    std::fs::write(&plan, r#"{"inline_calls": {"f": {"mix": true}}}"#).unwrap();
+    let rewrites = dir.join("rewrites.json");
+    std::fs::write(&rewrites, "[]").unwrap();
+
+    // `--dump-v4 --pass-plan` sees the larger post-inline body of `f`.
+    let v4_plain = dir.join("v4_plain.json");
+    let v4_plan = dir.join("v4_plan.json");
+    superopt(&["--dump-v4", v4_plain.to_str().unwrap(), src.to_str().unwrap()]);
+    superopt(&["--dump-v4", v4_plan.to_str().unwrap(), "--pass-plan", plan.to_str().unwrap(), src.to_str().unwrap()]);
+    let plain_txt = std::fs::read_to_string(&v4_plain).unwrap();
+    let plan_txt = std::fs::read_to_string(&v4_plan).unwrap();
+    assert_ne!(plain_txt, plan_txt, "expected `--pass-plan` to change dumped v4 regions");
+
+    // `native --pass-plan --rewrites` compares `as it is`, `pass-plan`, and rewrite variants.
+    let out = superopt(&[
+        "native",
+        src.to_str().unwrap(),
+        "--pass-plan",
+        plan.to_str().unwrap(),
+        "--rewrites",
+        rewrites.to_str().unwrap(),
+        "--rounds",
+        "2",
+        "--sets",
+        "egg",
+    ]);
+    assert!(out.contains("as it is") && out.contains("pass-plan") && out.contains("egg"), "{out}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
