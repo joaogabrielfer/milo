@@ -13,9 +13,10 @@
 //! It starts at what runs (`main`, tests, top-level values) and only looks at functions that are
 //! reached from there. The others lose their bodies.
 
+use crate::after_items;
 use crate::fold::is_constant;
 use crate::inline::{first_free_block, locals_of};
-use crate::after_items;
+use crate::plan::PassPlan;
 use milo_ir::*;
 use milo_syntax::Span;
 use std::collections::HashMap;
@@ -80,6 +81,8 @@ struct Specializer<'a> {
     /// Functions to look at, and the ones that were.
     left: Vec<(FnId, Option<Copy>)>,
     reached: Vec<bool>,
+    /// Whether each original function may be cloned for known arguments.
+    allow_specialize: Vec<bool>,
     /// How many more expressions the program can get.
     budget: usize,
     /// The next block id that nobody uses.
@@ -114,7 +117,7 @@ struct Body {
     more: HashMap<u16, Vec<(Copy, u16, FnId)>>,
 }
 
-pub(crate) fn run(program: &mut IrProgram) {
+pub(crate) fn run(program: &mut IrProgram, plan: Option<&PassPlan>) {
     // A program that a tool made may not start anywhere.
     let mut functions = vec![None; program.globals.len()];
     let mut slots = HashMap::new();
@@ -126,6 +129,7 @@ pub(crate) fn run(program: &mut IrProgram) {
     }
     let size: usize = program.functions.iter().map(|f| size_of(&f.body)).sum();
     let reached = vec![false; program.functions.len()];
+    let allow_specialize = program.functions.iter().map(|f| plan.map_or(true, |p| p.allow_specialize(f))).collect();
     let blocks = first_free_block(program);
     let mut s = Specializer {
         budget: size * GROWTH + ALWAYS,
@@ -142,6 +146,7 @@ pub(crate) fn run(program: &mut IrProgram) {
         useful: HashMap::new(),
         left: Vec::new(),
         reached,
+        allow_specialize,
     };
     s.everything();
 }
@@ -269,9 +274,10 @@ impl Specializer<'_> {
             return Some(*id);
         }
         let of = &self.program.functions[copy.of.0 as usize];
+        let allowed = self.allow_specialize.get(copy.of.0 as usize).copied().unwrap_or(true);
         let count = self.copies_of.entry(copy.of).or_default();
         let size = size_of(&of.body);
-        if !must && (*count >= MOST_COPIES || size > self.budget || self.program.globals.len() >= MOST_GLOBALS) {
+        if !must && (!allowed || *count >= MOST_COPIES || size > self.budget || self.program.globals.len() >= MOST_GLOBALS) {
             return None;
         }
         self.budget = self.budget.saturating_sub(size);

@@ -77,3 +77,64 @@ fn wider_parts_with_proven_ranges() {
     assert!(has(serde_json::json!([-5, 3])), "`grow` counts down from 3 and stops under -4: {all:#?}");
     assert!(all.iter().any(|f| f["milo_fn"].to_string().contains("\"Case\"")), "`area` is a part");
 }
+
+#[test]
+fn clif_rem_and_div_by_minus_one_only_trap_on_i64_min() {
+    let dir = std::env::temp_dir().join(format!("milo-superopt-clif-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let rem_const = serde_json::json!({
+        "params": [{"slot": 0, "ty": "Int"}],
+        "ret_ty": "Int",
+        "body": {"Binary": {"op": "Rem", "lhs": {"Local": 0}, "rhs": {"Int": -1}}}
+    });
+    let div_const = serde_json::json!({
+        "params": [{"slot": 0, "ty": "Int"}],
+        "ret_ty": "Int",
+        "body": {"Binary": {"op": "Div", "lhs": {"Local": 0}, "rhs": {"Int": -1}}}
+    });
+    let rem_dyn = serde_json::json!({
+        "params": [{"slot": 0, "ty": "Int"}, {"slot": 1, "ty": "Int"}],
+        "ret_ty": "Int",
+        "body": {"Binary": {"op": "Rem", "lhs": {"Local": 0}, "rhs": {"Local": 1}}}
+    });
+    let input = dir.join("in.json");
+    let out = dir.join("out.json");
+    let obj = dir.join("code.o");
+    std::fs::write(&input, serde_json::to_string(&[rem_const, div_const, rem_dyn]).unwrap()).unwrap();
+    superopt(&["--clif", input.to_str().unwrap(), out.to_str().unwrap(), "--object", obj.to_str().unwrap()]);
+
+    let harness = dir.join("main.c");
+    let exe = dir.join("run");
+    std::fs::write(
+        &harness,
+        r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+void *cell(uint64_t n) { return malloc(n); }
+int64_t ctors[8];
+int64_t f0(int64_t);
+int64_t f1(int64_t);
+int64_t f2(int64_t, int64_t);
+int main(int argc, char **argv) {
+    if (argc > 1) return (int)f0(INT64_MIN);
+    printf("%lld %lld %lld\n", (long long)f0(5), (long long)f1(7), (long long)f2(5, -1));
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let cc = Command::new("cc").args(["-O1", "-o", exe.to_str().unwrap(), harness.to_str().unwrap(), obj.to_str().unwrap()]).status().unwrap();
+    assert!(cc.success());
+
+    let ok = Command::new(&exe).output().unwrap();
+    assert!(ok.status.success(), "expected `x % -1` and `x / -1` to succeed for non-MIN x: {ok:?}");
+    assert_eq!(String::from_utf8_lossy(&ok.stdout), "0 -7 0\n");
+
+    let trapped = Command::new(&exe).arg("min").output().unwrap();
+    assert!(!trapped.status.success(), "expected `INT64_MIN % -1` to trap");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

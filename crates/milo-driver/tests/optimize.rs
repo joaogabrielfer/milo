@@ -1,7 +1,9 @@
 //! The passes of `milo-opt`: what they do, and what they have to leave alone. `milo_opt::check`
 //! runs after each of them in every other test too.
 
-use milo_driver::{compile_file, optimized_file, passes_as_json, run_file, test_file_with, Effects, EffectsOf, InMemoryDb, Passes, RunFailure, Setup};
+use milo_driver::{
+    compile_file, optimized_file, optimized_file_with, passes_as_json, run_file, test_file_with, Effects, EffectsOf, InMemoryDb, PassPlan, Passes, RunFailure, Setup,
+};
 use milo_ir::{IrExprKind, IrProgram};
 use milo_vm::BufferedIo;
 
@@ -276,4 +278,57 @@ main () := [f 1, 2]
     ] {
         assert!(lines[line].contains(part), "{part}\n{}", lines[line]);
     }
+}
+
+/// `--pass-plan` controls `inline`'s per-function limit and `specialize`'s cloning gate without
+/// changing program behaviour.
+#[test]
+fn pass_plan_controls_inlining_and_specialization() {
+    let opt = |src: &str, plan_json: &str| {
+        let mut db = InMemoryDb::new();
+        let file = db.add_file("test.milo", src);
+        let plan = PassPlan::from_json(plan_json).unwrap();
+        let passes = Passes::default().with_plan(plan);
+        optimized_file_with(&db, file, &passes).program.unwrap().dump()
+    };
+
+    // 1. Deny inlining a tiny helper (`inline_limit: 0`).
+    let tiny = "double x := x * 2\nf y := double y + 1\n";
+    assert!(!opt(tiny, "{}").contains("call global#"));
+    let denied = opt(tiny, r#"{"by_name": {"double": {"inline_limit": 0}}}"#);
+    assert!(denied.contains("call global#0"), "expected `double` call to stay out-of-line:\n{denied}");
+
+    // 2. Lift `inline_limit` so a medium helper (> 12 exprs) gets inlined by `by_hash`.
+    let medium = "mix x := (a := x + 1; b := a * 3; c := b - 2; d := c + a; d * 2 + b)\nf y := mix y\n";
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", medium);
+    let lowered = compile_file(&db, file).program.unwrap();
+    let mix_fn = lowered.functions.iter().find(|f| f.name == "mix").unwrap();
+    let mix_hash = milo_opt::body_hash(&mix_fn.body);
+
+    let default_dump = opt(medium, "{}");
+    assert!(default_dump.contains("tail_call global#0"), "medium helper should not inline at default SMALL=12:\n{default_dump}");
+    let boosted = opt(medium, &format!(r#"{{"by_hash": {{"{mix_hash}": {{"inline_limit": 36}}}}}}"#));
+    assert!(!boosted.contains("tail_call global#0"), "medium helper should inline with limit 36:\n{boosted}");
+
+    // 3. Deny specialization for a higher-order function (`allow_specialize: false`).
+    let poly = "apply g x := g (g x)\ninc x := x + 1\nmain () := println (show (apply inc 5))\n";
+    let spec_on = opt(poly, r#"{"by_name": {"apply": {"allow_specialize": true}}}"#);
+    let spec_off = opt(poly, r#"{"by_name": {"apply": {"allow_specialize": false}, "apply_unused": {"allow_specialize": true}}}"#);
+    let count_apply = |d: &str| d.lines().filter(|l| l.contains(" apply (arity")).count();
+    assert!(count_apply(&spec_on) >= 2, "expected specialized copy of `apply`:\n{spec_on}");
+    assert_eq!(count_apply(&spec_off), 1, "expected no specialized copy of `apply`:\n{spec_off}");
+
+    // 4. `allow_specialize: false` must still run with the exact same result (and must not break
+    // mandatory closure capture specialization).
+    let with_closure = "apply g x := (h := \\y => g y; h x)\ninc x := x + 1\nmain () := println (show (apply inc 5))\n";
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", with_closure);
+    let plan = PassPlan::from_json(r#"{"defaults": {"allow_specialize": false, "inline_small_limit": 0}}"#).unwrap();
+    let setup = Setup { passes: Passes::default().with_plan(plan), ..Setup::default() };
+    let program = compile_file(&db, file).program.unwrap();
+    let mut io = BufferedIo::default();
+    let (res, _) = milo_driver::run_stages(&setup, program, &mut io, Vec::new());
+    assert!(res.is_ok());
+    assert_eq!(io.out, "6\n");
 }

@@ -2,7 +2,7 @@ mod executable;
 
 use milo_driver::{
     all_types, build_program, compile_file, compile_stages, exit_status, has_errors, imported_files, infer_types, lex_file, optimized_file_with, parse_file, passes_as_json, pure_as_json,
-    render_diagnostics_with, run_built, run_stages, test_file_with, type_at, Backend, EffectsOf, InMemoryDb, Passes, RunFailure, Setup, SourceDb, TypeAt,
+    render_diagnostics_with, run_built, run_stages, test_file_with, type_at, Backend, EffectsOf, InMemoryDb, PassPlan, RunFailure, Setup, SourceDb, TypeAt,
 };
 use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
 use milo_vm::{RuntimeError, StdIo, Value};
@@ -77,10 +77,22 @@ fn run_command() {
             (Some("run"), Some("--time")) => times = true,
             (Some("run" | "test" | "build" | "dump"), Some("--without")) => {
                 args.remove(1);
-                setup.passes = Passes::without(args.get(1).map_or("", String::as_str)).unwrap_or_else(|e| {
+                setup.passes.disable(args.get(1).map_or("", String::as_str)).unwrap_or_else(|e| {
                     eprintln!("error: `--without`: {e}");
                     process::exit(2);
                 });
+            }
+            (Some("run" | "test" | "build" | "dump"), Some("--pass-plan")) => {
+                args.remove(1);
+                let Some(path) = args.get(1) else {
+                    eprintln!("error: `--pass-plan` needs the path to a JSON plan file");
+                    process::exit(2);
+                };
+                let plan = PassPlan::from_file(std::path::Path::new(path)).unwrap_or_else(|e| {
+                    eprintln!("error: `--pass-plan`: {e}");
+                    process::exit(2);
+                });
+                setup.passes.set_plan(plan);
             }
             _ => break,
         }
@@ -134,6 +146,19 @@ fn run_command() {
             }
         }
         "build" => {
+            if let Some(i) = args.iter().position(|a| a == "--pass-plan") {
+                args.remove(i);
+                if i == args.len() {
+                    eprintln!("error: `--pass-plan` needs the path to a JSON plan file");
+                    process::exit(2);
+                }
+                let path = args.remove(i);
+                let plan = PassPlan::from_file(std::path::Path::new(&path)).unwrap_or_else(|e| {
+                    eprintln!("error: `--pass-plan`: {e}");
+                    process::exit(2);
+                });
+                setup.passes.set_plan(plan);
+            }
             let out = args.iter().position(|a| a == "-o").map(|i| {
                 args.remove(i);
                 if i == args.len() {
@@ -367,10 +392,11 @@ fn print_usage() {
     eprintln!("  milo check <file>                  Report errors and warnings");
     eprintln!("  milo run <file> [args...]          Execute `main ()` on the Milo VM");
     eprintln!("  milo test <file...>                Run `@expect`, `@expect_type`, `@test` and `@expect_error` bindings");
-    eprintln!("  milo build <file> [-o <out>]       Compile to an executable file that runs `main ()`");
+    eprintln!("  milo build <file> [-o <out>] [--pass-plan <plan.json>]   Compile to an executable file that runs `main ()`");
     eprintln!("  milo run --native, milo test --native   The same, in machine code");
     eprintln!("  milo run --time                    Also print how long each stage took");
     eprintln!("  milo run --without <pass,...>      Leave out passes of the optimizer, or `all`; also for test, build and dump");
+    eprintln!("  milo run --pass-plan <plan.json>   Use per-function pass hints; also for test, build and dump");
     eprintln!("  milo type-at <file>:<line>:<col>   Show the type of what is at a position");
     eprintln!("  milo dump <tokens|ast|ir|optimized-ir|passes|pure-ir|costs|types|all-types> <file>   Inspect compiler representations");
 }

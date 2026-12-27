@@ -16,7 +16,7 @@ mod load;
 use backend::Machine;
 use costs::Costs;
 pub use backend::{Backend, Setup};
-pub use milo_opt::{Effects, EffectsOf, Passes};
+pub use milo_opt::{Effects, EffectsOf, PassPlan, Passes};
 pub use load::imported_files;
 pub use milo_types::TypeAt;
 use milo_types::TypeMatch;

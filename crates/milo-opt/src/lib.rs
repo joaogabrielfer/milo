@@ -11,47 +11,69 @@ mod effects;
 mod fold;
 mod inline;
 mod pieces;
+mod plan;
 mod specialize;
 
 pub use check::check;
 pub use effects::{EffectsOf, Effects};
 pub use pieces::split;
+pub use plan::{body_hash, FnPlan, PassPlan};
 
 use milo_ir::{IrExpr, IrExprKind, IrProgram, CTOR_CONS};
 
 pub struct Pass {
     pub name: &'static str,
-    pub run: fn(&mut IrProgram),
+    pub run: fn(&mut IrProgram, Option<&PassPlan>),
 }
 
 /// The passes in order.
 pub const PASSES: &[Pass] = &[
-    Pass { name: "constants", run: constants::run },
+    Pass { name: "constants", run: |p, _| constants::run(p) },
     Pass { name: "specialize", run: specialize::run },
     Pass { name: "inline", run: inline::run },
     // Arguments that were constants are in the middle of expressions now.
-    Pass { name: "fold", run: fold::run },
+    Pass { name: "fold", run: |p, _| fold::run(p) },
 ];
 
-/// Which passes run. All of them, unless some are left out to measure what they give.
+/// Which passes run, and any per-function hints from `--pass-plan`.
 #[derive(Debug, Clone, Default)]
 pub struct Passes {
     without: Vec<&'static str>,
+    plan: Option<PassPlan>,
 }
 
 impl Passes {
     /// All but the ones in `names`, which has commas between them. `all` leaves out every one.
     pub fn without(names: &str) -> Result<Self, String> {
+        let mut passes = Self::default();
+        passes.disable(names)?;
+        Ok(passes)
+    }
+
+    /// Leaves out the passes in `names`, which has commas between them. `all` leaves out every one.
+    pub fn disable(&mut self, names: &str) -> Result<(), String> {
         let known = || PASSES.iter().map(|p| p.name);
-        let mut without = Vec::new();
         for name in names.split(',') {
             match known().find(|n| *n == name) {
-                Some(n) => without.push(n),
-                None if name == "all" => without.extend(known()),
+                Some(n) => self.without.push(n),
+                None if name == "all" => self.without.extend(known()),
                 None => return Err(format!("there is no pass `{name}`; they are {} and `all`", known().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", "))),
             }
         }
-        Ok(Self { without })
+        Ok(())
+    }
+
+    pub fn with_plan(mut self, plan: PassPlan) -> Self {
+        self.plan = Some(plan);
+        self
+    }
+
+    pub fn set_plan(&mut self, plan: PassPlan) {
+        self.plan = Some(plan);
+    }
+
+    pub fn plan(&self) -> Option<&PassPlan> {
+        self.plan.as_ref()
     }
 
     fn chosen(&self) -> impl Iterator<Item = &'static Pass> {
@@ -63,8 +85,9 @@ pub fn optimize(program: &mut IrProgram, passes: &Passes) {
     if cfg!(debug_assertions) {
         verify(program, "lowering");
     }
+    let plan = passes.plan.as_ref();
     for pass in passes.chosen() {
-        (pass.run)(program);
+        (pass.run)(program, plan);
         if cfg!(debug_assertions) {
             verify(program, pass.name);
         }
@@ -75,8 +98,9 @@ pub fn optimize(program: &mut IrProgram, passes: &Passes) {
 /// same, so each function that a pass changed is a pair of versions of one function.
 pub fn optimize_and_see(program: &mut IrProgram, passes: &Passes, seen: &mut dyn FnMut(&'static str, &IrProgram)) {
     seen("lowering", program);
+    let plan = passes.plan.as_ref();
     for pass in passes.chosen() {
-        (pass.run)(program);
+        (pass.run)(program, plan);
         seen(pass.name, program);
     }
 }

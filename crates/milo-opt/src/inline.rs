@@ -1,43 +1,48 @@
 //! Puts the body of a small function in place of its call. The arguments that aren't constants or
 //! locals already go to new locals, so they are still evaluated once, in order, before the body.
 
-use crate::{after_items, bottom_up};
 use crate::fold::is_constant;
+use crate::plan::{PassPlan, DEFAULT_INLINE_LIMIT, DEFAULT_INLINE_MAX_ADDED};
+use crate::{after_items, bottom_up};
 use milo_ir::{BlockId, CaptureSource, FnId, IrExpr, IrExprKind, IrFn, IrPat, IrProgram, IrStmt};
 use std::collections::HashMap;
 
 /// The most expressions in a body that is worth copying: about as many instructions as a call
 /// takes to begin and end.
-const SMALL: usize = 12;
+const SMALL: usize = DEFAULT_INLINE_LIMIT;
 /// A function doesn't get more of them than this from calls.
-const MOST_ADDED: usize = 400;
+const MOST_ADDED: usize = DEFAULT_INLINE_MAX_ADDED;
 
-pub(crate) fn run(program: &mut IrProgram) {
+pub(crate) fn run(program: &mut IrProgram, plan: Option<&PassPlan>) {
     let functions: Vec<Option<FnId>> = {
         let mut by_slot = vec![None; program.globals.len()];
         program.globals.iter().for_each(|g| by_slot[g.slot as usize] = g.fn_id);
         by_slot
     };
-    let mut small: Vec<Option<Small>> = program.functions.iter().map(|f| Small::new(f, &functions)).collect();
+    let limits: Vec<usize> = program.functions.iter().map(|f| plan.map_or(SMALL, |p| p.inline_limit(f))).collect();
+    let most_added = plan.map_or(MOST_ADDED, PassPlan::inline_max_added);
+    let mut small: Vec<Option<Small>> = program.functions.iter().zip(&limits).map(|(f, &limit)| Small::new(f, &functions, limit)).collect();
     if small.iter().all(Option::is_none) {
         return;
     }
     let mut blocks = first_free_block(program);
+    let max_small = small.iter().flatten().map(|s| s.size).max().unwrap_or(0);
     // The small ones first, so that what they call is in the copies too.
     for i in callees_first(&small) {
         let f = &mut program.functions[i];
-        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left: SMALL, me: Some(f.id) }
+        let limit = limits[i];
+        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left: limit.max(max_small), me: Some(f.id) }
             .expr(&mut f.body);
-        small[i] = Small::new(f, &functions);
+        small[i] = Small::new(f, &functions, limit);
     }
     let is_small: Vec<bool> = small.iter().map(Option::is_some).collect();
     for (f, _) in program.functions.iter_mut().zip(is_small).filter(|(_, small)| !small) {
-        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left: MOST_ADDED, me: Some(f.id) }
+        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut f.num_locals, left: most_added, me: Some(f.id) }
             .expr(&mut f.body);
     }
     for init in program.globals.iter_mut().filter_map(|g| g.init.as_mut()) {
         let mut locals = locals_of(init);
-        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut locals, left: MOST_ADDED, me: None }
+        Inliner { functions: &functions, small: &small, blocks: &mut blocks, locals: &mut locals, left: most_added, me: None }
             .expr(init);
     }
 }
@@ -75,7 +80,10 @@ struct Small {
 }
 
 impl Small {
-    fn new(f: &IrFn, functions: &[Option<FnId>]) -> Option<Small> {
+    fn new(f: &IrFn, functions: &[Option<FnId>], limit: usize) -> Option<Small> {
+        if limit == 0 {
+            return None;
+        }
         let mut found = Small {
             arity: f.arity,
             num_locals: f.num_locals.max(f.arity),
@@ -84,7 +92,7 @@ impl Small {
             body: IrExprKind::Unit.at(f.span),
             captured: vec![false; f.arity as usize],
         };
-        if !found.add(&f.body, f.id, functions) {
+        if !found.add(&f.body, f.id, functions, limit) {
             return None;
         }
         found.body = f.body.clone();
@@ -92,7 +100,7 @@ impl Small {
     }
 
     /// Counts the expressions in `e`; `false` if there are too many or one can't move.
-    fn add(&mut self, e: &IrExpr, me: FnId, functions: &[Option<FnId>]) -> bool {
+    fn add(&mut self, e: &IrExpr, me: FnId, functions: &[Option<FnId>], limit: usize) -> bool {
         self.size += 1;
         let can_move = match &e.kind {
             // They mean something else in another function.
@@ -113,8 +121,8 @@ impl Small {
             }),
             _ => true,
         };
-        let mut ok = can_move && self.size <= SMALL;
-        e.for_each_child(&mut |x| ok = ok && self.add(x, me, functions));
+        let mut ok = can_move && self.size <= limit;
+        e.for_each_child(&mut |x| ok = ok && self.add(x, me, functions, limit));
         ok
     }
 }

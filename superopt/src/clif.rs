@@ -211,10 +211,24 @@ impl Lower<'_> {
                 v
             }
             "Div" | "Rem" => {
-                if number.is_none_or(|n| n == 0 || n == -1) {
-                    let more = self.b.ins().iadd_imm_s(b, 1);
-                    let bad = self.b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, more, 1);
-                    self.trap(bad);
+                match number {
+                    Some(0) => {
+                        let is_zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
+                        self.trap(is_zero);
+                    }
+                    Some(-1) => {
+                        let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
+                        self.trap(is_min);
+                    }
+                    None => {
+                        let is_zero = self.b.ins().icmp_imm_s(IntCC::Equal, b, 0);
+                        let is_neg1 = self.b.ins().icmp_imm_s(IntCC::Equal, b, -1);
+                        let is_min = self.b.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
+                        let overflow = self.b.ins().band(is_neg1, is_min);
+                        let bad = self.b.ins().bor(is_zero, overflow);
+                        self.trap(bad);
+                    }
+                    Some(_) => {}
                 }
                 if op == "Div" { self.b.ins().sdiv(a, b) } else { self.b.ins().srem(a, b) }
             }

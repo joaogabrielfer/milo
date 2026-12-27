@@ -136,3 +136,40 @@ fn writing_to_nobody() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// `--pass-plan` works for `milo build` (before or after the file) and `milo dump`.
+#[test]
+fn pass_plan_flag() {
+    let dir = directory("pass_plan");
+    let src = "double x := x * 2\nf y := double y + 1\nmain () := println (show (f 20))\n";
+    let plan = r#"{"by_name": {"double": {"inline_limit": 0}}}"#;
+    fs::write(dir.join("app.milo"), src).unwrap();
+    fs::write(dir.join("plan.json"), plan).unwrap();
+
+    // `milo dump --pass-plan` reflects the denied inlining (`double` is kept as a call).
+    let plain = all(&milo(&dir, &["dump", "optimized-ir", "app.milo"]));
+    let dumped = all(&milo(&dir, &["dump", "--pass-plan", "plan.json", "optimized-ir", "app.milo"]));
+    assert_eq!(plain.0, Some(0), "{plain:?}");
+    assert_eq!(dumped.0, Some(0), "{dumped:?}");
+    assert!(!plain.1.contains("(call global#1 [20])"), "expected `double` to inline by default:\n{}", plain.1);
+    assert!(dumped.1.contains("(call global#1 [20])"), "expected `double` call to remain:\n{}", dumped.1);
+
+    // `milo build` accepts `--pass-plan` both before and after `<file>`.
+    for (args, bin) in [
+        (&["build", "--pass-plan", "plan.json", "app.milo", "-o", "bin1"][..], "bin1"),
+        (&["build", "app.milo", "--pass-plan", "plan.json", "-o", "bin2"][..], "bin2"),
+    ] {
+        let built = all(&milo(&dir, args));
+        assert_eq!(built.0, Some(0), "{built:?}");
+        let ran = all(&Command::new(dir.join(bin)).output().unwrap());
+        assert_eq!(ran, (Some(0), "41\n".into(), String::new()));
+    }
+
+    // Invalid plan exits cleanly with status 2.
+    fs::write(dir.join("bad.json"), "{").unwrap();
+    let bad = all(&milo(&dir, &["build", "app.milo", "--pass-plan", "bad.json"]));
+    assert_eq!(bad.0, Some(2), "{bad:?}");
+    assert!(bad.2.contains("`--pass-plan`"), "{bad:?}");
+
+    fs::remove_dir_all(dir).unwrap();
+}
