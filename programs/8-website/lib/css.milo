@@ -1,7 +1,6 @@
 // The part of `std/css.milo` that the pages use. Atoms have no name as a `String` before M5, so
 // each scale says its own names.
-list := import "../../std/list.milo"
-text := import "../../std/text.milo"
+use std { list }
 
 TextSize :: $sm | $lg | $xl
 Weight :: $normal | $semibold | $bold
@@ -30,7 +29,7 @@ variant $hover = "hover"
 variant $dark = "dark"
 
 class_name .{P: Panics} (u: Utility) -> String =
-    (u.prefixes |> list.map (\p => variant p <> ":") |> text.join "") <> (info u.base).name
+    (u.prefixes |> list.map (\p => variant p <> ":") |> list.join "") <> (info u.base).name
 
 /// The last one that sets a property counts, for the same variants.
 normalize .{P: Panics} (styles: List Style) -> List Utility =
@@ -38,19 +37,19 @@ normalize .{P: Panics} (styles: List Style) -> List Utility =
 
 @private
 conflict_key .{P: Panics} (u: Utility) -> String =
-    (u.prefixes |> list.map variant |> text.join ":") <> "/" <> (info u.base).property
+    (u.prefixes |> list.map variant |> list.join ":") <> "/" <> (info u.base).property
 
 /// One rule for each utility.
 sheet .{P: Panics} (styles: List Style) -> String =
-    styles |> list.flat_map utilities |> list.dedupe_by class_name |> list.map rule |> text.join "\n"
+    styles |> list.flat_map utilities |> list.dedupe_by class_name |> list.map rule |> list.join "\n"
 
 @private
 rule .{P: Panics} (u: Utility) -> String = (
     { name; property; value } := info u.base;
-    escaped := u.prefixes |> list.map (\p => variant p <> "\\:") |> text.join "";
-    pseudo := if list.any u.prefixes (_ == $hover) then ":hover" else "";
+    escaped := u.prefixes |> list.map (\p => variant p <> "\\:") |> list.join "";
+    pseudo := if list.contains u.prefixes $hover then ":hover" else "";
     body := ".$(escaped)$(name)$(pseudo) { $(property): $(value) }";
-    if list.any u.prefixes (_ == $dark) then "@media (prefers-color-scheme: dark) { $(body) }" else body
+    if list.contains u.prefixes $dark then "@media (prefers-color-scheme: dark) { $(body) }" else body
 )
 
 @private
