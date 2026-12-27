@@ -1,6 +1,7 @@
 // The standard library: every function of every module.
 
 use std { list, string }
+use std.math
 use std.queue
 
 // ---- list ----------------------------------------------------------------------
@@ -190,6 +191,129 @@ float_texts := (
 
 @test
 int_overflow () := if std.int.mul 3037000499 3037000499 != 9223372030926249001 then Err "wrong"
+
+// ---- math ----------------------------------------------------------------------
+
+close (a: Float) (b: Float) -> Bool = std.float.abs (a - b) < 1.0e-9
+is_nan (x: Float) -> Bool = x != x
+
+@expect = (True, True, True)
+constants := (
+    math.PI > 3.14 and math.PI < 3.15,
+    math.TAU == 2.0 * math.PI,
+    close (math.exp 1.0) math.E,
+)
+
+@expect = (True, True, True, True, True)
+trig := (
+    math.sin 0.0 == 0.0,
+    math.cos 0.0 == 1.0,
+    math.tan 0.0 == 0.0,
+    close (math.sin (math.PI / 2.0)) 1.0,
+    close (math.cos math.PI) (-1.0),
+)
+
+@expect = (True, True)
+trig_nan := (
+    is_nan (math.sin (std.float.sqrt (-1.0))),
+    is_nan (math.tan (std.float.sqrt (-1.0))),
+)
+
+@expect = (True, True, True, True, True)
+inverse_trig := (
+    math.asin 0.0 == 0.0,
+    math.acos 1.0 == 0.0,
+    math.atan 0.0 == 0.0,
+    close (math.asin 1.0) (math.PI / 2.0),
+    close (math.atan 1.0) (math.PI / 4.0),
+)
+
+@expect = (True, True, True)
+inverse_trig_edges := (
+    close (math.acos 0.0) (math.PI / 2.0),
+    is_nan (math.asin 2.0),
+    is_nan (math.acos (-2.0)),
+)
+
+@expect = (True, True, True, True, True, True, True)
+exp_logs := (
+    math.exp 0.0 == 1.0,
+    close (math.exp 1.0) math.E,
+    math.ln 1.0 == 0.0,
+    close (math.ln math.E) 1.0,
+    close (math.log2 8.0) 3.0,
+    close (math.log10 1000.0) 3.0,
+    close (math.exp (math.ln 5.0)) 5.0,
+)
+
+@expect = (True, True, True, True, True, True)
+exp_log_edges := (
+    is_nan (math.ln (-1.0)),
+    is_nan (math.log2 (-1.0)),
+    is_nan (math.log10 (-1.0)),
+    math.ln 0.0 < -1.0e300,
+    math.exp 1000.0 > 1.0e300,
+    math.exp (-1000.0) == 0.0,
+)
+
+@expect = (True, True, True, True, True)
+atan2s := (
+    math.atan2 0.0 1.0 == 0.0,
+    close (math.atan2 1.0 0.0) (math.PI / 2.0),
+    close (math.atan2 (-1.0) 0.0) (-math.PI / 2.0),
+    close (math.atan2 0.0 (-1.0)) math.PI,
+    close (math.atan2 1.0 1.0) (math.PI / 4.0),
+)
+
+@expect = (True, True, True, True, True, True, True)
+powers := (
+    math.pow 2.0 10.0 == 1024.0,
+    close (math.pow 9.0 0.5) 3.0,
+    math.pow 2.0 (-1.0) == 0.5,
+    math.pow 0.0 0.0 == 1.0,
+    math.pow (-2.0) 3.0 == -8.0,
+    is_nan (math.pow (-1.0) 0.5),
+    math.pow 0.0 (-1.0) > 1.0e300,
+)
+
+@expect = (True, True, True)
+hypots := (
+    m := math.hypot 1.0e308 1.0e308;
+    (
+        math.hypot 3.0 4.0 == 5.0,
+        math.hypot 0.0 0.0 == 0.0,
+        m > 1.4e308 and m < 1.5e308
+    )
+)
+
+@expect = (0, 6, 6, 6, 6, 17, 17, 1, 1, 1)
+gcds := (
+    math.gcd 0 0,
+    math.gcd 48 18,
+    math.gcd (-48) 18,
+    math.gcd 48 (-18),
+    math.gcd (-48) (-18),
+    math.gcd 17 0,
+    math.gcd 0 17,
+    math.gcd 1 (-1),
+    math.gcd (std.int.MAX) (std.int.MAX - 1),
+    math.gcd (std.int.MIN + 1) 2,
+)
+
+@expect = (0, 0, 0, 12, 12, 12, 12, 1, 91, 9223372036854775806)
+lcms := (
+    math.lcm 0 0, math.lcm 0 5, math.lcm 5 0, math.lcm 4 6, math.lcm (-4) 6,
+    math.lcm 4 (-6), math.lcm (-4) (-6), math.lcm 1 (-1), math.lcm 7 13,
+    math.lcm 4611686018427387903 2,
+)
+
+@expect = (1, 1, 0, 1024, 4611686018427387904, std.int.MIN, -27, -1, 1, 1, std.int.MAX)
+pow_ints := (
+    math.pow_int 2 0, math.pow_int 0 0, math.pow_int 0 5, math.pow_int 2 10,
+    math.pow_int 2 62, math.pow_int (-2) 63, math.pow_int (-3) 3,
+    math.pow_int (-1) 63, math.pow_int (-1) 62, math.pow_int 1 1000000,
+    math.pow_int std.int.MAX 1,
+)
 
 // ---- option --------------------------------------------------------------------
 

@@ -30,6 +30,7 @@ Every function takes the value that it works on first, so pipelines read from le
 | `std.string` | `length`, `is_empty`, `chars`, `lines`, `split`, `split_once`, `take`, `drop`, `split_at`, `replace`, `contains`, `starts_with`, `ends_with`, `without_start`, `without_end`, `trim`, `to_lower`, `to_upper`, `repeat` |
 | `std.int` | `add`, `sub`, `mul`, `min`, `max`, `clamp`, `abs`, `parse`, `to_string`, and the constants `MIN` and `MAX` |
 | `std.float` | `from_int`, `to_int`, `parse`, `to_string`, `floor`, `ceil`, `round`, `sqrt`, `min`, `max`, `abs` |
+| `std.math` | Constants `PI`, `TAU`, `E` · `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `ln`, `log2`, `log10`, `pow`, `hypot` · `gcd`, `lcm`, `pow_int` |
 | `std.option` | `is_some`, `is_none`, `and_then`, `or_else`, `filter`, `ok_or`, `to_list` |
 | `std.range` | `length`, `is_empty`, `contains`, `reverse`, `step`, `to_list` |
 | `std.sequence` | `fold`, `length`, `to_list`, `equal`, for anything with a `Sequence` · `unsnoc` and `Snoc`, for the end of a list |
@@ -96,6 +97,25 @@ converted := (std.float.from_int 5 / 2.0, std.float.to_int 2.5)
 ```
 
 `parse` takes all of the text or gives `None`. Spaces around the number aren't part of it, so `string.trim` comes first if there may be some.
+
+## Math
+
+`std.math` has the rest of the `Float` functions and three on `Int`. Angles are in radians. A result that doesn't exist is NaN, as for `sqrt` of a negative number, and nothing panics.
+
+```milo
+
+use std.math
+
+@expect = (0.0, 1.0, 1024.0)
+values := (math.sin 0.0, math.cos 0.0, math.pow 2.0 10.0)
+
+@expect = (6, 12, 4611686018427387904)
+whole := (math.gcd 48 18, math.lcm 4 6, math.pow_int 2 62)
+```
+
+- **`gcd` and `lcm`** never give a negative number, and `gcd 0 0` is `0`. The smallest `Int` stops the program, since its absolute value doesn't fit.
+- **`pow_int`** stops on a negative exponent, since a whole number can't have a fraction, and on a result that doesn't fit; `2^63` is one past the last.
+- **`hypot`** doesn't overflow for big sides, as `3.0e300` and `4.0e300` show.
 
 ## Queues
 
@@ -194,5 +214,5 @@ This program prints `6`, and writes something like this on `$err`:
 
 ## Not Yet Implemented
 
-- **The other modules:** `std.io`, `std.fs`, `std.clock`, `std.random`, `std.math`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
+- **The other modules:** `std.io`, `std.fs`, `std.clock`, `std.random`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
 - **`@builtin` outside of `std`.** A declaration without a value is `$missingDefinition`.

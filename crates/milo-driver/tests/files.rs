@@ -297,7 +297,7 @@ fn golden_diag_imports() {
         ("not a name", "use \"./my-file.milo\"\nuse \"./2d.milo\" { self }\nuse \"./case.milo\"\n--- my-file.milo\nx := 1\n--- 2d.milo\n--- case.milo\n"),
         ("std as a value", "x := std\nuse std as s\ny := s\n"),
         ("a module that std doesn't have", "x := std.lisst.map\nuse std.lsit\n"),
-        ("a module that is planned", "use std.fs { read }\nx := std.math.sin\n"),
+        ("a module that is planned", "use std.fs { read }\nx := std.clock.now\n"),
         ("a name that a module of std doesn't have", "use std.list { mapp, turned }\nx := std.list.Mapp\n"),
         ("types of std in messages", "use std.queue\nx: queue.Queue Int = 5\ny := std.list.map 5 show\nz := std.queue.push queue.empty 1 |> std.sequence.to_list |> std.list.sort |> std.list.first |> std.string.trim\n"),
         ("builtin outside of std", "@builtin\nf: Int -> Int\n"),

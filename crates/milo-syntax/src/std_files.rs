@@ -15,6 +15,7 @@ const FILES: &[(&str, &str)] = &[
     ("std/int.milo", include_str!("../../../std/int.milo")),
     ("std/list.milo", include_str!("../../../std/list.milo")),
     ("std/log.milo", include_str!("../../../std/log.milo")),
+    ("std/math.milo", include_str!("../../../std/math.milo")),
     ("std/option.milo", include_str!("../../../std/option.milo")),
     ("std/queue/impl/banker.milo", include_str!("../../../std/queue/impl/banker.milo")),
     ("std/queue/impl/two_lists.milo", include_str!("../../../std/queue/impl/two_lists.milo")),
@@ -26,7 +27,7 @@ const FILES: &[(&str, &str)] = &[
 
 /// The modules that are only drafts, or planned.
 const PLANNED: &[&str] = &[
-    "clock", "fs", "inspect", "io", "json", "math", "memory", "milo", "random", "repl", "show", "slot", "trace", "web",
+    "clock", "fs", "inspect", "io", "json", "memory", "milo", "random", "repl", "show", "slot", "trace", "web",
 ];
 
 /// The id of the first file.

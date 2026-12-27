@@ -32,6 +32,7 @@ A module is `name.milo`, or `name/name.milo` when it has implementation files (b
 | [`html.milo`](./html.milo) | HTML as plain data, plus rendering to text. **Done** | Milo |
 | [`inspect.milo`](./inspect.milo) | Draft. `Inspect T`, how values are displayed by tools | Milo (default derived by the compiler) |
 | [`log.milo`](./log.milo) | Messages with levels, through the prelude's `Logs`. **Done** | Milo |
+| [`math.milo`](./math.milo) | Constants and functions on `Float` beyond `std.float`, and `gcd`, `lcm`, `pow_int` on `Int`. **Done** | Milo, and `@builtin` for `Float` |
 | [`milo.milo`](./milo.milo) | Draft. The compiler as a library: load, check, query | Toolchain (`@builtin`) |
 | [`queue/queue.milo`](./queue/queue.milo) | Persistent FIFO queues: a sealed default (`module :> QueueSig`) and a `banker` alternative. **Done** | Milo |
 | [`sequence.milo`](./sequence.milo) | Generic sequence functions (`fold`, `length`, `to_list`, `equal`, `unsnoc`). **Done** | Milo |
@@ -44,4 +45,4 @@ Language features the drafts assume beyond Core v0:
 - **Views (`@view`)** (Phase 2) in `milo.syntax` and `web.snapshot`.
 - **`Cell`** (Phase 2) for event handlers and live state in `web.milo`.
 - **Internal file visibility** (exploratory) in `queue/impl/*.milo`.
-- Modules not drafted here: `std.math`, and the Phase 2 effect libraries (`std.io`, `std.fs`, `std.clock`, `std.random`).
+- Modules not drafted here: the Phase 2 effect libraries (`std.io`, `std.fs`, `std.clock`, `std.random`).
