@@ -1,7 +1,7 @@
 // HTML as values: `std/html.milo` for the compiler before M5.
 use "./css.milo" { Style, FontWeight }
 utility := import "./css.milo"
-list := import "../../std/list.milo"
+use std { list }
 text := import "../../std/text.milo"
 
 Attrs :: { class?: String; css?: List Style; id?: String; href?: String; lang?: String }
@@ -56,7 +56,7 @@ styles_of _ = []
 render: .{P: Panics} -> Html -> String
 render (Raw s) = s
 render (Element tag attrs children) =
-    "<$(tag)$(render_attrs attrs)>$(children |> list.map render |> text.join "")</$(tag)>"
+    "<$(tag)$(render_attrs attrs)>$(children |> list.map render |> list.join "")</$(tag)>"
 
 @private
 render_attrs .{P: Panics} { class?: String; css: List Style = []; id?: String; href?: String; lang?: String } -> String = (
@@ -64,12 +64,12 @@ render_attrs .{P: Panics} { class?: String; css: List Style = []; id?: String; h
     classes := case class of
         | Some c => [c, ..utilities]
         | None => utilities;
-    class := if classes is [] then None else Some (text.join classes " ");
+    class := if classes is [] then None else Some (list.join classes " ");
     [("class", class), ("id", id), ("href", href), ("lang", lang)]
         |> list.map (\
             | (_, None) => ""
             | (name, Some value) => " $(name)=\"$(value)\"")
-        |> text.join ""
+        |> list.join ""
 )
 
 /// The text that a list of codes has in HTML.
