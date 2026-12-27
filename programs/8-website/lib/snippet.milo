@@ -2,7 +2,7 @@
 // `gen.py` gives what `.@meta` will: the source, the type and the diagnostic of each example.
 use "./html.milo".*
 use "../../5-milo/lexer.milo".*
-list := import "../../std/list.milo"
+use std { list }
 text := import "../../std/text.milo"
 
 Meta :: { source: List Int; ty: List Int; error: List Int; expect: List Int }
