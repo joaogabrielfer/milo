@@ -7,8 +7,9 @@ use milo_ir::{BlockId, CaptureSource, FnId, IrExpr, IrExprKind, IrFn, IrPat, IrP
 use std::collections::HashMap;
 
 /// The most expressions in a body that is worth copying: about as many instructions as a call
-/// takes to begin and end. A record update like `{ ..p; x = p.x + 1; y = p.y + 1 }` is 17.
-const SMALL: usize = 18;
+/// takes to begin and end. What only moves a value
+/// doesn't count, see [`only_moves`].
+const SMALL: usize = 12;
 /// A function doesn't get more of them than this from calls.
 const MOST_ADDED: usize = 400;
 
@@ -114,8 +115,18 @@ impl Small {
             _ => true,
         };
         let mut ok = can_move && self.size <= SMALL;
-        e.for_each_child(&mut |x| ok = ok && self.add(x, me, functions));
+        e.for_each_child(&mut |x| ok = ok && (only_moves(e, x) || self.add(x, me, functions)));
         ok
+    }
+}
+
+/// Whether `x`, a part of `e`, is a field that a record keeps in `{ ..p; x = 1 }`, or a local that
+/// a block gives another name. They cost less than passing the record to a function.
+fn only_moves(e: &IrExpr, x: &IrExpr) -> bool {
+    match (&e.kind, &x.kind) {
+        (IrExprKind::MakeModule(_), IrExprKind::GetField { module, .. }) => matches!(module.kind, IrExprKind::Local(_)),
+        (IrExprKind::Block { .. }, IrExprKind::Local(_)) => true,
+        _ => false,
     }
 }
 

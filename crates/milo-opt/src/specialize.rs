@@ -146,7 +146,7 @@ pub(crate) fn run(program: &mut IrProgram) {
     s.everything();
 }
 
-fn size_of(e: &IrExpr) -> usize {
+pub(crate) fn size_of(e: &IrExpr) -> usize {
     let mut n = 1;
     let mut e = e;
     while let (true, IrExprKind::MakeCtor { args, .. }) = (crate::is_cell(e), &e.kind) {

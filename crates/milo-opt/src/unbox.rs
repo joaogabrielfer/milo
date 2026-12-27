@@ -3,8 +3,12 @@
 //! - **Local SROA:** a module, tuple or constructor stored in a local that is only read through
 //!   its fields is replaced by one local per field, evaluated in the same order.
 //! - **Loop-carried unboxing:** a self-recursive function that carries a record or tuple parameter
-//!   through its tail calls gets a worker `f$unboxed` that takes the fields as parameters, and a
-//!   thin wrapper `f` that unpacks the aggregate once and tail-calls the worker.
+//!   through its tail calls gets a worker `f$unboxed` that takes the fields as parameters. `f`
+//!   keeps its body for the first round, and its tail calls go to the worker.
+//!
+//! **Why `f` doesn't unpack what it is given:** a caller's record can have more fields than the
+//! ones that `f` makes, which are there when `f` returns it, or lack one that `f` never reads. Only
+//! the records that `f` makes itself have the fields that the worker takes.
 
 use crate::{after_items, bottom_up};
 use milo_ir::*;
@@ -12,6 +16,8 @@ use std::collections::{HashMap, HashSet};
 
 /// The most fields that a parameter is unboxed into.
 const MAX_FIELDS: usize = 8;
+/// A function with more expressions than this isn't copied for its worker.
+const MAX_SIZE: usize = 1000;
 
 pub(crate) fn run(program: &mut IrProgram) {
     // Local scalar replacement first, so that functions are simpler for the second part.
@@ -31,7 +37,7 @@ pub(crate) fn run(program: &mut IrProgram) {
     while i < program.functions.len() {
         let arity = program.functions[i].arity;
         let mut chosen = None;
-        for p in 0..arity {
+        for p in built_params(program, i, arity) {
             if let Some(candidate) = analyze_param(program, i, p) {
                 chosen = Some(candidate);
                 break;
@@ -491,8 +497,39 @@ struct Candidate {
     aliases: HashSet<u16>,
 }
 
+/// The parameters that get a record or a tuple made in a tail call of the function to itself.
+/// Most functions have none, and one walk is enough to know.
+fn built_params(program: &IrProgram, index: usize, arity: u16) -> Vec<u16> {
+    let me = program.functions[index].id;
+    let mut found = vec![false; arity as usize];
+    let mut left = vec![&program.functions[index].body];
+    while let Some(e) = left.pop() {
+        if let IrExprKind::Call { callee, args, is_tail: true } = &e.kind
+            && is_function(program, callee, me)
+        {
+            for (found, arg) in found.iter_mut().zip(args) {
+                *found |= matches!(sroa_shape(arg), Some(AggShape::Module(_) | AggShape::Tuple(_)));
+            }
+        }
+        e.for_each_child(&mut |x| left.push(x));
+    }
+    (0..arity).filter(|p| found[*p as usize]).collect()
+}
+
+fn is_function(program: &IrProgram, callee: &IrExpr, id: FnId) -> bool {
+    match &callee.kind {
+        IrExprKind::Sibling(f) => *f == id,
+        IrExprKind::Global(g) => program.globals.get(*g as usize).and_then(|g| g.fn_id) == Some(id),
+        IrExprKind::MakeClosure { fn_id, captures } => captures.is_empty() && *fn_id == id,
+        _ => false,
+    }
+}
+
 fn analyze_param(program: &IrProgram, index: usize, p: u16) -> Option<Candidate> {
     let f = &program.functions[index];
+    if crate::specialize::size_of(&f.body) > MAX_SIZE {
+        return None;
+    }
     let mut probe = Probe {
         program,
         f_id: f.id,
@@ -526,8 +563,8 @@ fn analyze_param(program: &IrProgram, index: usize, p: u16) -> Option<Candidate>
                 match &mut shape {
                     None => shape = Some(Shape::Record(names.clone())),
                     Some(Shape::Record(existing)) => {
-                        let same = existing.len() == names.len() && names.iter().all(|n| existing.contains(n));
-                        if !same {
+                        // The order shows when the record is printed.
+                        if existing != names {
                             return None;
                         }
                     }
@@ -608,17 +645,7 @@ fn analyze_param(program: &IrProgram, index: usize, p: u16) -> Option<Candidate>
 
 impl Probe<'_> {
     fn is_self_callee(&self, callee: &IrExpr) -> bool {
-        match &callee.kind {
-            IrExprKind::Sibling(id) => *id == self.f_id,
-            IrExprKind::Global(g) => self
-                .program
-                .globals
-                .get(*g as usize)
-                .and_then(|g| g.fn_id)
-                == Some(self.f_id),
-            IrExprKind::MakeClosure { fn_id, captures } if captures.is_empty() => *fn_id == self.f_id,
-            _ => false,
-        }
+        is_function(self.program, callee, self.f_id)
     }
 
     fn expr(&mut self, mut e: &IrExpr, pos: Pos) {
@@ -834,17 +861,26 @@ struct RewriteCtx {
     new_param: Vec<Option<u16>>,
     delta: u16,
     worker_callee: IrExprKind,
+    /// For the body that `f` keeps: only its tail calls that make the aggregate change.
+    first_round: bool,
     next_local: u16,
     next_block: u32,
 }
 
 impl RewriteCtx {
     fn map_slot(&self, slot: u16) -> u16 {
-        if slot < self.old_arity {
+        if self.first_round {
+            slot
+        } else if slot < self.old_arity {
             self.new_param[slot as usize].expect("an unboxed parameter has no old place")
         } else {
             slot + self.delta
         }
+    }
+
+    /// Whether the local is the aggregate, or a copy of it, and has no place of its own here.
+    fn unboxed(&self, slot: u16) -> bool {
+        !self.first_round && (slot == self.p || self.aliases.contains(&slot))
     }
 
     fn field_slot(&self, name: &str) -> Option<u16> {
@@ -924,7 +960,6 @@ fn transform_function(program: &mut IrProgram, index: usize, cand: Candidate, ne
     let span = program.functions[index].span;
     let old_arity = program.functions[index].arity;
     let old_num_locals = program.functions[index].num_locals.max(old_arity);
-    let old_body_span = program.functions[index].body.span;
     let p = cand.p;
     let k = cand.shape.len() as u16;
     let delta = k - 1;
@@ -970,51 +1005,24 @@ fn transform_function(program: &mut IrProgram, index: usize, cand: Candidate, ne
         aliases: cand.aliases,
         new_param,
         delta,
-        worker_callee: worker_callee.clone(),
-        next_local: old_num_locals + delta,
+        worker_callee,
+        first_round: true,
+        next_local: old_num_locals,
         next_block: *next_block,
     };
-    let mut worker_body = old_body;
+    let mut worker_body = old_body.clone();
+    let mut first_body = old_body;
+    ctx.rewrite(&mut first_body, Pos::Return);
+    let first_locals = ctx.next_local;
+    ctx.first_round = false;
+    ctx.next_local = old_num_locals + delta;
     ctx.rewrite(&mut worker_body, Pos::Return);
     let worker_locals = ctx.next_local;
     *next_block = ctx.next_block;
 
-    let mut wrapper_args: Vec<IrExpr> = Vec::new();
-    for i in 0..old_arity {
-        if i == p {
-            match &ctx.shape {
-                Shape::Record(fields) => {
-                    for name in fields {
-                        wrapper_args.push(
-                            IrExprKind::GetField {
-                                module: Box::new(IrExprKind::Local(i).at(span)),
-                                name: name.clone(),
-                            }
-                            .at(span),
-                        );
-                    }
-                }
-                Shape::Tuple(k) => {
-                    for j in 0..*k as u16 {
-                        wrapper_args.push(
-                            IrExprKind::TupleGet {
-                                tuple: Box::new(IrExprKind::Local(i).at(span)),
-                                index: j,
-                            }
-                            .at(span),
-                        );
-                    }
-                }
-            }
-        } else {
-            wrapper_args.push(IrExprKind::Local(i).at(span));
-        }
-    }
-    let wrapper_body =
-        IrExprKind::Call { callee: Box::new(worker_callee.at(span)), args: wrapper_args, is_tail: true }.at(old_body_span);
     let f = &mut program.functions[index];
-    f.body = wrapper_body;
-    f.num_locals = old_arity;
+    f.body = first_body;
+    f.num_locals = first_locals;
 
     let worker = IrFn {
         id: worker_id,
@@ -1054,6 +1062,9 @@ impl RewriteCtx {
         }
         match &mut e.kind {
             IrExprKind::Local(slot) => {
+                if self.first_round {
+                    return;
+                }
                 if *slot == self.p {
                     if pos == Pos::Return {
                         *e = self.reconstruct(e.span);
@@ -1068,7 +1079,7 @@ impl RewriteCtx {
             }
             IrExprKind::GetField { module, name } => {
                 if let IrExprKind::Local(slot) = &module.kind {
-                    if *slot == self.p || self.aliases.contains(slot) {
+                    if self.unboxed(*slot) {
                         if let Some(fresh) = self.field_slot(name) {
                             e.kind = IrExprKind::Local(fresh);
                             return;
@@ -1079,7 +1090,7 @@ impl RewriteCtx {
             }
             IrExprKind::TupleGet { tuple, index } => {
                 if let IrExprKind::Local(slot) = &tuple.kind {
-                    if *slot == self.p || self.aliases.contains(slot) {
+                    if self.unboxed(*slot) {
                         if let Some(fresh) = self.field_slot_index(*index) {
                             e.kind = IrExprKind::Local(fresh);
                             return;
@@ -1095,7 +1106,9 @@ impl RewriteCtx {
             }
             IrExprKind::Call { callee, args, is_tail } => {
                 let self_call = self.is_self_callee(callee);
-                if self_call && *is_tail {
+                let p = self.p;
+                let same = |args: &[IrExpr]| matches!(args[p as usize].kind, IrExprKind::Local(s) if s == p);
+                if self_call && *is_tail && !(self.first_round && same(args)) {
                     let callee_span = callee.span;
                     let call_span = e.span;
                     let original = std::mem::take(args);
@@ -1197,7 +1210,7 @@ impl RewriteCtx {
             IrExprKind::MakeClosure { captures, .. } => {
                 for c in captures {
                     if let CaptureSource::Local(slot) = c {
-                        if *slot == self.p || self.aliases.contains(slot) {
+                        if self.unboxed(*slot) {
                             debug_assert!(false, "an unboxed parameter was captured");
                         } else {
                             *slot = self.map_slot(*slot);
@@ -1214,7 +1227,7 @@ impl RewriteCtx {
         let mut out = Vec::with_capacity(stmts.len());
         for stmt in stmts {
             match stmt {
-                IrStmt::StoreLocal { slot, .. } if self.aliases.contains(&slot) => {}
+                IrStmt::StoreLocal { slot, .. } if self.unboxed(slot) => {}
                 IrStmt::StoreLocal { slot, mut value } => {
                     let slot = self.map_slot(slot);
                     self.rewrite(&mut value, Pos::Value);

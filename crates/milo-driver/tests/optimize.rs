@@ -224,8 +224,8 @@ main () := (end := step 5 { a = 0; b = 10 }; println \"$(end.a) $(end.b)\")
 ";
     let dump = whole(record);
     assert!(dump.contains("step$unboxed"), "{dump}");
-    let wrapper = body_json(record, "step", "fold");
-    assert!(wrapper.contains("GetField") && !wrapper.contains("If"), "{wrapper}");
+    let worker = body_json(record, "step$unboxed", "fold");
+    assert!(!worker.contains("GetField"), "{worker}");
     assert_eq!(run(record), "5 5\n");
 
     let tuple = "walk n (a, b) := if n == 0 then (a, b) else walk (n - 1) (a + 1, b - 1)
@@ -234,6 +234,23 @@ main () := println (show (walk 5 (0, 10)))
     let dump = whole(tuple);
     assert!(dump.contains("walk$unboxed"), "{dump}");
     assert_eq!(run(tuple), "(5, 5)\n");
+}
+
+/// What a caller gives can have other fields than the records that the function makes.
+#[test]
+fn unboxing_keeps_what_the_caller_gave() {
+    let without = "g n p := if n == 0 then p.x else g (n - 1) { x := p.x + 1; c := 1 }
+main () := println \"$(g 0 { x := 1 }) $(g 3 { x := 1 })\"
+";
+    assert!(whole(without).contains("g$unboxed"));
+    assert_eq!(run(without), "1 4\n");
+
+    let more = "f n p := if n == 0 then p else f (n - 1) { x := p.x + 1; y := p.y }
+z_of p := case p of | { z: Int } => z | _ => 0
+main () := println \"$(z_of (f 0 { x := 1; y := 2; z := 3 })) $(z_of (f 1 { x := 1; y := 2; z := 3 }))\"
+";
+    assert!(whole(more).contains("f$unboxed"));
+    assert_eq!(run(more), "3 0\n");
 }
 
 #[test]
