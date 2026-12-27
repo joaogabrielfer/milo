@@ -15,6 +15,7 @@ mod layout;
 mod loader;
 mod parallel;
 mod runtime;
+mod unbox_ret;
 
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::settings::{self, Configurable};
@@ -80,7 +81,15 @@ fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedT
         &info.ctors,
     );
     let borrow = borrow::BorrowPlan::find(&chunks, &facts);
-    let env = emit::Env { facts: &facts, borrow: &borrow, chunks: &chunks, functions: &info.functions, config: good.frontend_config() };
+    let returns = unbox_ret::ReturnPlan::find(&chunks, program.functions.len(), &facts, &borrow);
+    let env = emit::Env {
+        facts: &facts,
+        borrow: &borrow,
+        returns: &returns,
+        chunks: &chunks,
+        functions: &info.functions,
+        config: good.frontend_config(),
+    };
     let mut code = parallel::compile(&env, &**good, &**quick);
     for arity in [0, 1] {
         let mut ctx = Context::new();

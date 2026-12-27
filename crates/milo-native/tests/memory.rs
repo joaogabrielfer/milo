@@ -79,6 +79,8 @@ fn everything_is_freed() {
         "find xs k := case xs of\n  | [] => Err [k]\n  | [x, ..rest] => if x == k then [x] else find rest k\ngo n acc := if n == 0 then acc else (case find [1, 2, 3] (n % 5) of\n  | Err ks => go (n - 1) (acc + 1)\n  | found => go (n - 1) acc)\nmain () := println (show (go N 0))\n",
         // Borrowed parameter aliased with an owned parameter at the caller's last use, plus acyclic tail-call into a borrowing traversal.
         "Pair ::= Pair Int Int\nread_p (Pair a b) := a + b\nbump_p (Pair a b) := Pair (a + 1) (b + 2)\nmix b o := (u := bump_p o; read_p b + read_p u)\nwrap x := read_p x\ngo n acc := if n == 0 then acc else (p := Pair n (n + 1); f := \\_ => wrap (Pair n 0); go (n - 1) (acc + mix p p + f ()))\nmain () := println (show (go N 0))\n",
+        // Unboxed 2- and 3-tuple returns: fused TupleGet, discarded element, and boxed fallback.
+        "make2 n := if n % 2 == 0 then ([n], [n + 1]) else ([n + 2], [])\nmake3 n := ([n], n * 2, [n + 3])\ngo n acc := if n == 0 then acc else ((a, _) := make2 n; (_, m, c) := make3 n; boxed := make2 n; (x, _) := boxed; go (n - 1) (acc + m + (case (a, c, x) of\n  | ([p, .._], [q, .._], [r, .._]) => p + q + r\n  | _ => 0)))\nmain () := println (show (go N 0))\n",
     ];
     for src in programs {
         let [few, many] = ["40", "4_000"].map(|n| {

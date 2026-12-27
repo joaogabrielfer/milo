@@ -35,17 +35,19 @@ const MOST_INLINE: u32 = 8;
 pub struct Env<'a> {
     pub facts: &'a Facts,
     pub borrow: &'a crate::borrow::BorrowPlan,
+    pub returns: &'a crate::unbox_ret::ReturnPlan,
     pub chunks: &'a [Chunk],
     pub functions: &'a [Option<milo_ir::FnId>],
     pub config: TargetFrontendConfig,
 }
 
 /// The signature of a function: how many calls wait, its captures, and two words for each
-/// argument. Everything is a jump away from its tail calls, as `CallConv::Tail` promises.
-pub fn signature(arity: usize) -> Signature {
+/// argument. `ret_count` is `1` for normal returns, or `2`/`3` for unboxed tuple returns.
+/// Everything is a jump away from its tail calls, as `CallConv::Tail` promises.
+pub fn signature(arity: usize, ret_count: usize) -> Signature {
     let mut sig = Signature::new(CallConv::Tail);
     sig.params = vec![AbiParam::new(I64); 2 + 2 * arity];
-    sig.returns = vec![AbiParam::new(I64); 2];
+    sig.returns = vec![AbiParam::new(I64); 2 * ret_count];
     sig
 }
 
@@ -129,7 +131,14 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         let mut at = *start as usize;
         loop {
             let op = chunk.code[at];
-            e.op(op, at, at as u32 + 1);
+            if env.returns.fused_return[id].contains(&at) {
+                e.emit_fused_return(op);
+                e.taken.clear();
+                break;
+            }
+            if !env.returns.skip_op[id].contains(&at) {
+                e.op(op, at, at as u32 + 1);
+            }
             e.taken.clear();
             let mut regs = std::mem::take(&mut e.regs);
             let goes_on = env.facts.step(chunk, id, op, &mut regs, &mut |_, _| {});
@@ -148,9 +157,12 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
     }
     if let Some(stop) = e.stop {
         e.b.switch_to_block(stop);
+        let ret_count = env.returns.ret_arity[id];
         let kind = e.int(u64::from(STOPPED));
         let zero = e.int(0);
-        e.b.ins().return_(&[kind, zero]);
+        let mut vals = vec![zero; 2 * ret_count];
+        vals[0] = kind;
+        e.b.ins().return_(&vals);
     }
     e.b.seal_all_blocks();
     e.b.finalize(env.config);
@@ -185,7 +197,7 @@ pub fn emit_entry(arity: usize, func: &mut Function, ctx: &mut FunctionBuilderCo
     func.signature = Signature::new(config.default_call_conv);
     func.signature.params = vec![AbiParam::new(I64); 4];
     let mut b = FunctionBuilder::new(func, ctx);
-    let sig = b.import_signature(signature(arity));
+    let sig = b.import_signature(signature(arity, 1));
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
@@ -468,8 +480,12 @@ impl Emit<'_, '_> {
         self.taken.push(r);
     }
 
+    fn is_elided(&self, r: Reg) -> bool {
+        self.env.returns.elided_regs[self.id][r as usize]
+    }
+
     fn set(&mut self, r: Reg, v: Val) {
-        if !self.is_borrowed(r) {
+        if !self.is_borrowed(r) && !self.is_elided(r) {
             let old = self.reg(r);
             self.release(old);
         }
@@ -538,7 +554,10 @@ impl Emit<'_, '_> {
     /// Frees everything that the function has.
     fn release_all(&mut self) {
         for r in 0..self.regs.len() as Reg {
-            let shared = !self.is_borrowed(r) && self.regs[r as usize] & SHARED != 0 && !self.taken.contains(&r);
+            let shared = !self.is_borrowed(r)
+                && !self.is_elided(r)
+                && self.regs[r as usize] & SHARED != 0
+                && !self.taken.contains(&r);
             if shared {
                 let v = self.reg(r);
                 self.release(v);
@@ -860,7 +879,9 @@ impl Emit<'_, '_> {
         match self.direct.get(&id) {
             Some(f) => *f,
             None => {
-                let signature = self.b.import_signature(signature(self.env.chunks[id as usize].arity.into()));
+                let arity = self.env.chunks[id as usize].arity.into();
+                let ret_count = self.env.returns.ret_arity[id as usize];
+                let signature = self.b.import_signature(signature(arity, ret_count));
                 let name = UserExternalName { namespace: FUNCTIONS, index: id };
                 let name = ExternalName::user(self.b.func.declare_imported_user_function(name));
                 let f = self.b.import_function(ExtFuncData { name, signature, colocated: true, patchable: false });
@@ -899,11 +920,119 @@ impl Emit<'_, '_> {
         let f = self.function(id);
         let call = self.b.ins().call(f, &args);
         let words = self.b.inst_results(call).to_vec();
-        let v = self.checked(words, self.env.facts.results[id as usize]);
-        for arg in release_after {
-            self.release(arg);
+        let ret_count = self.env.returns.ret_arity[id as usize];
+        if ret_count == 1 {
+            let v = self.checked(words, self.env.facts.results[id as usize]);
+            for arg in release_after {
+                self.release(arg);
+            }
+            self.set(to, v);
+        } else {
+            self.go_on(words[0]);
+            for arg in release_after {
+                self.release(arg);
+            }
+            if let Some(fused) = self.env.returns.call_fused[self.id].get(&at).cloned() {
+                match fused {
+                    crate::unbox_ret::FusedCall::Unpack { dst, mask } => {
+                        let to_overwritten = (0..ret_count)
+                            .any(|i| (mask >> i) & 1 == 1 && dst + i as Reg == to);
+                        if !to_overwritten {
+                            let zero = self.int(0);
+                            self.set(to, Val { w0: zero, w1: zero, k: only(UNIT) });
+                            self.taken.push(to);
+                        }
+                        for i in 0..ret_count {
+                            let elem = Val { w0: words[2 * i], w1: words[2 * i + 1], k: ANY };
+                            if (mask >> i) & 1 == 1 {
+                                self.set(dst + i as Reg, elem);
+                            } else {
+                                self.release(elem);
+                            }
+                        }
+                    }
+                    crate::unbox_ret::FusedCall::TupleGets { gets } => {
+                        // `to` is completely elided (`is_elided(to) == true`).
+                        for i in 0..ret_count {
+                            let elem = Val { w0: words[2 * i], w1: words[2 * i + 1], k: ANY };
+                            let dsts: Vec<Reg> = gets.iter().filter(|&&(_, idx)| idx == i).map(|&(d, _)| d).collect();
+                            if dsts.is_empty() {
+                                self.release(elem);
+                            } else {
+                                for &dst in &dsts[1..] {
+                                    self.retain(elem);
+                                    self.set(dst, elem);
+                                }
+                                self.set(dsts[0], elem);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let elems: Vec<Val> = (0..ret_count)
+                    .map(|i| Val { w0: words[2 * i], w1: words[2 * i + 1], k: ANY })
+                    .collect();
+                self.make(to, None, &elems);
+            }
         }
-        self.set(to, v);
+    }
+
+    /// Emits a fused `Tuple2`/`Tuple` + `Return` for an unboxed-tuple-returning function, avoiding
+    /// heap allocation of the returned tuple cell.
+    fn emit_fused_return(&mut self, op: Op) {
+        let vals = match op {
+            Op::Tuple2 { a, b, .. } => vec![self.get(a), self.get(b)],
+            Op::Tuple { first, count, .. } => self.take_row(first, count),
+            _ => unreachable!("only Tuple2/Tuple are fused with Return"),
+        };
+        self.release_all();
+        self.release_captures();
+        let words: Vec<V> = vals.iter().flat_map(|v| [v.w0, v.w1]).collect();
+        self.b.ins().return_(&words);
+    }
+
+    /// Unpacks an already-boxed `Tuple2`/`Tuple3` and returns its elements unboxed.
+    fn return_unboxed_tuple(&mut self, value: Src, k: usize) {
+        let v = self.get(value);
+        let (own, copy, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        for _ in 0..2 * k {
+            self.b.append_block_param(done, I64);
+        }
+        let owners = self.load(v.w1, 0);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, owners, 1);
+        self.b.ins().brif(one, own, &[], copy, &[]);
+
+        self.b.switch_to_block(own);
+        let mut own_args = Vec::with_capacity(2 * k);
+        for i in 0..k {
+            let offset = OWNED + 16 * i as i32;
+            let part = self.value_at(v.w1, offset, ANY);
+            let unit = self.b.ins().iconst(I32, 0);
+            self.b.ins().store(TRUSTED, unit, v.w1, offset);
+            own_args.push(BlockArg::Value(part.w0));
+            own_args.push(BlockArg::Value(part.w1));
+        }
+        helper!(self, drop_value, [v.w0, v.w1], 0);
+        self.b.ins().jump(done, &own_args);
+
+        self.b.switch_to_block(copy);
+        let mut copy_args = Vec::with_capacity(2 * k);
+        for i in 0..k {
+            let offset = OWNED + 16 * i as i32;
+            let part = self.value_at(v.w1, offset, ANY);
+            self.retain(part);
+            copy_args.push(BlockArg::Value(part.w0));
+            copy_args.push(BlockArg::Value(part.w1));
+        }
+        let fewer = self.b.ins().iadd_imm_s(owners, -1);
+        self.store(fewer, v.w1, 0);
+        self.b.ins().jump(done, &copy_args);
+
+        self.b.switch_to_block(done);
+        let words = self.b.block_params(done).to_vec();
+        self.release_all();
+        self.release_captures();
+        self.b.ins().return_(&words);
     }
 
     fn take_tail_args(&mut self, id: u32, first: Reg) -> Vec<Val> {
@@ -1684,7 +1813,7 @@ impl Emit<'_, '_> {
                     let depth = self.check_depth();
                     let mut args = vec![depth, captures];
                     args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
-                    let sig = self.b.import_signature(signature(count.into()));
+                    let sig = self.b.import_signature(signature(count.into(), 1));
                     let call = self.b.ins().call_indirect(sig, code, &args);
                     let v = self.b.inst_results(call).to_vec();
                     self.go_on(v[0]);
@@ -1730,7 +1859,7 @@ impl Emit<'_, '_> {
                     self.release_captures();
                     let mut args = vec![self.depth, captures];
                     args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
-                    let sig = self.b.import_signature(signature(count.into()));
+                    let sig = self.b.import_signature(signature(count.into(), 1));
                     self.b.ins().return_call_indirect(sig, code, &args);
                 } else {
                     let block = self.b.create_block();
@@ -1763,10 +1892,15 @@ impl Emit<'_, '_> {
                 }
             }
             Op::Return { value } => {
-                let v = self.get(value);
-                self.release_all();
-                self.release_captures();
-                self.b.ins().return_(&[v.w0, v.w1]);
+                let k = self.env.returns.ret_arity[self.id];
+                if k > 1 {
+                    self.return_unboxed_tuple(value, k);
+                } else {
+                    let v = self.get(value);
+                    self.release_all();
+                    self.release_captures();
+                    self.b.ins().return_(&[v.w0, v.w1]);
+                }
             }
             Op::Enter | Op::Leave { .. } => unreachable!("only the VM watches functions"),
             Op::Todo => {

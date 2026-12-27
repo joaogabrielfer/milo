@@ -47,7 +47,7 @@ pub fn compile(env: &Env, good: &dyn TargetIsa, quick: &dyn TargetIsa) -> Vec<Op
         let mut done = Vec::new();
         while let Some(&i) = used.get(next.fetch_add(1, Ordering::Relaxed)) {
             let mut ctx = Context::new();
-            ctx.func.signature = emit::signature(env.chunks[i].arity.into());
+            ctx.func.signature = emit::signature(env.chunks[i].arity.into(), env.returns.ret_arity[i]);
             ctx.func.name = UserFuncName::user(FUNCTIONS, i as u32);
             let addresses = emit::emit(env, i, &mut ctx.func, &mut builder);
             let ir = print.then(|| ctx.func.to_string());
