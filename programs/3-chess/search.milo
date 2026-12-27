@@ -5,8 +5,7 @@ use "./board.milo".*
 moves := import "./moves.milo"
 @private
 eval := import "./eval.milo"
-@private
-list := import "../std/list.milo"
+use std { list }
 
 SearchResult :: { best_move: Option Move; score: Int; nodes: Int }
 

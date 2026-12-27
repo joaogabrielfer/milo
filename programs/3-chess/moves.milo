@@ -1,8 +1,7 @@
 // Chess move generation, legality checking, make_move, and perft.
 
 use "./board.milo".*
-@private
-list := import "../std/list.milo"
+use std { list }
 
 @private
 knight_offsets := [(-2, -1), (-2, 1), (-1, -2), (-1, 2), (1, -2), (1, 2), (2, -1), (2, 1)]
