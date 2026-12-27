@@ -7,8 +7,8 @@ use milo_ir::{BlockId, CaptureSource, FnId, IrExpr, IrExprKind, IrFn, IrPat, IrP
 use std::collections::HashMap;
 
 /// The most expressions in a body that is worth copying: about as many instructions as a call
-/// takes to begin and end.
-const SMALL: usize = 12;
+/// takes to begin and end. A record update like `{ ..p; x = p.x + 1; y = p.y + 1 }` is 17.
+const SMALL: usize = 18;
 /// A function doesn't get more of them than this from calls.
 const MOST_ADDED: usize = 400;
 
