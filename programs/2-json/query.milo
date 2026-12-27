@@ -1,6 +1,6 @@
 // Query AST, pipeline builders, and evaluator over parsed JSON values.
 
-list := import "../std/list.milo"
+use std { list }
 map_mod := import "../std/map.milo"
 json := import "./json.milo"
 use "./json.milo" { Json, Null, Flag, Integer, Decimal, Text, Array, Object, Entry }
@@ -163,9 +163,10 @@ eval_sort_by (items: List Json) (key_query: Query) (order: Order) -> Json = (
     before (key_a, _) (key_b, _) := case order of
         | Ascending => json_less key_a key_b
         | Descending => json_less key_b key_a;
+    compare a b := if before a b then Less else if before b a then Greater else Equal;
     items
         |> list.map (\item => (eval item key_query, item))
-        |> list.sort before
+        |> list.sort_with compare
         |> list.map (\(_, item) => item)
         |> Array
 )
