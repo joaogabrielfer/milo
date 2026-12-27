@@ -1,4 +1,4 @@
-list := import "../../std/list.milo"
+use std { list }
 
 @expect = 10
 x := 10
