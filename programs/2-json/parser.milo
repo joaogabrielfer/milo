@@ -1,6 +1,6 @@
 // RFC 8259 JSON parser over a list of byte codes.
 
-list := import "../std/list.milo"
+use std { list }
 text := import "../std/text.milo"
 use "./json.milo" { Json, Null, Flag, Integer, Decimal, Text, Array, Object, Entry, ParseError, digit_to_float }
 
