@@ -38,6 +38,9 @@ Every function takes the value that it works on first, so pipelines read from le
 | `std.html` | `Html`, `Attrs`, `Content` · `element` and one function for each common tag, `stylesheet`, `document` · `render`, `escape`, `styles_of` |
 | `std.css` | `Style` and its constructors · `sheet`, `class_name`, `normalize`, `utilities` |
 | `std.log` | `debug`, `info`, `warn`, `error`, `log` · `at_least`, `within`, `silent` · `Level`, `severity` |
+| `std.clock` | `now`, `fixed` |
+| `std.io` | `discard`, `tee`, `err_to_out`, `args_from` |
+| `std.random` | `Random` · `int_in`, `system_random`, `one_of`, `shuffle` |
 | `std.queue` | `Queue`, `empty`, `push`, `uncons`, and `banker`, another implementation |
 
 The comments in each file say what its functions do. [`tests/programs/std.milo`](../tests/programs/std.milo) has examples of all of them.
@@ -212,7 +215,93 @@ This program prints `6`, and writes something like this on `$err`:
 - **Logging never makes a program fail.** A message that can't be written is lost.
 - **A logger of your own** is a module: `mine: Logs = { log level message = … }`. The usual one is made of a `Writes $err` and a `Clock`, so it uses yours if there are some.
 
+## Time
+
+`std.clock` reads the time through the prelude's `Clock`. At the root it is the real time; a test's clock stands still at 0, and `fixed` sets a time:
+
+```milo
+use std.clock { now, fixed }
+
+@expect_type = .{C: Clock} -> () -> Int
+time () := now ()
+
+@expect = 1_700_000_000_000
+at := (implicit fixed 1_700_000_000_000; time ())
+```
+
+- **`now`** gives milliseconds since the start of 1970 (UTC). A function that calls it takes a `Clock` and forwards it like any effect.
+- **`fixed t`** always gives `t`.
+- **`ticking`** waits for mutable state (`Cell`): it would move forward on each reading.
+
+## Random numbers
+
+`std.random` has random numbers through `Random`. At the root it is `system_random`, made from the prelude's `Entropy`; a fake `Entropy` makes the choices repeatable:
+
+```milo
+use std.random { Random, int_in, one_of, shuffle }
+
+three: Entropy = { entropy () = 3 }
+always_last: Random = { int_in range = range.last }
+
+@expect = (4, Some 3)
+picked := (
+    (implicit three; int_in (1..=6)),
+    (implicit always_last; one_of [1, 2, 3])
+)
+
+@test
+shuffles () := (
+    xs := [1, 2, 3, 4, 5];
+    ys := shuffle xs;
+    std.list.sort ys == xs and (
+        case one_of xs of
+            | Some _ => True
+            | None => False
+    )
+)
+
+main () := println (int_in (1..=6))
+```
+
+- **`int_in range`** gives a number with both ends included, so `0..<n` excludes `n`. An empty range stops the program with a message (`Panics`).
+- **`system_random`** is the default, from `Entropy`. It works for every range without overflow, including `std.int.MIN..=std.int.MAX`, and every number in a range is possible. The numbers of ranges with more than about 2^50 of them aren't all equally likely.
+- **`use std.random` is what brings the default in.** Without it, `std.random.int_in` in `main` is `$unresolvedImplicit`.
+- **List `Random` in a function whose callers may choose it:** `pick .{R: Random} xs := …`. If it is inferred, it uses the default that is in scope, and asks for its `Entropy`.
+- **`one_of`** gives an item, or `None` when the list is empty.
+- **`shuffle`** gives the items in a random order, sorting them by a random key for each, so it isn't quadratic.
+- **`seeded`** waits for mutable state (`Cell`): it would keep and advance a seed for repeatable runs.
+
+## Input and output
+
+The prelude has `print`, `println`, `eprintln`, `read_line` and `args`, and the writers that turn a `Terminal` into `$out` and `$err`. `std.io` has the handlers that replace or combine writers:
+
+```milo
+use std.io { discard, tee, err_to_out, args_from }
+
+refuse: Writes $out = { Channel :: $out; write text = Err (Other "first:$(text)") }
+also_refuse: Writes $out = { Channel :: $out; write text = Err (Other "second:$(text)") }
+marked: Writes $out = { Channel :: $out; write text = Err (Other "out:$(text)") }
+
+@expect = ()
+quiet := (implicit discard; println "hidden")
+
+@expect = Err (Other "first:a\n")
+both := (implicit tee refuse also_refuse; println "a")
+
+@expect = Err (Other "out:error\n")
+redirected := (implicit marked; (implicit err_to_out; eprintln "error"))
+
+@expect = ["in.txt", "out.txt"]
+arguments := (implicit args_from ["in.txt", "out.txt"]; args ())
+```
+
+- **`discard`** throws away `$out`; `$err` still goes wherever it went.
+- **`tee a b`** writes to `a`, then `b`. If `a` fails, it stops with the error and doesn't try `b`.
+- **`err_to_out`** sends `$err` wherever `$out` goes. It isn't `@implicit`, so activate it on purpose with `implicit err_to_out`.
+- **`args_from`** gives fixed command-line arguments.
+- **`indented`, `section`, `recorder`, `captured` and `feed`** wait for mutable state (`Cell`): they keep state between calls.
+
 ## Not Yet Implemented
 
-- **The other modules:** `std.io`, `std.fs`, `std.clock`, `std.random`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
+- **The other modules:** `std.fs`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
 - **`@builtin` outside of `std`.** A declaration without a value is `$missingDefinition`.

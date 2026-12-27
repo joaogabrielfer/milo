@@ -1,0 +1,13 @@
+/// Wall-clock time, as an effect.
+///
+/// A function that reads the time takes a `Clock` (from the prelude), which others forward. At
+/// the root it is the real time.
+@module.doc = "Wall-clock time, as an effect"
+
+/// Milliseconds since the start of 1970 (UTC).
+now .{C: Clock} () -> Int = C.now ()
+
+/// Always the same time.
+fixed (t: Int) -> Clock = {
+    now () = t
+}

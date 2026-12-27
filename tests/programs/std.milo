@@ -3,6 +3,7 @@
 use std { list, string }
 use std.math
 use std.queue
+use std.random
 
 // ---- list ----------------------------------------------------------------------
 
@@ -433,3 +434,163 @@ silenced := (implicit std.log.silent; logging 1)
 
 @test
 logs_nothing () := (implicit std.log.at_least $error; logging 2 == 2)
+
+// ---- clock ---------------------------------------------------------------------
+
+@expect_type = .{C: Clock} -> () -> Int
+clock_now () := std.clock.now ()
+
+@expect = 42
+fixed_time := (implicit std.clock.fixed 42; clock_now ())
+
+@expect = 1_234
+fixed_directly := (implicit std.clock.fixed 1_234; std.clock.now ())
+
+@test
+reads_the_root_clock () := clock_now () == 0
+
+// ---- io ------------------------------------------------------------------------
+
+io_first: Writes $out = { Channel :: $out; write text = Err (Other "first:$(text)") }
+io_second: Writes $out = { Channel :: $out; write text = Err (Other "second:$(text)") }
+io_ok: Writes $out = { Channel :: $out; write _ = () }
+
+@expect = ()
+discarded := (implicit std.io.discard; println "not seen")
+
+@expect = Err (Other "first:hello\n")
+tee_stops_at_first := (implicit std.io.tee io_first io_second; println "hello")
+
+@expect = Err (Other "second:hello\n")
+tee_reaches_second := (implicit std.io.tee io_ok io_second; println "hello")
+
+@expect = Err (Other "first:hi\n")
+err_goes_to_out := (
+    implicit io_first;
+    (implicit std.io.err_to_out; eprintln "hi")
+)
+
+@expect = ["a", "b"]
+fixed_args := (implicit std.io.args_from ["a", "b"]; args ())
+
+// `err_to_out` isn't `@implicit`, so it doesn't turn `$out` into `$err` by itself.
+@expect_error = $unresolvedImplicit
+err_to_out_not_implicit := (implicit std.io.discard; eprintln "lost")
+
+// ---- random --------------------------------------------------------------------
+
+zero_entropy: Entropy = { entropy () = 0 }
+one_entropy: Entropy = { entropy () = 1 }
+four_entropy: Entropy = { entropy () = 4 }
+greatest_entropy: Entropy = { entropy () = std.int.MAX }
+
+@expect = (1, 2, 2)
+random_rolls := (
+    (implicit zero_entropy; random.int_in (1..=6)),
+    (implicit one_entropy; random.int_in (1..=6)),
+    (implicit greatest_entropy; random.int_in (1..=6))
+)
+
+@expect = (5, 7, 5, 1, 2, 3)
+random_ends := (
+    (implicit zero_entropy; random.int_in (5..=5)),
+    (implicit greatest_entropy; random.int_in (7..<8)),
+    (implicit one_entropy; random.int_in (5..=5)),
+    (implicit zero_entropy; random.int_in (1..<6)),
+    (implicit one_entropy; random.int_in (1..<6)),
+    (implicit greatest_entropy; random.int_in (1..<6))
+)
+
+@expect = (0, 1, 9223372036854775807)
+positive_half := (
+    (implicit zero_entropy; random.int_in (0..=std.int.MAX)),
+    (implicit one_entropy; random.int_in (0..=std.int.MAX)),
+    (implicit greatest_entropy; random.int_in (0..=std.int.MAX))
+)
+
+@expect = (-9223372036854775808, -9223372036854775807, -1)
+negative_half := (
+    (implicit zero_entropy; random.int_in (std.int.MIN..=-1)),
+    (implicit one_entropy; random.int_in (std.int.MIN..=-1)),
+    (implicit greatest_entropy; random.int_in (std.int.MIN..=-1))
+)
+
+@expect = (-9223372036854775807, 0, -1)
+whole_int := (
+    (implicit one_entropy; random.int_in (std.int.MIN..=std.int.MAX)),
+    (implicit zero_entropy; random.int_in (std.int.MIN..=std.int.MAX)),
+    (implicit greatest_entropy; random.int_in (std.int.MIN..=std.int.MAX))
+)
+
+@expect = (-9223372036854775807, 0, -1)
+more_than_half := (
+    (implicit one_entropy; random.int_in (std.int.MIN..=1)),
+    (implicit zero_entropy; random.int_in (std.int.MIN..=1)),
+    (implicit greatest_entropy; random.int_in (std.int.MIN..=1))
+)
+
+// It never gives a number of this range, so it gets the first one.
+@expect = std.int.MIN
+never_in_range := (implicit four_entropy; random.int_in (std.int.MIN..=1))
+
+// Callers choose the `Random` of a function that lists it.
+always_last: random.Random = { int_in range = range.last }
+last_of .{R: random.Random} (xs: List 'T) -> Option 'T = random.one_of xs
+
+@expect = Some 3
+chosen_random := (implicit always_last; last_of [1, 2, 3])
+
+@expect = (0, -1)
+just_over_half := (
+    (implicit zero_entropy; random.int_in (-1..=std.int.MAX)),
+    (implicit greatest_entropy; random.int_in (-1..=std.int.MAX))
+)
+
+@expect = (-3, -2, 9223372036854775804)
+exactly_half := (
+    (implicit zero_entropy; random.int_in (-3..=9223372036854775804)),
+    (implicit one_entropy; random.int_in (-3..=9223372036854775804)),
+    (implicit greatest_entropy; random.int_in (-3..=9223372036854775804))
+)
+
+@expect = (Some 10, Some 20, Some 20, Some "a")
+one_items := (
+    (implicit zero_entropy; random.one_of [10, 20, 30]),
+    (implicit one_entropy; random.one_of [10, 20, 30]),
+    (implicit greatest_entropy; random.one_of [10, 20, 30]),
+    (implicit zero_entropy; random.one_of ["a"])
+)
+
+none_item: Option Int = (implicit zero_entropy; random.one_of [])
+@expect = None
+no_items := none_item
+
+@expect = ([], [1], [1, 2, 3])
+same_ordered := (
+    (implicit zero_entropy; random.shuffle empty_list),
+    (implicit greatest_entropy; random.shuffle [1]),
+    (implicit greatest_entropy; random.shuffle [1, 2, 3])
+)
+
+@test
+shuffles_items () := (
+    xs := [1, 2, 3, 4, 5];
+    ys := random.shuffle xs;
+    std.list.sort ys == xs and (
+        case random.one_of xs of
+            | Some _ => True
+            | None => False
+    )
+)
+
+@test
+shuffles_long_lists () := (
+    xs := std.range.to_list (1..=2000);
+    std.list.sort (random.shuffle xs) == xs
+)
+
+@test
+random_at_the_root () := (
+    n := random.int_in (1..=6);
+    1 <= n and n <= 6
+)
