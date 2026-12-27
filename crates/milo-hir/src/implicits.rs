@@ -8,9 +8,9 @@
 //!   one out of a definition where it isn't called.
 
 use crate::{sources, FnCtx, Lowerer};
-use milo_ir::{BlockId, BuiltinId, FnId, IrBinOp, IrBranch, IrExpr, IrExprKind, IrField, IrFn, IrPat, IrStmt, IrUnaryOp, Native, CTOR_CONS, CTOR_ERR, CTOR_GREATER, CTOR_LESS, CTOR_NIL};
+use milo_ir::{BlockId, BuiltinId, FnId, IrBinOp, IrBranch, IrExpr, IrExprKind, IrField, IrFn, IrPat, IrStmt, IrUnaryOp, ListFn, Native, CTOR_CONS, CTOR_ERR, CTOR_GREATER, CTOR_LESS, CTOR_NIL};
 use milo_syntax::ast::*;
-use milo_syntax::{evidence_name, is_prelude, pun_expr, union_module, Span, ROOT};
+use milo_syntax::{evidence_name, is_prelude, pun_expr, std_file, union_module, Span, ROOT};
 use milo_types::Evidence;
 
 /// How many arguments a definition takes.
@@ -66,6 +66,10 @@ pub(crate) fn native_of(item: &Item, def: &Def) -> Option<Native> {
     if matches!(&def.lhs, DefLhs::Name(id) if id.name == ROOT) {
         return Some(Native::Root);
     }
+    if let Some((path, _)) = std_file(item.span.file) {
+        let DefLhs::Name(id) = &def.lhs else { return None };
+        return list_fn(path, &id.name);
+    }
     if !is_prelude(item.span.file) || !item.attrs.iter().any(|a| a.is("implicit")) {
         return None;
     }
@@ -74,6 +78,7 @@ pub(crate) fn native_of(item: &Item, def: &Def) -> Option<Native> {
         "Showable" => Some(Native::Show),
         "Eq" => Some(Native::Eq),
         "Sequence" => Some(Native::Walk),
+        "Applicative" if of.as_ref().and_then(named).is_some_and(|(n, _)| n == "List") => Some(Native::Lists),
         "Writes" => match &of?.kind {
             TypeKind::Atom(a) if a == "out" => Some(Native::Out),
             _ => Some(Native::Err),
@@ -86,6 +91,17 @@ pub(crate) fn native_of(item: &Item, def: &Def) -> Option<Native> {
         },
         _ => None,
     }
+}
+
+fn list_fn(path: &str, name: &str) -> Option<Native> {
+    Some(Native::List(match (path, name.rsplit('.').next()?) {
+        ("std/list.milo", "fold") => ListFn::Fold,
+        ("std/list.milo", "map") => ListFn::Map,
+        ("std/list.milo", "filter") => ListFn::Filter,
+        ("std/list.milo", "filter_map") => ListFn::FilterMap,
+        ("std/range.milo", "to_list") => ListFn::Counted,
+        _ => return None,
+    }))
 }
 
 fn member_of(module: IrExpr, name: &str, span: Span) -> IrExpr {

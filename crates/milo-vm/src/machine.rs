@@ -8,7 +8,7 @@ use crate::library;
 use crate::watch::{Call, Watch};
 use crate::{RuntimeError, RuntimeIo};
 use milo_ir::{BuiltinId, CtorId, FnId, IrExpr, IrProgram, CTOR_BROKEN_PIPE, CTOR_ERR, CTOR_NONE, CTOR_OTHER, CTOR_SOME};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::mem::take;
 use std::rc::Rc;
@@ -30,6 +30,9 @@ pub struct Vm {
     value_inits: Vec<(u16, usize)>,
     main_fn: Option<FnId>,
     max_frame_depth: usize,
+    /// Whether a `TryFn` has failed. What went wrong is found by going the slow way, and the ones
+    /// in there would only try again: each inside of another, that would double the work.
+    failed: Cell<bool>,
     /// What the watched functions did, if there are any.
     watch: RefCell<Watch>,
 }
@@ -99,6 +102,7 @@ impl Vm {
             value_inits,
             main_fn: program.main_fn,
             max_frame_depth: 0,
+            failed: Cell::new(false),
             watch: RefCell::new(Watch::new(program.functions.len())),
         }
     }
@@ -145,6 +149,7 @@ impl Vm {
     fn call(&mut self, chunk: usize, args: Vec<Value>, io: &mut dyn RuntimeIo) -> Result<Value> {
         check_arity(&self.chunks[chunk], args.len())?;
         let mut depth = self.max_frame_depth;
+        self.failed.set(false);
         let result = self.run(chunk, args, io, &mut depth);
         self.max_frame_depth = depth;
         if let Err(e) = &result {
@@ -181,11 +186,37 @@ impl Vm {
         // writing it.
         let mut stack = args;
         let mut frames: Vec<Frame> = Vec::with_capacity(32);
-        let mut current = entry;
-        let mut start = 0;
-        let mut base = 0;
-        let mut captures: Captures = None;
         *max_depth = (*max_depth).max(1);
+        let mut from = Frame { chunk: entry as u32, ip: 0, base: 0, to: 0, captures: None };
+        loop {
+            match self.run_from(from, &mut stack, &mut frames, io, max_depth) {
+                Err(e) => match self.attempted(&mut frames) {
+                    Some(f) => from = f,
+                    None => return Err(e),
+                },
+                done => return done,
+            }
+        }
+    }
+
+    /// Where to go on after an error: the innermost `TryFn` that waits, if there is one.
+    #[cold]
+    fn attempted(&self, frames: &mut Vec<Frame>) -> Option<Frame> {
+        while let Some(f) = frames.pop() {
+            // It goes on after its call.
+            if let Op::TryFn { failed, .. } = self.chunks[f.chunk as usize].code[f.ip as usize - 1] {
+                self.failed.set(true);
+                return Some(Frame { ip: failed, ..f });
+            }
+        }
+        None
+    }
+
+    fn run_from(&self, from: Frame, stack: &mut Vec<Value>, frames: &mut Vec<Frame>, io: &mut dyn RuntimeIo, max_depth: &mut usize) -> Result<Value> {
+        let mut current = from.chunk as usize;
+        let mut start = from.ip as usize;
+        let mut base = from.base;
+        let mut captures = from.captures;
 
         'function: loop {
             let chunk = &self.chunks[current];
@@ -505,6 +536,8 @@ impl Vm {
                         }
                     },
                     Op::CallFn { to, id, first } => enter!(to, id, first, None),
+                    Op::TryFn { failed, .. } if self.failed.get() => ip = failed as usize,
+                    Op::TryFn { id, first, .. } => enter!(first, id, first, None),
                     Op::CallSibling { to, id, first } => enter!(to, id, first, captures.clone()),
                     Op::CallBuiltin { to, builtin, arg } => {
                         let v = run_builtin(builtin, see!(arg), io)?;

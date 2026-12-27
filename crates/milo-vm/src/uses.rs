@@ -243,6 +243,13 @@ impl Walk {
                 live.add_all(&other);
                 self.expr(cond, live);
             }
+            // What `slow` reads has to be there after `fast`.
+            IrExprKind::Attempt { fast, slow } => {
+                let mut other = live.clone();
+                self.expr(slow, &mut other);
+                live.add_all(&other);
+                self.expr(fast, live);
+            }
             IrExprKind::Block { id, stmts, result } => {
                 self.exits.push((*id, live.clone()));
                 self.expr(result, live);

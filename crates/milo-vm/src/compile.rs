@@ -114,7 +114,8 @@ fn target(op: &mut Op) -> Option<&mut u32> {
         | Op::JumpNotModule { at, .. }
         | Op::JumpField { at, .. }
         | Op::JumpNotInRange { at, .. }
-        | Op::IterNext { at, .. } => Some(at),
+        | Op::IterNext { at, .. }
+        | Op::TryFn { failed: at, .. } => Some(at),
         _ => None,
     }
 }
@@ -454,6 +455,29 @@ impl Compiler<'_> {
                 self.cells = before.clone();
                 self.reclaim(else_branch);
                 self.expr(else_branch, out);
+                self.cells = before;
+                self.land(to_end);
+            }
+            // Every call that a watched function makes has to end.
+            (IrExprKind::Attempt { slow, .. }, _) if self.watched => self.expr(slow, out),
+            (IrExprKind::Attempt { fast, slow }, _) => {
+                let IrExprKind::Call { callee, args, .. } = &fast.kind else { unreachable!("`fast` is a call") };
+                let IrExprKind::Global(g) = callee.kind else { unreachable!("of a function at the top") };
+                let FnId(id) = self.program.functions[g as usize].expect("of a function at the top");
+                let before = self.cells.clone();
+                let first = self.in_row(args);
+                let failed = self.emit(Op::TryFn { id, first, failed: 0 });
+                match out {
+                    Out::Into(to) => self.move_to(to, Src::take(first)),
+                    Out::Return => {
+                        self.emit(Op::Return { value: Src::take(first) });
+                    }
+                }
+                let to_end = self.jump_over(out);
+                self.land(vec![failed]);
+                self.release(mark);
+                self.cells = before.clone();
+                self.expr(slow, out);
                 self.cells = before;
                 self.land(to_end);
             }

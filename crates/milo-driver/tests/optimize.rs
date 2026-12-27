@@ -1,7 +1,7 @@
 //! The passes of `milo-opt`: what they do, and what they have to leave alone. `milo_opt::check`
 //! runs after each of them in every other test too.
 
-use milo_driver::{compile_file, optimized_file, optimized_file_with, passes_as_json, run_file, test_file_with, Effects, EffectsOf, InMemoryDb, Passes, RunFailure, Setup};
+use milo_driver::{compile_file, optimized_file, optimized_file_with, passes_as_json, run_file, run_stages, test_file_with, Effects, EffectsOf, InMemoryDb, Passes, RunFailure, Setup};
 use milo_ir::{IrExprKind, IrProgram};
 use milo_vm::BufferedIo;
 
@@ -444,13 +444,13 @@ fn every_pass_can_be_left_out() {
         count
     };
     std::thread::scope(|s| {
-        let runs = ["constants", "specialize", "inline", "unbox", "fold", "all"].map(|without| s.spawn(move || run_all(without)));
+        let runs = ["constants", "specialize", "fuse", "inline", "unbox", "fold", "all"].map(|without| s.spawn(move || run_all(without)));
         for r in runs {
             assert!(r.join().unwrap() > 200);
         }
     });
     let wrong = Passes::without("fold,folds").unwrap_err();
-    assert_eq!(wrong, "there is no pass `folds`; they are `constants`, `specialize`, `inline`, `unbox`, `fold` and `all`");
+    assert_eq!(wrong, "there is no pass `folds`; they are `constants`, `specialize`, `fuse`, `inline`, `unbox`, `fold` and `all`");
 }
 
 /// `milo dump passes`: the whole program, and then what each pass changed.
@@ -470,15 +470,81 @@ main () := [f 1, 2]
     let program = compile_file(&db, file).program.expect("a program");
     let json = passes_as_json(program, &Passes::default());
     let lines: Vec<&str> = json.lines().collect();
-    let starts = ["lowering", "constants", "specialize", "inline", "unbox", "fold"].map(|p| format!("{{\"after\":\"{p}\","));
-    assert!(lines.len() == 6 && lines.iter().zip(&starts).all(|(l, s)| l.starts_with(s)), "{json}");
+    let starts = ["lowering", "constants", "specialize", "fuse", "inline", "unbox", "fold"].map(|p| format!("{{\"after\":\"{p}\","));
+    assert!(lines.len() == 7 && lines.iter().zip(&starts).all(|(l, s)| l.starts_with(s)), "{json}");
     for (line, part) in [
         (0, r#""body":["Binary","Add",["Call",["Global",1],[["Local",0]],false],["Global",0]]"#),
         (0, r#"["List",[["Call",["Global",2],[["Int",1]],false],["Int",2]],["MakeCtor",0,[]]]"#),
         (0, r#"["String","\"\n"]"#),
         (1, r#""functions":[{"id":1,"name":"f","arity":1,"locals":1,"effects":["may stop"],"#),
-        (3, r#"["Binary","Add",["Binary","Mul",["Local",0],["Int",2]],["Int",120]]"#),
+        (4, r#"["Binary","Add",["Binary","Mul",["Local",0],["Int",2]],["Int",120]]"#),
     ] {
         assert!(lines[line].contains(part), "{part}\n{}", lines[line]);
     }
+}
+
+/// What a program prints and how it stops, without some passes.
+fn run_without(src: &str, without: &str) -> String {
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    let setup = Setup { passes: Passes::without(without).unwrap(), ..Setup::default() };
+    let mut io = BufferedIo::default();
+    let program = compile_file(&db, file).program.unwrap_or_else(|| panic!("{src}"));
+    match run_stages(&setup, program, &mut io, vec![]).0 {
+        Ok(_) => io.out,
+        Err(RunFailure::Runtime(e)) => format!("{}{}", io.out, e.message),
+        Err(RunFailure::Compile(ds)) => panic!("{src}\n{ds:?}"),
+    }
+}
+
+#[test]
+fn pipelines_are_one_loop() {
+    let fused = |src: &str| whole(src).contains(" loop (arity");
+    let program = |pipeline: &str| format!("use std {{ list, range }}\nf xs k := {pipeline}\nmain () := println (show (f [1, 2, 3, 4] 2))\n");
+    for (pipeline, printed) in [
+        ("xs |> list.map (_ * k) |> list.sum 0", "20\n"),
+        ("xs |> list.filter (_ > k) |> list.map (_ + 1)", "[4, 5]\n"),
+        ("xs |> list.filter (_ > k) |> list.length", "2\n"),
+        ("1..=k |> range.to_list |> list.map (_ * k) |> list.sum 0", "6\n"),
+        ("xs |> map (_ + k) |> list.fold 1 (\\a b => a * b)", "360\n"),
+    ] {
+        let src = program(pipeline);
+        assert!(fused(&src), "{src}");
+        assert_eq!(run(&src), printed, "{src}");
+    }
+}
+
+#[test]
+fn pipelines_keep_the_order_of_what_can_be_seen() {
+    // All of the first step prints before the second one starts.
+    let prints = "use std { list }
+say x := (_ := println \"a$(x)\"; x)
+also x := (_ := println \"b$(x)\"; x)
+main () := println (show ([1, 2] |> list.map say |> list.map also |> list.sum 0))
+";
+    assert_eq!(run(prints), "a1\na2\nb1\nb2\n3\n");
+
+    // The first step fails for a later item than the second one, but it runs first.
+    for (first, second, message) in [
+        ("10 / (x - 3)", "x % (x - 10)", "integer division by zero"),
+        ("x * 2", "x % (x - 4)", "integer remainder by zero"),
+        ("x + 9_223_372_036_854_775_805", "x - 1", "integer overflow in `3 + 9223372036854775805`"),
+    ] {
+        let src = format!(
+            "use std {{ list }}\nf xs := xs |> list.map (\\x => {first}) |> list.map (\\x => {second}) |> list.sum 0\nmain () := (println \"start\"; println (show (f [1, 2, 3])))\n"
+        );
+        assert!(whole(&src).contains(" loop (arity"), "{src}");
+        assert_eq!(run(&src), format!("start\n{message}"), "{src}");
+        assert_eq!(run_without(&src, "fuse"), run(&src), "{src}");
+    }
+}
+
+#[test]
+fn an_error_deep_in_pipelines_is_found_once() {
+    // Each level would run what is below it twice, which is 2^60 times in all.
+    let src = "use std { list }
+deep (n: Int) -> Int = if n == 0 then 1 / n else [n] |> list.map (\\k => deep (k - 1)) |> list.sum 0
+main () := println (show (deep 60))
+";
+    assert_eq!(run(src), "integer division by zero");
 }

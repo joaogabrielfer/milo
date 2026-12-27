@@ -77,6 +77,7 @@ fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
             main_fn: lowerer.main_fn,
             tests: lowerer.tests,
             expects: lowerer.expects,
+            list_fns: HashMap::new(),
         },
         diagnostics,
     }

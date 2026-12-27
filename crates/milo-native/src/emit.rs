@@ -182,6 +182,7 @@ fn ends_block(op: Op) -> bool {
             | Op::JumpField { .. }
             | Op::JumpNotInRange { .. }
             | Op::IterNext { .. }
+            | Op::TryFn { .. }
     )
 }
 
@@ -1840,6 +1841,36 @@ impl Emit<'_, '_> {
             Op::CallFn { to, id, first } => {
                 let none = self.int(0);
                 self.call_known(at, to, id, first, none);
+            }
+            Op::TryFn { id, first, failed } => {
+                let vals = self.take_row(first, self.env.chunks[id as usize].arity.into());
+                let failed = self.blocks[&failed];
+                let (runtime, call, careful) = (self.runtime(), self.b.create_block(), self.cold());
+                let has_failed = self.b.ins().uload8(I64, TRUSTED, runtime, std::mem::offset_of!(crate::runtime::Runtime, failed) as i32);
+                self.b.ins().brif(has_failed, careful, &[], call, &[]);
+                self.b.switch_to_block(careful);
+                vals.iter().for_each(|v| self.release(*v));
+                self.b.ins().jump(failed, &[]);
+
+                self.b.switch_to_block(call);
+                let mut args = vec![self.check_depth(), self.int(0)];
+                args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
+                let f = self.function(id);
+                let words = self.b.ins().call(f, &args);
+                let &[w0, w1] = self.b.inst_results(words) else { unreachable!("one value") };
+                let (stopped, done) = (self.cold(), self.b.create_block());
+                let kind = self.b.ins().ireduce(I32, w0);
+                let is = self.b.ins().icmp_imm_s(IntCC::Equal, kind, i64::from(STOPPED));
+                self.b.ins().brif(is, stopped, &[], done, &[]);
+                self.b.switch_to_block(stopped);
+                helper!(self, attempt_failed, [runtime], 0);
+                self.b.ins().jump(failed, &[]);
+
+                self.b.switch_to_block(done);
+                let v = self.val(w0, w1, self.env.facts.results[id as usize]);
+                self.set(first, v);
+                let next = self.blocks[&next];
+                self.b.ins().jump(next, &[]);
             }
             Op::CallSibling { to, id, first } => {
                 let captures = self.own_captures();

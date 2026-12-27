@@ -85,6 +85,15 @@ impl BorrowPlan {
             })
             .collect();
 
+        // What is attempted takes all it gets, so that nothing is left to release when it fails.
+        for id in (0..n).filter(|id| facts.used[*id]) {
+            for op in &chunks[id].code {
+                if let Op::TryFn { id: callee, .. } = op {
+                    params[*callee as usize].fill(false);
+                }
+            }
+        }
+
         // Precompute block starts from `facts` and register kinds at tail calls.
         let mut starts_all: Vec<BTreeMap<u32, Vec<Kinds>>> = vec![BTreeMap::new(); n];
         let mut op_kinds: Vec<Vec<Option<Vec<Kinds>>>> = vec![Vec::new(); n];
@@ -184,6 +193,7 @@ impl BorrowPlan {
             for &op in &chunks[id].code {
                 match op {
                     Op::CallFn { id: c, .. }
+                    | Op::TryFn { id: c, .. }
                     | Op::CallSibling { id: c, .. }
                     | Op::TailFn { id: c, .. }
                     | Op::TailSibling { id: c, .. } => direct_edges[id].push(c as usize),
@@ -296,7 +306,9 @@ impl BorrowPlan {
                                 tail_needs_release[id].insert(at, true);
                             }
                         }
-                        Op::CallFn { id: callee, first, .. } | Op::CallSibling { id: callee, first, .. } => {
+                        Op::CallFn { id: callee, first, .. }
+                        | Op::TryFn { id: callee, first, .. }
+                        | Op::CallSibling { id: callee, first, .. } => {
                             let callee = callee as usize;
                             let callee_arity = chunks[callee].arity as usize;
                             for k in 0..callee_arity {
@@ -396,8 +408,17 @@ fn solve_function(
                         jump_conflict = join_state(&mut starts, &mut work, target, &state);
                     }
                 }
+                // `TryFn` jumps after taking its arguments, and before writing `first`.
+                if let Op::TryFn { id: callee, first, failed } = op
+                    && kind_starts.contains_key(&failed)
+                {
+                    let mut state = state.clone();
+                    let count = all_chunks[callee as usize].arity as usize;
+                    state[first as usize..][..count].iter_mut().filter(|s| **s == Own::Owned).for_each(|s| *s = Own::Empty);
+                    jump_conflict = join_state(&mut starts, &mut work, failed, &state);
+                }
                 let goes_on = step_own(chunk, all_chunks, op, at, &mut state, &can_borrow);
-                if !matches!(op, Op::IterNext { .. }) {
+                if !matches!(op, Op::IterNext { .. } | Op::TryFn { .. }) {
                     each_target(chunk, op, &mut |target| {
                         if jump_conflict.is_none() && kind_starts.contains_key(&target) {
                             jump_conflict = join_state(&mut starts, &mut work, target, &state);
@@ -651,6 +672,10 @@ fn step_own(
             take_row(first, all_chunks[id as usize].arity as usize, state);
             state[to as usize] = Own::Owned;
         }
+        Op::TryFn { id, first, .. } => {
+            take_row(first, all_chunks[id as usize].arity as usize, state);
+            state[first as usize] = Own::Owned;
+        }
         Op::Global { to, .. }
         | Op::Sibling { to, .. }
         | Op::Range { to, .. }
@@ -843,6 +868,7 @@ fn each_written(op: Op, mut f: impl FnMut(Reg)) {
         | Op::Call { to, .. }
         | Op::CallFn { to, .. }
         | Op::CallSibling { to, .. }
+        | Op::TryFn { first: to, .. }
         | Op::CallBuiltin { to, .. } => f(to),
         Op::ListStart { list } => f(list),
         Op::Unpack { first, mask, .. } => {
@@ -953,6 +979,7 @@ fn touches_reg(chunk: &Chunk, all_chunks: &[Chunk], op: Op, r: Reg) -> bool {
         }
         Op::CallFn { id, first, .. }
         | Op::CallSibling { id, first, .. }
+        | Op::TryFn { id, first, .. }
         | Op::TailFn { id, first }
         | Op::TailSibling { id, first } => {
             let count = all_chunks[id as usize].arity as u32;
@@ -993,6 +1020,7 @@ fn modifies_or_takes(chunk: &Chunk, all_chunks: &[Chunk], op: Op, r: Reg) -> boo
         }
         Op::CallFn { id, first, .. }
         | Op::CallSibling { id, first, .. }
+        | Op::TryFn { id, first, .. }
         | Op::TailFn { id, first }
         | Op::TailSibling { id, first } => {
             let count = all_chunks[id as usize].arity as u32;

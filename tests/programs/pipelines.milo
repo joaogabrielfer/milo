@@ -1,0 +1,81 @@
+// Pipelines of functions on lists, which run as one loop (`fuse`).
+use std { list, range }
+
+xs := [1, 2, 3, 4, 5]
+square x := x * x
+
+@expect = 55
+squares := xs |> list.map square |> list.sum 0
+
+@expect = [4, 8]
+even_doubled := xs |> list.filter (_ % 2 == 0) |> list.map (_ * 2)
+
+@expect = [(4, 1), (5, 2)]
+some_pairs := xs |> list.filter_map (\x => if x > 3 then Some (x, x - 3) else None) |> list.map (\p => p)
+
+@expect = 3
+counted := xs |> list.map (_ + 1) |> list.count (_ > 3)
+
+@expect = 2
+how_many := xs |> list.filter (_ > 3) |> list.length
+
+// What the lambdas capture, also when one captures another.
+above (k: Int) (f: Int -> Int) (ys: List Int) := ys |> map (_ * k) |> map f |> list.count (_ > k + 1)
+
+@expect = 4
+captures := above 3 (_ + 0) xs
+
+twice_above (k: Int) (ys: List Int) := (
+    more := \x => x + k;
+    ys |> list.map (\x => more (more x)) |> list.filter (_ > 2 * k + 2) |> list.sum k
+)
+
+@expect = 39
+local_functions := twice_above 8 [1, 2, 3, 4] - 8
+
+// The numbers of a range, up to the greatest one that there is.
+@expect = 385
+of_range := 1..=10 |> range.to_list |> list.map square |> list.sum 0
+
+@expect = []
+of_no_range := 5..<5 |> range.to_list |> list.map square
+
+@expect = [9_223_372_036_854_775_806, 9_223_372_036_854_775_807]
+of_last_numbers := 9_223_372_036_854_775_806..=9_223_372_036_854_775_807 |> range.to_list |> list.map (\x => x)
+
+@expect = [1, 9, 25]
+of_step := range.step (1..=5) 2 |> list.map square |> list.filter (_ > 0)
+
+// The type of the items is not known here, and it is a tuple of lists in the end.
+total .{A: Add 'T 'T & { R :: 'T }} (ys: List 'T) (zero: 'T) -> 'T = ys |> list.map (\y => y) |> list.sum zero
+
+@expect = 4.0
+floats := total [1.5, 2.5] 0.0
+
+@expect = 15
+ints := total xs 0
+
+@expect = ([4, 3, 2], ["3", "2", "1"])
+folded := [1, 2, 3] |> list.map (\x => (x + 1, show x)) |> list.fold ([], []) (\(a, b) (x, s) => ([x, ..a], [s, ..b]))
+
+// Inside of each other, and in a function that calls itself.
+@expect = [6, 12]
+nested := [1, 2] |> list.map (\k => [1, 2, 3] |> list.map (_ * k) |> list.sum 0) |> list.filter (_ > 0)
+
+Tree ::= Node Int (List Tree)
+
+weight (t: Tree) -> Int = case t of
+    | Node n below => below |> map weight |> list.sum n
+
+@expect = 10
+of_tree := weight (Node 1 [Node 2 [Node 3 []], Node 4 []])
+
+// The list is still there after the loop.
+@expect = (15, [1, 2, 3, 4, 5])
+kept := (ys := [1, ..list.drop xs 1]; (ys |> list.map (_ + 0) |> list.sum 0, ys))
+
+// Only the steps after one that prints are one loop.
+main () := (
+    n := [1, 2] |> list.map (\x => (_ := println "at $(x)"; x)) |> list.map (_ * 10) |> list.filter (_ > 10) |> list.sum 0;
+    println "$(n)"
+)

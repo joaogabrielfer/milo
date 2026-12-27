@@ -146,6 +146,10 @@ impl Inliner<'_> {
     fn expr(&mut self, e: &mut IrExpr) {
         // The inner calls first. The copies aren't looked at again.
         let e = after_items(e, &mut |x| self.expr(x));
+        // It has to stay a call, and what is next to it hardly ever runs.
+        if let IrExprKind::Attempt { .. } = e.kind {
+            return;
+        }
         e.for_each_child_mut(&mut |x| self.expr(x));
         let IrExprKind::Call { callee, args, is_tail } = &mut e.kind else { return };
         let IrExprKind::Global(g) = callee.kind else { return };

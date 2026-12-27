@@ -34,7 +34,7 @@ milo run --without <pass,...> <file>   # Leave out passes of the optimizer, to m
 
 **`milo build app.milo` makes `app`,** which doesn't check or compile anything when it runs. It prints, stops and exits as `milo run app.milo` does. It needs no other file and no `milo`, and runs on machines with the same operating system and kind of processor. Its arguments are the ones that `args ()` gives.
 
-**The optimizer has passes that can be left out:** `constants`, `specialize`, `inline`, `unbox` and `fold`, or `all`. `--without` also works with `test`, `build` and `dump`. A program does the same without them, only slower.
+**The optimizer has passes that can be left out:** `constants`, `specialize`, `fuse`, `inline`, `unbox` and `fold`, or `all`. `--without` also works with `test`, `build` and `dump`. A program does the same without them, only slower.
 
 **`milo dump ir` and `milo dump optimized-ir` say what each function can do** besides giving a result: `pure`, `writes`, `reads` (input, arguments, time, random numbers), `calls` (a function that isn't known there, such as an argument), `may stop` and `may not end`.
 

@@ -115,6 +115,14 @@ impl Check<'_> {
                 self.blocks.pop();
                 Ok(())
             }
+            IrExprKind::Attempt { fast, slow } => {
+                match &fast.kind {
+                    IrExprKind::Call { callee, is_tail: false, .. } if matches!(callee.kind, IrExprKind::Global(g) if self.program.globals[g as usize].fn_id.is_some()) => {}
+                    _ => return Err("only a call of a function at the top can be attempted".into()),
+                }
+                self.expr(fast, false)?;
+                self.expr(slow, last)
+            }
             IrExprKind::EarlyReturn { target: None, value } => self.expr(value, true),
             IrExprKind::EarlyReturn { target: Some(id), value } => {
                 match self.blocks.iter().rev().find(|(b, _)| b == id) {

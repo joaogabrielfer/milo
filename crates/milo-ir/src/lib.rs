@@ -1,6 +1,7 @@
 pub mod json;
 
 use milo_syntax::Span;
+use std::collections::HashMap;
 use std::fmt;
 
 /// Unique identifier for a compiled function (top-level or lifted closure).
@@ -362,6 +363,22 @@ pub enum Native {
     Root,
     /// `uncons`, again and again, gives what `IrExprKind::For` does.
     Walk,
+    /// `map` is `ListFn::Map`.
+    Lists,
+    /// This is a function of `std`, and not a module.
+    List(ListFn),
+}
+
+/// The functions on lists that pipelines are made of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListFn {
+    /// `fold xs init f`
+    Fold,
+    Map,
+    Filter,
+    FilterMap,
+    /// `to_list range`
+    Counted,
 }
 
 #[derive(Debug, Clone)]
@@ -390,6 +407,16 @@ pub struct IrProgram {
     pub main_fn: Option<FnId>,
     pub tests: Vec<IrTest>,
     pub expects: Vec<IrExpect>,
+    /// The functions on lists that `Native` knows, and the copies of them that a pass made.
+    pub list_fns: HashMap<FnId, ListCopy>,
+}
+
+/// A function on lists with some of its parameters filled in.
+#[derive(Debug, Clone)]
+pub struct ListCopy {
+    pub of: ListFn,
+    /// For each parameter, what it is if the function doesn't take it any more.
+    pub given: Vec<Option<IrExprKind>>,
 }
 
 #[derive(Debug, Clone)]
@@ -504,6 +531,14 @@ pub enum IrExprKind {
         is_tail: bool,
     },
     Todo(Option<Box<IrExpr>>),
+    /// `fast`, which is a call of a function of the program that isn't a tail call. If that stops
+    /// the program, it doesn't, and this is `slow`. The two give the same for the same arguments,
+    /// but `fast` may stop with another error, or where `slow` doesn't. Nobody sees that `fast`
+    /// ran, so it has no effects.
+    Attempt {
+        fast: Box<IrExpr>,
+        slow: Box<IrExpr>,
+    },
     EarlyReturn {
         /// `Some(block_id)` for block-scoped `?`, `None` for function-scoped `?!`.
         target: Option<BlockId>,
@@ -550,6 +585,10 @@ impl IrExpr {
             IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } | IrExprKind::Loop { init: a, body: b, .. } => {
                 f(a);
                 f(b);
+            }
+            IrExprKind::Attempt { fast, slow } => {
+                f(fast);
+                f(slow);
             }
             IrExprKind::For { pat, source, body } => {
                 pat.for_each_expr(f);
@@ -618,6 +657,10 @@ impl IrExpr {
             IrExprKind::Range { start: a, end: b, .. } | IrExprKind::Binary { lhs: a, rhs: b, .. } | IrExprKind::Loop { init: a, body: b, .. } => {
                 f(a);
                 f(b);
+            }
+            IrExprKind::Attempt { fast, slow } => {
+                f(fast);
+                f(slow);
             }
             IrExprKind::For { pat, source, body } => {
                 pat.for_each_expr_mut(f);
@@ -966,6 +1009,7 @@ fn fmt_expr(e: &IrExpr, ctors: &[IrCtor]) -> String {
             format!("({tag} {} [{}])", fmt_expr(callee, ctors), a.join(", "))
         }
         IrExprKind::Todo(_) => "todo".into(),
+        IrExprKind::Attempt { fast, slow } => format!("(attempt {} else {})", fmt_expr(fast, ctors), fmt_expr(slow, ctors)),
         IrExprKind::EarlyReturn { target, value } => match target {
             Some(bid) => format!("(break#{} {})", bid.0, fmt_expr(value, ctors)),
             None => format!("(return {})", fmt_expr(value, ctors)),

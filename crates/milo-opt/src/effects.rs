@@ -5,6 +5,7 @@
 //! that nobody can tell is `CALLS`. Run it after `specialize`, which finds most of those.
 
 use milo_ir::{BuiltinId, FnId, IrBinOp, IrExpr, IrExprKind, IrFn, IrPat, IrProgram, IrStmt, IrUnaryOp};
+use milo_syntax::Span;
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::{BitOr, BitOrAssign};
@@ -161,6 +162,21 @@ impl<'a> EffectsOf<'a> {
     /// What evaluating `e` can do, which is a part of the function `inside`. It can also leave the
     /// block that it is in with an `EarlyReturn`, which isn't one of these.
     pub fn of(&self, inside: FnId, e: &IrExpr) -> Effects {
+        self.of_with(inside, e, &|_| None)
+    }
+
+    /// What calling the value of `e` can do.
+    pub(crate) fn when_called(&self, e: &IrExprKind) -> Effects {
+        match self.value(&e.clone().at(Span::dummy()), 0) {
+            Callee::Function(id) => self.function(id),
+            Callee::Builtin(b) => of_builtin(b),
+            Callee::Constructor => Effects::NONE,
+            Callee::Unknown => Effects::CALLS,
+        }
+    }
+
+    /// `of`, where `captured` says what calling some of the captures does.
+    pub(crate) fn of_with(&self, inside: FnId, e: &IrExpr, captured: &dyn Fn(u16) -> Option<Effects>) -> Effects {
         let mut all = Effects::NONE;
         // What is still to be looked at. Neither a long list nor a long sum needs the stack.
         let mut left = vec![e];
@@ -179,7 +195,7 @@ impl<'a> EffectsOf<'a> {
                 // Everything in it has one type, and nothing stops with floats.
                 all |= if on_floats { Effects::NONE } else { Effects::STOPS };
             } else {
-                all |= self.of_one(inside, e);
+                all |= self.of_one(inside, e, captured);
                 e.for_each_child(&mut |x| left.push(x));
             }
         }
@@ -187,7 +203,13 @@ impl<'a> EffectsOf<'a> {
     }
 
     /// What `e` does, without the expressions in it.
-    fn of_one(&self, inside: FnId, e: &IrExpr) -> Effects {
+    fn of_one(&self, inside: FnId, e: &IrExpr, captured: &dyn Fn(u16) -> Option<Effects>) -> Effects {
+        if let IrExprKind::Call { callee, .. } = &e.kind
+            && let IrExprKind::Capture(i) = callee.kind
+            && let Some(does) = captured(i)
+        {
+            return does;
+        }
         match &e.kind {
             IrExprKind::Call { callee, .. } => match self.callee(inside, callee) {
                 Callee::Function(id) => self.function(id),
@@ -220,7 +242,7 @@ impl<'a> EffectsOf<'a> {
 
     fn callee(&self, inside: FnId, e: &IrExpr) -> Callee {
         match &e.kind {
-            IrExprKind::Local(slot) => self.closures[inside.0 as usize].get(slot).map_or(Callee::Unknown, |id| Callee::Function(*id)),
+            IrExprKind::Local(slot) => self.closures.get(inside.0 as usize).and_then(|c| c.get(slot)).map_or(Callee::Unknown, |id| Callee::Function(*id)),
             _ => self.value(e, 0),
         }
     }

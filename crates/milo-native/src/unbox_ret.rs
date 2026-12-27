@@ -85,6 +85,11 @@ impl ReturnPlan {
                 }
                 for &op in &chunks[id].code {
                     match op {
+                        // It is called in a way of its own.
+                        Op::TryFn { id: callee, .. } if ret_arity[callee as usize] != 1 => {
+                            ret_arity[callee as usize] = 1;
+                            changed = true;
+                        }
                         Op::TailCall { .. } => {
                             if ret_arity[id] != 1 {
                                 ret_arity[id] = 1;
@@ -339,7 +344,7 @@ fn each_touched_reg(chunk: &Chunk, all_chunks: &[Chunk], op: Op, mut f: impl FnM
             let count = all_chunks[id as usize].arity as u32;
             for r in first..first + count { f(r); }
         }
-        Op::TailFn { id, first } | Op::TailSibling { id, first } => {
+        Op::TryFn { id, first, .. } | Op::TailFn { id, first } | Op::TailSibling { id, first } => {
             let count = all_chunks[id as usize].arity as u32;
             for r in first..first + count { f(r); }
         }

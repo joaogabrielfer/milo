@@ -133,6 +133,7 @@ impl Native {
             names: chunks.iter().map(|c| c.name.clone()).collect(),
             global_names: globals.into_iter().map(|(name, _)| name).collect(),
             error: None,
+            failed: false,
             io: None,
         });
         let stack_end = stack_end();
@@ -209,6 +210,7 @@ impl Native {
         let args: Vec<Raw> = args.into_iter().map(layout::raw).collect();
         let mut result = Raw::mark(STOPPED);
         // SAFETY: the lifetime ends here, and `io` is only used until the code returns.
+        self.runtime.failed = false;
         self.runtime.io = Some(unsafe { std::mem::transmute::<&mut dyn RuntimeIo, &'static mut dyn RuntimeIo>(io) });
         // SAFETY: made by `emit_entry` for as many arguments, and `code` by `emit` for them too.
         unsafe {

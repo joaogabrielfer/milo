@@ -150,6 +150,7 @@ impl Facts {
                 match op {
                     Op::Global { slot, .. } => global_readers[slot as usize].push(id),
                     Op::CallFn { id: callee, .. }
+                    | Op::TryFn { id: callee, .. }
                     | Op::CallSibling { id: callee, .. }
                     | Op::TailFn { id: callee, .. }
                     | Op::TailSibling { id: callee, .. } => callers[callee as usize].push(id),
@@ -232,6 +233,7 @@ impl Facts {
                     Op::Sibling { id, .. }
                     | Op::Closure { id, .. }
                     | Op::CallFn { id, .. }
+                    | Op::TryFn { id, .. }
                     | Op::CallSibling { id, .. }
                     | Op::TailFn { id, .. }
                     | Op::TailSibling { id, .. } => f(id),
@@ -319,7 +321,7 @@ impl Facts {
                 let mine = self.captures[me].clone();
                 self.capture(id, &mine, dirty);
             }
-            Op::CallFn { id, first, .. } | Op::TailFn { id, first } => self.pass(code, id, first, regs, dirty),
+            Op::CallFn { id, first, .. } | Op::TryFn { id, first, .. } | Op::TailFn { id, first } => self.pass(code, id, first, regs, dirty),
             Op::CallSibling { id, first, .. } | Op::TailSibling { id, first } => {
                 self.pass(code, id, first, regs, dirty);
                 let mine = self.captures[me].clone();
@@ -629,6 +631,11 @@ impl Facts {
                 take_row!(first, self.params[id as usize].len());
                 set!(to, self.results[id as usize]);
             }
+            Op::TryFn { id, first, failed } => {
+                take_row!(first, self.params[id as usize].len());
+                jump(failed, regs);
+                set!(first, self.results[id as usize]);
+            }
             Op::CallBuiltin { to, builtin, .. } => {
                 let k = match builtin {
                     BuiltinId::Show | BuiltinId::Quoted => only(STRING),
@@ -682,7 +689,8 @@ pub fn each_target(chunk: &Chunk, op: Op, f: &mut dyn FnMut(u32)) {
         | Op::JumpNotModule { at, .. }
         | Op::JumpField { at, .. }
         | Op::JumpNotInRange { at, .. }
-        | Op::IterNext { at, .. } => f(at),
+        | Op::IterNext { at, .. }
+        | Op::TryFn { failed: at, .. } => f(at),
         Op::Switch { table, .. } => {
             let table = &chunk.tables[table as usize];
             table.at.iter().for_each(|at| f(*at));

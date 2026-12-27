@@ -26,6 +26,8 @@ pub struct Entry {
 }
 
 /// What machine code and these functions share. It doesn't move while there is code.
+/// Its layout is fixed, because `milo` makes the code and `milo-runtime` runs it.
+#[repr(C)]
 pub struct Runtime {
     /// Two words for each. They are values, or `NOT_READY`.
     pub globals: Vec<Raw>,
@@ -34,6 +36,9 @@ pub struct Runtime {
     pub names: Vec<String>,
     /// Why the program stopped.
     pub error: Option<RuntimeError>,
+    /// Whether a `TryFn` has failed: the next ones aren't tried (`Vm::failed`). Machine code reads
+    /// it.
+    pub failed: bool,
     /// Where it writes, while it runs.
     pub io: Option<*mut dyn RuntimeIo>,
 }
@@ -133,7 +138,7 @@ helpers! {
     module closure sibling range list_start list_push list_end tuple_get
     get_field get_field_borrowed has_field part part_borrowed unpack passes iterator next
     arithmetic negate not_bool compare concat concat_all apply builtin
-    wrong_arity too_deep not_ready match_fail todo todo_text
+    wrong_arity too_deep not_ready match_fail todo todo_text attempt_failed
 }
 
 type Rt<'a> = &'a mut Runtime;
@@ -448,6 +453,12 @@ pub unsafe extern "C" fn too_deep(rt: Rt, calls: u64) {
 pub unsafe extern "C" fn not_ready(rt: Rt, slot: u64) {
     let e = machine::fail(format!("`{}` is used before it has a value", rt.global_names[slot as usize]));
     rt.give(e);
+}
+
+/// What stopped the program doesn't: it goes on another way.
+pub unsafe extern "C" fn attempt_failed(rt: Rt) {
+    rt.error = None;
+    rt.failed = true;
 }
 
 pub unsafe extern "C" fn match_fail(rt: Rt) {

@@ -116,6 +116,7 @@ pub fn expr(e: &IrExpr) -> String {
         }
         IrExprKind::Call { callee, args, is_tail } => node("Call", [expr(callee), all(args), is_tail.to_string()]),
         IrExprKind::Todo(e) => node("Todo", [or_null(e.as_ref().map(|e| expr(e)))]),
+        IrExprKind::Attempt { fast, slow } => node("Attempt", [expr(fast), expr(slow)]),
         IrExprKind::EarlyReturn { target, value } => node("EarlyReturn", [or_null(target.map(|b| b.0.to_string())), expr(value)]),
     }
 }
