@@ -7,6 +7,7 @@
 //!
 //! This is the only crate with `unsafe` code. `layout.rs` says what it takes for granted.
 
+mod borrow;
 mod emit;
 mod image;
 mod kinds;
@@ -78,7 +79,8 @@ fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedT
         &kinds::Code { chunks: &chunks, roots, functions: &info.functions, values: &values },
         &info.ctors,
     );
-    let env = emit::Env { facts: &facts, chunks: &chunks, functions: &info.functions, config: good.frontend_config() };
+    let borrow = borrow::BorrowPlan::find(&chunks, &facts);
+    let env = emit::Env { facts: &facts, borrow: &borrow, chunks: &chunks, functions: &info.functions, config: good.frontend_config() };
     let mut code = parallel::compile(&env, &**good, &**quick);
     for arity in [0, 1] {
         let mut ctx = Context::new();

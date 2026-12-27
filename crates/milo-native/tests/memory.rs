@@ -77,6 +77,8 @@ fn everything_is_freed() {
         "last t := ((_, _, _, _, xs, k) := t; (xs, k))\ngo n t acc := if n == 0 then (t, acc) else ((xs, k) := last t; (a, b) := (xs, n); go (n - 1) (k, a, [n], b, [n, k], n) (acc + k))\nmain () := println (show (go N (1, [], [], 2, [3], 4) 0))\n",
         // Leaves a function early, with values in many places.
         "find xs k := case xs of\n  | [] => Err [k]\n  | [x, ..rest] => if x == k then [x] else find rest k\ngo n acc := if n == 0 then acc else (case find [1, 2, 3] (n % 5) of\n  | Err ks => go (n - 1) (acc + 1)\n  | found => go (n - 1) acc)\nmain () := println (show (go N 0))\n",
+        // Borrowed parameter aliased with an owned parameter at the caller's last use, plus acyclic tail-call into a borrowing traversal.
+        "Pair ::= Pair Int Int\nread_p (Pair a b) := a + b\nbump_p (Pair a b) := Pair (a + 1) (b + 2)\nmix b o := (u := bump_p o; read_p b + read_p u)\nwrap x := read_p x\ngo n acc := if n == 0 then acc else (p := Pair n (n + 1); f := \\_ => wrap (Pair n 0); go (n - 1) (acc + mix p p + f ()))\nmain () := println (show (go N 0))\n",
     ];
     for src in programs {
         let [few, many] = ["40", "4_000"].map(|n| {

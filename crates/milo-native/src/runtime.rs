@@ -131,7 +131,7 @@ pub const ABI_MARK: [u8; 24] = {
 helpers! {
     drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 many
     module closure sibling range list_start list_push list_end tuple_get
-    get_field has_field part unpack passes iterator next
+    get_field get_field_borrowed has_field part part_borrowed unpack passes iterator next
     arithmetic negate not_bool compare concat concat_all apply builtin
     wrong_arity too_deep not_ready match_fail todo todo_text
 }
@@ -264,6 +264,30 @@ pub unsafe extern "C" fn get_field(rt: Rt, w0: u64, w1: u64, field: &FieldUse) -
     })
 }
 
+/// Like `get_field`, returning a borrowed copy without incrementing the field's refcount.
+pub unsafe extern "C" fn get_field_borrowed(rt: Rt, w0: u64, w1: u64, field: &FieldUse) -> Raw {
+    let from = unsafe { see(w0, w1) };
+    if let Value::Module(m) = &*from {
+        let [shape, at] = field.seen.get();
+        let idx = if shape == m.shape.id {
+            Some(at as usize)
+        } else {
+            m.shape.index(field.name).inspect(|&i| field.seen.set([m.shape.id, i as u32]))
+        };
+        if let Some(i) = idx {
+            // SAFETY: `m` is borrowed from the caller for the duration of the call; returning
+            // the raw words without cloning creates a borrowed view of the field.
+            return unsafe { std::ptr::read(std::ptr::from_ref(&m.values.0[i]).cast::<Raw>()) };
+        }
+        return rt.give(machine::fail(format!("`{}` has no field `{}`", *from, field.name.text())));
+    }
+    // Non-module fields (e.g. `Range.first`/`last`) are plain `Int`s with no refcount.
+    rt.give(match from.field(field.name) {
+        Some(v) => Ok(v),
+        None => machine::fail(format!("`{}` has no field `{}`", *from, field.name.text())),
+    })
+}
+
 pub unsafe extern "C" fn has_field(w0: u64, w1: u64, field: &FieldUse) -> u64 {
     let v = unsafe { see(w0, w1) };
     u64::from(machine::field_of(&v, field).is_some())
@@ -272,6 +296,15 @@ pub unsafe extern "C" fn has_field(w0: u64, w1: u64, field: &FieldUse) -> u64 {
 pub unsafe extern "C" fn part(w0: u64, w1: u64, index: u64) -> Raw {
     let v = unsafe { see(w0, w1) };
     raw(v.payload().expect("a pattern has tested it")[index as usize].clone())
+}
+
+/// Like `part`, returning a borrowed view without incrementing the field's refcount.
+pub unsafe extern "C" fn part_borrowed(w0: u64, w1: u64, index: u64) -> Raw {
+    let v = unsafe { see(w0, w1) };
+    let field = &v.payload().expect("a pattern has tested it")[index as usize];
+    // SAFETY: `v` is borrowed for the duration of the call; returning raw words creates a
+    // borrowed view without bumping the refcount.
+    unsafe { std::ptr::read(std::ptr::from_ref(field).cast::<Raw>()) }
 }
 
 /// `cells::unpack` for any value: takes it, puts its parts at `to`, and gives back what stays.

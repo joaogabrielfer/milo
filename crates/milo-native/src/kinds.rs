@@ -11,7 +11,7 @@ use crate::layout::*;
 use milo_ir::BuiltinId;
 use milo_vm::code::{Chunk, Cmp, Op, Src};
 use milo_vm::value::{Tag, Test, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// A bit for each kind, and `FULL`.
 pub type Kinds = u32;
@@ -95,13 +95,12 @@ pub struct Facts {
     /// Whether a function can have captures. Its code frees them.
     pub captured: Vec<bool>,
     /// Whether anything can call it, with any arguments.
-    escapes: Vec<bool>,
+    pub escapes: Vec<bool>,
     pub globals: Vec<Kinds>,
     /// Whether it can run before every top-level value is ready.
     pub early: Vec<bool>,
     /// Whether anything can run it.
     pub used: Vec<bool>,
-    changed: bool,
 }
 
 /// The kinds of the registers where the blocks of a function start. Only those that run.
@@ -131,7 +130,6 @@ impl Facts {
             globals: vec![0; code.functions.len()],
             early: vec![false; n],
             used: vec![false; n],
-            changed: true,
         };
         for (g, id) in f.globals.iter_mut().zip(code.functions) {
             if id.is_some() {
@@ -139,28 +137,85 @@ impl Facts {
             }
         }
         f.reach(code);
-        for id in &code.roots {
-            f.escape(*id);
-        }
-        // Each round goes one call further. Most programs need three or four.
-        for _ in 0..12 {
-            f.changed = false;
-            for id in 0..n {
-                if f.used[id] {
-                    f.look(code, id);
+
+        // Reverse dependencies so we only re-visit functions affected by a change.
+        let mut callers: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut global_readers: Vec<Vec<usize>> = vec![Vec::new(); code.functions.len()];
+        for id in 0..n {
+            if !f.used[id] {
+                continue;
+            }
+            for &op in &code.chunks[id].code {
+                match op {
+                    Op::Global { slot, .. } => global_readers[slot as usize].push(id),
+                    Op::CallFn { id: callee, .. }
+                    | Op::CallSibling { id: callee, .. }
+                    | Op::TailFn { id: callee, .. }
+                    | Op::TailSibling { id: callee, .. } => callers[callee as usize].push(id),
+                    _ => {}
                 }
             }
-            if !f.changed {
+        }
+        for list in &mut callers {
+            list.sort_unstable();
+            list.dedup();
+        }
+        for list in &mut global_readers {
+            list.sort_unstable();
+            list.dedup();
+        }
+
+        let used = f.used.clone();
+        let mut work: VecDeque<usize> = VecDeque::new();
+        let mut in_work = vec![false; n];
+        let enqueue = |id: usize, work: &mut VecDeque<usize>, in_work: &mut [bool]| {
+            if used[id] && !in_work[id] {
+                in_work[id] = true;
+                work.push_back(id);
+            }
+        };
+        for &id in &code.roots {
+            f.escape(id, &mut |x| enqueue(x, &mut work, &mut in_work));
+        }
+        // Start with top-level value initializers and roots, then any remaining used functions.
+        for &(_, c) in code.values {
+            enqueue(c, &mut work, &mut in_work);
+        }
+        for &id in &code.roots {
+            enqueue(id as usize, &mut work, &mut in_work);
+        }
+        for id in 0..n {
+            enqueue(id, &mut work, &mut in_work);
+        }
+
+        // Monotonic bitset worklist: converges for arbitrarily deep call chains.
+        let limit = n.saturating_mul(64).saturating_add(4096);
+        let mut steps = 0;
+        while let Some(id) = work.pop_front() {
+            in_work[id] = false;
+            steps += 1;
+            if steps > limit {
+                // Pathological graph: fall back safely to `ANY`.
+                f.params.iter_mut().flatten().for_each(|k| *k = ANY);
+                f.captures.iter_mut().flatten().for_each(|k| *k = ANY);
+                f.results.fill(ANY);
+                for (g, id) in f.globals.iter_mut().zip(code.functions) {
+                    if id.is_none() {
+                        *g = ANY;
+                    }
+                }
                 return f;
             }
-        }
-        // Too long a chain: say nothing.
-        f.params.iter_mut().flatten().for_each(|k| *k = ANY);
-        f.captures.iter_mut().flatten().for_each(|k| *k = ANY);
-        f.results.fill(ANY);
-        for (g, id) in f.globals.iter_mut().zip(code.functions) {
-            if id.is_none() {
-                *g = ANY;
+            let (result_changed, global_changed) = f.look(code, id, &mut |x| enqueue(x, &mut work, &mut in_work));
+            if result_changed {
+                for &caller in &callers[id] {
+                    enqueue(caller, &mut work, &mut in_work);
+                }
+            }
+            for slot in global_changed {
+                for &reader in &global_readers[slot] {
+                    enqueue(reader, &mut work, &mut in_work);
+                }
             }
         }
         f
@@ -196,10 +251,10 @@ impl Facts {
         walk(first.chain(code.roots.iter().copied()).collect(), &mut self.used);
     }
 
-    fn escape(&mut self, id: u32) {
+    fn escape(&mut self, id: u32, dirty: &mut dyn FnMut(usize)) {
         if !std::mem::replace(&mut self.escapes[id as usize], true) {
             self.params[id as usize].fill(ANY);
-            self.changed = true;
+            dirty(id as usize);
         }
     }
 
@@ -209,7 +264,7 @@ impl Facts {
     }
 
     /// Goes through a function once, and notes what it gives to others.
-    fn look(&mut self, code: &Code, id: usize) {
+    fn look(&mut self, code: &Code, id: usize, dirty: &mut dyn FnMut(usize)) -> (bool, Vec<usize>) {
         let chunk = &code.chunks[id];
         let starts = self.starts(chunk, id);
         let mut result = 0;
@@ -219,50 +274,56 @@ impl Facts {
                 if at as u32 != *start && starts.contains_key(&(at as u32)) {
                     break;
                 }
-                result |= self.note(code, chunk, id, chunk.code[at], &regs);
+                result |= self.note(code, chunk, id, chunk.code[at], &regs, dirty);
                 if !self.step(chunk, id, chunk.code[at], &mut regs, &mut |_, _| {}) {
                     break;
                 }
             }
         }
-        Self::add(&mut self.changed, &mut self.results[id], result);
+        let mut result_changed = false;
+        Self::add(&mut result_changed, &mut self.results[id], result);
+        let mut global_changed = Vec::new();
         for (slot, c) in code.values {
             if *c == id {
-                Self::add(&mut self.changed, &mut self.globals[*slot as usize], result);
+                let mut g_changed = false;
+                Self::add(&mut g_changed, &mut self.globals[*slot as usize], result);
+                if g_changed {
+                    global_changed.push(*slot as usize);
+                }
             }
         }
+        (result_changed, global_changed)
     }
 
-    fn note(&mut self, code: &Code, chunk: &Chunk, me: usize, op: Op, regs: &[Kinds]) -> Kinds {
+    fn note(&mut self, code: &Code, chunk: &Chunk, me: usize, op: Op, regs: &[Kinds], dirty: &mut dyn FnMut(usize)) -> Kinds {
         let read = |f: &Facts, s: Src| f.read(chunk, me, regs, s);
-        let constant = |f: &mut Facts, s: Src| {
+        each_source(op, &mut |s| {
             if s.kind() == Src::CONST {
-                in_value(&chunk.consts[s.index()], &mut |id| f.escape(id));
+                in_value(&chunk.consts[s.index()], &mut |id| self.escape(id, dirty));
             }
-        };
-        each_source(op, &mut |s| constant(self, s));
+        });
         match op {
             Op::Global { slot, .. } => {
                 if let Some(id) = code.functions[slot as usize] {
-                    self.escape(id.0);
+                    self.escape(id.0, dirty);
                 }
             }
             Op::Closure { id, first, count, .. } => {
-                self.escape(id);
+                self.escape(id, dirty);
                 let given = &regs[first as usize..first as usize + count as usize];
-                self.capture(id, given);
+                self.capture(id, given, dirty);
             }
             Op::Sibling { id, .. } => {
-                self.escape(id);
+                self.escape(id, dirty);
                 let mine = self.captures[me].clone();
-                self.capture(id, &mine);
+                self.capture(id, &mine, dirty);
             }
-            Op::CallFn { id, first, .. } | Op::TailFn { id, first } => self.pass(code, id, first, regs),
+            Op::CallFn { id, first, .. } | Op::TailFn { id, first } => self.pass(code, id, first, regs, dirty),
             Op::CallSibling { id, first, .. } | Op::TailSibling { id, first } => {
-                self.pass(code, id, first, regs);
+                self.pass(code, id, first, regs, dirty);
                 let mine = self.captures[me].clone();
                 if self.captured[me] {
-                    self.capture(id, &mine);
+                    self.capture(id, &mine, dirty);
                 }
             }
             _ => {}
@@ -275,20 +336,27 @@ impl Facts {
         }
     }
 
-    fn pass(&mut self, code: &Code, id: u32, first: u32, regs: &[Kinds]) {
+    fn pass(&mut self, code: &Code, id: u32, first: u32, regs: &[Kinds], dirty: &mut dyn FnMut(usize)) {
+        let mut changed = false;
         for i in 0..code.chunks[id as usize].arity as usize {
-            Self::add(&mut self.changed, &mut self.params[id as usize][i], regs[first as usize + i]);
+            Self::add(&mut changed, &mut self.params[id as usize][i], regs[first as usize + i]);
+        }
+        if changed {
+            dirty(id as usize);
         }
     }
 
-    fn capture(&mut self, id: u32, given: &[Kinds]) {
+    fn capture(&mut self, id: u32, given: &[Kinds], dirty: &mut dyn FnMut(usize)) {
         let id = id as usize;
-        self.changed |= !std::mem::replace(&mut self.captured[id], true);
+        let mut changed = !std::mem::replace(&mut self.captured[id], true);
         if self.captures[id].len() < given.len() {
             self.captures[id].resize(given.len(), 0);
         }
         for (to, k) in self.captures[id].iter_mut().zip(given) {
-            Self::add(&mut self.changed, to, *k);
+            Self::add(&mut changed, to, *k);
+        }
+        if changed {
+            dirty(id);
         }
     }
 
