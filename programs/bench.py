@@ -36,7 +36,9 @@ def quiet():
 
 def run(command, where, rounds):
     best, out = float("inf"), None
-    for _ in range(rounds):
+    i, most = 0, rounds
+    while i < most:
+        i += 1
         if rounds > 1:
             quiet()
         start = time.perf_counter()
@@ -47,6 +49,9 @@ def run(command, where, rounds):
             return best, None, r.stderr[-400:]
         if best > 5:
             break
+        if rounds > 1 and i == 1:
+            # What takes a few ms needs more tries: anything else that runs doubles its time.
+            most = max(rounds, min(80, int(1 / best)))
     return best * 1e3, out, None
 
 

@@ -2,41 +2,41 @@
  {
   "program": "N-body",
   "lines": 186,
-  "check_ms": 7.0
+  "check_ms": 7.3
  },
  {
   "program": "JSON query",
   "lines": 34245,
-  "check_ms": 745.0
+  "check_ms": 890.2
  },
  {
   "program": "Chess search",
   "lines": 1373,
-  "check_ms": 281.6
+  "check_ms": 33.2
  },
  {
   "program": "Inflate",
   "lines": 10780,
-  "check_ms": 234.5
+  "check_ms": 226.6
  },
  {
   "program": "Milo in Milo",
   "lines": 1909,
-  "check_ms": 73.9
+  "check_ms": 67.7
  },
  {
   "program": "bzip2",
   "lines": 7468,
-  "check_ms": 116.8
+  "check_ms": 97.5
  },
  {
   "program": "SQLite",
   "lines": 89151,
-  "check_ms": 1322.1
+  "check_ms": 1349.5
  },
  {
   "program": "Website",
   "lines": 741,
-  "check_ms": 31.0
+  "check_ms": 29.8
  }
 ]
