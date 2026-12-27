@@ -134,6 +134,9 @@ pub enum Op {
     Call { to: Reg, callee: Src, first: Reg, count: u16 },
     /// Calls of functions that are known, with the right number of arguments.
     CallFn { to: Reg, id: u32, first: Reg },
+    /// `CallFn` with the result in `first`. If the function stops the program, it doesn't, and
+    /// this jumps instead.
+    TryFn { id: u32, first: Reg, failed: u32 },
     CallSibling { to: Reg, id: u32, first: Reg },
     CallBuiltin { to: Reg, builtin: BuiltinId, arg: Src },
     TailCall { callee: Src, first: Reg, count: u16 },

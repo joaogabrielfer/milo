@@ -103,7 +103,7 @@ get r := case r of
 @expect = Some 3
 g1 := get { value = 3 }
 
-guard { n := 5 } := case n of | 0..<n => "in" | _ => "out"
+guard { n := 5 } := case n of | k if k < n => "in" | _ => "out"
 @expect = "out"
 g2 := guard {}
 

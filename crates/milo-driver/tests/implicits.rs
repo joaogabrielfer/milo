@@ -50,7 +50,7 @@ fn output(src: &str) -> String {
 #[test]
 fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/implicits.milo", 16);
-    assert_program_passes("tests/programs/associated_types.milo", 20);
+    assert_program_passes("tests/programs/associated_types.milo", 21);
     assert_program_passes("tests/programs/arithmetic.milo", 31);
     assert_program_passes("tests/programs/effects.milo", 28);
     assert_program_passes("tests/programs/pure.milo", 36);
@@ -58,8 +58,10 @@ fn programs_with_implicits_check_and_run() {
     assert_program_passes("tests/programs/sequences.milo", 14);
     assert_program_passes("tests/programs/try.milo", 24);
     assert_program_passes("tests/programs/families.milo", 31);
-    assert_program_passes("tests/programs/std.milo", 53);
+    assert_program_passes("tests/programs/std.milo", 57);
     assert_program_passes("tests/programs/holes.milo", 16);
+    assert_program_passes("tests/programs/constants.milo", 12);
+    assert_program_passes("tests/programs/html.milo", 13);
     assert_program_passes("tests/programs/operators.milo", 31);
     assert_program_passes("tests/programs/instances.milo", 14);
     assert_program_passes("tests/programs/prelude.milo", 22);

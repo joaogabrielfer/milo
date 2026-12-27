@@ -11,12 +11,12 @@ error[$ambiguousImplicit]: nothing says which `Applicative` is needed here
     |
   1 | x := pure 5
     |      ^^^^ `pure` needs one
-    ::: std/prelude.milo:219:1
+    ::: std/prelude.milo:256:1
     |
-219 | option_ops: Applicative Option = {
+256 | option_ops: Applicative Option = {
     | ---------- this one fits
 ...
-229 | list_ops: Applicative List = {
+266 | list_ops: Applicative List = {
     | -------- this one fits
     |
     = help: write the type of the value, so that only one fits
@@ -35,9 +35,9 @@ error[$typeMismatch]: mismatched types in argument 1 of `map`
     |
   1 | x := map 5 (\x => x)
     |          ^ expected `'F Any`, found `Int`
-    ::: std/prelude.milo:210:27
+    ::: std/prelude.milo:247:27
     |
-210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+247 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
     |                           ----- `'F Any` is expected because of this
     |
     = note: `'F Any` stands for a type that is given another, such as `Option Int`
@@ -47,9 +47,9 @@ error[$typeMismatch]: mismatched types in argument 1 of `map`
     |
   1 | f (n: Nullable Int) := map n (\x => x)
     |                            ^ expected `'F Any`, found `Int | None`
-    ::: std/prelude.milo:210:27
+    ::: std/prelude.milo:247:27
     |
-210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+247 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
     |                           ----- `'F Any` is expected because of this
     |
     = note: `'F Any` stands for a type by its name, such as `Option Int`, and `Int | None` is a union without one
@@ -59,9 +59,9 @@ error[$typeMismatch]: mismatched types in argument 1 of `map`
     |
   2 | g (r: Result Int String) := map r (\x => x)
     |                                 ^ expected `'F Any`, found `Ok Int | Err String`
-    ::: std/prelude.milo:210:27
+    ::: std/prelude.milo:247:27
     |
-210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+247 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
     |                           ----- `'F Any` is expected because of this
     |
     = note: `'F Any` stands for a type by its name, such as `Option Int`, and `Ok Int | Err String` is a union without one
@@ -71,9 +71,9 @@ error[$typeMismatch]: mismatched types in argument 3 of `lift2`
     |
   1 | x := [1] |> lift2 (+) (Some 2)
     |                       ^^^^^^^^ expected `List Number`, found `Some Int`
-    ::: std/prelude.milo:215:65
+    ::: std/prelude.milo:252:65
     |
-215 | lift2 .{M: Applicative 'F} (xs: 'F 'A) (f: ('A, 'B) -> 'C) (ys: 'F 'B) -> 'F 'C =
+252 | lift2 .{M: Applicative 'F} (xs: 'F 'A) (f: ('A, 'B) -> 'C) (ys: 'F 'B) -> 'F 'C =
     |                                                                 ----- `List Number` is expected because of this
 
 error[$typeMismatch]: mismatched types in argument 1
@@ -81,9 +81,9 @@ error[$typeMismatch]: mismatched types in argument 1
     |
   1 | x := map.{M = option_ops} [1] (\x => x)
     |                           ^^^ expected `Option Any`, found `List Int`
-    ::: std/prelude.milo:210:27
+    ::: std/prelude.milo:247:27
     |
-210 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
+247 | map .{M: Functor 'F} (xs: 'F 'A) (f: 'A -> 'B) -> 'F 'B = M.map xs f
     |                           ----- `Option Any` is expected because of this
     |
     = note: `Nil` is not an `Option Any`

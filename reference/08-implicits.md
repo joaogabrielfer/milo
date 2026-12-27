@@ -1356,5 +1356,5 @@ joined := all [1, 2]
 
 ## Not Yet Implemented
 
-- **The other signatures of the standard library.** `Files`, `Logs` and the others don't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
+- **The other signatures of the standard library.** `Files` doesn't exist yet. A parameter such as `.{F: Files}` is accepted and does nothing, and using `F` is `$unknownType`. A file can declare its own.
 - **The files of `Interacts`.**

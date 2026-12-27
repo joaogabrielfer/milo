@@ -12,6 +12,7 @@ The input is the VM's bytecode (`milo_vm::code::Chunk`). `compile.rs` there has 
 | `emit.rs` | Bytecode to Cranelift's IR |
 | `parallel.rs` | Functions in several threads |
 | `image.rs` | A compiled program without addresses, and how it is saved |
+| `loader.rs` | Loads machine code into executable memory and patches holes |
 | `runtime.rs` | Rust functions that machine code calls |
 | `layout.rs` | How values are in memory |
 
@@ -44,7 +45,7 @@ Cranelift takes longer than everything before it. Functions are made in up to 8 
 ## `milo build`
 
 - **Machine code has holes for addresses.** `emit.rs` writes an `Address` (a constant, a field, a function of `runtime.rs`, …) and Cranelift says where it goes. `Native::start` fills them in when the program starts. `run --native` does the same, so there is one way to do it.
-- **The executable is a copy of `milo`** with the saved program at the end (`milo-cli/src/executable.rs`). It has `runtime.rs` already, so nothing has to be linked and no C compiler is needed. It is as large as `milo` plus the program. The format only has to fit the `milo` that is in the same file.
+- **The executable is a copy of `milo-runtime`** (a thin stub with only `loader.rs`, `runtime.rs`, and the VM's value helpers—no compiler or Cranelift) with the saved program at the end (`milo-cli/src/executable.rs`). If `milo-runtime` isn't next to `milo` or its ABI fingerprint doesn't match, it falls back to `milo` itself. Nothing has to be linked and no C compiler is needed. The format only has to fit the `milo` that is in the same file.
 - **Constructors and names are numbers in the code.** The saved program has their list, and loading gives them the same numbers. That is why it has to come first in its thread.
 - **It compiles every function well,** also the long ones, and uses only instructions that every processor of the same kind has.
 
@@ -62,4 +63,3 @@ This crate is the only one that has it. Three things have to hold:
 - **Allocation** calls Rust, which calls the system's allocator.
 - **Types from the checker** would remove tests that `kinds.rs` can't, for example for what comes out of a list.
 - **Compile a function when it is first called,** for `run --native` of large programs that use little of their code.
-- **A smaller executable:** it has all of the compiler in it, and only needs the runtime.

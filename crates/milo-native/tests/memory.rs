@@ -77,6 +77,12 @@ fn everything_is_freed() {
         "last t := ((_, _, _, _, xs, k) := t; (xs, k))\ngo n t acc := if n == 0 then (t, acc) else ((xs, k) := last t; (a, b) := (xs, n); go (n - 1) (k, a, [n], b, [n, k], n) (acc + k))\nmain () := println (show (go N (1, [], [], 2, [3], 4) 0))\n",
         // Leaves a function early, with values in many places.
         "find xs k := case xs of\n  | [] => Err [k]\n  | [x, ..rest] => if x == k then [x] else find rest k\ngo n acc := if n == 0 then acc else (case find [1, 2, 3] (n % 5) of\n  | Err ks => go (n - 1) (acc + 1)\n  | found => go (n - 1) acc)\nmain () := println (show (go N 0))\n",
+        // Borrowed parameter aliased with an owned parameter at the caller's last use, plus acyclic tail-call into a borrowing traversal.
+        "Pair ::= Pair Int Int\nread_p (Pair a b) := a + b\nbump_p (Pair a b) := Pair (a + 1) (b + 2)\nmix b o := (u := bump_p o; read_p b + read_p u)\nwrap x := read_p x\ngo n acc := if n == 0 then acc else (p := Pair n (n + 1); f := \\_ => wrap (Pair n 0); go (n - 1) (acc + mix p p + f ()))\nmain () := println (show (go N 0))\n",
+        // Unboxed 2- and 3-tuple returns: fused TupleGet, discarded element, and boxed fallback.
+        "make2 n := if n % 2 == 0 then ([n], [n + 1]) else ([n + 2], [])\nmake3 n := ([n], n * 2, [n + 3])\ngo n acc := if n == 0 then acc else ((a, _) := make2 n; (_, m, c) := make3 n; boxed := make2 n; (x, _) := boxed; go (n - 1) (acc + m + (case (a, c, x) of\n  | ([p, .._], [q, .._], [r, .._]) => p + q + r\n  | _ => 0)))\nmain () := println (show (go N 0))\n",
+        // Pipelines in one loop, with lists that go on, are left out, or belong to something else.
+        "use std { list }\npair x := ([x], [x + 1])\ngo xs ys n acc := if n == 0 then acc else go xs ys (n - 1) (acc + (xs |> list.map pair |> list.filter (\\(a, _) => a != ys) |> list.filter_map (\\(a, b) => if b != ys then Some [a, ys] else Some [b]) |> list.count (\\zs => zs != [ys])))\nkeep xs n acc := if n == 0 then acc else keep xs (n - 1) (xs |> list.map (\\x => [x, n]) |> list.map (\\x => [x, x]))\nmain () := println (show (go [1, 2, 3, 4] [2] N 0, keep [1, 2] N []))\n",
     ];
     for src in programs {
         let [few, many] = ["40", "4_000"].map(|n| {

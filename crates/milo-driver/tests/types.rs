@@ -1084,3 +1084,21 @@ fn a_constructor_defined_twice_is_no_reason_to_panic() {
     let src = "Shape ::= Circle Float | Rect w Float\narea s := case s of\n    | r => 1\n    | Rect w h => 2\ny := [1.0] |> (Rect 2.0 _)\n";
     assert!(!error_codes(src).is_empty());
 }
+
+/// Each function uses the two before it, so walking what they capture as a tree would take forever.
+#[test]
+fn what_functions_capture_stays_small() {
+    let mut src = "Box :: { T: Type; new: Int -> T; get: T -> Int }
+box :> Box = { T :: Int; new n = n; get t = t }
+f0 .{P: Panics} (b: box.T) -> Int = if box.get b < 0 then P.panic \"no\" else 1
+f1 .{P: Panics} (b: box.T) -> Int = f0 b
+"
+    .to_string();
+    for i in 2..60 {
+        src += &format!("f{i} .{{P: Panics}} (b: box.T) -> Int = f{} b + f{} b\n", i - 1, i - 2);
+    }
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("chain.milo", src.as_str());
+    let types = infer_types(&db, file).unwrap_or_else(|d| panic!("{}", render_diagnostics(&db, &d)));
+    assert!(types.iter().any(|b| b.name == "f59"));
+}

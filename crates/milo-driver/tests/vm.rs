@@ -296,7 +296,7 @@ fn an_update_of_a_module_can_be_in_place() {
 step (p: Point) -> Point = { ..p; x = p.x + 1; y = p.x + p.y }
 ";
     reuses(
-        &format!("{step}walk n (p: Point) -> Point = if n == 0 then p else walk (n - 1) (step p)
+        &format!("{step}walk n (p: Point) -> Point = if n == 0 then p else (next := step p; walk (n - 1) next)
 main () := println (show (walk 4 {{ x = 0; y = 0; name = \"a\" }}))\n"),
         "{ x = 4; y = 6; name = \"a\" }\n",
         4,

@@ -1,3 +1,9 @@
+ctor #13 NotFound (arity=1)
+ctor #14 AlreadyExists (arity=1)
+ctor #15 PermissionDenied (arity=1)
+ctor #16 IsDirectory (arity=1)
+ctor #17 NotEmpty (arity=1)
+ctor #18 Closed (arity=1)
 global #0 show_int = <value>
 global #1 in_parentheses = fn#0
 global #2 show_int = <value>

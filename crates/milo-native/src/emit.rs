@@ -4,7 +4,7 @@
 //! where it wants. Who owns what is as in the VM: writing to a register frees what is there,
 //! `Src::TAKE` moves out of one, and a function frees what is left when it returns.
 
-use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, MANYS, PAIRS, PLAIN, SHARED, TRIPLES, TUPLES};
+use crate::kinds::{self, ctor, only, tuple, Facts, Kinds, ANY, CTORS, FULL, MANYS, PAIRS, PLAIN, QUADS, SHARED, TRIPLES, TUPLES};
 use crate::layout::*;
 use crate::image::Address;
 use crate::runtime::Helper;
@@ -35,17 +35,20 @@ const MOST_INLINE: u32 = 8;
 /// What the code of every function needs.
 pub struct Env<'a> {
     pub facts: &'a Facts,
+    pub borrow: &'a crate::borrow::BorrowPlan,
+    pub returns: &'a crate::unbox_ret::ReturnPlan,
     pub chunks: &'a [Chunk],
     pub functions: &'a [Option<milo_ir::FnId>],
     pub config: TargetFrontendConfig,
 }
 
 /// The signature of a function: how many calls wait, its captures, and two words for each
-/// argument. Everything is a jump away from its tail calls, as `CallConv::Tail` promises.
-pub fn signature(arity: usize) -> Signature {
+/// argument. `ret_count` is `1` for normal returns, or `2`/`3` for unboxed tuple returns.
+/// Everything is a jump away from its tail calls, as `CallConv::Tail` promises.
+pub fn signature(arity: usize, ret_count: usize) -> Signature {
     let mut sig = Signature::new(CallConv::Tail);
     sig.params = vec![AbiParam::new(I64); 2 + 2 * arity];
-    sig.returns = vec![AbiParam::new(I64); 2];
+    sig.returns = vec![AbiParam::new(I64); 2 * ret_count];
     sig
 }
 
@@ -64,6 +67,7 @@ struct Emit<'a, 'b> {
     b: FunctionBuilder<'b>,
     vars: Vec<Option<(Variable, Variable)>>,
     regs: Vec<Kinds>,
+    borrowed: Vec<bool>,
     /// The registers that the current instruction has moved the value out of.
     taken: Vec<Reg>,
     blocks: HashMap<u32, Block>,
@@ -103,6 +107,7 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         b,
         vars: vec![None; chunk.regs as usize],
         regs: Vec::new(),
+        borrowed: Vec::new(),
         taken: Vec::new(),
         blocks,
         depth: params[0],
@@ -123,14 +128,23 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
     for (start, regs) in &starts {
         e.b.switch_to_block(e.blocks[start]);
         e.regs = regs.clone();
+        e.borrowed = env.borrow.block_starts[id][start].clone();
         let mut at = *start as usize;
         loop {
             let op = chunk.code[at];
-            e.op(op, at as u32 + 1);
+            if env.returns.fused_return[id].contains(&at) {
+                e.emit_fused_return(op);
+                e.taken.clear();
+                break;
+            }
+            if !env.returns.skip_op[id].contains(&at) {
+                e.op(op, at, at as u32 + 1);
+            }
             e.taken.clear();
             let mut regs = std::mem::take(&mut e.regs);
             let goes_on = env.facts.step(chunk, id, op, &mut regs, &mut |_, _| {});
             e.regs = regs;
+            crate::borrow::step_borrowed(chunk, op, env.borrow.write_borrowed[id][at], &mut e.borrowed);
             at += 1;
             if !goes_on || ends_block(op) {
                 break;
@@ -144,9 +158,12 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
     }
     if let Some(stop) = e.stop {
         e.b.switch_to_block(stop);
+        let ret_count = env.returns.ret_arity[id];
         let kind = e.int(u64::from(STOPPED));
         let zero = e.int(0);
-        e.b.ins().return_(&[kind, zero]);
+        let mut vals = vec![zero; 2 * ret_count];
+        vals[0] = kind;
+        e.b.ins().return_(&vals);
     }
     e.b.seal_all_blocks();
     e.b.finalize(env.config);
@@ -166,6 +183,7 @@ fn ends_block(op: Op) -> bool {
             | Op::JumpField { .. }
             | Op::JumpNotInRange { .. }
             | Op::IterNext { .. }
+            | Op::TryFn { .. }
     )
 }
 
@@ -181,7 +199,7 @@ pub fn emit_entry(arity: usize, func: &mut Function, ctx: &mut FunctionBuilderCo
     func.signature = Signature::new(config.default_call_conv);
     func.signature.params = vec![AbiParam::new(I64); 4];
     let mut b = FunctionBuilder::new(func, ctx);
-    let sig = b.import_signature(signature(arity));
+    let sig = b.import_signature(signature(arity, 1));
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
@@ -372,6 +390,30 @@ impl Emit<'_, '_> {
 
     // ---- Registers -----------------------------------------------------------------------------
 
+    fn is_borrowed(&self, r: Reg) -> bool {
+        self.borrowed[r as usize]
+    }
+
+    fn writes_borrowed(&self, at: usize) -> bool {
+        self.env.borrow.write_borrowed[self.id][at]
+    }
+
+    fn param_borrowed(&self, id: u32, k: usize) -> bool {
+        self.env.borrow.params[id as usize][k]
+    }
+
+    fn skip_retain_at(&self, at: usize) -> bool {
+        self.env.borrow.skip_retain[self.id].contains_key(&at)
+    }
+
+    fn skipped_args_at(&self, at: usize) -> Option<&[bool]> {
+        self.env.borrow.skipped_args[self.id].get(&at).map(Vec::as_slice)
+    }
+
+    fn tail_as_call_at(&self, at: usize) -> bool {
+        self.env.borrow.tail_as_call[self.id].contains_key(&at)
+    }
+
     fn write(&mut self, r: Reg, w0: V, w1: V) {
         let b = &mut self.b;
         let (v0, v1) = *self.vars[r as usize].get_or_insert_with(|| (b.declare_var(I64), b.declare_var(I64)));
@@ -421,7 +463,9 @@ impl Emit<'_, '_> {
     /// Reads an operand to keep it.
     fn get(&mut self, s: Src) -> Val {
         let v = self.see(s);
-        if s.kind() == Src::TAKE {
+        if matches!(s.kind(), Src::COPY | Src::TAKE) && self.is_borrowed(s.index() as Reg) {
+            self.retain(v);
+        } else if s.kind() == Src::TAKE {
             self.taken(s.index() as Reg);
         } else {
             self.retain(v);
@@ -438,9 +482,15 @@ impl Emit<'_, '_> {
         self.taken.push(r);
     }
 
+    fn is_elided(&self, r: Reg) -> bool {
+        self.env.returns.elided_regs[self.id][r as usize]
+    }
+
     fn set(&mut self, r: Reg, v: Val) {
-        let old = self.reg(r);
-        self.release(old);
+        if !self.is_borrowed(r) && !self.is_elided(r) {
+            let old = self.reg(r);
+            self.release(old);
+        }
         self.write(r, v.w0, v.w1);
     }
 
@@ -506,7 +556,10 @@ impl Emit<'_, '_> {
     /// Frees everything that the function has.
     fn release_all(&mut self) {
         for r in 0..self.regs.len() as Reg {
-            let shared = self.regs[r as usize] & SHARED != 0 && !self.taken.contains(&r);
+            let shared = !self.is_borrowed(r)
+                && !self.is_elided(r)
+                && self.regs[r as usize] & SHARED != 0
+                && !self.taken.contains(&r);
             if shared {
                 let v = self.reg(r);
                 self.release(v);
@@ -553,12 +606,16 @@ impl Emit<'_, '_> {
         at
     }
 
-    /// Moves values out of registers in a row.
+    /// Moves values out of registers in a row as owned values.
     fn take_row(&mut self, first: Reg, count: u32) -> Vec<Val> {
         (first..first + count)
             .map(|r| {
                 let v = self.reg(r);
-                self.taken(r);
+                if self.is_borrowed(r) {
+                    self.retain(v);
+                } else {
+                    self.taken(r);
+                }
                 v
             })
             .collect()
@@ -566,10 +623,13 @@ impl Emit<'_, '_> {
 
     // ---- Cells ---------------------------------------------------------------------------------
 
-    /// A cell of 1, 2 or 3 values, in the place of the one that is in `to` if it has no other
+    /// A cell of 1 to 4 values, in the place of the one that is in `to` if it has no other
     /// owner. Then `to` has nothing any more.
     fn cell(&mut self, to: Reg, vals: &[Val]) -> V {
-        let same = [only(CTOR1), PAIRS, TRIPLES][vals.len() - 1];
+        let same = [only(CTOR1), PAIRS, TRIPLES, QUADS][vals.len() - 1];
+        if self.is_borrowed(to) {
+            return self.new_cell(vals);
+        }
         let old = self.reg(to);
         if old.k & same == 0 {
             self.release(old);
@@ -609,7 +669,11 @@ impl Emit<'_, '_> {
 
     /// `cell` for more values. The one that is there has to have as many.
     fn large_cell(&mut self, to: Reg, tag: Option<Tag>, vals: &[Val]) -> V {
-        let old = self.reg(to);
+        let old = if self.is_borrowed(to) {
+            Val { w0: self.int(0), w1: self.int(0), k: only(UNIT) }
+        } else {
+            self.reg(to)
+        };
         let done = self.b.create_block();
         self.b.append_block_param(done, I64);
         if old.k & MANYS != 0 && vals.len() as u32 <= MOST_INLINE {
@@ -652,10 +716,15 @@ impl Emit<'_, '_> {
         match vals {
             [a] => helper!(self, cell1, [a.w0, a.w1], 1)[0],
             [a, b] => helper!(self, cell2, [a.w0, a.w1, b.w0, b.w1], 1)[0],
-            _ => {
+            [_, _, _] => {
                 let at = self.put_row(vals);
                 helper!(self, cell3, [at], 1)[0]
             }
+            [_, _, _, _] => {
+                let at = self.put_row(vals);
+                helper!(self, cell4, [at], 1)[0]
+            }
+            _ => unreachable!("a cell has 1 to 4 values"),
         }
     }
 
@@ -666,11 +735,13 @@ impl Emit<'_, '_> {
         let w0 = u64::from(kind) | u64::from(tag.map_or(0, |t| t.0)) << 32;
         let v = match count {
             0 => {
-                let old = self.reg(to);
-                self.release(old);
+                if !self.is_borrowed(to) {
+                    let old = self.reg(to);
+                    self.release(old);
+                }
                 Val { w0: self.int(w0), w1: self.int(0), k: only(kind) }
             }
-            1..=3 => {
+            1..=4 => {
                 let w1 = self.cell(to, vals);
                 Val { w0: self.int(w0), w1, k: only(kind) | FULL }
             }
@@ -682,16 +753,21 @@ impl Emit<'_, '_> {
         self.write(to, v.w0, v.w1);
     }
 
-    fn unpack(&mut self, of: Reg, first: Reg, mask: u32, size: u32) {
+    fn unpack(&mut self, at: usize, of: Reg, first: Reg, mask: u32, size: u32) {
+        if self.is_borrowed(of) {
+            return self.unpack_borrowed(at, of, first, mask);
+        }
         let v = self.reg(of);
         self.taken(of);
         let parts: Vec<Reg> = (0..32).filter(|i| mask >> i & 1 == 1).collect();
         for i in &parts {
-            let old = self.reg(first + i);
-            self.release(old);
+            if !self.is_borrowed(first + i) {
+                let old = self.reg(first + i);
+                self.release(old);
+            }
         }
         let k = v.k & !FULL;
-        let small = [(only(CTOR1), 1), (PAIRS, 2), (TRIPLES, 3)].into_iter().find(|(of, _)| k & !of == 0);
+        let small = [(only(CTOR1), 1), (PAIRS, 2), (TRIPLES, 3), (QUADS, 4)].into_iter().find(|(of, _)| k & !of == 0);
         // Where the parts start, and how many there are.
         let (at, offset, count) = match small {
             Some((_, count)) => (v.w1, OWNED, count),
@@ -737,6 +813,37 @@ impl Emit<'_, '_> {
         self.b.switch_to_block(done);
     }
 
+    /// Unpacks fields from a borrowed value without touching its refcount or emptying its cell.
+    fn unpack_borrowed(&mut self, at: usize, of: Reg, first: Reg, mask: u32) {
+        let v = self.reg(of);
+        let parts: Vec<Reg> = (0..32).filter(|i| mask >> i & 1 == 1).collect();
+        let out_borrowed = self.writes_borrowed(at);
+        let k = v.k & !FULL;
+        let small = only(CTOR1) | PAIRS | TRIPLES | QUADS;
+        let (ptr, offset) = if k & !small == 0 {
+            (Some(v.w1), OWNED)
+        } else if k & !MANYS == 0 {
+            (Some(self.load(v.w1, MANY)), 0)
+        } else {
+            (None, 0)
+        };
+        for i in parts {
+            let part = match ptr {
+                Some(ptr) => self.value_at(ptr, offset + 16 * i as i32, ANY),
+                None => {
+                    let idx = self.int(i.into());
+                    let w = helper!(self, part_borrowed, [v.w0, v.w1, idx], 2);
+                    self.val(w[0], w[1], ANY)
+                }
+            };
+            let dst = first + i;
+            if !out_borrowed {
+                self.retain(part);
+            }
+            self.set(dst, part);
+        }
+    }
+
     /// The same for a value that can be of several sizes, or that has many parts.
     fn unpack_any(&mut self, v: Val, of: Reg, first: Reg, parts: &[Reg], mask: u32) {
         // The first register of the row is for the value.
@@ -779,7 +886,9 @@ impl Emit<'_, '_> {
         match self.direct.get(&id) {
             Some(f) => *f,
             None => {
-                let signature = self.b.import_signature(signature(self.env.chunks[id as usize].arity.into()));
+                let arity = self.env.chunks[id as usize].arity.into();
+                let ret_count = self.env.returns.ret_arity[id as usize];
+                let signature = self.b.import_signature(signature(arity, ret_count));
                 let name = UserExternalName { namespace: FUNCTIONS, index: id };
                 let name = ExternalName::user(self.b.func.declare_imported_user_function(name));
                 let f = self.b.import_function(ExtFuncData { name, signature, colocated: true, patchable: false });
@@ -789,20 +898,211 @@ impl Emit<'_, '_> {
         }
     }
 
-    fn call_known(&mut self, to: Reg, id: u32, first: Reg, captures: V) {
-        let vals = self.take_row(first, self.env.chunks[id as usize].arity.into());
+    fn call_known(&mut self, at: usize, to: Reg, id: u32, first: Reg, captures: V) {
+        let arity = self.env.chunks[id as usize].arity as usize;
+        let skipped = self.skipped_args_at(at).map(|s| s.to_vec());
+        let mut vals = Vec::with_capacity(arity);
+        let mut release_after = Vec::new();
+        for k in 0..arity {
+            let r = first + k as Reg;
+            let v = self.reg(r);
+            if self.param_borrowed(id, k) {
+                if !self.is_borrowed(r) {
+                    self.taken(r);
+                    let was_skipped = skipped.as_ref().is_some_and(|s| s[k]);
+                    if !was_skipped {
+                        release_after.push(v);
+                    }
+                }
+            } else if self.is_borrowed(r) {
+                self.retain(v);
+            } else {
+                self.taken(r);
+            }
+            vals.push(v);
+        }
         let depth = self.check_depth();
         let mut args = vec![depth, captures];
         args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
         let f = self.function(id);
         let call = self.b.ins().call(f, &args);
         let words = self.b.inst_results(call).to_vec();
-        let v = self.checked(words, self.env.facts.results[id as usize]);
-        self.set(to, v);
+        let ret_count = self.env.returns.ret_arity[id as usize];
+        if ret_count == 1 {
+            let v = self.checked(words, self.env.facts.results[id as usize]);
+            for arg in release_after {
+                self.release(arg);
+            }
+            self.set(to, v);
+        } else {
+            self.go_on(words[0]);
+            for arg in release_after {
+                self.release(arg);
+            }
+            if let Some(fused) = self.env.returns.call_fused[self.id].get(&at).cloned() {
+                match fused {
+                    crate::unbox_ret::FusedCall::Unpack { dst, mask } => {
+                        let to_overwritten = (0..ret_count)
+                            .any(|i| (mask >> i) & 1 == 1 && dst + i as Reg == to);
+                        if !to_overwritten {
+                            let zero = self.int(0);
+                            self.set(to, Val { w0: zero, w1: zero, k: only(UNIT) });
+                            self.taken.push(to);
+                        }
+                        for i in 0..ret_count {
+                            let elem = Val { w0: words[2 * i], w1: words[2 * i + 1], k: ANY };
+                            if (mask >> i) & 1 == 1 {
+                                self.set(dst + i as Reg, elem);
+                            } else {
+                                self.release(elem);
+                            }
+                        }
+                    }
+                    crate::unbox_ret::FusedCall::TupleGets { gets } => {
+                        // `to` is completely elided (`is_elided(to) == true`).
+                        for i in 0..ret_count {
+                            let elem = Val { w0: words[2 * i], w1: words[2 * i + 1], k: ANY };
+                            let dsts: Vec<Reg> = gets.iter().filter(|&&(_, idx)| idx == i).map(|&(d, _)| d).collect();
+                            if dsts.is_empty() {
+                                self.release(elem);
+                            } else {
+                                for &dst in &dsts[1..] {
+                                    self.retain(elem);
+                                    self.set(dst, elem);
+                                }
+                                self.set(dsts[0], elem);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let elems: Vec<Val> = (0..ret_count)
+                    .map(|i| Val { w0: words[2 * i], w1: words[2 * i + 1], k: ANY })
+                    .collect();
+                self.make(to, None, &elems);
+            }
+        }
     }
 
-    fn tail_call_known(&mut self, id: u32, first: Reg, captures: V) {
-        let vals = self.take_row(first, self.env.chunks[id as usize].arity.into());
+    /// Emits a fused `Tuple2`/`Tuple` + `Return` for an unboxed-tuple-returning function, avoiding
+    /// heap allocation of the returned tuple cell.
+    fn emit_fused_return(&mut self, op: Op) {
+        let vals = match op {
+            Op::Tuple2 { a, b, .. } => vec![self.get(a), self.get(b)],
+            Op::Tuple { first, count, .. } => self.take_row(first, count),
+            _ => unreachable!("only Tuple2/Tuple are fused with Return"),
+        };
+        self.release_all();
+        self.release_captures();
+        let words: Vec<V> = vals.iter().flat_map(|v| [v.w0, v.w1]).collect();
+        self.b.ins().return_(&words);
+    }
+
+    /// Unpacks an already-boxed `Tuple2`/`Tuple3` and returns its elements unboxed.
+    fn return_unboxed_tuple(&mut self, value: Src, k: usize) {
+        let v = self.get(value);
+        let (own, copy, done) = (self.b.create_block(), self.b.create_block(), self.b.create_block());
+        for _ in 0..2 * k {
+            self.b.append_block_param(done, I64);
+        }
+        let owners = self.load(v.w1, 0);
+        let one = self.b.ins().icmp_imm_s(IntCC::Equal, owners, 1);
+        self.b.ins().brif(one, own, &[], copy, &[]);
+
+        self.b.switch_to_block(own);
+        let mut own_args = Vec::with_capacity(2 * k);
+        for i in 0..k {
+            let offset = OWNED + 16 * i as i32;
+            let part = self.value_at(v.w1, offset, ANY);
+            let unit = self.b.ins().iconst(I32, 0);
+            self.b.ins().store(TRUSTED, unit, v.w1, offset);
+            own_args.push(BlockArg::Value(part.w0));
+            own_args.push(BlockArg::Value(part.w1));
+        }
+        helper!(self, drop_value, [v.w0, v.w1], 0);
+        self.b.ins().jump(done, &own_args);
+
+        self.b.switch_to_block(copy);
+        let mut copy_args = Vec::with_capacity(2 * k);
+        for i in 0..k {
+            let offset = OWNED + 16 * i as i32;
+            let part = self.value_at(v.w1, offset, ANY);
+            self.retain(part);
+            copy_args.push(BlockArg::Value(part.w0));
+            copy_args.push(BlockArg::Value(part.w1));
+        }
+        let fewer = self.b.ins().iadd_imm_s(owners, -1);
+        self.store(fewer, v.w1, 0);
+        self.b.ins().jump(done, &copy_args);
+
+        self.b.switch_to_block(done);
+        let words = self.b.block_params(done).to_vec();
+        self.release_all();
+        self.release_captures();
+        self.b.ins().return_(&words);
+    }
+
+    fn take_tail_args(&mut self, id: u32, first: Reg) -> Vec<Val> {
+        let arity = self.env.chunks[id as usize].arity as usize;
+        (0..arity)
+            .map(|k| {
+                let r = first + k as Reg;
+                let v = self.reg(r);
+                if self.param_borrowed(id, k) {
+                    // Soundness guarantees `r` is already borrowed or plain.
+                    v
+                } else if self.is_borrowed(r) {
+                    self.retain(v);
+                    v
+                } else {
+                    self.taken(r);
+                    v
+                }
+            })
+            .collect()
+    }
+
+    /// Acyclic tail call that passes owned argument(s) to borrowed parameter(s): calls `id`,
+    /// releases those arguments and the caller's frame after `id` returns, and returns the result.
+    fn tail_call_releasing(&mut self, id: u32, first: Reg, captures: V) {
+        let arity = self.env.chunks[id as usize].arity as usize;
+        let mut vals = Vec::with_capacity(arity);
+        let mut release_after = Vec::new();
+        for k in 0..arity {
+            let r = first + k as Reg;
+            let v = self.reg(r);
+            if self.param_borrowed(id, k) {
+                if !self.is_borrowed(r) {
+                    self.taken(r);
+                    release_after.push(v);
+                }
+            } else if self.is_borrowed(r) {
+                self.retain(v);
+            } else {
+                self.taken(r);
+            }
+            vals.push(v);
+        }
+        let depth = self.check_depth();
+        let mut args = vec![depth, captures];
+        args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
+        let f = self.function(id);
+        let call = self.b.ins().call(f, &args);
+        let words = self.b.inst_results(call).to_vec();
+        self.go_on(words[0]);
+        for arg in release_after {
+            self.release(arg);
+        }
+        self.release_all();
+        self.release_captures();
+        self.b.ins().return_(&words);
+    }
+
+    fn tail_call_known(&mut self, at: usize, id: u32, first: Reg, captures: V) {
+        if self.tail_as_call_at(at) {
+            return self.tail_call_releasing(id, first, captures);
+        }
+        let vals = self.take_tail_args(id, first);
         self.release_all();
         if id as usize == self.id {
             // What was freed must not be there when the function starts again.
@@ -1127,11 +1427,16 @@ impl Emit<'_, '_> {
         };
     }
 
-    fn op(&mut self, op: Op, next: u32) {
+    fn op(&mut self, op: Op, at: usize, next: u32) {
         match op {
             Op::Move { to, from } => {
-                let v = self.get(from);
-                self.set(to, v);
+                if self.writes_borrowed(at) || self.skip_retain_at(at) {
+                    let v = self.see(from);
+                    self.set(to, v);
+                } else {
+                    let v = self.get(from);
+                    self.set(to, v);
+                }
             }
             Op::Global { to, slot } => {
                 let k = self.env.facts.globals[slot as usize];
@@ -1197,7 +1502,11 @@ impl Emit<'_, '_> {
             Op::Module { to, spec, first } => {
                 let fields = self.chunk.modules[spec as usize].shape.names.len() as u32;
                 let vals = self.take_row(first, fields);
-                let old = self.reg(to);
+                let old = if self.is_borrowed(to) {
+                    Val { w0: self.int(0), w1: self.int(0), k: only(UNIT) }
+                } else {
+                    self.reg(to)
+                };
                 let at = self.put_row(&vals);
                 let spec = self.address(Address::Module(spec));
                 let v = helper!(self, module, [spec, at, old.w0, old.w1], 2);
@@ -1232,7 +1541,7 @@ impl Emit<'_, '_> {
             Op::TupleGet { to, tuple: from, index } => {
                 let v = self.see(from);
                 let done = self.join();
-                for of in [only(TUPLE2) | only(TUPLE3), only(TUPLE_N)].into_iter().filter(|of| v.k & of != 0) {
+                for of in [only(TUPLE2) | only(TUPLE3) | only(TUPLE4), only(TUPLE_N)].into_iter().filter(|of| v.k & of != 0) {
                     if index >= 4 && of != only(TUPLE_N) {
                         continue;
                     }
@@ -1248,9 +1557,11 @@ impl Emit<'_, '_> {
                         let long = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThan, len, i64::from(index));
                         self.b.ins().trapz(long, NEVER);
                     }
-                    let (at, offset) = if of == only(TUPLE_N) { (self.load(v.w1, MANY), 0) } else { (v.w1, OWNED) };
-                    let part = self.value_at(at, offset + 16 * index as i32, ANY);
-                    self.retain(part);
+                    let (ptr, offset) = if of == only(TUPLE_N) { (self.load(v.w1, MANY), 0) } else { (v.w1, OWNED) };
+                    let part = self.value_at(ptr, offset + 16 * index as i32, ANY);
+                    if !self.writes_borrowed(at) {
+                        self.retain(part);
+                    }
                     self.give(done, part.w0, part.w1);
                     self.b.switch_to_block(next);
                 }
@@ -1268,15 +1579,18 @@ impl Emit<'_, '_> {
             }
             Op::GetField { to, module, field } => {
                 let v = self.see(module);
+                let borrowed = self.writes_borrowed(at);
                 let done = self.join();
                 let mut other = None;
                 if v.k & only(MODULE) != 0 {
                     let index = self.field(v, field, &mut other);
                     let values = self.load(v.w1, MODULE_VALUES);
                     let offset = self.b.ins().ishl_imm_s(index, 4);
-                    let at = self.b.ins().iadd(values, offset);
-                    let part = self.value_at(at, 0, ANY);
-                    self.retain(part);
+                    let ptr = self.b.ins().iadd(values, offset);
+                    let part = self.value_at(ptr, 0, ANY);
+                    if !borrowed {
+                        self.retain(part);
+                    }
                     self.give(done, part.w0, part.w1);
                 } else {
                     let block = self.b.create_block();
@@ -1285,7 +1599,11 @@ impl Emit<'_, '_> {
                 }
                 self.b.switch_to_block(other.expect("the shape may be another one"));
                 let (runtime, field) = (self.runtime(), self.address(Address::Field(field)));
-                let part = helper!(self, get_field, [runtime, v.w0, v.w1, field], 2);
+                let part = if borrowed {
+                    helper!(self, get_field_borrowed, [runtime, v.w0, v.w1, field], 2)
+                } else {
+                    helper!(self, get_field, [runtime, v.w0, v.w1, field], 2)
+                };
                 self.go_on(part[0]);
                 self.give(done, part[0], part[1]);
                 let v = self.joined(done, ANY);
@@ -1293,29 +1611,38 @@ impl Emit<'_, '_> {
             }
             Op::Part { to, of, index } => {
                 let v = self.reg(of);
-                let small = only(CTOR1) | PAIRS | TRIPLES;
+                let borrowed = self.writes_borrowed(at);
+                let small = only(CTOR1) | PAIRS | TRIPLES | QUADS;
                 let part = if v.k & !small & !FULL == 0 {
                     let part = self.value_at(v.w1, OWNED + 16 * index as i32, ANY);
-                    self.retain(part);
+                    if !borrowed {
+                        self.retain(part);
+                    }
                     part
                 } else if v.k & !MANYS & !FULL == 0 {
-                    let at = self.load(v.w1, MANY);
-                    let part = self.value_at(at, 16 * index as i32, ANY);
-                    self.retain(part);
+                    let ptr = self.load(v.w1, MANY);
+                    let part = self.value_at(ptr, 16 * index as i32, ANY);
+                    if !borrowed {
+                        self.retain(part);
+                    }
                     part
                 } else {
                     let index = self.int(index.into());
-                    let part = helper!(self, part, [v.w0, v.w1, index], 2);
+                    let part = if borrowed {
+                        helper!(self, part_borrowed, [v.w0, v.w1, index], 2)
+                    } else {
+                        helper!(self, part, [v.w0, v.w1, index], 2)
+                    };
                     self.val(part[0], part[1], ANY)
                 };
                 self.set(to, part);
             }
-            Op::Unpack { of, first, mask, size } => self.unpack(of, first, mask, size.into()),
+            Op::Unpack { of, first, mask, size } => self.unpack(at, of, first, mask, size.into()),
 
             Op::JumpNotTuple { value, len, at } => {
                 let v = self.reg(value);
                 let is = self.is(v, only(tuple(len)));
-                if len > 3 && v.k & only(TUPLE_N) != 0 {
+                if len > 4 && v.k & only(TUPLE_N) != 0 {
                     if let Some(is) = is {
                         let many = self.b.create_block();
                         let at = self.blocks[&at];
@@ -1523,7 +1850,7 @@ impl Emit<'_, '_> {
                     let depth = self.check_depth();
                     let mut args = vec![depth, captures];
                     args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
-                    let sig = self.b.import_signature(signature(count.into()));
+                    let sig = self.b.import_signature(signature(count.into(), 1));
                     let call = self.b.ins().call_indirect(sig, code, &args);
                     let v = self.b.inst_results(call).to_vec();
                     self.go_on(v[0]);
@@ -1544,11 +1871,41 @@ impl Emit<'_, '_> {
             }
             Op::CallFn { to, id, first } => {
                 let none = self.int(0);
-                self.call_known(to, id, first, none);
+                self.call_known(at, to, id, first, none);
+            }
+            Op::TryFn { id, first, failed } => {
+                let vals = self.take_row(first, self.env.chunks[id as usize].arity.into());
+                let failed = self.blocks[&failed];
+                let (runtime, call, careful) = (self.runtime(), self.b.create_block(), self.cold());
+                let has_failed = self.b.ins().uload8(I64, TRUSTED, runtime, std::mem::offset_of!(crate::runtime::Runtime, failed) as i32);
+                self.b.ins().brif(has_failed, careful, &[], call, &[]);
+                self.b.switch_to_block(careful);
+                vals.iter().for_each(|v| self.release(*v));
+                self.b.ins().jump(failed, &[]);
+
+                self.b.switch_to_block(call);
+                let mut args = vec![self.check_depth(), self.int(0)];
+                args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
+                let f = self.function(id);
+                let words = self.b.ins().call(f, &args);
+                let &[w0, w1] = self.b.inst_results(words) else { unreachable!("one value") };
+                let (stopped, done) = (self.cold(), self.b.create_block());
+                let kind = self.b.ins().ireduce(I32, w0);
+                let is = self.b.ins().icmp_imm_s(IntCC::Equal, kind, i64::from(STOPPED));
+                self.b.ins().brif(is, stopped, &[], done, &[]);
+                self.b.switch_to_block(stopped);
+                helper!(self, attempt_failed, [runtime], 0);
+                self.b.ins().jump(failed, &[]);
+
+                self.b.switch_to_block(done);
+                let v = self.val(w0, w1, self.env.facts.results[id as usize]);
+                self.set(first, v);
+                let next = self.blocks[&next];
+                self.b.ins().jump(next, &[]);
             }
             Op::CallSibling { to, id, first } => {
                 let captures = self.own_captures();
-                self.call_known(to, id, first, captures);
+                self.call_known(at, to, id, first, captures);
             }
             Op::CallBuiltin { to, builtin, arg } => {
                 let v = self.see(arg);
@@ -1569,7 +1926,7 @@ impl Emit<'_, '_> {
                     self.release_captures();
                     let mut args = vec![self.depth, captures];
                     args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
-                    let sig = self.b.import_signature(signature(count.into()));
+                    let sig = self.b.import_signature(signature(count.into(), 1));
                     self.b.ins().return_call_indirect(sig, code, &args);
                 } else {
                     let block = self.b.create_block();
@@ -1588,17 +1945,29 @@ impl Emit<'_, '_> {
             Op::TailFn { id, first } => {
                 // A function that calls itself keeps its captures.
                 if id as usize != self.id {
-                    self.tail_call_other(id, first);
+                    self.tail_call_other(at, id, first);
                 } else {
-                    self.tail_call_known(id, first, self.captures);
+                    self.tail_call_known(at, id, first, self.captures);
                 }
             }
-            Op::TailSibling { id, first } => self.tail_call_known(id, first, self.captures),
+            Op::TailSibling { id, first } => {
+                if self.tail_as_call_at(at) {
+                    let captures = self.own_captures();
+                    self.tail_call_releasing(id, first, captures);
+                } else {
+                    self.tail_call_known(at, id, first, self.captures);
+                }
+            }
             Op::Return { value } => {
-                let v = self.get(value);
-                self.release_all();
-                self.release_captures();
-                self.b.ins().return_(&[v.w0, v.w1]);
+                let k = self.env.returns.ret_arity[self.id];
+                if k > 1 {
+                    self.return_unboxed_tuple(value, k);
+                } else {
+                    let v = self.get(value);
+                    self.release_all();
+                    self.release_captures();
+                    self.b.ins().return_(&[v.w0, v.w1]);
+                }
             }
             Op::Enter | Op::Leave { .. } => unreachable!("only the VM watches functions"),
             Op::Todo => {
@@ -1616,10 +1985,12 @@ impl Emit<'_, '_> {
     }
 
     /// A tail call of a function without captures, from one that may have some.
-    fn tail_call_other(&mut self, id: u32, first: Reg) {
+    fn tail_call_other(&mut self, at: usize, id: u32, first: Reg) {
         let none = self.int(0);
-        if self.env.facts.captured[self.id] {
-            let vals = self.take_row(first, self.env.chunks[id as usize].arity.into());
+        if self.tail_as_call_at(at) {
+            self.tail_call_releasing(id, first, none);
+        } else if self.env.facts.captured[self.id] {
+            let vals = self.take_tail_args(id, first);
             self.release_all();
             self.release_captures();
             let mut args = vec![self.depth, none];
@@ -1627,7 +1998,7 @@ impl Emit<'_, '_> {
             let f = self.function(id);
             self.b.ins().return_call(f, &args);
         } else {
-            self.tail_call_known(id, first, none);
+            self.tail_call_known(at, id, first, none);
         }
     }
 }

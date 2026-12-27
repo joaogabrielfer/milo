@@ -53,6 +53,8 @@ module.exports = grammar({
     [$._primary, $._any_ident],
     [$._primary, $.qualified_upper],
     [$._primary, $._type_atom],
+    [$._primary, $.negative_type],
+    [$.range_pattern, $.negative_type],
     [$._atom_pattern, $._type_atom],
     [$.module_pattern, $.signature_type],
     [$.type_param, $.qualified_upper],
@@ -636,8 +638,12 @@ module.exports = grammar({
         $.difference_type,
         $.tuple_type,
         $.type_named,
+        // A negative number is one literal: `LOW :: -5`.
+        $.negative_type,
         $._type_atom
       ),
+
+    negative_type: ($) => seq("-", choice($.integer, $.float)),
 
     function_type: ($) =>
       prec.right(

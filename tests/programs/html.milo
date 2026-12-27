@@ -1,0 +1,55 @@
+// `std.html`, `std.css` and `std.atom`.
+
+use std.html.*
+use std { atom, css }
+use css.*
+
+@expect = ("red", "div_by_zero", ["sm", "md"])
+names := (atom.name $red, atom.name $div_by_zero, map [$sm, $md] atom.name)
+
+// ---- html ----------------------------------------------------------------------
+
+@expect = "<p>a</p>"
+text := render (p {} "a")
+
+@expect = "<ul><li>1</li><li>2</li><li><b>3</b></li></ul>"
+nested := render (ul {} [li {} "1", [li {} ["2"], [li {} (element "b" {} "3")]]])
+
+@expect = "<p>&lt;b&gt; &amp; &quot;c&quot;</p>"
+escaped := render (p {} "<b> & \"c\"")
+
+@expect = "<p><b>x</b></p>"
+trusted := render (p {} (Raw "<b>x</b>"))
+
+@expect = "<a class=\"big p-1\" id=\"i\" href=\"/?a=1&amp;b=2\" title=\"t\" lang=\"pt\">x</a>"
+attributes := render (a { lang = "pt"; title = "t"; href = "/?a=1&b=2"; id = "i"; css = [Pad 1]; class = $big } "x")
+
+@expect = "<!doctype html><html lang=\"en\"><head><title>T</title><link rel=\"stylesheet\" href=\"/a.css\"></head><body>x</body></html>"
+page := render (document "T" [stylesheet "/a.css"] "x")
+
+@expect = "<!doctype html><html lang=\"en\"><head><title>T</title><style>.flex { display: flex }</style></head><body><div class=\"flex\">x</div></body></html>"
+styled_page := render (document "T" [] (div { css = [Flex] } "x"))
+
+// ---- css -----------------------------------------------------------------------
+
+classes styles := styles |> normalize |> map class_name
+
+@expect = ["flex", "p-2", "md:hover:text-red-500", "[--x:a_b]"]
+class_names := classes [Pad 4, Flex, Pad 2, At $md [On $hover [Fg $red 500]], Decl "--x" "a b"]
+
+// The same property with other variants is another utility.
+@expect = ["p-4", "hover:p-1", "md:p-3"]
+variants := classes [Pad 4, On $hover [Pad 2, Pad 1], At $md [Pad 3]]
+
+@expect = ".p-4 { padding: 1.0rem }\n.first\\:bg-white:first-child { background-color: #fff }\n@media (min-width: 640px) { .sm\\:p-2 { padding: 0.5rem } }\n@media (min-width: 1280px) { .xl\\:p-6 { padding: 1.5rem } }"
+rules := sheet [At $xl [Pad 6], Pad 4, At $sm [Pad 2], Pad 4, On $first [BgPlain $white]]
+
+@expect = "@media (prefers-color-scheme: dark) { .dark\\:shadow-none { box-shadow: none } }"
+dark := sheet [On $dark [Shadow $none]]
+
+// What a style says can't end the `<style>` element.
+@expect = False
+contained := (
+    bad := div { css = [Decl "content" "\"</style>\""] } "x";
+    render (document "T" [] bad) |> std.string.contains "\"</style>"
+)

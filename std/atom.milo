@@ -1,0 +1,6 @@
+/// Atoms: names that are only themselves, such as `$red`.
+@module.doc = "Functions on atoms"
+
+/// The text of the name, without the `$`: `name $red` is `"red"`.
+@builtin
+name: Atom -> String

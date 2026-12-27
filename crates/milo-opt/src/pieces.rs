@@ -112,7 +112,7 @@ fn inputs(e: &mut IrExpr) -> Option<Vec<u16>> {
 }
 
 /// Shows `f` each local in `e`, with whether it gets its value there.
-fn each_slot(e: &mut IrExpr, f: &mut dyn FnMut(&mut u16, bool)) {
+pub(crate) fn each_slot(e: &mut IrExpr, f: &mut dyn FnMut(&mut u16, bool)) {
     bottom_up(e, &mut |x| match &mut x.kind {
         IrExprKind::Local(s) => f(s, false),
         IrExprKind::MakeClosure { captures, .. } => captures.iter_mut().for_each(|c| {

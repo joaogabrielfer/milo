@@ -286,7 +286,7 @@ const BUILTIN_TYPES: &[(&str, usize)] = &[
 /// Prelude names that exist in `docs/` but not in the checker: signatures (M4, M5), and the
 /// kind `Type`.
 const PLANNED_TYPES: &[&str] = &[
-    "Files", "Logs", "Type",
+    "Files", "Type",
 ];
 
 const DUMMY: Span = Span::dummy();
@@ -1851,7 +1851,12 @@ impl Checker {
                     Some(v)
                 }
             },
-            PatKind::Int(_) | PatKind::Range { .. } => Some(prim(Prim::Int, sp)),
+            PatKind::Int(_) => Some(prim(Prim::Int, sp)),
+            PatKind::Range { start, end, .. } => {
+                self.check_bound(start);
+                self.check_bound(end);
+                Some(prim(Prim::Int, sp))
+            }
             PatKind::Float(_) => Some(prim(Prim::Float, sp)),
             PatKind::String(_) => Some(prim(Prim::String, sp)),
             PatKind::Atom(a) => Some(mk(TyKind::AtomLit(Rc::from(a.as_str())), sp)),

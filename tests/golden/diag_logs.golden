@@ -1,0 +1,60 @@
+==== a value can't log ====
+error[$unresolvedImplicit]: no implicit gives `L: Logs`
+  --> main.milo:1:6
+  |
+1 | x := std.log.info "a"
+  |      ^^^^^^^^^^^^ `log.info` needs it
+  |
+  = help: define one with `@implicit`, or pass one, as in `log.info.{…}`
+
+==== not a level ====
+error[$typeMismatch]: mismatched types in argument 1 of `at_least`
+  --> main.milo:2:31
+  |
+2 | main () := (implicit at_least $warning; log $fatal "a")
+  |                               ^^^^^^^^ expected `$debug | $info | $warn | $error`, found `$warning`
+  ::: std/log.milo:8:10
+  |
+8 | Level :: $debug | $info | $warn | $error
+  |          ------------------------------- `$debug | $info | $warn | $error` is expected because of this
+
+error[$typeMismatch]: mismatched types in argument 1 of `log`
+  --> main.milo:2:45
+  |
+2 | main () := (implicit at_least $warning; log $fatal "a")
+  |                                             ^^^^^^ expected `$debug | $info | $warn | $error`, found `$fatal`
+  ::: std/log.milo:8:10
+  |
+8 | Level :: $debug | $info | $warn | $error
+  |          ------------------------------- `$debug | $info | $warn | $error` is expected because of this
+
+==== not in the list of effects ====
+error[$unresolvedImplicit]: no implicit gives `L: Logs`
+  --> main.milo:1:22
+  |
+1 | f (n: Int) -> Int = (std.log.info "a"; n)
+  |                      ^^^^^^^^^^^^ `log.info` needs it
+  |
+  = help: define one with `@implicit`, or list it as a parameter: `f .{L: Logs}`
+
+==== not a text ====
+error[$typeMismatch]: mismatched types in argument 1 of `std.log.info`
+   --> main.milo:1:25
+   |
+ 1 | main () := std.log.info 5
+   |                         ^ expected `String`, found `Int`
+   ::: std/log.milo:16:27
+   |
+16 | info .{L: Logs} (message: String) -> () = L.log $info message
+   |                           ------ `String` is expected because of this
+
+==== two loggers in one block ====
+error[$ambiguousImplicit]: more than one implicit fits `L: Logs`
+  --> main.milo:2:59
+  |
+2 | main () := (implicit at_least $warn; implicit within "a"; info "b")
+  |                      -------------- this one fits
+  |                                               ---------- this one fits
+  |                                                           ^^^^ `log.info` needs one
+  |
+  = help: give one of them a name to choose it with `.{…}`, or register it in a narrower scope

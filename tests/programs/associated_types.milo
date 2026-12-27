@@ -100,3 +100,10 @@ listed_int := listed 5
 // A local value of such a type.
 @expect = 12
 local_module := (f: .{S: Times 'A 'B} -> ('A, 'B) -> S.R = \a b => times a b; f 3 4)
+
+// `R` is what the module is for here, and callers choose it.
+summed .{S: Add 'T 'T & { R :: 'T }} (a: 'T) -> 'T = S.add a a
+passed_on .{S: Add 'T 'T & { R :: 'T }} (a: 'T) -> 'T = summed a
+
+@expect = (6, 3.0)
+passed := (passed_on 3, passed_on 1.5)

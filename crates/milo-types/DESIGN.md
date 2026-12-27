@@ -488,6 +488,7 @@ In a signature written in place (`f (m: { id: 'A -> 'A })`), the variables belon
 | `Only(captures)` | It is as pure as these: a name, where it is used, and its type | A definition or a lambda |
 
 - **Captures are types,** so generalizing and instantiating copies them (`map_parts`, `extrude`, `freshen`, `compact`). That is all that `compose f g := \x => g (f x)` needs. They aren't in `parts`, which the walks over what a type means use. A capture that can't carry anything isn't recorded, so most functions have none.
+- **A captured function is only what it holds** (`what_it_holds`). Its parameters and its result say nothing about purity, and with them each function would have the types of all the ones below it, copied at every use. A type without variables, abstract ones included, stays one shared node.
 - **`constrain_purity` runs before the rest of `constrain`.** `T <: Pure Any` follows the captures, and a variable keeps the bound. The names that it went through become the trail of `MismatchKind::Impure`.
 - **Two bits of each node** (`Has`) answer for most types that they are plain, without a walk. A type with a declaration asks `Solver::contents`: whether its values have a function in them, and which of its parameters.
 - **`Frame` collects what a function uses** (`infer/purity.rs`), one for each function around the name. `geo.area` replaces `geo`. A function doesn't capture itself, and another one of its group is a variable until the group is done (`Together`).

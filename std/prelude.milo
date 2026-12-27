@@ -178,6 +178,43 @@ terminal_err .{T: Terminal} -> Writes $err = {
     write text = T.print $err text
 }
 
+/// Messages about what a program does, each with a level that says how much it matters. `std.log`
+/// has the functions that use it.
+Logs :: { log: ($debug | $info | $warn | $error, String) -> () }
+
+/// One line for each message on `$err`: the time in UTC, the level and the message. A message that can't
+/// be written is lost: logging never makes a program fail.
+@implicit
+stderr_log .{W: Writes $err; C: Clock} -> Logs = {
+    log level message = (
+        name := case level of
+            | $debug => "debug"
+            | $info => "info"
+            | $warn => "warn"
+            | $error => "error";
+        _ := W.write "$(date_text (C.now ())) $(name) $(message)\n";
+        ()
+    )
+}
+
+/// `2026-12-26T19:42:55Z` for a time in milliseconds since the start of 1970.
+@private
+date_text (time: Int) -> String = (
+    // Counted from the first of March of the year 0, so a leap day is the last one of its year.
+    seconds := (time + 719_468 * 86_400_000) / 1000;
+    days := seconds / 86_400;
+    // 400 years always have the same number of days.
+    day_of_era := days % 146_097;
+    year_of_era := (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    day_of_year := day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    month := (5 * day_of_year + 2) / 153;
+    day := day_of_year - (153 * month + 2) / 5 + 1;
+    year := days / 146_097 * 400 + year_of_era + (if month < 10 then 0 else 1);
+    two n := if n < 10 then "0$(n)" else "$(n)";
+    date := "$(year)-$(two (if month < 10 then month + 3 else month - 9))-$(two day)";
+    "$(date)T$(two (seconds / 3600 % 24)):$(two (seconds / 60 % 60)):$(two (seconds % 60))Z"
+)
+
 // ---- Errors --------------------------------------------------------------------
 
 /// Works on `Fallible`, `Status`, and `Result`, because all three share `Err`.

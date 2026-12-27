@@ -28,11 +28,15 @@ Every function takes the value that it works on first, so pipelines read from le
 |---|---|
 | `std.list` | `fold`, `length`, `is_empty`, `sum`, `join`, `all`, `any`, `contains`, `count` · `first`, `last`, `at`, `find`, `find_map`, `min`, `max` · `map`, `filter`, `filter_map`, `flat_map`, `flatten`, `partition`, `zip`, `enumerate` · `reverse`, `take`, `drop`, `split_at`, `take_while`, `drop_while`, `repeat` · `sort`, `sort_by`, `sort_with`, `dedupe`, `dedupe_by` |
 | `std.string` | `length`, `is_empty`, `chars`, `lines`, `split`, `split_once`, `take`, `drop`, `split_at`, `replace`, `contains`, `starts_with`, `ends_with`, `without_start`, `without_end`, `trim`, `to_lower`, `to_upper`, `repeat` |
-| `std.int` | `add`, `sub`, `mul`, `min`, `max`, `clamp`, `abs`, `parse`, `to_string` |
+| `std.int` | `add`, `sub`, `mul`, `min`, `max`, `clamp`, `abs`, `parse`, `to_string`, and the constants `MIN` and `MAX` |
 | `std.float` | `from_int`, `to_int`, `parse`, `to_string`, `floor`, `ceil`, `round`, `sqrt`, `min`, `max`, `abs` |
 | `std.option` | `is_some`, `is_none`, `and_then`, `or_else`, `filter`, `ok_or`, `to_list` |
 | `std.range` | `length`, `is_empty`, `contains`, `reverse`, `step`, `to_list` |
 | `std.sequence` | `fold`, `length`, `to_list`, `equal`, for anything with a `Sequence` · `unsnoc` and `Snoc`, for the end of a list |
+| `std.atom` | `name`, the text of an atom without its `$` |
+| `std.html` | `Html`, `Attrs`, `Content` · `element` and one function for each common tag, `stylesheet`, `document` · `render`, `escape`, `styles_of` |
+| `std.css` | `Style` and its constructors · `sheet`, `class_name`, `normalize`, `utilities` |
+| `std.log` | `debug`, `info`, `warn`, `error`, `log` · `at_least`, `within`, `silent` · `Level`, `severity` |
 | `std.queue` | `Queue`, `empty`, `push`, `uncons`, and `banker`, another implementation |
 
 The comments in each file say what its functions do. [`tests/programs/std.milo`](../tests/programs/std.milo) has examples of all of them.
@@ -130,8 +134,65 @@ firsts .{A: Sequence 'S; B: Sequence 'T & { Item :: A.Item }} (a: 'S) (b: 'T) ->
 both := firsts "ab" ["b", "c"]
 ```
 
+## Pages
+
+`std.html` makes pages as values, and `render` gives their text. Each function takes the attributes, then what is inside: text, an element, or a list of both. `std.css` has styles as values too, with the class names of Tailwind:
+
+```milo
+use std.html.*
+use std.css.*
+
+card := [Pad 4, Rounded $md]
+
+@expect = "<p class=\"note rounded-md p-2\">1 &lt; 2, <a href=\"/why\">see why</a></p>"
+note := render (p { class = $note; css = card <> [Pad 2] } ["1 < 2, ", a { href = "/why" } "see why"])
+
+@expect = ".hover\\:bg-blue-600:hover { background-color: var(--color-blue-600) }"
+rules := sheet [On $hover [Bg $blue 600]]
+```
+
+- **Text is escaped.** `Raw` puts text in a page as it is, so only give it markup that you trust.
+- **The last style wins.** `Pad 2` replaces the `Pad 4` of `card`, since both set `padding`.
+- **`document`** makes a whole page. It collects the styles that its body uses in one `<style>` element.
+
+## Logging
+
+`std.log` has messages for the people who run a program. Logging is an effect: a function that logs takes a `Logs`, and the ones that call it forward that. At the root, each message is a line on `$err` with the time in UTC, so what the program prints stays apart:
+
+```milo
+use std.log { info, warn, at_least, within, silent }
+
+@expect_type = .{L: Logs} -> Int -> Int
+work (n: Int) := (
+    info "start";
+    warn.{within "item $(n)"} "too large";
+    n * 2
+)
+
+main () := (
+    small := work 1;
+    large := (implicit at_least $warn; work 2);
+    println (small + large)
+)
+
+@expect = 6
+in_a_value := (implicit silent; work 3)
+```
+
+This program prints `6`, and writes something like this on `$err`:
+
+```text
+2026-12-26T19:42:55Z info start
+2026-12-26T19:42:55Z warn item 1 › too large
+2026-12-26T19:42:55Z warn item 2 › too large
+```
+
+- **`at_least`** leaves out what matters less than a level, and **`within`** puts a context before each message. Each changes the logger that is active, so two of them go in nested blocks. In one block they are `$ambiguousImplicit`.
+- **`silent`** leaves out everything. With it, code that logs can be used where there are no effects, as in a value at the top of a file.
+- **Logging never makes a program fail.** A message that can't be written is lost.
+- **A logger of your own** is a module: `mine: Logs = { log level message = … }`. The usual one is made of a `Writes $err` and a `Clock`, so it uses yours if there are some.
+
 ## Not Yet Implemented
 
-- **The other modules:** `std.io`, `std.fs`, `std.log`, `std.clock`, `std.random`, `std.atom`, `std.math`, and the drafts `std.html`, `std.css`, `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
-- **Constants such as `std.int.MAX`.** `MAX :: 1024` can't be used as a value or in a pattern yet.
+- **The other modules:** `std.io`, `std.fs`, `std.clock`, `std.random`, `std.math`, and the drafts `std.inspect`, `std.milo`, `std.trace` and `std.web`. Naming one is `$missingField`, with a note that it is planned.
 - **`@builtin` outside of `std`.** A declaration without a value is `$missingDefinition`.

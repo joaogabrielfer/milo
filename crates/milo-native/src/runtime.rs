@@ -26,6 +26,8 @@ pub struct Entry {
 }
 
 /// What machine code and these functions share. It doesn't move while there is code.
+/// Its layout is fixed, because `milo` makes the code and `milo-runtime` runs it.
+#[repr(C)]
 pub struct Runtime {
     /// Two words for each. They are values, or `NOT_READY`.
     pub globals: Vec<Raw>,
@@ -34,6 +36,9 @@ pub struct Runtime {
     pub names: Vec<String>,
     /// Why the program stopped.
     pub error: Option<RuntimeError>,
+    /// Whether a `TryFn` has failed: the next ones aren't tried (`Vm::failed`). Machine code reads
+    /// it.
+    pub failed: bool,
     /// Where it writes, while it runs.
     pub io: Option<*mut dyn RuntimeIo>,
 }
@@ -68,15 +73,72 @@ macro_rules! helpers {
         pub fn helper(n: u32) -> usize {
             [$($name as *const () as usize),*][n as usize]
         }
+
+        const HELPER_NAMES: &[&str] = &[$(stringify!($name)),*];
     };
 }
 
+/// Fingerprint of the runtime ABI embedded in `milo-runtime` so `milo build` never pairs a built
+/// program with an out-of-date stub.
+pub const ABI_MARK: [u8; 24] = {
+    const fn mix_byte(mut h: u64, b: u8) -> u64 {
+        h ^= b as u64;
+        h.wrapping_mul(0x0000_0100_0000_01b3)
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut i = 0;
+    while i < HELPER_NAMES.len() {
+        let bytes = HELPER_NAMES[i].as_bytes();
+        let mut j = 0;
+        while j < bytes.len() {
+            h = mix_byte(h, bytes[j]);
+            j += 1;
+        }
+        h = mix_byte(h, 0);
+        i += 1;
+    }
+    let layout_nums: [i32; 8] = [
+        crate::layout::OWNED,
+        crate::layout::MANY,
+        crate::layout::MANY_COUNT,
+        crate::layout::MODULE_SHAPE,
+        crate::layout::MODULE_VALUES,
+        crate::layout::SHAPE_ID,
+        crate::layout::CLOSURE_FN,
+        crate::layout::CLOSURE_CAPTURES,
+    ];
+    let mut k = 0;
+    while k < layout_nums.len() {
+        let bytes = layout_nums[k].to_le_bytes();
+        let mut j = 0;
+        while j < bytes.len() {
+            h = mix_byte(h, bytes[j]);
+            j += 1;
+        }
+        k += 1;
+    }
+    let prefix = b"MILO_RUNTIME_ABI";
+    let hash = h.to_le_bytes();
+    let mut out = [0u8; 24];
+    let mut p = 0;
+    while p < 16 {
+        out[p] = prefix[p];
+        p += 1;
+    }
+    let mut q = 0;
+    while q < 8 {
+        out[16 + q] = hash[q];
+        q += 1;
+    }
+    out
+};
+
 helpers! {
-    drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 many
+    drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 cell4 many
     module closure sibling range list_start list_push list_end tuple_get
-    get_field has_field part unpack passes iterator next
+    get_field get_field_borrowed has_field part part_borrowed unpack passes iterator next
     arithmetic negate not_bool compare concat concat_all apply builtin
-    wrong_arity too_deep not_ready match_fail todo todo_text
+    wrong_arity too_deep not_ready match_fail todo todo_text attempt_failed
 }
 
 type Rt<'a> = &'a mut Runtime;
@@ -134,7 +196,12 @@ pub unsafe extern "C" fn cell3(at: *mut Value) -> Rc<Fields<3>> {
     Rc::new(Fields([take(&mut v[0]), take(&mut v[1]), take(&mut v[2])]))
 }
 
-/// A constructor of four or more, or a tuple if `tag` is `u32::MAX`. Takes `old`, for its cell.
+pub unsafe extern "C" fn cell4(at: *mut Value) -> Rc<Fields<4>> {
+    let v = unsafe { row(at, 4) };
+    Rc::new(Fields([take(&mut v[0]), take(&mut v[1]), take(&mut v[2]), take(&mut v[3])]))
+}
+
+/// A constructor of five or more, or a tuple if `tag` is `u32::MAX`. Takes `old`, for its cell.
 pub unsafe extern "C" fn many(tag: u64, at: *mut Value, count: u64, old: Raw) -> Raw {
     let tag = (tag != u64::from(u32::MAX)).then_some(Tag(tag as u32));
     raw(cells::make_other(unsafe { own(old) }, tag, unsafe { row(at, count) }.iter_mut().map(take)))
@@ -207,6 +274,30 @@ pub unsafe extern "C" fn get_field(rt: Rt, w0: u64, w1: u64, field: &FieldUse) -
     })
 }
 
+/// Like `get_field`, returning a borrowed copy without incrementing the field's refcount.
+pub unsafe extern "C" fn get_field_borrowed(rt: Rt, w0: u64, w1: u64, field: &FieldUse) -> Raw {
+    let from = unsafe { see(w0, w1) };
+    if let Value::Module(m) = &*from {
+        let [shape, at] = field.seen.get();
+        let idx = if shape == m.shape.id {
+            Some(at as usize)
+        } else {
+            m.shape.index(field.name).inspect(|&i| field.seen.set([m.shape.id, i as u32]))
+        };
+        if let Some(i) = idx {
+            // SAFETY: `m` is borrowed from the caller for the duration of the call; returning
+            // the raw words without cloning creates a borrowed view of the field.
+            return unsafe { std::ptr::read(std::ptr::from_ref(&m.values.0[i]).cast::<Raw>()) };
+        }
+        return rt.give(machine::fail(format!("`{}` has no field `{}`", *from, field.name.text())));
+    }
+    // Non-module fields (e.g. `Range.first`/`last`) are plain `Int`s with no refcount.
+    rt.give(match from.field(field.name) {
+        Some(v) => Ok(v),
+        None => machine::fail(format!("`{}` has no field `{}`", *from, field.name.text())),
+    })
+}
+
 pub unsafe extern "C" fn has_field(w0: u64, w1: u64, field: &FieldUse) -> u64 {
     let v = unsafe { see(w0, w1) };
     u64::from(machine::field_of(&v, field).is_some())
@@ -215,6 +306,15 @@ pub unsafe extern "C" fn has_field(w0: u64, w1: u64, field: &FieldUse) -> u64 {
 pub unsafe extern "C" fn part(w0: u64, w1: u64, index: u64) -> Raw {
     let v = unsafe { see(w0, w1) };
     raw(v.payload().expect("a pattern has tested it")[index as usize].clone())
+}
+
+/// Like `part`, returning a borrowed view without incrementing the field's refcount.
+pub unsafe extern "C" fn part_borrowed(w0: u64, w1: u64, index: u64) -> Raw {
+    let v = unsafe { see(w0, w1) };
+    let field = &v.payload().expect("a pattern has tested it")[index as usize];
+    // SAFETY: `v` is borrowed for the duration of the call; returning raw words creates a
+    // borrowed view without bumping the refcount.
+    unsafe { std::ptr::read(std::ptr::from_ref(field).cast::<Raw>()) }
 }
 
 /// `cells::unpack` for any value: takes it, puts its parts at `to`, and gives back what stays.
@@ -355,6 +455,12 @@ pub unsafe extern "C" fn too_deep(rt: Rt, calls: u64) {
 pub unsafe extern "C" fn not_ready(rt: Rt, slot: u64) {
     let e = machine::fail(format!("`{}` is used before it has a value", rt.global_names[slot as usize]));
     rt.give(e);
+}
+
+/// What stopped the program doesn't: it goes on another way.
+pub unsafe extern "C" fn attempt_failed(rt: Rt) {
+    rt.error = None;
+    rt.failed = true;
 }
 
 pub unsafe extern "C" fn match_fail(rt: Rt) {

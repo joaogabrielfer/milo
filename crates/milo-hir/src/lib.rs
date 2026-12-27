@@ -77,6 +77,7 @@ fn lower(file: &File, facts: Option<&Facts>) -> LowerResult {
             main_fn: lowerer.main_fn,
             tests: lowerer.tests,
             expects: lowerer.expects,
+            list_fns: HashMap::new(),
         },
         diagnostics,
     }
@@ -523,6 +524,9 @@ impl Lowerer {
     }
 
     fn emit_unbound_ctor(&mut self, name: &str, name_span: Span, in_pattern: bool) {
+        if !in_pattern && self.is_type_name(name) {
+            return self.emit_type_as_value(name, name_span);
+        }
         let mut candidates: Vec<&str> = self.ctor_names.keys().map(String::as_str).collect();
         candidates.push("True");
         candidates.push("False");
@@ -565,6 +569,22 @@ impl Lowerer {
             );
         }
         self.emit_diag(diag);
+    }
+
+    fn emit_type_as_value(&mut self, name: &str, span: Span) {
+        let mut d = Diagnostic::error("$unboundConstructor", format!("`{name}` is a type, not a value"), span)
+            .with_label("a value is needed here");
+        if let Some((params, body)) = self.type_aliases.get(name) {
+            let is_number = |t: &TypeExpr| matches!(t.kind, TypeKind::IntLit(_) | TypeKind::FloatLit(_));
+            d = match &body.kind {
+                TypeKind::Tuple(xs) if xs.iter().all(is_number) => d
+                    .with_secondary(body.span, "the right side of `::` is a type, so this is a type of tuples")
+                    .with_help("compute a value with `:=`"),
+                _ if params.is_empty() => d.with_note("only a type with one value, as in `MAX :: 1024`, is a value too"),
+                _ => d,
+            };
+        }
+        self.emit_diag(d);
     }
 
     fn emit_ctor_arity(

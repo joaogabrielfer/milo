@@ -1,0 +1,18 @@
+// Pipelines of `std.list` functions: each is one loop over the list (`fuse`), without the lists in between.
+// prints: 376125624 15 300 24500
+use std { list, range }
+
+square x := x * x
+
+times 0 last _ := last
+times n _ f := times (n - 1) (f ()) f
+
+main () := (
+    xs := 1..=500 |> range.to_list;
+    k := 3;
+    squares := times 60 0 (\_ => xs |> list.map (_ * k) |> list.filter (_ > 10) |> list.map square |> list.sum 0);
+    counted := times 60 0 (\_ => xs |> list.map (_ % 100) |> list.count (_ < k));
+    kept := times 60 [] (\_ => xs |> list.filter_map (\x => if x > 200 then Some (x, x * k) else None) |> list.map (\(a, b) => a + b));
+    of_range := times 60 0 (\_ => 0..<50 |> range.to_list |> list.map (\x => x * 20) |> list.sum 0);
+    println "$(squares) $(counted) $(list.length kept) $(of_range)"
+)

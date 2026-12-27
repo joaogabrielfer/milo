@@ -42,6 +42,7 @@ pub fn run(b: BuiltinId, arg: &Value) -> Result<Value> {
         (FloatCeil, [Value::Float(x)]) => Value::Float(x.ceil()),
         (FloatRound, [Value::Float(x)]) => Value::Float(x.round()),
         (FloatSqrt, [Value::Float(x)]) => Value::Float(x.sqrt()),
+        (AtomName, [Value::Atom(a)]) => Value::string(&*a.text()),
         _ => return fail(format!("`{}` can't take {arg}", b.name())),
     })
 }

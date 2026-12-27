@@ -9,10 +9,12 @@ mod check;
 mod constants;
 mod effects;
 mod fold;
+mod fuse;
 mod inline;
 mod pieces;
 mod plan;
 mod specialize;
+mod unbox;
 
 pub use check::check;
 pub use effects::{EffectsOf, Effects};
@@ -30,7 +32,9 @@ pub struct Pass {
 pub const PASSES: &[Pass] = &[
     Pass { name: "constants", run: |p, _| constants::run(p) },
     Pass { name: "specialize", run: specialize::run },
+    Pass { name: "fuse", run: |p, _| fuse::run(p) },
     Pass { name: "inline", run: inline::run },
+    Pass { name: "unbox", run: |p, _| unbox::run(p) },
     // Arguments that were constants are in the middle of expressions now.
     Pass { name: "fold", run: |p, _| fold::run(p) },
 ];

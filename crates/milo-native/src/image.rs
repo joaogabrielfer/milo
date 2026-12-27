@@ -3,7 +3,6 @@
 //!
 //! The format is only for the same version of Milo: `milo build` puts it behind a copy of itself.
 
-use cranelift_codegen::binemit::Reloc;
 use milo_ir::{BuiltinId, CtorId, FnId};
 use milo_vm::code::{Chunk, FieldUse, ModuleSpec};
 use milo_vm::compile::function;
@@ -77,7 +76,36 @@ pub struct Image {
 }
 
 /// The kinds of holes for functions, by number.
-const KINDS: [Reloc; 4] = [Reloc::Abs8, Reloc::X86PCRel4, Reloc::X86CallPCRel4, Reloc::Arm64Call];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Reloc {
+    Abs8 = 0,
+    X86PCRel4 = 1,
+    X86CallPCRel4 = 2,
+    Arm64Call = 3,
+}
+
+impl Reloc {
+    pub fn from_cranelift(r: cranelift_codegen::binemit::Reloc) -> Self {
+        match r {
+            cranelift_codegen::binemit::Reloc::Abs8 => Self::Abs8,
+            cranelift_codegen::binemit::Reloc::X86PCRel4 => Self::X86PCRel4,
+            cranelift_codegen::binemit::Reloc::X86CallPCRel4 => Self::X86CallPCRel4,
+            cranelift_codegen::binemit::Reloc::Arm64Call => Self::Arm64Call,
+            other => panic!("no number for {other:?}"),
+        }
+    }
+
+    fn from_u8(n: u8) -> Self {
+        match n {
+            0 => Self::Abs8,
+            1 => Self::X86PCRel4,
+            2 => Self::X86CallPCRel4,
+            3 => Self::Arm64Call,
+            _ => panic!("unknown relocation kind {n}"),
+        }
+    }
+}
 
 impl Image {
     pub fn save(&self) -> Vec<u8> {
@@ -208,7 +236,7 @@ impl Writer {
         self.u64(c.alignment);
         self.all(&c.holes, |w, h| {
             w.u32(h.offset);
-            w.u8(KINDS.iter().position(|k| *k == h.kind).unwrap_or_else(|| panic!("no number for {h:?}")) as u8);
+            w.u8(h.kind as u8);
             w.u64(h.addend as u64);
             let (kind, n) = match h.of {
                 Target::Function(n) => (0, n),
@@ -392,7 +420,7 @@ impl<'a> Reader<'a> {
         let alignment = self.u64();
         let holes = self.all(|r| Hole {
             offset: r.u32(),
-            kind: KINDS[r.u8() as usize],
+            kind: Reloc::from_u8(r.u8()),
             addend: r.u64() as i64,
             of: match (r.u8(), r.u32()) {
                 (0, n) => Target::Function(n),

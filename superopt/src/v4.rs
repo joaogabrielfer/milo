@@ -79,6 +79,11 @@ fn is_leaf(e: &IrExpr, size: &mut usize) -> bool {
 }
 
 fn put(e: &mut IrExpr, functions: &[Option<FnId>], leaves: &HashMap<FnId, IrFn>, me: FnId, locals: &mut u16, left: &mut usize, calls: &mut usize) {
+    // What is tried has to stay a call.
+    if let IrExprKind::Attempt { fast, slow } = &mut e.kind {
+        fast.for_each_child_mut(&mut |c| put(c, functions, leaves, me, locals, left, calls));
+        return put(slow, functions, leaves, me, locals, left, calls);
+    }
     e.for_each_child_mut(&mut |c| put(c, functions, leaves, me, locals, left, calls));
     let IrExprKind::Call { callee, args, .. } = &mut e.kind else { return };
     let IrExprKind::Global(g) = callee.kind else { return };

@@ -414,7 +414,7 @@ fn native(
         }
     }
     let default_passes = Passes::default();
-    let fold_only = Passes::without("specialize,inline").expect("known passes");
+    let fold_only = Passes::without("specialize,fuse,inline,unbox").expect("known passes");
     for (_, p, _, is_default_base) in &mut versions {
         let post = if *is_default_base || passes.plan().is_none() { &default_passes } else { &fold_only };
         milo_opt::optimize(p, post);

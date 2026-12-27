@@ -149,9 +149,10 @@ pub(crate) fn run(program: &mut IrProgram, plan: Option<&PassPlan>) {
         allow_specialize,
     };
     s.everything();
+    s.note_lists();
 }
 
-fn size_of(e: &IrExpr) -> usize {
+pub(crate) fn size_of(e: &IrExpr) -> usize {
     let mut n = 1;
     let mut e = e;
     while let (true, IrExprKind::MakeCtor { args, .. }) = (crate::is_cell(e), &e.kind) {
@@ -223,6 +224,8 @@ impl Specializer<'_> {
             Native::Out | Native::Err => "write",
             Native::Root => "panic",
             Native::Walk => "uncons",
+            Native::Lists => "map",
+            Native::List(_) => return,
         };
         if let Some(Known::Global(f)) = fields.get(member) {
             self.native.insert(*f, native);
@@ -734,7 +737,7 @@ impl Specializer<'_> {
     }
 
     fn is_native(&self, k: Known) -> bool {
-        matches!(k, Known::Global(g) if self.program.globals[g as usize].native.is_some())
+        matches!(k, Known::Global(g) if self.program.globals[g as usize].native.is_some_and(|n| !matches!(n, Native::List(_))))
     }
 
     /// `compare a b == Less` with the `compare` of `Int` is `a < b`.
@@ -817,6 +820,23 @@ impl Specializer<'_> {
     }
 
     // ---- What is left --------------------------------------------------------------------
+
+    /// Says which functions are the ones on lists, for `fuse`.
+    fn note_lists(&mut self) {
+        let lists = |native: Native| match native {
+            Native::Lists => Some(ListFn::Map),
+            Native::List(f) => Some(f),
+            _ => None,
+        };
+        let members = self.native.iter().map(|(g, n)| (*g, *n));
+        let functions = self.program.globals.iter().filter_map(|g| Some((g.slot, g.native.filter(|n| matches!(n, Native::List(_)))?)));
+        let found: HashMap<FnId, ListFn> = members.chain(functions).filter_map(|(g, n)| Some((self.functions[g as usize]?, lists(n)?))).collect();
+        let copies = self.origins.iter().filter_map(|(id, c)| {
+            let given = c.params.iter().map(|k| k.map(Known::expr)).collect();
+            Some((*id, ListCopy { of: *found.get(&c.of)?, given }))
+        });
+        self.program.list_fns = copies.chain(found.iter().map(|(id, of)| (*id, ListCopy { of: *of, given: Vec::new() }))).collect();
+    }
 
     /// Takes away the functions and instances that nothing refers to any more.
     fn leave_out(&mut self) {

@@ -149,6 +149,11 @@ fn errors() {
         ("main () := (println \"a\"; todo)", "todo: not yet implemented"),
         ("main () := (println \"a\"; todo \"later\")", "todo: later"),
         ("k := run (\\x => late + x)\nrun f := f 1\nlate := 5 + run (\\_ => k)\nmain () := ()", "`late` is used before it has a value"),
+        // One loop for both steps, of which the first would stop later than the second.
+        (
+            "use std { list }\nf xs := xs |> list.map (\\x => 10 / (x - 3)) |> list.map (\\x => x % (x + 10)) |> list.sum 0\nmain () := (println \"a\"; println (show (f [2, 3])))",
+            "integer division by zero",
+        ),
         ("f n := if n == 0 then 0 else 1 + f (n - 1)\nmain () := println (show (f 2_000_000))", ""),
     ];
     for (src, expected) in programs {

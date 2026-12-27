@@ -1,9 +1,7 @@
 //! The passes of `milo-opt`: what they do, and what they have to leave alone. `milo_opt::check`
 //! runs after each of them in every other test too.
 
-use milo_driver::{
-    compile_file, optimized_file, optimized_file_with, passes_as_json, run_file, test_file_with, Effects, EffectsOf, InMemoryDb, PassPlan, Passes, RunFailure, Setup,
-};
+use milo_driver::{compile_file, optimized_file, optimized_file_with, passes_as_json, run_file, run_stages, test_file_with, Effects, EffectsOf, InMemoryDb, PassPlan, Passes, RunFailure, Setup};
 use milo_ir::{IrExprKind, IrProgram};
 use milo_vm::BufferedIo;
 
@@ -121,6 +119,211 @@ main () := (println (show (one (1, 5), one (6, 1), one (2, 3))); each [one (1, 7
     for (src, expected) in cases {
         assert_eq!(run(src), expected, "{src}");
     }
+}
+
+fn body_json(src: &str, name: &str, without: &str) -> String {
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    let passes = Passes::without(without).unwrap();
+    let program = optimized_file_with(&db, file, &passes).program.unwrap_or_else(|| panic!("{src}"));
+    let id = program
+        .globals
+        .iter()
+        .find(|g| g.name == name && g.fn_id.is_some())
+        .and_then(|g| g.fn_id)
+        .or_else(|| program.functions.iter().find(|f| f.name == name).map(|f| f.id))
+        .unwrap_or_else(|| panic!("no `{name}` in {src}"));
+    milo_ir::json::expr(&program.functions[id.0 as usize].body)
+}
+
+#[test]
+fn aggregates_in_locals_are_scalar_replaced() {
+    // A module, tuple and constructor stored in locals that are only read through their fields.
+    let module = "f () := (m := { x := say 1; y := say 2 }; m.x + m.y)
+say n := (_ := println (show n); n)
+main () := println (show (f ()))
+";
+    let body = body_json(module, "f", "constants,specialize,inline,fold");
+    assert!(!body.contains("MakeModule") && !body.contains("GetField"), "{body}");
+    assert_eq!(run(module), "1\n2\n3\n");
+
+    let tuple = "say n := (_ := println (show n); n)\nf () := ((a, b) := (say 3, say 4); a + b)
+main () := println (show (f ()))
+";
+    let body = body_json(tuple, "f", "constants,specialize,inline,fold");
+    assert!(!body.contains("Tuple"), "{body}");
+    assert_eq!(run(tuple), "3\n4\n7\n");
+
+    // An unused constructor still evaluates its arguments, in order.
+    let ctor = "say n := (_ := println (show n); n)\nf () := (x := Pair (say 5) (say 6); 0)
+Pair ::= Pair Int Int
+main () := println (show (f ()))
+";
+    let body = body_json(ctor, "f", "constants,specialize,inline,fold");
+    assert!(!body.contains("MakeCtor"), "{body}");
+    assert_eq!(run(ctor), "5\n6\n0\n");
+}
+
+#[test]
+fn sroa_keeps_evaluation_order_and_errors() {
+    let src = "say n := (_ := println (show n); n)
+main () := ((a, b) := (say 1, 10 / 0); a + b)
+";
+    assert_eq!(run(src), "1\ninteger division by zero");
+
+    // A field expression that stops the program stops before the fields after it.
+    let src = "say n := (_ := println (show n); n)
+main () := (
+    m := { x := say 7; y := 1 / 0; z := say 8 };
+    println (show (m.x + m.z))
+)
+";
+    assert_eq!(run(src), "7\ninteger division by zero");
+}
+
+#[test]
+fn sroa_leaves_escaping_aggregates_alone() {
+    // Passed as a whole, captured, or matched as a `case` scrutinee.
+    let passed = "swap (a, b) := (b, a)
+main () := (
+    t := (1, 2);
+    (x, y) := swap t;
+    println \"$(x) $(y)\"
+)
+";
+    let body = body_json(passed, "main", "constants,specialize,inline,fold");
+    assert!(body.contains("Tuple"), "{body}");
+    assert_eq!(run(passed), "2 1\n");
+
+    let captured = "main () := (
+    t := (1, 2);
+    get := \\() => (t, t);
+    println (show (get ()))
+)
+";
+    let body = body_json(captured, "main", "constants,specialize,inline,fold");
+    assert!(body.contains("Tuple") && body.contains("MakeClosure"), "{body}");
+    assert_eq!(run(captured), "((1, 2), (1, 2))\n");
+
+    let matched = "main () := (
+    t := (1, 2);
+    x := case t of | (a, b) => a + b;
+    println (show x)
+)
+";
+    let body = body_json(matched, "main", "constants,specialize,inline,fold");
+    assert!(body.contains("Tuple") && body.contains("Case"), "{body}");
+    assert_eq!(run(matched), "3\n");
+}
+
+#[test]
+fn records_and_tuples_in_tail_calls_are_unboxed() {
+    let record = "State :: { a: Int; b: Int }
+step n (s: State) -> State = if n == 0 then s else step (n - 1) { a = s.a + 1; b = s.b - 1 }
+main () := (end := step 5 { a = 0; b = 10 }; println \"$(end.a) $(end.b)\")
+";
+    let dump = whole(record);
+    assert!(dump.contains("step$unboxed"), "{dump}");
+    let worker = body_json(record, "step$unboxed", "fold");
+    assert!(!worker.contains("GetField"), "{worker}");
+    assert_eq!(run(record), "5 5\n");
+
+    let tuple = "walk n (a, b) := if n == 0 then (a, b) else walk (n - 1) (a + 1, b - 1)
+main () := println (show (walk 5 (0, 10)))
+";
+    let dump = whole(tuple);
+    assert!(dump.contains("walk$unboxed"), "{dump}");
+    assert_eq!(run(tuple), "(5, 5)\n");
+}
+
+/// What a caller gives can have other fields than the records that the function makes.
+#[test]
+fn unboxing_keeps_what_the_caller_gave() {
+    let without = "g n p := if n == 0 then p.x else g (n - 1) { x := p.x + 1; c := 1 }
+main () := println \"$(g 0 { x := 1 }) $(g 3 { x := 1 })\"
+";
+    assert!(whole(without).contains("g$unboxed"));
+    assert_eq!(run(without), "1 4\n");
+
+    let more = "f n p := if n == 0 then p else f (n - 1) { x := p.x + 1; y := p.y }
+z_of p := case p of | { z: Int } => z | _ => 0
+main () := println \"$(z_of (f 0 { x := 1; y := 2; z := 3 })) $(z_of (f 1 { x := 1; y := 2; z := 3 }))\"
+";
+    assert!(whole(more).contains("f$unboxed"));
+    assert_eq!(run(more), "3 0\n");
+}
+
+#[test]
+fn unboxing_works_with_captures_and_reconstructs_returns() {
+    let src = "State :: { a: Int; b: Int }
+make base := (
+    walk n (s: State) := if n == 0 then s else walk (n - 1) { a = s.a + base; b = s.b - 1 };
+    walk
+)
+main () := (
+    w := make 2;
+    end := w 5 { a = 0; b = 10 };
+    println \"$(end.a) $(end.b)\"
+)
+";
+    let dump = whole(src);
+    assert!(dump.contains("walk$unboxed"), "{dump}");
+    assert_eq!(run(src), "10 5\n");
+}
+
+#[test]
+fn unboxing_keeps_evaluation_order_and_errors() {
+    // The argument before the record is evaluated before the record's fields.
+    let order = "State :: { a: Int; b: Int }
+say n := (_ := println (show n); n)
+step .{W: Writes $out} (s: State) n -> State =
+    if n == 0 then s else step { a = say (s.a + 1); b = say (s.b + 10) } (say (n - 1))
+main () := (end := step { a = 0; b = 0 } 2; println (show (end.a + end.b)))
+";
+    assert!(whole(order).contains("step$unboxed"));
+    assert_eq!(run(order), "1\n10\n1\n2\n20\n0\n22\n");
+
+    // A failing field stops after the earlier argument and fields, and before the later ones.
+    let error = "State :: { a: Int; b: Int }
+say n := (_ := println (show n); n)
+step .{W: Writes $out} n (s: State) -> State =
+    if n == 0 then s else step (say (n - 1)) { a = say 100; b = 10 / (n - 1) }
+main () := (end := step 1 { a = 0; b = 0 }; println \"$(end.a) $(end.b)\")
+";
+    assert!(whole(error).contains("step$unboxed"));
+    assert_eq!(run(error), "0\n100\ninteger division by zero");
+}
+
+#[test]
+fn unboxing_leaves_unsupported_parameters_alone() {
+    // Too many fields.
+    let fields: Vec<String> = (0..9).map(|i| format!("f{i}: Int")).collect();
+    let init: Vec<String> = (0..9).map(|i| format!("f{i} = {i}")).collect();
+    let update: Vec<String> = (0..9).map(|i| format!("f{i} = s.f{i} + 1")).collect();
+    let src = format!(
+        "Big :: {{ {} }}
+step n (s: Big) -> Big = if n == 0 then s else step (n - 1) {{ {} }}
+main () := (end := step 2 {{ {} }}; println (show end.f0))
+",
+        fields.join("; "),
+        update.join("; "),
+        init.join("; ")
+    );
+    assert!(!whole(&src).contains("step$unboxed"), "{}", whole(&src));
+    assert_eq!(run(&src), "2\n");
+
+    // An early return from the whole function.
+    let early = "State :: { a: Int; b: Int }
+step n (s: State) -> State =
+    if n == 0 then s
+    else (
+        v := (Some s) ?!;
+        step (n - 1) { a = v.a + 1; b = v.b - 1 }
+    )
+main () := (end := step 2 { a = 0; b = 2 }; println \"$(end.a) $(end.b)\")
+";
+    assert!(!whole(early).contains("step$unboxed"), "{}", whole(early));
+    assert_eq!(run(early), "2 0\n");
 }
 
 /// Reading a value too early stops the program, also if the value is a constant.
@@ -241,13 +444,13 @@ fn every_pass_can_be_left_out() {
         count
     };
     std::thread::scope(|s| {
-        let runs = ["constants", "specialize", "inline", "fold", "all"].map(|without| s.spawn(move || run_all(without)));
+        let runs = ["constants", "specialize", "fuse", "inline", "unbox", "fold", "all"].map(|without| s.spawn(move || run_all(without)));
         for r in runs {
             assert!(r.join().unwrap() > 200);
         }
     });
     let wrong = Passes::without("fold,folds").unwrap_err();
-    assert_eq!(wrong, "there is no pass `folds`; they are `constants`, `specialize`, `inline`, `fold` and `all`");
+    assert_eq!(wrong, "there is no pass `folds`; they are `constants`, `specialize`, `fuse`, `inline`, `unbox`, `fold` and `all`");
 }
 
 /// `milo dump passes`: the whole program, and then what each pass changed.
@@ -267,17 +470,83 @@ main () := [f 1, 2]
     let program = compile_file(&db, file).program.expect("a program");
     let json = passes_as_json(program, &Passes::default());
     let lines: Vec<&str> = json.lines().collect();
-    let starts = ["lowering", "constants", "specialize", "inline", "fold"].map(|p| format!("{{\"after\":\"{p}\","));
-    assert!(lines.len() == 5 && lines.iter().zip(&starts).all(|(l, s)| l.starts_with(s)), "{json}");
+    let starts = ["lowering", "constants", "specialize", "fuse", "inline", "unbox", "fold"].map(|p| format!("{{\"after\":\"{p}\","));
+    assert!(lines.len() == 7 && lines.iter().zip(&starts).all(|(l, s)| l.starts_with(s)), "{json}");
     for (line, part) in [
         (0, r#""body":["Binary","Add",["Call",["Global",1],[["Local",0]],false],["Global",0]]"#),
         (0, r#"["List",[["Call",["Global",2],[["Int",1]],false],["Int",2]],["MakeCtor",0,[]]]"#),
         (0, r#"["String","\"\n"]"#),
         (1, r#""functions":[{"id":1,"name":"f","arity":1,"locals":1,"effects":["may stop"],"#),
-        (3, r#"["Binary","Add",["Binary","Mul",["Local",0],["Int",2]],["Int",120]]"#),
+        (4, r#"["Binary","Add",["Binary","Mul",["Local",0],["Int",2]],["Int",120]]"#),
     ] {
         assert!(lines[line].contains(part), "{part}\n{}", lines[line]);
     }
+}
+
+/// What a program prints and how it stops, without some passes.
+fn run_without(src: &str, without: &str) -> String {
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", src);
+    let setup = Setup { passes: Passes::without(without).unwrap(), ..Setup::default() };
+    let mut io = BufferedIo::default();
+    let program = compile_file(&db, file).program.unwrap_or_else(|| panic!("{src}"));
+    match run_stages(&setup, program, &mut io, vec![]).0 {
+        Ok(_) => io.out,
+        Err(RunFailure::Runtime(e)) => format!("{}{}", io.out, e.message),
+        Err(RunFailure::Compile(ds)) => panic!("{src}\n{ds:?}"),
+    }
+}
+
+#[test]
+fn pipelines_are_one_loop() {
+    let fused = |src: &str| whole(src).contains(" loop (arity");
+    let program = |pipeline: &str| format!("use std {{ list, range }}\nf xs k := {pipeline}\nmain () := println (show (f [1, 2, 3, 4] 2))\n");
+    for (pipeline, printed) in [
+        ("xs |> list.map (_ * k) |> list.sum 0", "20\n"),
+        ("xs |> list.filter (_ > k) |> list.map (_ + 1)", "[4, 5]\n"),
+        ("xs |> list.filter (_ > k) |> list.length", "2\n"),
+        ("1..=k |> range.to_list |> list.map (_ * k) |> list.sum 0", "6\n"),
+        ("xs |> map (_ + k) |> list.fold 1 (\\a b => a * b)", "360\n"),
+    ] {
+        let src = program(pipeline);
+        assert!(fused(&src), "{src}");
+        assert_eq!(run(&src), printed, "{src}");
+    }
+}
+
+#[test]
+fn pipelines_keep_the_order_of_what_can_be_seen() {
+    // All of the first step prints before the second one starts.
+    let prints = "use std { list }
+say x := (_ := println \"a$(x)\"; x)
+also x := (_ := println \"b$(x)\"; x)
+main () := println (show ([1, 2] |> list.map say |> list.map also |> list.sum 0))
+";
+    assert_eq!(run(prints), "a1\na2\nb1\nb2\n3\n");
+
+    // The first step fails for a later item than the second one, but it runs first.
+    for (first, second, message) in [
+        ("10 / (x - 3)", "x % (x - 10)", "integer division by zero"),
+        ("x * 2", "x % (x - 4)", "integer remainder by zero"),
+        ("x + 9_223_372_036_854_775_805", "x - 1", "integer overflow in `3 + 9223372036854775805`"),
+    ] {
+        let src = format!(
+            "use std {{ list }}\nf xs := xs |> list.map (\\x => {first}) |> list.map (\\x => {second}) |> list.sum 0\nmain () := (println \"start\"; println (show (f [1, 2, 3])))\n"
+        );
+        assert!(whole(&src).contains(" loop (arity"), "{src}");
+        assert_eq!(run(&src), format!("start\n{message}"), "{src}");
+        assert_eq!(run_without(&src, "fuse"), run(&src), "{src}");
+    }
+}
+
+#[test]
+fn an_error_deep_in_pipelines_is_found_once() {
+    // Each level would run what is below it twice, which is 2^60 times in all.
+    let src = "use std { list }
+deep (n: Int) -> Int = if n == 0 then 1 / n else [n] |> list.map (\\k => deep (k - 1)) |> list.sum 0
+main () := println (show (deep 60))
+";
+    assert_eq!(run(src), "integer division by zero");
 }
 
 /// `--pass-plan` controls `inline`'s per-function limit and `specialize`'s cloning gate without

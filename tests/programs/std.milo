@@ -294,3 +294,18 @@ own_std := (
     std := { list := 3 };
     std.list
 )
+
+// ---- log -----------------------------------------------------------------------
+// What it writes is tested in `crates/milo-driver/tests/files.rs`.
+
+@expect = [0, 1, 2, 3]
+levels := map [$debug, $info, $warn, $error] std.log.severity
+
+@expect_type = .{L: Logs} -> Int -> Int
+logging (n: Int) := (std.log.info "a"; std.log.debug.{std.log.within "b"} "c"; n)
+
+@expect = 1
+silenced := (implicit std.log.silent; logging 1)
+
+@test
+logs_nothing () := (implicit std.log.at_least $error; logging 2 == 2)

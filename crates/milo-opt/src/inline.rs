@@ -8,7 +8,8 @@ use milo_ir::{BlockId, CaptureSource, FnId, IrExpr, IrExprKind, IrFn, IrPat, IrP
 use std::collections::HashMap;
 
 /// The most expressions in a body that is worth copying: about as many instructions as a call
-/// takes to begin and end.
+/// takes to begin and end. What only moves a value
+/// doesn't count, see [`only_moves`].
 const SMALL: usize = DEFAULT_INLINE_LIMIT;
 /// A function doesn't get more of them than this from calls.
 const MOST_ADDED: usize = DEFAULT_INLINE_MAX_ADDED;
@@ -182,8 +183,18 @@ impl Small {
             _ => true,
         };
         let mut ok = can_move && self.size <= limit;
-        e.for_each_child(&mut |x| ok = ok && self.add(x, me, functions, limit));
+        e.for_each_child(&mut |x| ok = ok && (only_moves(e, x) || self.add(x, me, functions, limit)));
         ok
+    }
+}
+
+/// Whether `x`, a part of `e`, is a field that a record keeps in `{ ..p; x = 1 }`, or a local that
+/// a block gives another name. They cost less than passing the record to a function.
+fn only_moves(e: &IrExpr, x: &IrExpr) -> bool {
+    match (&e.kind, &x.kind) {
+        (IrExprKind::MakeModule(_), IrExprKind::GetField { module, .. }) => matches!(module.kind, IrExprKind::Local(_)),
+        (IrExprKind::Block { .. }, IrExprKind::Local(_)) => true,
+        _ => false,
     }
 }
 
@@ -205,6 +216,10 @@ impl Inliner<'_> {
     fn expr(&mut self, e: &mut IrExpr) {
         // The inner calls first. The copies aren't looked at again.
         let e = after_items(e, &mut |x| self.expr(x));
+        // It has to stay a call, and what is next to it hardly ever runs.
+        if let IrExprKind::Attempt { .. } = e.kind {
+            return;
+        }
         e.for_each_child_mut(&mut |x| self.expr(x));
         let IrExprKind::Call { callee, args, is_tail } = &mut e.kind else { return };
         let IrExprKind::Global(g) = callee.kind else { return };

@@ -438,6 +438,11 @@ impl<'a> Ranges<'a> {
                 self.write(Place::Part(CTOR_CONS.0, 1), Any);
                 Any
             }
+            // What is tried has to stay a call, so nobody gets to see it as a place.
+            IrExprKind::Attempt { fast, slow } => {
+                let v = self.look(fast, vis);
+                v.join(&self.expr(slow, vis))
+            }
             // It goes around with anything, and only ends by leaving a block around it.
             IrExprKind::Loop { slot, init, body } => {
                 self.expr(init, vis);

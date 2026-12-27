@@ -6,6 +6,8 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 const MILO: &str = env!("CARGO_BIN_EXE_milo");
+// Ensures Cargo builds the thin runtime stub alongside `milo` for these tests.
+const RUNTIME: &str = env!("CARGO_BIN_EXE_milo-runtime");
 
 fn directory(name: &str) -> PathBuf {
     // Each executable is a copy of a large one, which takes seconds on a busy disk.
@@ -38,6 +40,11 @@ fn a_built_program_does_what_run_does() {
         let ran = all(&milo(&dir, &["run", "app.milo"]));
         assert_eq!(ran.0, code, "{src}");
         assert_eq!(all(&milo(&dir, &["build", "app.milo"])), (Some(0), "built: app\n".into(), String::new()));
+        // Built executables embed the thin runtime stub rather than the full `milo` compiler.
+        let built_size = fs::metadata(dir.join("app")).unwrap().len();
+        let stub_size = fs::metadata(RUNTIME).unwrap().len();
+        let milo_size = fs::metadata(MILO).unwrap().len();
+        assert!(built_size > stub_size && built_size < milo_size, "built={built_size}, stub={stub_size}, milo={milo_size}");
         // It needs neither the source nor its directory, and isn't `milo` any more.
         fs::remove_file(dir.join("app.milo")).unwrap();
         let out = Command::new(dir.join("app")).current_dir("/").args(["check", "nothing.milo"]).output().unwrap();

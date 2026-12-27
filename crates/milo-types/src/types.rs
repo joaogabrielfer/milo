@@ -318,7 +318,7 @@ impl Has {
             (TyKind::Any | TyKind::Var(_) | TyKind::Inter(_), _) => Has::CARRIES.0,
             (TyKind::Fn(..) | TyKind::Needs(..) | TyKind::Skolem(..) | TyKind::Param(_) | TyKind::Abstract(..) | TyKind::Applied(..), Holds::Unsaid) => Has::CARRIES.0,
             (_, Holds::Only(cs)) if !cs.is_empty() => {
-                let open = cs.iter().any(|c| c.ty.has(Has::HELD.or(Has::OPEN).or(Has::ABSTRACT)));
+                let open = cs.iter().any(|c| c.ty.has(Has::HELD.or(Has::OPEN)));
                 Has::CARRIES.0 | if open { Has::HELD.0 } else { 0 }
             }
             (TyKind::Fn(..) | TyKind::Needs(..), _) => return Has(has.0 & !Has::CARRIES.0 & !Has::NAMED.0),

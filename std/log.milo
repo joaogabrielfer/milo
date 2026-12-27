@@ -1,0 +1,45 @@
+/// Messages about what a program does, for the people who run it.
+///
+/// A function that logs takes a `Logs` (from the prelude), which others forward. At the root it
+/// is `stderr_log`: one line for each message on `$err`, with the time.
+@module.doc = "Logging, as an effect"
+
+/// How much a message matters, from the least to the most.
+Level :: $debug | $info | $warn | $error
+
+// ---- Messages ------------------------------------------------------------------
+
+log .{L: Logs} (level: Level) (message: String) -> () = L.log level message
+
+debug .{L: Logs} (message: String) -> () = L.log $debug message
+
+info .{L: Logs} (message: String) -> () = L.log $info message
+
+warn .{L: Logs} (message: String) -> () = L.log $warn message
+
+error .{L: Logs} (message: String) -> () = L.log $error message
+
+// ---- Loggers that change another one -------------------------------------------
+// `implicit at_least $warn` is for the rest of a block, and `f.{within "job 7"} x` for one call.
+
+/// Leaves out what matters less than `min`.
+at_least .{L: Logs} (min: Level) -> Logs = {
+    log level message = if severity level >= severity min then L.log level message else ()
+}
+
+/// Puts `context` before each message. The outer context comes first: `job 7 › item 3 › done`.
+within .{L: Logs} (context: String) -> Logs = {
+    log level message = L.log level "$(context) › $(message)"
+}
+
+/// Leaves out everything.
+silent: Logs = {
+    log _ _ = ()
+}
+
+/// `0` for `$debug` and `3` for `$error`, to compare levels.
+severity: Level -> Int
+severity $debug = 0
+severity $info = 1
+severity $warn = 2
+severity $error = 3
