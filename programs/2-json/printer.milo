@@ -1,6 +1,6 @@
 // Compact and pretty JSON printers (matching `jq -c .` and `jq .`) plus compact checksum.
 
-list := import "../std/list.milo"
+use std { list }
 text := import "../std/text.milo"
 use "./json.milo" { Json, Null, Flag, Integer, Decimal, Text, Array, Object, Entry, int_to_codes, float_to_codes }
 
@@ -22,7 +22,7 @@ escape_code (code: Int) -> String = case code of
 @private
 format_text: (String, List Int) -> String
 format_text value [] = "\"$(value)\""
-format_text _ codes = "\"$(codes |> list.map escape_code |> text.join "")\""
+format_text _ codes = "\"$(codes |> list.map escape_code |> list.join "")\""
 
 @private
 format_compact_entry: Entry -> String
@@ -37,8 +37,8 @@ to_compact (Flag False) = "false"
 to_compact (Integer n) = show n
 to_compact (Decimal x) = show x
 to_compact (Text value codes) = format_text value codes
-to_compact (Array items) = "[$(items |> list.map to_compact |> text.join ",")]"
-to_compact (Object entries) = "{$(entries |> list.map format_compact_entry |> text.join ",")}"
+to_compact (Array items) = "[$(items |> list.map to_compact |> list.join ",")]"
+to_compact (Object entries) = "{$(entries |> list.map format_compact_entry |> list.join ",")}"
 
 @private
 indent (depth: Int) -> String = (
@@ -57,7 +57,7 @@ pretty_at (Text value codes) _ = format_text value codes
 pretty_at (Array []) _ = "[]"
 pretty_at (Array items) depth = (
     inner := indent (depth + 1);
-    body := items |> list.map (\item => inner <> pretty_at item (depth + 1)) |> text.join ",\n";
+    body := items |> list.map (\item => inner <> pretty_at item (depth + 1)) |> list.join ",\n";
     "[\n$(body)\n$(indent depth)]"
 )
 pretty_at (Object []) _ = "{}"
@@ -65,7 +65,7 @@ pretty_at (Object entries) depth = (
     inner := indent (depth + 1);
     format_entry (entry: Entry) -> String =
         "$(inner)$(format_text entry.key entry.codes): $(pretty_at entry.value (depth + 1))";
-    body := entries |> list.map format_entry |> text.join ",\n";
+    body := entries |> list.map format_entry |> list.join ",\n";
     "{\n$(body)\n$(indent depth)}"
 )
 
