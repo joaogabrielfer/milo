@@ -1,7 +1,8 @@
 //! Per-function hints for the optimizer, loaded from a `pass_plan.json` file (`--pass-plan`).
 //!
-//! Only profitability gates are controlled (`allow_specialize`, `inline_limit`, and defaults),
-//! so any plan preserves program semantics: every pass still runs under `milo_opt::check`.
+//! Only profitability gates are controlled (`allow_specialize`, `allow_fuse`, `allow_unbox`,
+//! `inline_limit`, `inline_calls`, and defaults), so any plan preserves program semantics: every
+//! pass still runs under `milo_opt::check`.
 
 use milo_ir::{json, IrExpr, IrFn};
 use std::collections::HashMap;
@@ -18,6 +19,8 @@ pub const DEFAULT_INLINE_MAX_ADDED: usize = 400;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FnPlan {
     pub allow_specialize: Option<bool>,
+    pub allow_fuse: Option<bool>,
+    pub allow_unbox: Option<bool>,
     pub inline_limit: Option<usize>,
 }
 
@@ -28,6 +31,8 @@ pub struct PassPlan {
     pub default_inline_limit: usize,
     pub default_inline_max_added: usize,
     pub default_allow_specialize: bool,
+    pub default_allow_fuse: bool,
+    pub default_allow_unbox: bool,
     pub by_hash: HashMap<String, FnPlan>,
     pub by_name: HashMap<String, FnPlan>,
     /// Per-callsite inline overrides: outer key is caller (hash or name), inner key is callee
@@ -42,6 +47,8 @@ impl Default for PassPlan {
             default_inline_limit: DEFAULT_INLINE_LIMIT,
             default_inline_max_added: DEFAULT_INLINE_MAX_ADDED,
             default_allow_specialize: true,
+            default_allow_fuse: true,
+            default_allow_unbox: true,
             by_hash: HashMap::new(),
             by_name: HashMap::new(),
             inline_calls: HashMap::new(),
@@ -77,6 +84,18 @@ impl PassPlan {
                 "allow_specialize" => {
                     if !p.try_null() {
                         plan.default_allow_specialize = p.parse_bool()?;
+                    }
+                    Ok(())
+                }
+                "allow_fuse" => {
+                    if !p.try_null() {
+                        plan.default_allow_fuse = p.parse_bool()?;
+                    }
+                    Ok(())
+                }
+                "allow_unbox" => {
+                    if !p.try_null() {
+                        plan.default_allow_unbox = p.parse_bool()?;
                     }
                     Ok(())
                 }
@@ -143,6 +162,16 @@ impl PassPlan {
     /// Whether `specialize` may clone `f` for known arguments.
     pub fn allow_specialize(&self, f: &IrFn) -> bool {
         self.entry_for(f).and_then(|e| e.allow_specialize).unwrap_or(self.default_allow_specialize)
+    }
+
+    /// Whether `fuse` may fuse list pipelines inside `f`.
+    pub fn allow_fuse(&self, f: &IrFn) -> bool {
+        self.entry_for(f).and_then(|e| e.allow_fuse).unwrap_or(self.default_allow_fuse)
+    }
+
+    /// Whether `unbox` may run local SROA and loop-carried unboxing on `f`.
+    pub fn allow_unbox(&self, f: &IrFn) -> bool {
+        self.entry_for(f).and_then(|e| e.allow_unbox).unwrap_or(self.default_allow_unbox)
     }
 
     /// Expression-count limit for inlining `f` into callers (`0` forbids inlining `f`).
@@ -265,6 +294,18 @@ fn parse_fn_plan(p: &mut Parser<'_>) -> Result<FnPlan, String> {
         "allow_specialize" => {
             if !p.try_null() {
                 entry.allow_specialize = Some(p.parse_bool()?);
+            }
+            Ok(())
+        }
+        "allow_fuse" => {
+            if !p.try_null() {
+                entry.allow_fuse = Some(p.parse_bool()?);
+            }
+            Ok(())
+        }
+        "allow_unbox" => {
+            if !p.try_null() {
+                entry.allow_unbox = Some(p.parse_bool()?);
             }
             Ok(())
         }
@@ -685,13 +726,13 @@ mod tests {
             r#"{{
               "schema_version": 1,
               "summary": {{"num_functions": 1, "elapsed_s": 0.12e-1}},
-              "defaults": {{"inline_small_limit": 10, "inline_max_added": 250, "allow_specialize": true}},
+              "defaults": {{"inline_small_limit": 10, "inline_max_added": 250, "allow_specialize": true, "allow_fuse": false, "allow_unbox": true}},
               "by_hash": {{
-                "{hash}": {{"name": "double", "allow_specialize": false, "inline_limit": 36, "pred_ns": 0.5, "pass_probs": {{"inline": 0.8}}}}
+                "{hash}": {{"name": "double", "allow_specialize": false, "allow_fuse": true, "allow_unbox": false, "inline_limit": 36, "pred_ns": 0.5, "pass_probs": {{"inline": 0.8}}}}
               }},
               "by_name": {{
-                "double": {{"allow_specialize": true, "inline_limit": 0}},
-                "other": {{"allow_specialize": false, "inline_limit": 24}}
+                "double": {{"allow_specialize": true, "allow_fuse": false, "allow_unbox": true, "inline_limit": 0}},
+                "other": {{"allow_specialize": false, "allow_fuse": null, "allow_unbox": false, "inline_limit": 24}}
               }}
             }}"#
         );
@@ -699,14 +740,20 @@ mod tests {
         assert_eq!(plan.default_inline_limit, 10);
         assert_eq!(plan.inline_max_added(), 250);
         assert!(!plan.allow_specialize(&f));
+        assert!(plan.allow_fuse(&f));
+        assert!(!plan.allow_unbox(&f));
         assert_eq!(plan.inline_limit(&f), 36);
 
         let other = IrFn { id: FnId(1), name: "other".into(), arity: 0, num_locals: 0, body: IrExprKind::Unit.at(Span::dummy()), span: Span::dummy() };
         assert!(!plan.allow_specialize(&other));
+        assert!(!plan.allow_fuse(&other));
+        assert!(!plan.allow_unbox(&other));
         assert_eq!(plan.inline_limit(&other), 24);
 
         let unknown = IrFn { id: FnId(2), name: "unknown".into(), arity: 0, num_locals: 0, body: IrExprKind::Unit.at(Span::dummy()), span: Span::dummy() };
         assert!(plan.allow_specialize(&unknown));
+        assert!(!plan.allow_fuse(&unknown));
+        assert!(plan.allow_unbox(&unknown));
         assert_eq!(plan.inline_limit(&unknown), 10);
     }
 
@@ -715,6 +762,8 @@ mod tests {
         assert!(PassPlan::from_json("{").is_err());
         assert!(PassPlan::from_json(r#"{"by_name": {"f": {"inline_limit": -1}}}"#).is_err());
         assert!(PassPlan::from_json(r#"{"by_name": {"f": {"allow_specialize": "yes"}}}"#).is_err());
+        assert!(PassPlan::from_json(r#"{"by_name": {"f": {"allow_fuse": 1}}}"#).is_err());
+        assert!(PassPlan::from_json(r#"{"by_name": {"f": {"allow_unbox": "no"}}}"#).is_err());
         assert!(PassPlan::from_json(r#"{"inline_calls": {"f": {"g": 1}}}"#).is_err());
         assert!(PassPlan::from_json(r#"{} trailing"#).is_err());
     }

@@ -32,9 +32,9 @@ pub struct Pass {
 pub const PASSES: &[Pass] = &[
     Pass { name: "constants", run: |p, _| constants::run(p) },
     Pass { name: "specialize", run: specialize::run },
-    Pass { name: "fuse", run: |p, _| fuse::run(p) },
+    Pass { name: "fuse", run: fuse::run },
     Pass { name: "inline", run: inline::run },
-    Pass { name: "unbox", run: |p, _| unbox::run(p) },
+    Pass { name: "unbox", run: unbox::run },
     // Arguments that were constants are in the middle of expressions now.
     Pass { name: "fold", run: |p, _| fold::run(p) },
 ];

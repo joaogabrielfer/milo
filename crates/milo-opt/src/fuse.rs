@@ -17,6 +17,7 @@ use crate::effects::{Effects, EffectsOf};
 use crate::fold::is_constant;
 use crate::inline::{first_free_block, locals_of};
 use crate::pieces::each_slot;
+use crate::plan::PassPlan;
 use crate::{after_items, bottom_up};
 use milo_ir::*;
 use milo_syntax::Span;
@@ -25,15 +26,21 @@ use std::collections::HashMap;
 /// Slots are `u16`.
 const MOST_GLOBALS: usize = 60_000;
 
-pub(crate) fn run(program: &mut IrProgram) {
+pub(crate) fn run(program: &mut IrProgram, plan: Option<&PassPlan>) {
     if program.list_fns.is_empty() {
         return;
     }
     let blocks = first_free_block(program);
     let mut shapes = Shapes { program, found: HashMap::new() };
     // Most programs have few pipelines, or none.
-    let functions: Vec<usize> = (0..program.functions.len()).filter(|i| shapes.is_in(&program.functions[*i].body)).collect();
-    let values: Vec<usize> = (0..program.globals.len()).filter(|i| program.globals[*i].init.as_ref().is_some_and(|e| shapes.is_in(e))).collect();
+    let functions: Vec<usize> = (0..program.functions.len())
+        .filter(|i| shapes.is_in(&program.functions[*i].body) && plan.map_or(true, |p| p.allow_fuse(&program.functions[*i])))
+        .collect();
+    let values: Vec<usize> = if plan.map_or(true, |p| p.default_allow_fuse) {
+        (0..program.globals.len()).filter(|i| program.globals[*i].init.as_ref().is_some_and(|e| shapes.is_in(e))).collect()
+    } else {
+        Vec::new()
+    };
     if functions.is_empty() && values.is_empty() {
         return;
     }

@@ -10,6 +10,7 @@
 //! ones that `f` makes, which are there when `f` returns it, or lack one that `f` never reads. Only
 //! the records that `f` makes itself have the fields that the worker takes.
 
+use crate::plan::PassPlan;
 use crate::{after_items, bottom_up};
 use milo_ir::*;
 use std::collections::{HashMap, HashSet};
@@ -19,22 +20,39 @@ const MAX_FIELDS: usize = 8;
 /// A function with more expressions than this isn't copied for its worker.
 const MAX_SIZE: usize = 1000;
 
-pub(crate) fn run(program: &mut IrProgram) {
+pub(crate) fn run(program: &mut IrProgram, plan: Option<&PassPlan>) {
+    // Evaluate per-function plan gates before SROA mutates function bodies (so `by_hash` matches
+    // the IR entering `unbox`). Derived `$unboxed` workers inherit `true` from their allowed parent.
+    let allow_unbox: Vec<bool> = match plan {
+        Some(plan) => program.functions.iter().map(|f| plan.allow_unbox(f)).collect(),
+        None => Vec::new(),
+    };
+    let allowed = |i: usize| allow_unbox.get(i).copied().unwrap_or(true);
+
     // Local scalar replacement first, so that functions are simpler for the second part.
-    for f in &mut program.functions {
+    for (i, f) in program.functions.iter_mut().enumerate() {
+        if !allowed(i) {
+            continue;
+        }
         let next = next_slot_mut(&mut f.body).max(f.num_locals);
         let next = sroa_body(&mut f.body, next);
         f.num_locals = f.num_locals.max(next);
     }
-    for g in &mut program.globals {
-        let Some(init) = &mut g.init else { continue };
-        let next = next_slot_mut(init);
-        sroa_body(init, next);
+    if plan.map_or(true, |p| p.default_allow_unbox) {
+        for g in &mut program.globals {
+            let Some(init) = &mut g.init else { continue };
+            let next = next_slot_mut(init);
+            sroa_body(init, next);
+        }
     }
 
     let mut next_block = crate::inline::first_free_block(program);
     let mut i = 0;
     while i < program.functions.len() {
+        if !allowed(i) {
+            i += 1;
+            continue;
+        }
         let arity = program.functions[i].arity;
         let mut chosen = None;
         for p in built_params(program, i, arity) {

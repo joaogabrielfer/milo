@@ -652,3 +652,74 @@ main () := println (show (hot 5 + cold 5))
     assert!(res.is_ok());
     assert_eq!(io.out, run(src));
 }
+
+/// `allow_fuse` and `allow_unbox` gate `fuse` and `unbox` per function (or via defaults)
+/// without changing program behaviour.
+#[test]
+fn pass_plan_controls_fusion_and_unboxing() {
+    let opt = |src: &str, plan_json: &str| {
+        let mut db = InMemoryDb::new();
+        let file = db.add_file("test.milo", src);
+        let plan = PassPlan::from_json(plan_json).unwrap();
+        let passes = Passes::default().with_plan(plan);
+        optimized_file_with(&db, file, &passes).program.unwrap().dump()
+    };
+    let run_with_plan = |src: &str, plan_json: &str| {
+        let mut db = InMemoryDb::new();
+        let file = db.add_file("test.milo", src);
+        let plan = PassPlan::from_json(plan_json).unwrap();
+        let setup = Setup { passes: Passes::default().with_plan(plan), ..Setup::default() };
+        let program = compile_file(&db, file).program.unwrap();
+        let mut io = BufferedIo::default();
+        let (res, _) = milo_driver::run_stages(&setup, program, &mut io, Vec::new());
+        assert!(res.is_ok());
+        io.out
+    };
+
+    // 1. `allow_fuse`: disable fusion for `f` by name and via defaults, and re-enable by hash.
+    let pipe = "use std { list }\nf xs k := xs |> list.map (_ * k) |> list.sum 0\nmain () := println (show (f [1, 2, 3, 4] 2))\n";
+    assert!(opt(pipe, "{}").contains(" loop (arity"));
+    let no_fuse_name = opt(pipe, r#"{"by_name": {"f": {"allow_fuse": false}}}"#);
+    assert!(!no_fuse_name.contains(" loop (arity"), "expected `f` not to fuse:\n{no_fuse_name}");
+    assert_eq!(run_with_plan(pipe, r#"{"by_name": {"f": {"allow_fuse": false}}}"#), "20\n");
+
+    let no_fuse_default = opt(pipe, r#"{"defaults": {"allow_fuse": false}}"#);
+    assert!(!no_fuse_default.contains(" loop (arity"), "expected default `allow_fuse: false` to block fusion:\n{no_fuse_default}");
+
+    // Grab the specialized `f`'s body hash right before `fuse` (after `constants` + `specialize`).
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", pipe);
+    let pre_fuse = optimized_file_with(&db, file, &Passes::without("fuse,inline,unbox,fold").unwrap()).program.unwrap();
+    let f_hash = milo_opt::body_hash(&pre_fuse.functions.iter().rfind(|f| f.name == "f").unwrap().body);
+    let fused_by_hash = opt(
+        pipe,
+        &format!(r#"{{"defaults": {{"allow_fuse": false}}, "by_name": {{"f": {{"allow_fuse": false}}}}, "by_hash": {{"{f_hash}": {{"allow_fuse": true}}}}}}"#),
+    );
+    assert!(fused_by_hash.contains(" loop (arity"), "expected `by_hash` to re-enable fusion:\n{fused_by_hash}");
+
+    // 2. `allow_unbox`: disables both loop-carried unboxing (`step$unboxed`) and local SROA.
+    let loop_rec = "State :: { a: Int; b: Int }
+step n (s: State) -> State = if n == 0 then s else step (n - 1) { a = s.a + 1; b = s.b - 1 }
+main () := (end := step 5 { a = 0; b = 10 }; println \"$(end.a) $(end.b)\")
+";
+    assert!(opt(loop_rec, "{}").contains("step$unboxed"));
+    let no_unbox_name = opt(loop_rec, r#"{"by_name": {"step": {"allow_unbox": false}}}"#);
+    assert!(!no_unbox_name.contains("step$unboxed"), "expected `step` not to unbox:\n{no_unbox_name}");
+    assert_eq!(run_with_plan(loop_rec, r#"{"by_name": {"step": {"allow_unbox": false}}}"#), "5 5\n");
+
+    let no_unbox_default = opt(loop_rec, r#"{"defaults": {"allow_unbox": false}}"#);
+    assert!(!no_unbox_default.contains("step$unboxed"), "expected default `allow_unbox: false` to block unboxing:\n{no_unbox_default}");
+
+    // Local SROA respects `allow_unbox: false` (by name and by hash before `unbox`).
+    let sroa = "say n := (_ := println (show n); n)\nf () := (m := { x := say 1; y := say 2 }; m.x + m.y)\nmain () := println (show (f ()))\n";
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", sroa);
+    let pre_unbox = optimized_file_with(&db, file, &Passes::without("constants,specialize,inline,unbox,fold").unwrap()).program.unwrap();
+    let sroa_hash = milo_opt::body_hash(&pre_unbox.functions.iter().find(|f| f.name == "f").unwrap().body);
+    let mut passes_no_unbox = Passes::without("constants,specialize,inline,fold").unwrap();
+    passes_no_unbox.set_plan(PassPlan::from_json(&format!(r#"{{"by_hash": {{"{sroa_hash}": {{"allow_unbox": false}}}}}}"#)).unwrap());
+    let kept_mod = optimized_file_with(&db, file, &passes_no_unbox).program.unwrap();
+    let f_body = milo_ir::json::expr(&kept_mod.functions.iter().find(|f| f.name == "f").unwrap().body);
+    assert!(f_body.contains("MakeModule") && f_body.contains("GetField"), "expected SROA to be skipped: {f_body}");
+    assert_eq!(run_with_plan(sroa, r#"{"by_name": {"f": {"allow_unbox": false}}}"#), "1\n2\n3\n");
+}
