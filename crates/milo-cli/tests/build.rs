@@ -180,3 +180,209 @@ fn pass_plan_flag() {
 
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Decodes the JSON string value of `key` in a dump line.
+fn json_field_string(line: &str, key: &str) -> String {
+    let marker = format!("\"{key}\": \"");
+    let rest = line.split_once(&marker).unwrap_or_else(|| panic!("no `{key}` in {line}")).1;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return out,
+            '\\' => match chars.next().expect("escape") {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                '/' => out.push('/'),
+                'b' => out.push('\u{8}'),
+                'f' => out.push('\u{c}'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    let code = u32::from_str_radix(&hex, 16).unwrap();
+                    out.push(char::from_u32(code).unwrap());
+                }
+                other => panic!("unexpected escape `\\{other}`"),
+            },
+            c => out.push(c),
+        }
+    }
+    panic!("unterminated JSON string in {line}");
+}
+
+fn json_field_usize(line: &str, key: &str) -> usize {
+    let marker = format!("\"{key}\": ");
+    let rest = line.split_once(&marker).unwrap_or_else(|| panic!("no `{key}` in {line}")).1;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().unwrap()
+}
+
+/// Turns the dump line for `name` into a rewrite that changes `from` to `to`.
+fn rewrite_for(lines: &[&str], name: &str, from: &str, to: &str) -> String {
+    let line = lines
+        .iter()
+        .find(|line| json_field_string(line, "name") == name)
+        .unwrap_or_else(|| panic!("no function `{name}` in the dump"));
+    assert!(line.contains(from), "`{from}` is not in the CLIF of `{name}`:\n{line}");
+    line.replacen(from, to, 1)
+}
+
+#[test]
+fn dump_clif_writes_sorted_jsonl() {
+    let dir = directory("dump_clif");
+    let src = "fib n := if n < 2 then n else fib (n - 1) + fib (n - 2)\n\
+twice f x := f (f x)\n\
+main () := (\n\
+  for i in 1..=4 => println (show (fib i));\n\
+  add := \\x => x + 10;\n\
+  println (show (twice add 3))\n\
+)\n";
+    fs::write(dir.join("app.milo"), src).unwrap();
+
+    let built = all(&milo(&dir, &["build", "--dump-clif", "dump.jsonl", "app.milo", "-o", "bin1"]));
+    assert_eq!(built, (Some(0), "built: bin1\n".into(), String::new()));
+
+    let dump = fs::read_to_string(dir.join("dump.jsonl")).unwrap();
+    let lines: Vec<&str> = dump.lines().collect();
+    assert!(!lines.is_empty(), "the dump is empty");
+    let mut ids = Vec::new();
+    for line in &lines {
+        for key in ["fn_id", "name", "clif_hash", "clif_ir", "num_insts", "code_bytes"] {
+            assert!(line.contains(&format!("\"{key}\":")), "missing `{key}` in {line}");
+        }
+        let id = json_field_usize(line, "fn_id");
+        ids.push(id);
+        let name = json_field_string(line, "name");
+        let hash = json_field_string(line, "clif_hash");
+        let clif = json_field_string(line, "clif_ir");
+        assert_eq!(hash.len(), 16, "{line}");
+        assert!(hash.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "{hash}");
+        assert!(clif.starts_with("function "), "{}: {clif}", name);
+        assert!(clif.contains('\n'), "{} has escaped newlines", name);
+        assert!(json_field_usize(line, "num_insts") > 0, "{name}");
+        assert!(json_field_usize(line, "code_bytes") > 0, "{name}");
+        // A JSONL line must not contain a raw newline inside its string.
+        assert_eq!(line.matches('\n').count(), 0);
+        assert!(line.contains("\\n"), "the IR is escaped as JSON: {line}");
+    }
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "fn_ids are sorted: {ids:?}");
+
+    let ran = all(&Command::new(dir.join("bin1")).output().unwrap());
+    assert_eq!(ran, (Some(0), "1\n1\n2\n3\n23\n".into(), String::new()));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clif_rewrites_round_trip_the_dump() {
+    let dir = directory("round_trip");
+    let src = "fib n := if n < 2 then n else fib (n - 1) + fib (n - 2)\n\
+twice f x := f (f x)\n\
+main () := (\n\
+  for i in 1..=4 => println (show (fib i));\n\
+  add := \\x => x + 10;\n\
+  println (show (twice add 3))\n\
+)\n";
+    fs::write(dir.join("app.milo"), src).unwrap();
+
+    let first = all(&milo(&dir, &["build", "--dump-clif", "dump.jsonl", "app.milo", "-o", "bin1"]));
+    assert_eq!(first.0, Some(0), "{first:?}");
+    // `--clif-rewrites` works after the file too.
+    let second = all(&milo(&dir, &["build", "app.milo", "--clif-rewrites", "dump.jsonl", "-o", "bin2"]));
+    assert_eq!(second, (Some(0), "built: bin2\n".into(), String::new()));
+
+    let one = all(&Command::new(dir.join("bin1")).output().unwrap());
+    let two = all(&Command::new(dir.join("bin2")).output().unwrap());
+    assert_eq!(one, two, "the round-tripped CLIF runs the same");
+    assert_eq!(one, (Some(0), "1\n1\n2\n3\n23\n".into(), String::new()));
+    assert_eq!(fs::read(dir.join("bin1")).unwrap(), fs::read(dir.join("bin2")).unwrap(), "the round trip makes the same code");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn clif_rewrite_changes_the_executed_code() {
+    let dir = directory("rewrite_constant");
+    let src = "f x := x + 10\nmain () := println (show (f 5))\n";
+    fs::write(dir.join("app.milo"), src).unwrap();
+
+    let built = all(&milo(&dir, &["build", "--without", "inline", "--dump-clif", "dump.jsonl", "app.milo", "-o", "bin1"]));
+    assert_eq!(built.0, Some(0), "{built:?}");
+    let dump = fs::read_to_string(dir.join("dump.jsonl")).unwrap();
+    let lines: Vec<&str> = dump.lines().collect();
+    let rewrite = rewrite_for(&lines, "f", "iconst.i64 10", "iconst.i64 42");
+    fs::write(dir.join("rewrite.jsonl"), format!("{rewrite}\n")).unwrap();
+
+    let built = all(&milo(&dir, &["build", "--without", "inline", "--clif-rewrites", "rewrite.jsonl", "app.milo", "-o", "bin2"]));
+    assert_eq!(built.0, Some(0), "{built:?}");
+    let ran = all(&Command::new(dir.join("bin2")).output().unwrap());
+    assert_eq!(ran, (Some(0), "47\n".into(), String::new()));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn invalid_clif_rewrite_falls_back_with_a_message() {
+    let dir = directory("bad_rewrite");
+    let src = "f x := x + 10\nmain () := println (show (f 5))\n";
+    fs::write(dir.join("app.milo"), src).unwrap();
+
+    let built = all(&milo(&dir, &["build", "--without", "inline", "--dump-clif", "dump.jsonl", "app.milo", "-o", "bin1"]));
+    assert_eq!(built.0, Some(0), "{built:?}");
+    let dump = fs::read_to_string(dir.join("dump.jsonl")).unwrap();
+    let lines: Vec<&str> = dump.lines().collect();
+    let line = lines.iter().find(|line| json_field_string(line, "name") == "f").unwrap();
+    let name = json_field_string(line, "name");
+    let hash = json_field_string(line, "clif_hash");
+    let bad = format!("{{\"clif_hash\": \"{hash}\", \"name\": \"{name}\", \"clif_ir\": \"function broken {{\"}}\n");
+    fs::write(dir.join("bad.jsonl"), bad).unwrap();
+
+    let built = all(&milo(&dir, &["build", "--without", "inline", "--clif-rewrites", "bad.jsonl", "app.milo", "-o", "bin2"]));
+    assert_eq!(built.0, Some(0), "{built:?}");
+    assert_eq!(built.1, "built: bin2\n");
+    assert!(built.2.contains(&name), "names the function: {}", built.2);
+    assert!(built.2.contains(&hash), "names the hash: {}", built.2);
+    assert!(built.2.contains("CLIF"), "says what failed: {}", built.2);
+    let ran = all(&Command::new(dir.join("bin2")).output().unwrap());
+    assert_eq!(ran, (Some(0), "15\n".into(), String::new()), "it used the original CLIF");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn build_cpu_choices() {
+    let dir = directory("cpu");
+    fs::write(dir.join("app.milo"), "main () := println \"ok\"\n").unwrap();
+
+    for (args, bin) in [
+        (&["build", "--cpu", "native", "app.milo", "-o", "native-bin"][..], "native-bin"),
+        (&["build", "app.milo", "--cpu=portable", "-o", "portable-bin"][..], "portable-bin"),
+    ] {
+        let built = all(&milo(&dir, args));
+        assert_eq!(built, (Some(0), format!("built: {bin}\n"), String::new()), "{args:?}");
+        let ran = all(&Command::new(dir.join(bin)).output().unwrap());
+        assert_eq!(ran, (Some(0), "ok\n".into(), String::new()), "{args:?}");
+    }
+    for args in [&["build", "--cpu", "fast", "app.milo"][..], &["build", "app.milo", "--cpu=bogus"][..]] {
+        let bad = all(&milo(&dir, args));
+        assert_eq!(bad.0, Some(2), "{args:?}: {bad:?}");
+        assert!(bad.2.contains("`--cpu`"), "{bad:?}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn run_native_applies_clif_rewrites() {
+    let dir = directory("run_rewrite");
+    let src = "f x := x + 10\nmain () := println (show (f 5))\n";
+    fs::write(dir.join("app.milo"), src).unwrap();
+
+    let built = all(&milo(&dir, &["build", "--without", "inline", "--dump-clif", "dump.jsonl", "app.milo", "-o", "bin1"]));
+    assert_eq!(built.0, Some(0), "{built:?}");
+    let dump = fs::read_to_string(dir.join("dump.jsonl")).unwrap();
+    let lines: Vec<&str> = dump.lines().collect();
+    let rewrite = rewrite_for(&lines, "f", "iconst.i64 10", "iconst.i64 42");
+    fs::write(dir.join("rewrite.jsonl"), format!("{rewrite}\n")).unwrap();
+
+    let ran = all(&milo(&dir, &["run", "--native", "--without", "inline", "--clif-rewrites", "rewrite.jsonl", "app.milo"]));
+    assert_eq!(ran, (Some(0), "47\n".into(), String::new()), "{ran:?}");
+    fs::remove_dir_all(dir).unwrap();
+}

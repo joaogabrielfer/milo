@@ -9,6 +9,7 @@
 
 mod borrow;
 mod emit;
+mod hooks;
 mod image;
 mod kinds;
 mod layout;
@@ -28,8 +29,11 @@ use milo_ir::{FnId, IrProgram};
 use milo_vm::code::Chunk;
 use milo_vm::compile::{compile, function, Program};
 use milo_vm::{RuntimeError, RuntimeIo, Value};
+pub use hooks::ClifRewrites;
 pub use runtime::ABI_MARK;
 use runtime::{Entry, Runtime};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 type Result<T> = std::result::Result<T, RuntimeError>;
 
@@ -52,14 +56,30 @@ pub struct Native {
     enter: [*const u8; 2],
 }
 
+/// Options for compiling machine code.
+#[derive(Debug, Clone, Default)]
+pub struct NativeOptions {
+    /// Make code for this machine's native CPU features instead of the portable baseline.
+    pub cpu_native: bool,
+    /// Write one JSON line per compiled function to this file.
+    pub dump_clif: Option<PathBuf>,
+    /// Replace emitted CLIF with the matching functions from this table before compiling.
+    pub clif_rewrites: Option<Arc<ClifRewrites>>,
+}
+
 /// Compiles what can run from `main ()`, for `Native::load` in another process. It takes the time
 /// to compile everything well, and the code runs on every machine like this one.
 pub fn build(program: &IrProgram) -> Vec<u8> {
-    let good = machine("speed", "backtracking", false);
-    image(program, false, &good, &good).save()
+    build_with(program, &NativeOptions::default())
 }
 
-fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedTargetIsa) -> Image {
+/// `build` with options for the CPU and the CLIF hooks.
+pub fn build_with(program: &IrProgram, options: &NativeOptions) -> Vec<u8> {
+    let good = machine("speed", "backtracking", options.cpu_native);
+    image(program, false, &good, &good, options).save()
+}
+
+fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedTargetIsa, options: &NativeOptions) -> Image {
     layout::check();
     let info = Program::new(program);
     let mut chunks: Vec<Chunk> = program.functions.iter().map(|f| compile(&info, &f.name, f.arity, &f.body)).collect();
@@ -90,7 +110,7 @@ fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedT
         functions: &info.functions,
         config: good.frontend_config(),
     };
-    let mut code = parallel::compile(&env, &**good, &**quick);
+    let mut code = parallel::compile(&env, &**good, &**quick, options);
     for arity in [0, 1] {
         let mut ctx = Context::new();
         emit::emit_entry(arity, &mut ctx.func, &mut FunctionBuilderContext::new(), good.frontend_config());
@@ -103,17 +123,27 @@ fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedT
 impl Native {
     /// Compiles what can run from `main ()`.
     pub fn compile(program: &IrProgram) -> Self {
-        Self::new(program, false)
+        Self::compile_with(program, &NativeOptions::default())
+    }
+
+    /// `compile` with options for the CLIF hooks. The machine code still targets this CPU.
+    pub fn compile_with(program: &IrProgram, options: &NativeOptions) -> Self {
+        Self::new(program, false, options)
     }
 
     /// Compiles what can run from `main ()`, and from what `milo test` runs.
     pub fn compile_tests(program: &IrProgram) -> Self {
-        Self::new(program, true)
+        Self::compile_tests_with(program, &NativeOptions::default())
     }
 
-    fn new(program: &IrProgram, tests: bool) -> Self {
+    /// `compile_tests` with options for the CLIF hooks.
+    pub fn compile_tests_with(program: &IrProgram, options: &NativeOptions) -> Self {
+        Self::new(program, true, options)
+    }
+
+    fn new(program: &IrProgram, tests: bool, options: &NativeOptions) -> Self {
         let good = machine("speed", "backtracking", true);
-        Self::start(image(program, tests, &good, &machine("none", "single_pass", true)))
+        Self::start(image(program, tests, &good, &machine("none", "single_pass", true), options))
     }
 
     /// Gets a program from `build` ready. It has to be the first one in its thread.

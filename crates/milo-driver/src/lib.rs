@@ -16,6 +16,7 @@ mod load;
 use backend::Machine;
 use costs::Costs;
 pub use backend::{Backend, Setup};
+pub use milo_native::{ClifRewrites, NativeOptions};
 pub use milo_opt::{Effects, EffectsOf, PassPlan, Passes};
 pub use load::imported_files;
 pub use milo_types::TypeAt;
@@ -587,7 +588,7 @@ pub fn run_stages(
         Backend::Vm => "bytecode",
         Backend::Native => "machine code",
     };
-    let mut vm = stages.time(code, || Machine::new(setup.backend, &program));
+    let mut vm = stages.time(code, || Machine::new_with(setup.backend, &program, &setup.native));
     let result = match stages.time("run", || vm.run_main(io)) {
         Ok(value) => Ok(RunOutput {
             value,
@@ -600,9 +601,14 @@ pub fn run_stages(
 }
 
 /// Compiles a program to machine code, for `run_built` in another process of the same `milo`.
-pub fn build_program(mut program: IrProgram, passes: &Passes) -> Vec<u8> {
+pub fn build_program(program: IrProgram, passes: &Passes) -> Vec<u8> {
+    build_program_with(program, passes, &NativeOptions::default())
+}
+
+/// `build_program` with options for the CPU and the CLIF hooks.
+pub fn build_program_with(mut program: IrProgram, passes: &Passes, options: &NativeOptions) -> Vec<u8> {
     milo_opt::optimize(&mut program, passes);
-    milo_native::build(&program)
+    milo_native::build_with(&program, options)
 }
 
 /// Runs `main ()` of what `build_program` gave. It has to be the first program in its thread.
@@ -656,7 +662,7 @@ pub fn test_file_with(setup: &Setup, db: &dyn SourceDb, file: FileId) -> TestRep
     results.extend(expected_types.iter().map(|e| check_expect_type(db.source(file), e)));
 
     milo_opt::optimize(&mut program, &setup.passes);
-    let mut vm = Machine::for_tests(setup.backend, &program);
+    let mut vm = Machine::for_tests_with(setup.backend, &program, &setup.native);
     let mut io = BufferedIo::default();
     if let Err(err) = vm.initialize(&mut io) {
         results.push(TestCaseResult {

@@ -300,6 +300,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cranelift-reader"
+version = "0.139.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f7d56db1a38bc042bff18b62a1442e6e9f0977f0bad2da789654b5f199a7d22"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "smallvec",
+ "target-lexicon",
+]
+
+[[package]]
 name = "cranelift-srcgen"
 version = "0.139.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -465,6 +477,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-native",
+ "cranelift-reader",
  "libc",
  "milo-ir",
  "milo-vm",

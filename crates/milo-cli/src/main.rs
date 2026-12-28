@@ -1,8 +1,8 @@
 mod executable;
 
 use milo_driver::{
-    all_types, build_program, compile_file, compile_stages, exit_status, has_errors, imported_files, infer_types, lex_file, optimized_file_with, parse_file, passes_as_json, pure_as_json,
-    render_diagnostics_with, run_built, run_stages, test_file_with, type_at, Backend, EffectsOf, InMemoryDb, PassPlan, RunFailure, Setup, SourceDb, TypeAt,
+    all_types, build_program_with, compile_file, compile_stages, exit_status, has_errors, imported_files, infer_types, lex_file, optimized_file_with, parse_file, passes_as_json, pure_as_json,
+    render_diagnostics_with, run_built, run_stages, test_file_with, type_at, Backend, ClifRewrites, EffectsOf, InMemoryDb, PassPlan, RunFailure, Setup, SourceDb, TypeAt,
 };
 use milo_syntax::{FileId, LineIndex, RenderConfig, Span};
 use milo_vm::{RuntimeError, StdIo, Value};
@@ -11,6 +11,7 @@ use std::fs;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn render_cfg() -> RenderConfig {
@@ -94,6 +95,22 @@ fn run_command() {
                 });
                 setup.passes.set_plan(plan);
             }
+            (Some("run" | "test"), Some("--clif-rewrites")) => {
+                args.remove(1);
+                let Some(path) = args.get(1) else {
+                    eprintln!("error: `--clif-rewrites` needs the path to a JSONL file");
+                    process::exit(2);
+                };
+                setup.native.clif_rewrites = Some(load_rewrites(path));
+            }
+            (Some("run" | "test"), Some(arg)) if arg.starts_with("--clif-rewrites=") => {
+                let path = arg["--clif-rewrites=".len()..].to_string();
+                if path.is_empty() {
+                    eprintln!("error: `--clif-rewrites` needs the path to a JSONL file");
+                    process::exit(2);
+                }
+                setup.native.clif_rewrites = Some(load_rewrites(&path));
+            }
             _ => break,
         }
         args.remove(1);
@@ -146,28 +163,88 @@ fn run_command() {
             }
         }
         "build" => {
-            if let Some(i) = args.iter().position(|a| a == "--pass-plan") {
-                args.remove(i);
-                if i == args.len() {
-                    eprintln!("error: `--pass-plan` needs the path to a JSON plan file");
+            let mut out: Option<PathBuf> = None;
+            let mut dump_clif: Option<PathBuf> = None;
+            let mut rewrites: Option<Arc<ClifRewrites>> = None;
+            let mut cpu_native = false;
+            let mut path: Option<String> = None;
+            let mut i = 1;
+            while i < args.len() {
+                let arg = args[i].clone();
+                if arg == "-o" {
+                    let value = option_value(&args, &mut i, "-o", "the name of the file to make");
+                    out = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("-o=") {
+                    if value.is_empty() {
+                        eprintln!("error: `-o` needs the name of the file to make");
+                        process::exit(2);
+                    }
+                    out = Some(PathBuf::from(value));
+                } else if arg == "--dump-clif" {
+                    let value = option_value(&args, &mut i, "--dump-clif", "the path to a JSONL file");
+                    dump_clif = Some(PathBuf::from(value));
+                } else if let Some(value) = arg.strip_prefix("--dump-clif=") {
+                    if value.is_empty() {
+                        eprintln!("error: `--dump-clif` needs the path to a JSONL file");
+                        process::exit(2);
+                    }
+                    dump_clif = Some(PathBuf::from(value));
+                } else if arg == "--clif-rewrites" {
+                    let value = option_value(&args, &mut i, "--clif-rewrites", "the path to a JSONL file");
+                    rewrites = Some(load_rewrites(&value));
+                } else if let Some(value) = arg.strip_prefix("--clif-rewrites=") {
+                    if value.is_empty() {
+                        eprintln!("error: `--clif-rewrites` needs the path to a JSONL file");
+                        process::exit(2);
+                    }
+                    rewrites = Some(load_rewrites(value));
+                } else if arg == "--cpu" {
+                    let value = option_value(&args, &mut i, "--cpu", "a value: `native` or `portable`");
+                    cpu_native = parse_cpu(&value);
+                } else if let Some(value) = arg.strip_prefix("--cpu=") {
+                    cpu_native = parse_cpu(value);
+                } else if arg == "--pass-plan" {
+                    let value = option_value(&args, &mut i, "--pass-plan", "the path to a JSON plan file");
+                    let plan = PassPlan::from_file(std::path::Path::new(&value)).unwrap_or_else(|e| {
+                        eprintln!("error: `--pass-plan`: {e}");
+                        process::exit(2);
+                    });
+                    setup.passes.set_plan(plan);
+                } else if let Some(value) = arg.strip_prefix("--pass-plan=") {
+                    let plan = PassPlan::from_file(std::path::Path::new(value)).unwrap_or_else(|e| {
+                        eprintln!("error: `--pass-plan`: {e}");
+                        process::exit(2);
+                    });
+                    setup.passes.set_plan(plan);
+                } else if arg == "--without" {
+                    let value = option_value(&args, &mut i, "--without", "one or more pass names");
+                    setup.passes.disable(&value).unwrap_or_else(|e| {
+                        eprintln!("error: `--without`: {e}");
+                        process::exit(2);
+                    });
+                } else if let Some(value) = arg.strip_prefix("--without=") {
+                    setup.passes.disable(value).unwrap_or_else(|e| {
+                        eprintln!("error: `--without`: {e}");
+                        process::exit(2);
+                    });
+                } else if arg.starts_with('-') {
+                    eprintln!("error: unknown option `{arg}` for `milo build`");
+                    process::exit(2);
+                } else if path.is_none() {
+                    path = Some(arg);
+                } else {
+                    eprintln!("error: `milo build` takes one file path, got `{arg}`");
                     process::exit(2);
                 }
-                let path = args.remove(i);
-                let plan = PassPlan::from_file(std::path::Path::new(&path)).unwrap_or_else(|e| {
-                    eprintln!("error: `--pass-plan`: {e}");
-                    process::exit(2);
-                });
-                setup.passes.set_plan(plan);
+                i += 1;
             }
-            let out = args.iter().position(|a| a == "-o").map(|i| {
-                args.remove(i);
-                if i == args.len() {
-                    eprintln!("error: `-o` needs the name of the file to make");
-                    process::exit(2);
-                }
-                PathBuf::from(args.remove(i))
-            });
-            let path = require_path(&args, 1);
+            let Some(path) = path else {
+                print_usage();
+                process::exit(2);
+            };
+            setup.native.dump_clif = dump_clif;
+            setup.native.clif_rewrites = rewrites;
+            setup.native.cpu_native = cpu_native;
             let out = out.unwrap_or_else(|| executable::name_for(&path));
             let (db, file) = load_file(&path);
             let compiled = compile_file(&db, file);
@@ -175,7 +252,7 @@ fn run_command() {
             let Some(program) = compiled.program else {
                 process::exit(1);
             };
-            if let Err(e) = executable::write(&out, &build_program(program, &setup.passes)) {
+            if let Err(e) = executable::write(&out, &build_program_with(program, &setup.passes, &setup.native)) {
                 eprintln!("error: could not write `{}`: {e}", out.display());
                 process::exit(1);
             }
@@ -385,6 +462,36 @@ fn load_file(path: &str) -> (InMemoryDb, FileId) {
     (db, id)
 }
 
+fn option_value(args: &[String], i: &mut usize, flag: &str, what: &str) -> String {
+    *i += 1;
+    match args.get(*i) {
+        Some(value) if !value.is_empty() => value.clone(),
+        _ => {
+            eprintln!("error: `{flag}` needs {what}");
+            process::exit(2);
+        }
+    }
+}
+
+fn load_rewrites(path: &str) -> Arc<ClifRewrites> {
+    let rewrites = ClifRewrites::from_file(std::path::Path::new(path)).unwrap_or_else(|e| {
+        eprintln!("error: `--clif-rewrites`: {e}");
+        process::exit(2);
+    });
+    Arc::new(rewrites)
+}
+
+fn parse_cpu(value: &str) -> bool {
+    match value {
+        "native" => true,
+        "portable" => false,
+        other => {
+            eprintln!("error: `--cpu` must be `native` or `portable`, not `{other}`");
+            process::exit(2);
+        }
+    }
+}
+
 fn print_usage() {
     eprintln!("Milo compiler & VM (Core v0, M4)");
     eprintln!("Usage:");
@@ -392,8 +499,10 @@ fn print_usage() {
     eprintln!("  milo check <file>                  Report errors and warnings");
     eprintln!("  milo run <file> [args...]          Execute `main ()` on the Milo VM");
     eprintln!("  milo test <file...>                Run `@expect`, `@expect_type`, `@test` and `@expect_error` bindings");
-    eprintln!("  milo build <file> [-o <out>] [--pass-plan <plan.json>]   Compile to an executable file that runs `main ()`");
+    eprintln!("  milo build <file> [-o <out>] [--pass-plan <plan.json>] [--cpu native|portable]");
+    eprintln!("       [--dump-clif <out.jsonl>] [--clif-rewrites <rewrites.jsonl>]   Compile to an executable that runs `main ()`");
     eprintln!("  milo run --native, milo test --native   The same, in machine code");
+    eprintln!("  milo run --native --clif-rewrites <rewrites.jsonl> <file>   Apply CLIF rewrites while compiling");
     eprintln!("  milo run --time                    Also print how long each stage took");
     eprintln!("  milo run --without <pass,...>      Leave out passes of the optimizer, or `all`; also for test, build and dump");
     eprintln!("  milo run --pass-plan <plan.json>   Use per-function pass hints; also for test, build and dump");

@@ -1,7 +1,7 @@
 //! What runs a program.
 
 use milo_ir::{FnId, IrProgram};
-use milo_native::Native;
+use milo_native::{Native, NativeOptions};
 use milo_opt::Passes;
 use milo_vm::{RuntimeError, RuntimeIo, Value, Vm};
 
@@ -29,11 +29,12 @@ impl Default for Backend {
 pub struct Setup {
     pub backend: Backend,
     pub passes: Passes,
+    pub native: NativeOptions,
 }
 
 impl From<Backend> for Setup {
     fn from(backend: Backend) -> Self {
-        Self { backend, passes: Passes::default() }
+        Self { backend, passes: Passes::default(), native: NativeOptions::default() }
     }
 }
 
@@ -43,18 +44,18 @@ pub(crate) enum Machine {
 }
 
 impl Machine {
-    pub(crate) fn new(backend: Backend, program: &IrProgram) -> Self {
+    pub(crate) fn new_with(backend: Backend, program: &IrProgram, options: &NativeOptions) -> Self {
         match backend {
             Backend::Vm => Machine::Vm(Box::new(Vm::compile(program))),
-            Backend::Native => Machine::Native(Box::new(Native::compile(program))),
+            Backend::Native => Machine::Native(Box::new(Native::compile_with(program, options))),
         }
     }
 
     /// For what `milo test` runs.
-    pub(crate) fn for_tests(backend: Backend, program: &IrProgram) -> Self {
+    pub(crate) fn for_tests_with(backend: Backend, program: &IrProgram, options: &NativeOptions) -> Self {
         match backend {
             Backend::Vm => Machine::Vm(Box::new(Vm::compile(program))),
-            Backend::Native => Machine::Native(Box::new(Native::compile_tests(program))),
+            Backend::Native => Machine::Native(Box::new(Native::compile_tests_with(program, options))),
         }
     }
 
