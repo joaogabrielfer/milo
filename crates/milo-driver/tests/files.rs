@@ -4,7 +4,7 @@ use milo_driver::{
     compile_file, imported_files, infer_types, render_diagnostics, run_file, test_file, type_at, InMemoryDb, SourceDb,
 };
 use milo_syntax::FileId;
-use milo_vm::BufferedIo;
+use milo_vm::{BufferedIo, RuntimeIo};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
@@ -273,6 +273,116 @@ fn golden_diag_logs() {
 }
 
 #[test]
+fn std_io_writers_compose_and_keep_channels_apart() {
+    let src = "use std.io { discard, tee, err_to_out, args_from }
+prefixed .{W: Writes $out} (tag: String) -> Writes $out = {
+    Channel :: $out
+    write text = W.write \"$(tag)$(text)\"
+}
+main () := (
+    (implicit args_from [\"one\", \"two\"]; println (args ()));
+    println \"a\";
+    (implicit discard; println \"hidden\");
+    eprintln \"e1\";
+    (implicit err_to_out; eprintln \"e2\");
+    (implicit tee (prefixed \"1:\") (prefixed \"2:\"); println \"x\");
+    println \"end\"
+)
+";
+    let (db, main) = files(src);
+    let mut io = BufferedIo::default();
+    assert!(run_file(&db, main, &mut io).is_ok());
+    assert_eq!(io.out, "[\"one\", \"two\"]\na\ne2\n1:x\n2:x\nend\n");
+    assert_eq!(io.err, "e1\n");
+}
+
+#[test]
+fn std_io_tee_does_not_try_the_second_writer() {
+    let src = "use std.io { tee }
+prefixed .{W: Writes $out} (tag: String) -> Writes $out = {
+    Channel :: $out
+    write text = W.write \"$(tag)$(text)\"
+}
+refuse: Writes $out = { Channel :: $out; write text = Err (Other \"first:$(text)\") }
+main () := (implicit tee refuse (prefixed \"second:\"); println \"x\")
+";
+    let (db, main) = files(src);
+    let mut io = BufferedIo::default();
+    let out = run_file(&db, main, &mut io).unwrap();
+    assert_eq!(io.out, "");
+    assert!(format!("{:?}", out.value).contains("first:x"), "{:?}", out.value);
+}
+
+struct ScriptedIo {
+    out: String,
+    err: String,
+    values: Vec<i64>,
+    next: usize,
+}
+
+impl RuntimeIo for ScriptedIo {
+    fn write_out(&mut self, text: &str) -> std::io::Result<()> {
+        self.out.push_str(text);
+        Ok(())
+    }
+
+    fn write_err(&mut self, text: &str) -> std::io::Result<()> {
+        self.err.push_str(text);
+        Ok(())
+    }
+
+    fn read_line(&mut self) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn args(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn now(&self) -> i64 {
+        0
+    }
+
+    fn entropy(&mut self) -> i64 {
+        let value = self.values.get(self.next).copied().unwrap_or(0);
+        self.next += 1;
+        value
+    }
+}
+
+/// A fake `Entropy` gives 0, 1 and the greatest `Int`: ranges use them without overflow, and an
+/// empty range stops with a message.
+#[test]
+fn std_random_uses_entropy_and_stops_on_empty_range() {
+    let src = "use std.random { int_in }
+main () := (
+    println (int_in (1..=6));
+    println (int_in (1..=6));
+    println (int_in (1..=6));
+    println (int_in (std.int.MIN..=std.int.MAX));
+    println (int_in (0..=std.int.MAX))
+)
+";
+    let (db, main) = files(src);
+    let mut io = ScriptedIo {
+        out: String::new(),
+        err: String::new(),
+        values: vec![0, 1, 9223372036854775807, 0, 1, 9223372036854775807],
+        next: 0,
+    };
+    assert!(run_file(&db, main, &mut io).is_ok());
+    assert_eq!(io.out, "1\n2\n2\n-9223372036854775808\n9223372036854775807\n");
+    assert_eq!(io.next, 6);
+
+    for range in ["1..=0", "0..<0", "5..<5"] {
+        let src = format!("use std.random {{ int_in }}\nmain () := println (int_in ({range}))\n");
+        let (db, main) = files(&src);
+        let error = format!("{:?}", run_file(&db, main, &mut BufferedIo::default()).unwrap_err());
+        assert!(error.contains(&format!("there is no number in the range {range}")), "{error}");
+    }
+}
+
+#[test]
 fn golden_diag_constants() {
     let programs = [
         ("types with more than one value", "SIZE :: 2 * 512\nPorts :: 80 | 443\nPair T :: T * T\na := SIZE + 1\nb := Ports\nc := Pair\n"),
@@ -297,7 +407,7 @@ fn golden_diag_imports() {
         ("not a name", "use \"./my-file.milo\"\nuse \"./2d.milo\" { self }\nuse \"./case.milo\"\n--- my-file.milo\nx := 1\n--- 2d.milo\n--- case.milo\n"),
         ("std as a value", "x := std\nuse std as s\ny := s\n"),
         ("a module that std doesn't have", "x := std.lisst.map\nuse std.lsit\n"),
-        ("a module that is planned", "use std.fs { read }\nx := std.math.sin\n"),
+        ("a module that is planned", "use std.fs { read }\nx := std.trace.probe\n"),
         ("a name that a module of std doesn't have", "use std.list { mapp, turned }\nx := std.list.Mapp\n"),
         ("types of std in messages", "use std.queue\nx: queue.Queue Int = 5\ny := std.list.map 5 show\nz := std.queue.push queue.empty 1 |> std.sequence.to_list |> std.list.sort |> std.list.first |> std.string.trim\n"),
         ("builtin outside of std", "@builtin\nf: Int -> Int\n"),

@@ -53,14 +53,16 @@ impl Match {
 /// Variables whose values come from outside the code being checked.
 pub(super) type Inputs = HashSet<VarId>;
 
-/// The variables that `Checker::inputs` gives, as far as somebody asked: how many of the bounds of
-/// each were looked at, and of the parameters and of the solver's news.
+/// The variables that some values flow into, as they were when somebody last asked. The set stays
+/// from one question to the next and only gets what is new, since going through all of a long
+/// function for each of its lines takes too long.
 #[derive(Default)]
-pub(super) struct FromParams {
-    looked: HashMap<VarId, usize>,
-    params: usize,
-    grown: usize,
-    shrunk: usize,
+pub(super) struct Reach {
+    pub seen: Inputs,
+    /// How much of `Solver::grown` is in it.
+    read: usize,
+    /// How many of each list of roots are.
+    pub roots: [usize; 2],
 }
 
 /// Stop looking for uncovered values when a match splits into more cases than this.
@@ -168,7 +170,7 @@ impl Checker {
 
     /// Whether a match has to say what its scrutinee is, because nothing else does yet: an
     /// unannotated parameter, or a value from a call that is still being inferred.
-    pub(super) fn needs_shape(&self, s: &Ty) -> bool {
+    pub(super) fn needs_shape(&mut self, s: &Ty) -> bool {
         match &s.kind {
             TyKind::Var(v) => !self.s.has_values(s) || self.is_input(*v),
             TyKind::Filter(b, _) => self.needs_shape(b),
@@ -365,48 +367,66 @@ impl Checker {
         self.reached_from(&self.params)
     }
 
-    /// Whether `inputs` has `v`. Each match asks this, so what earlier questions found is kept,
-    /// and only bounds that are new since then are looked at.
-    fn is_input(&self, v: VarId) -> bool {
-        let known = &mut *self.from_params.borrow_mut();
-        let lost = self.s.shrunk[known.shrunk..].iter().any(|(v, n)| known.looked.get(v).is_some_and(|looked| looked > n));
-        if lost {
-            *known = FromParams { grown: self.s.grown.len(), ..FromParams::default() };
+    /// Whether `v` is one of `inputs`. A match asks this for each of its parts.
+    fn is_input(&mut self, v: VarId) -> bool {
+        let mut reach = std::mem::take(&mut self.known_inputs);
+        self.catch_up(&mut reach, false, [&self.params, &[]]);
+        self.s.grown.shortest[0] = usize::MAX;
+        debug_assert_eq!(reach.seen, self.inputs());
+        let is_input = reach.seen.contains(&v);
+        self.known_inputs = reach;
+        is_input
+    }
+
+    /// Adds to `reach` what the values of `roots` got to since the last time. With
+    /// `pure`, also as a `Pure 'T`. Each of the two has a place in `Grown::shortest`.
+    pub(super) fn catch_up(&self, reach: &mut Reach, pure: bool, roots: [&[VarId]; 2]) {
+        if self.s.grown.shortest[usize::from(pure)] < reach.read {
+            *reach = Reach::default();
         }
-        let mut work: Vec<VarId> = self.params[known.params..].iter().copied().filter(|v| known.looked.insert(*v, 0).is_none()).collect();
-        work.extend(self.s.grown[known.grown..].iter().filter(|v| known.looked.contains_key(v)));
-        (known.params, known.grown, known.shrunk) = (self.params.len(), self.s.grown.len(), self.s.shrunk.len());
-        while let Some(v) = work.pop() {
-            let upper = &self.s.vars[v.0 as usize].upper;
-            let from = known.looked.insert(v, upper.len()).unwrap_or(0);
-            for u in &upper[from.min(upper.len())..] {
-                reached_vars(u, &mut |w| {
-                    if !known.looked.contains_key(&w) {
-                        known.looked.insert(w, 0);
-                        work.push(w);
-                    }
-                });
+        let mut work = Vec::new();
+        for &(w, i) in &self.s.grown.vars[reach.read..] {
+            if !reach.seen.contains(&w) {
+                continue;
+            }
+            if i != Grown::PURE {
+                visit_new(&self.s.vars[w.0 as usize].upper[i], &mut reach.seen, &mut work);
+            } else if pure {
+                // The new one is among these.
+                work.push(w);
             }
         }
-        let found = known.looked.contains_key(&v);
-        debug_assert_eq!(found, self.inputs().contains(&v));
-        found
+        for (vs, known) in roots.iter().zip(&mut reach.roots) {
+            work.extend(vs[*known..].iter().filter(|v| reach.seen.insert(**v)));
+            *known = vs.len();
+        }
+        self.follow(work, pure, &mut reach.seen);
+        reach.read = self.s.grown.vars.len();
+    }
+
+    /// The next definition has other parameters.
+    pub(super) fn forget_params(&mut self) {
+        self.params.clear();
+        self.known_inputs = Reach::default();
+        self.implicits.may_reach = Reach::default();
+        self.s.grown.vars.clear();
     }
 
     /// `roots`, and every variable that their values flow into.
     pub(super) fn reached_from(&self, roots: &[VarId]) -> Inputs {
         let mut seen: Inputs = roots.iter().copied().collect();
-        let mut work: Vec<VarId> = roots.to_vec();
-        while let Some(v) = work.pop() {
-            for u in &self.s.vars[v.0 as usize].upper {
-                reached_vars(u, &mut |w| {
-                    if seen.insert(w) {
-                        work.push(w);
-                    }
-                });
-            }
-        }
+        self.follow(roots.to_vec(), false, &mut seen);
         seen
+    }
+
+    /// Adds every variable that the values of `work` flow into.
+    fn follow(&self, mut work: Vec<VarId>, pure: bool, seen: &mut Inputs) {
+        while let Some(v) = work.pop() {
+            if let Some(into) = self.s.pure_into.get(&v).filter(|_| pure) {
+                work.extend(into.iter().filter(|w| (w.0 as usize) < self.s.vars.len() && seen.insert(**w)));
+            }
+            self.s.vars[v.0 as usize].upper.iter().for_each(|u| visit_new(u, seen, &mut work));
+        }
     }
 
     pub(super) fn closed(&self, t: &Ty, inputs: &Inputs) -> Ty {
@@ -1286,6 +1306,14 @@ pub(super) fn has_unknown(t: &Ty) -> bool {
         TyKind::Filter(b, _) => has_unknown(b),
         _ => false,
     }
+}
+
+fn visit_new(t: &Ty, seen: &mut Inputs, work: &mut Vec<VarId>) {
+    reached_vars(t, &mut |w| {
+        if seen.insert(w) {
+            work.push(w);
+        }
+    });
 }
 
 /// The variables that receive (part of) a value flowing into `t`.

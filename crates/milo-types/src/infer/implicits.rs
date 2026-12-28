@@ -191,6 +191,8 @@ pub(super) struct Implicits {
     names: u32,
     /// What `callers_reach` found, while it stays true.
     reached: Option<HashSet<VarId>>,
+    /// Everything in `callers_reach`, and maybe more.
+    pub(super) may_reach: Reach,
     /// The variable that each stand-in is for.
     stands_for: Vec<(Ty, VarId)>,
     /// How many stand-ins got a name.
@@ -226,6 +228,16 @@ fn effect(module: &Ty) -> Option<Effect> {
         1 if is("panic") => Some(Effect::Panics),
         1 if ["print", "read_line", "args", "now", "entropy"].into_iter().any(is) => Some(Effect::Base),
         _ => None,
+    }
+}
+
+impl Implicits {
+    /// Leaves out the variables of `generic` and `given` after these many.
+    pub(super) fn forget(&mut self, generic: usize, given: usize) {
+        self.generic.truncate(generic);
+        self.given.truncate(given);
+        let [a, b] = self.may_reach.roots;
+        self.may_reach.roots = [a.min(generic), b.min(given)];
     }
 }
 
@@ -1202,7 +1214,7 @@ impl Checker {
             self.implicits.given.extend(inputs);
         }
         self.assume_callers();
-        self.implicits.given.truncate(given);
+        self.implicits.forget(self.implicits.generic.len(), given);
         // What only the result says is up to the caller too.
         let mut results = Vec::new();
         if g.unmet == Unmet::Forward {
@@ -1318,6 +1330,17 @@ impl Checker {
         }
         if !known {
             return false;
+        }
+        if self.implicits.reached.is_none() {
+            let mut reach = std::mem::take(&mut self.implicits.may_reach);
+            self.catch_up(&mut reach, true, [&self.implicits.generic, &self.implicits.given]);
+            self.s.grown.shortest[1] = usize::MAX;
+            let settled = !seen.iter().any(|v| reach.seen.contains(v));
+            self.implicits.may_reach = reach;
+            if settled {
+                debug_assert!(!self.callers_reach().iter().any(|v| seen.contains(v)));
+                return true;
+            }
         }
         // Deciding what is settled doesn't change what callers reach.
         let reached = self.implicits.reached.take().unwrap_or_else(|| self.callers_reach());

@@ -16,7 +16,7 @@ use crate::solve::*;
 use crate::table::{Local, Noted, Owner};
 use crate::types::*;
 use crate::{interpolated, ExpectedType, Facts};
-use coverage::{has_unknown, Match, Site};
+use coverage::{has_unknown, Match, Reach, Site};
 use failure::{Failing, Loose};
 use implicits::{leave_needs, needed_type, is_implicit, Implicits, Settling, Unmet};
 use modules::{has_inferred_default, is_structural, unwrap_parens, Signature};
@@ -24,7 +24,6 @@ use packages::{applied, Pending, TypeReads};
 use milo_syntax::ast::*;
 use milo_syntax::{bound_idents, bound_names, closest_match, fill_holes, is_prelude, reads_of_def, reads_of_types, strongly_connected, Derived, Diagnostic, Names, Span, TOP};
 use milo_syntax::hash::{HashMap, HashSet};
-use std::cell::RefCell;
 use std::rc::Rc;
 
 #[derive(Debug, Clone)]
@@ -193,7 +192,7 @@ pub struct Checker {
     exits: Vec<FnExits>,
     /// The parameters of the functions being inferred.
     params: Vec<VarId>,
-    from_params: RefCell<coverage::FromParams>,
+    known_inputs: Reach,
     /// The parameters of the lambdas in them.
     lambda_params: Vec<VarId>,
     /// Inferred defaults with a single value, like `False`: the field, where its type would go,
@@ -307,8 +306,8 @@ impl Checker {
             fresh_names: 0,
             exits: Vec::new(),
             params: Vec::new(),
+            known_inputs: Reach::default(),
             lambda_params: Vec::new(),
-            from_params: RefCell::default(),
             narrow_defaults: HashMap::default(),
             options: HashSet::default(),
             written: Vec::new(),
@@ -1239,7 +1238,7 @@ impl Checker {
                         let from = self.enter_recursive(Vec::new());
                         let ty = self.infer(v);
                         self.settle(from, &[Settling { name: "@expect", span: v.span, unmet: Unmet::Value, ty }]);
-                        self.implicits.given.clear();
+                        self.implicits.forget(self.implicits.generic.len(), 0);
                     }
                 }
             }
@@ -1292,8 +1291,7 @@ impl Checker {
         self.settle_known(from, &settling);
         self.decide_failures(outer + 1);
         self.settle(from, &settling);
-        self.implicits.generic.clear();
-        self.implicits.given.clear();
+        self.implicits.forget(0, 0);
         self.check_matches();
         self.record_failures();
         let shown = mk(TyKind::Tuple(binds.iter().map(|(_, t)| t.clone()).collect()), item.span);
@@ -1318,14 +1316,6 @@ impl Checker {
             self.notes.push((id.span, Noted::Global(id.name.clone())));
             self.top.push(BindingInfo { name: id.name, span: id.span, scheme, shown: ty.clone() });
         }
-    }
-
-    /// The definitions that were being inferred are done.
-    fn forget_params(&mut self) {
-        self.params.clear();
-        self.from_params = RefCell::default();
-        self.s.grown.clear();
-        self.s.shrunk.clear();
     }
 
     fn infer_scc(&mut self, scc: &[usize], groups: &[(String, Vec<(&Item, &Def)>)], decls: &HashMap<String, &TypeExpr>) {
@@ -1431,8 +1421,7 @@ impl Checker {
             inferred[k] = needing(g.ty.clone(), added.clone());
             shown[k] = inferred[k].clone();
         }
-        self.implicits.generic.clear();
-        self.implicits.given.clear();
+        self.implicits.forget(0, 0);
         self.check_matches();
         self.record_failures();
         let inputs = Rc::new(self.inputs());
@@ -2864,8 +2853,7 @@ impl Checker {
             *t = needing(t.clone(), added.clone());
         }
         if settling.iter().all(|g| g.unmet != Unmet::Defer) {
-            self.implicits.generic.truncate(generic);
-            self.implicits.given.truncate(given);
+            self.implicits.forget(generic, given);
         }
         self.s.level = outer;
         for (g, ty) in groups.iter().zip(&types) {

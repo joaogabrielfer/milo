@@ -1,0 +1,105 @@
+/// Numbers: the rest of `Float`, and `gcd`, `lcm` and `pow_int` on `Int`.
+@module.doc = "Constants and functions for numbers"
+
+/// The ratio of a circle's circumference to its diameter.
+PI :: 3.141592653589793
+
+/// A full turn in radians: twice `PI`.
+TAU :: 6.283185307179586
+
+/// The base of the natural logarithm.
+E :: 2.718281828459045
+
+/// The sine of `x` radians.
+@builtin
+sin: Float -> Float
+
+/// The cosine of `x` radians.
+@builtin
+cos: Float -> Float
+
+/// The tangent of `x` radians.
+@builtin
+tan: Float -> Float
+
+/// The angle in `[-PI / 2, PI / 2]` whose sine is `x`, or NaN when `x` is outside `[-1, 1]`.
+@builtin
+asin: Float -> Float
+
+/// The angle in `[0, PI]` whose cosine is `x`, or NaN when `x` is outside `[-1, 1]`.
+@builtin
+acos: Float -> Float
+
+/// The angle in `(-PI / 2, PI / 2)` whose tangent is `x`.
+@builtin
+atan: Float -> Float
+
+/// `e` to the power `x`.
+@builtin
+exp: Float -> Float
+
+/// The natural logarithm of `x`, or NaN when `x` is negative.
+@builtin
+ln: Float -> Float
+
+/// The base-2 logarithm of `x`, or NaN when `x` is negative.
+@builtin
+log2: Float -> Float
+
+/// The base-10 logarithm of `x`, or NaN when `x` is negative.
+@builtin
+log10: Float -> Float
+
+/// The angle of the point `(x, y)`, in radians from the positive x axis.
+atan2 (y: Float) (x: Float) -> Float = atan2_pair (y, x)
+
+/// `x` to the power `y`, or NaN when that isn't a real number.
+pow (x: Float) (y: Float) -> Float = pow_pair (x, y)
+
+/// The length of the hypotenuse of a right triangle with sides `x` and `y`, without overflow.
+hypot (x: Float) (y: Float) -> Float = hypot_pair (x, y)
+
+/// The greatest common divisor, never negative; `gcd 0 0` is `0`, and the smallest `Int` stops the program, since its absolute value doesn't fit.
+gcd (a: Int) (b: Int) -> Int = gcd_positive (abs_int a) (abs_int b)
+
+/// The least positive number that both `a` and `b` divide, or `0` if either is `0`; the smallest `Int` stops the program.
+lcm (a: Int) (b: Int) -> Int =
+    if a == 0 or b == 0 then 0
+    else (
+        aa := abs_int a;
+        ab := abs_int b;
+        (aa / gcd_positive aa ab) * ab
+    )
+
+/// `base` to the power `exponent`, by repeated squaring; a negative exponent or a result that doesn't fit stops the program.
+pow_int (base: Int) (exponent: Int) -> Int =
+    if exponent < 0 then unreachable "pow_int takes a non-negative exponent"
+    else pow_loop base exponent 1
+
+@private
+abs_int (n: Int) -> Int = if n < 0 then -n else n
+
+@private
+gcd_positive (a: Int) (b: Int) -> Int = if b == 0 then a else gcd_positive b (a % b)
+
+@private
+pow_loop (base: Int) (exponent: Int) (acc: Int) -> Int =
+    if exponent == 0 then acc
+    else (
+        next := acc * (if exponent % 2 == 1 then base else 1);
+        if exponent == 1 then next else pow_loop (base * base) (exponent / 2) next
+    )
+
+// The runtime's own functions take one argument.
+
+@private
+@builtin
+atan2_pair: Float * Float -> Float
+
+@private
+@builtin
+pow_pair: Float * Float -> Float
+
+@private
+@builtin
+hypot_pair: Float * Float -> Float

@@ -9,16 +9,20 @@ use crate::span::FileId;
 /// Each file, with its path in the repository. The ones that `std/std.milo` has are modules of `std`.
 const FILES: &[(&str, &str)] = &[
     ("std/atom.milo", include_str!("../../../std/atom.milo")),
+    ("std/clock.milo", include_str!("../../../std/clock.milo")),
     ("std/css.milo", include_str!("../../../std/css.milo")),
     ("std/float.milo", include_str!("../../../std/float.milo")),
     ("std/html.milo", include_str!("../../../std/html.milo")),
     ("std/int.milo", include_str!("../../../std/int.milo")),
+    ("std/io.milo", include_str!("../../../std/io.milo")),
     ("std/list.milo", include_str!("../../../std/list.milo")),
     ("std/log.milo", include_str!("../../../std/log.milo")),
+    ("std/math.milo", include_str!("../../../std/math.milo")),
     ("std/option.milo", include_str!("../../../std/option.milo")),
     ("std/queue/impl/banker.milo", include_str!("../../../std/queue/impl/banker.milo")),
     ("std/queue/impl/two_lists.milo", include_str!("../../../std/queue/impl/two_lists.milo")),
     ("std/queue/queue.milo", include_str!("../../../std/queue/queue.milo")),
+    ("std/random.milo", include_str!("../../../std/random.milo")),
     ("std/range.milo", include_str!("../../../std/range.milo")),
     ("std/sequence.milo", include_str!("../../../std/sequence.milo")),
     ("std/string.milo", include_str!("../../../std/string.milo")),
@@ -26,7 +30,7 @@ const FILES: &[(&str, &str)] = &[
 
 /// The modules that are only drafts, or planned.
 const PLANNED: &[&str] = &[
-    "clock", "fs", "inspect", "io", "json", "math", "memory", "milo", "random", "repl", "show", "slot", "trace", "web",
+    "fs", "inspect", "json", "memory", "milo", "repl", "show", "slot", "trace", "web",
 ];
 
 /// The id of the first file.

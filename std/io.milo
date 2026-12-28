@@ -1,0 +1,29 @@
+/// Terminal input and output, as effects.
+///
+/// The prelude has `print`, `println`, `eprintln`, `read_line` and `args`, and the defaults that
+/// turn a `Terminal` into a `Writes`. This module has the writers and other handlers.
+@module.doc = "Terminal input and output, as effects"
+
+/// Throws away everything written to `$out`.
+discard: Writes $out = {
+    Channel :: $out
+    write _ = ()
+}
+
+/// Sends everything to both writers, in order. If `a` fails, `b` isn't tried.
+tee (a: Writes 'C) (b: Writes 'C) -> Writes 'C = {
+    Channel :: 'C
+    write s = (a.write s; b.write s)
+}
+
+/// Sends `$err` wherever `$out` currently goes. Not `@implicit`: activate it on purpose
+/// (`implicit err_to_out`), for example to get one interleaved transcript in a test.
+err_to_out .{W: Writes $out} -> Writes $err = {
+    Channel :: $err
+    write s = W.write s
+}
+
+/// Fixed command-line arguments.
+args_from (xs: List String) -> Args = {
+    args () = xs
+}

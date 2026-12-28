@@ -1,6 +1,6 @@
 //! `Pure T`: a `T` that no effect can be reached through (see DESIGN.md, "Purity").
 
-use crate::solve::{Mismatch, MismatchKind, Solver};
+use crate::solve::{Grown, Mismatch, MismatchKind, Solver};
 use crate::types::*;
 use milo_syntax::Span;
 use std::rc::Rc;
@@ -213,6 +213,7 @@ impl Solver {
         for l in lowers {
             if let Some(TyKind::Var(from)) = without_pure(l).map(|t| t.kind.clone()) {
                 self.pure_into.entry(from).or_default().push(v);
+                self.grown.vars.push((from, Grown::PURE));
             }
         }
     }

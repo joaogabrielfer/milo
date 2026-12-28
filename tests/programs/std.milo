@@ -1,7 +1,9 @@
 // The standard library: every function of every module.
 
 use std { list, string }
+use std.math
 use std.queue
+use std.random
 
 // ---- list ----------------------------------------------------------------------
 
@@ -191,6 +193,129 @@ float_texts := (
 @test
 int_overflow () := if std.int.mul 3037000499 3037000499 != 9223372030926249001 then Err "wrong"
 
+// ---- math ----------------------------------------------------------------------
+
+close (a: Float) (b: Float) -> Bool = std.float.abs (a - b) < 1.0e-9
+is_nan (x: Float) -> Bool = x != x
+
+@expect = (True, True, True)
+constants := (
+    math.PI > 3.14 and math.PI < 3.15,
+    math.TAU == 2.0 * math.PI,
+    close (math.exp 1.0) math.E,
+)
+
+@expect = (True, True, True, True, True)
+trig := (
+    math.sin 0.0 == 0.0,
+    math.cos 0.0 == 1.0,
+    math.tan 0.0 == 0.0,
+    close (math.sin (math.PI / 2.0)) 1.0,
+    close (math.cos math.PI) (-1.0),
+)
+
+@expect = (True, True)
+trig_nan := (
+    is_nan (math.sin (std.float.sqrt (-1.0))),
+    is_nan (math.tan (std.float.sqrt (-1.0))),
+)
+
+@expect = (True, True, True, True, True)
+inverse_trig := (
+    math.asin 0.0 == 0.0,
+    math.acos 1.0 == 0.0,
+    math.atan 0.0 == 0.0,
+    close (math.asin 1.0) (math.PI / 2.0),
+    close (math.atan 1.0) (math.PI / 4.0),
+)
+
+@expect = (True, True, True)
+inverse_trig_edges := (
+    close (math.acos 0.0) (math.PI / 2.0),
+    is_nan (math.asin 2.0),
+    is_nan (math.acos (-2.0)),
+)
+
+@expect = (True, True, True, True, True, True, True)
+exp_logs := (
+    math.exp 0.0 == 1.0,
+    close (math.exp 1.0) math.E,
+    math.ln 1.0 == 0.0,
+    close (math.ln math.E) 1.0,
+    close (math.log2 8.0) 3.0,
+    close (math.log10 1000.0) 3.0,
+    close (math.exp (math.ln 5.0)) 5.0,
+)
+
+@expect = (True, True, True, True, True, True)
+exp_log_edges := (
+    is_nan (math.ln (-1.0)),
+    is_nan (math.log2 (-1.0)),
+    is_nan (math.log10 (-1.0)),
+    math.ln 0.0 < -1.0e300,
+    math.exp 1000.0 > 1.0e300,
+    math.exp (-1000.0) == 0.0,
+)
+
+@expect = (True, True, True, True, True)
+atan2s := (
+    math.atan2 0.0 1.0 == 0.0,
+    close (math.atan2 1.0 0.0) (math.PI / 2.0),
+    close (math.atan2 (-1.0) 0.0) (-math.PI / 2.0),
+    close (math.atan2 0.0 (-1.0)) math.PI,
+    close (math.atan2 1.0 1.0) (math.PI / 4.0),
+)
+
+@expect = (True, True, True, True, True, True, True)
+powers := (
+    math.pow 2.0 10.0 == 1024.0,
+    close (math.pow 9.0 0.5) 3.0,
+    math.pow 2.0 (-1.0) == 0.5,
+    math.pow 0.0 0.0 == 1.0,
+    math.pow (-2.0) 3.0 == -8.0,
+    is_nan (math.pow (-1.0) 0.5),
+    math.pow 0.0 (-1.0) > 1.0e300,
+)
+
+@expect = (True, True, True)
+hypots := (
+    m := math.hypot 1.0e308 1.0e308;
+    (
+        math.hypot 3.0 4.0 == 5.0,
+        math.hypot 0.0 0.0 == 0.0,
+        m > 1.4e308 and m < 1.5e308
+    )
+)
+
+@expect = (0, 6, 6, 6, 6, 17, 17, 1, 1, 1)
+gcds := (
+    math.gcd 0 0,
+    math.gcd 48 18,
+    math.gcd (-48) 18,
+    math.gcd 48 (-18),
+    math.gcd (-48) (-18),
+    math.gcd 17 0,
+    math.gcd 0 17,
+    math.gcd 1 (-1),
+    math.gcd (std.int.MAX) (std.int.MAX - 1),
+    math.gcd (std.int.MIN + 1) 2,
+)
+
+@expect = (0, 0, 0, 12, 12, 12, 12, 1, 91, 9223372036854775806)
+lcms := (
+    math.lcm 0 0, math.lcm 0 5, math.lcm 5 0, math.lcm 4 6, math.lcm (-4) 6,
+    math.lcm 4 (-6), math.lcm (-4) (-6), math.lcm 1 (-1), math.lcm 7 13,
+    math.lcm 4611686018427387903 2,
+)
+
+@expect = (1, 1, 0, 1024, 4611686018427387904, std.int.MIN, -27, -1, 1, 1, std.int.MAX)
+pow_ints := (
+    math.pow_int 2 0, math.pow_int 0 0, math.pow_int 0 5, math.pow_int 2 10,
+    math.pow_int 2 62, math.pow_int (-2) 63, math.pow_int (-3) 3,
+    math.pow_int (-1) 63, math.pow_int (-1) 62, math.pow_int 1 1000000,
+    math.pow_int std.int.MAX 1,
+)
+
 // ---- option --------------------------------------------------------------------
 
 @expect = (True, False, False, True)
@@ -309,3 +434,163 @@ silenced := (implicit std.log.silent; logging 1)
 
 @test
 logs_nothing () := (implicit std.log.at_least $error; logging 2 == 2)
+
+// ---- clock ---------------------------------------------------------------------
+
+@expect_type = .{C: Clock} -> () -> Int
+clock_now () := std.clock.now ()
+
+@expect = 42
+fixed_time := (implicit std.clock.fixed 42; clock_now ())
+
+@expect = 1_234
+fixed_directly := (implicit std.clock.fixed 1_234; std.clock.now ())
+
+@test
+reads_the_root_clock () := clock_now () == 0
+
+// ---- io ------------------------------------------------------------------------
+
+io_first: Writes $out = { Channel :: $out; write text = Err (Other "first:$(text)") }
+io_second: Writes $out = { Channel :: $out; write text = Err (Other "second:$(text)") }
+io_ok: Writes $out = { Channel :: $out; write _ = () }
+
+@expect = ()
+discarded := (implicit std.io.discard; println "not seen")
+
+@expect = Err (Other "first:hello\n")
+tee_stops_at_first := (implicit std.io.tee io_first io_second; println "hello")
+
+@expect = Err (Other "second:hello\n")
+tee_reaches_second := (implicit std.io.tee io_ok io_second; println "hello")
+
+@expect = Err (Other "first:hi\n")
+err_goes_to_out := (
+    implicit io_first;
+    (implicit std.io.err_to_out; eprintln "hi")
+)
+
+@expect = ["a", "b"]
+fixed_args := (implicit std.io.args_from ["a", "b"]; args ())
+
+// `err_to_out` isn't `@implicit`, so it doesn't turn `$out` into `$err` by itself.
+@expect_error = $unresolvedImplicit
+err_to_out_not_implicit := (implicit std.io.discard; eprintln "lost")
+
+// ---- random --------------------------------------------------------------------
+
+zero_entropy: Entropy = { entropy () = 0 }
+one_entropy: Entropy = { entropy () = 1 }
+four_entropy: Entropy = { entropy () = 4 }
+greatest_entropy: Entropy = { entropy () = std.int.MAX }
+
+@expect = (1, 2, 2)
+random_rolls := (
+    (implicit zero_entropy; random.int_in (1..=6)),
+    (implicit one_entropy; random.int_in (1..=6)),
+    (implicit greatest_entropy; random.int_in (1..=6))
+)
+
+@expect = (5, 7, 5, 1, 2, 3)
+random_ends := (
+    (implicit zero_entropy; random.int_in (5..=5)),
+    (implicit greatest_entropy; random.int_in (7..<8)),
+    (implicit one_entropy; random.int_in (5..=5)),
+    (implicit zero_entropy; random.int_in (1..<6)),
+    (implicit one_entropy; random.int_in (1..<6)),
+    (implicit greatest_entropy; random.int_in (1..<6))
+)
+
+@expect = (0, 1, 9223372036854775807)
+positive_half := (
+    (implicit zero_entropy; random.int_in (0..=std.int.MAX)),
+    (implicit one_entropy; random.int_in (0..=std.int.MAX)),
+    (implicit greatest_entropy; random.int_in (0..=std.int.MAX))
+)
+
+@expect = (-9223372036854775808, -9223372036854775807, -1)
+negative_half := (
+    (implicit zero_entropy; random.int_in (std.int.MIN..=-1)),
+    (implicit one_entropy; random.int_in (std.int.MIN..=-1)),
+    (implicit greatest_entropy; random.int_in (std.int.MIN..=-1))
+)
+
+@expect = (-9223372036854775807, 0, -1)
+whole_int := (
+    (implicit one_entropy; random.int_in (std.int.MIN..=std.int.MAX)),
+    (implicit zero_entropy; random.int_in (std.int.MIN..=std.int.MAX)),
+    (implicit greatest_entropy; random.int_in (std.int.MIN..=std.int.MAX))
+)
+
+@expect = (-9223372036854775807, 0, -1)
+more_than_half := (
+    (implicit one_entropy; random.int_in (std.int.MIN..=1)),
+    (implicit zero_entropy; random.int_in (std.int.MIN..=1)),
+    (implicit greatest_entropy; random.int_in (std.int.MIN..=1))
+)
+
+// It never gives a number of this range, so it gets the first one.
+@expect = std.int.MIN
+never_in_range := (implicit four_entropy; random.int_in (std.int.MIN..=1))
+
+// Callers choose the `Random` of a function that lists it.
+always_last: random.Random = { int_in range = range.last }
+last_of .{R: random.Random} (xs: List 'T) -> Option 'T = random.one_of xs
+
+@expect = Some 3
+chosen_random := (implicit always_last; last_of [1, 2, 3])
+
+@expect = (0, -1)
+just_over_half := (
+    (implicit zero_entropy; random.int_in (-1..=std.int.MAX)),
+    (implicit greatest_entropy; random.int_in (-1..=std.int.MAX))
+)
+
+@expect = (-3, -2, 9223372036854775804)
+exactly_half := (
+    (implicit zero_entropy; random.int_in (-3..=9223372036854775804)),
+    (implicit one_entropy; random.int_in (-3..=9223372036854775804)),
+    (implicit greatest_entropy; random.int_in (-3..=9223372036854775804))
+)
+
+@expect = (Some 10, Some 20, Some 20, Some "a")
+one_items := (
+    (implicit zero_entropy; random.one_of [10, 20, 30]),
+    (implicit one_entropy; random.one_of [10, 20, 30]),
+    (implicit greatest_entropy; random.one_of [10, 20, 30]),
+    (implicit zero_entropy; random.one_of ["a"])
+)
+
+none_item: Option Int = (implicit zero_entropy; random.one_of [])
+@expect = None
+no_items := none_item
+
+@expect = ([], [1], [1, 2, 3])
+same_ordered := (
+    (implicit zero_entropy; random.shuffle empty_list),
+    (implicit greatest_entropy; random.shuffle [1]),
+    (implicit greatest_entropy; random.shuffle [1, 2, 3])
+)
+
+@test
+shuffles_items () := (
+    xs := [1, 2, 3, 4, 5];
+    ys := random.shuffle xs;
+    std.list.sort ys == xs and (
+        case random.one_of xs of
+            | Some _ => True
+            | None => False
+    )
+)
+
+@test
+shuffles_long_lists () := (
+    xs := std.range.to_list (1..=2000);
+    std.list.sort (random.shuffle xs) == xs
+)
+
+@test
+random_at_the_root () := (
+    n := random.int_in (1..=6);
+    1 <= n and n <= 6
+)

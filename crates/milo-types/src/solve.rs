@@ -82,6 +82,7 @@ pub struct Mismatch {
 pub struct Saved {
     vars: usize,
     op_vars: usize,
+    grown: usize,
     changes: usize,
 }
 
@@ -93,6 +94,29 @@ enum Change {
     /// The level that it had.
     Level(VarId, u32),
     Cached((usize, usize)),
+}
+
+/// The upper bounds that variables got after they were made, in order: which variable, and the
+/// place of the bound, or `PURE` if it flows somewhere as a `Pure 'T`. Something that follows values forward only has to look at the new ones.
+pub struct Grown {
+    pub vars: Vec<(VarId, usize)>,
+    /// How short `vars` was since each reader last read it, because of `restore`.
+    pub shortest: [usize; 2],
+}
+
+impl Default for Grown {
+    fn default() -> Self {
+        Self { vars: Vec::new(), shortest: [usize::MAX; 2] }
+    }
+}
+
+impl Grown {
+    pub const PURE: usize = usize::MAX;
+
+    fn undo(&mut self, to: usize) {
+        self.vars.truncate(to);
+        self.shortest = self.shortest.map(|n| n.min(to));
+    }
 }
 
 /// See `Solver::shared_bounds`.
@@ -152,13 +176,10 @@ pub struct Solver {
     pub ctors: HashMap<Rc<str>, CtorInfo>,
     pub sums: HashMap<Rc<str>, SumInfo>,
     pub op_vars: Vec<OpVar>,
+    pub grown: Grown,
     /// What changed since the first of the open `save`s, and how many are open.
     changes: Vec<Change>,
     saves: u32,
-    /// Variables with a new upper bound, and ones that lost bounds, with how many they kept.
-    /// Whoever remembers what those bounds lead to looks here (see `Checker::from_params`).
-    pub grown: Vec<VarId>,
-    pub shrunk: Vec<(VarId, usize)>,
     /// Constraints already processed (keeps the pair alive so the pointers stay unique).
     cache: HashMap<(usize, usize), (Ty, Ty)>,
     /// Memoized sum expansions, so a recursive type (`List Int` inside `Cons`) expands
@@ -213,11 +234,10 @@ impl Solver {
     pub fn new() -> Self {
         Self {
             vars: Vec::new(),
-            grown: Vec::new(),
-            shrunk: Vec::new(),
             ctors: HashMap::default(),
             sums: HashMap::default(),
             op_vars: Vec::new(),
+            grown: Grown::default(),
             changes: Vec::new(),
             saves: 0,
             cache: HashMap::default(),
@@ -493,7 +513,7 @@ impl Solver {
     /// Starts something that may have to be undone. Every `save` needs its `restore` or `keep`.
     pub fn save(&mut self) -> Saved {
         self.saves += 1;
-        Saved { vars: self.vars.len(), op_vars: self.op_vars.len(), changes: self.changes.len() }
+        Saved { vars: self.vars.len(), op_vars: self.op_vars.len(), grown: self.grown.vars.len(), changes: self.changes.len() }
     }
 
     /// Undoes everything since `saved`.
@@ -501,17 +521,14 @@ impl Solver {
         for c in self.changes.drain(saved.changes..).rev() {
             match c {
                 Change::Lower(v) => drop(self.vars[v.0 as usize].lower.pop()),
-                Change::Upper(v) => {
-                    let upper = &mut self.vars[v.0 as usize].upper;
-                    upper.pop();
-                    self.shrunk.push((v, upper.len()));
-                }
+                Change::Upper(v) => drop(self.vars[v.0 as usize].upper.pop()),
                 Change::Level(v, level) => self.vars[v.0 as usize].level = level,
                 Change::Cached(key) => drop(self.cache.remove(&key)),
             }
         }
         self.vars.truncate(saved.vars);
         self.op_vars.truncate(saved.op_vars);
+        self.grown.undo(saved.grown);
         self.saves -= 1;
     }
 
@@ -536,8 +553,8 @@ impl Solver {
 
     fn add_upper(&mut self, v: VarId, t: Ty) {
         self.changed(Change::Upper(v));
+        self.grown.vars.push((v, self.vars[v.0 as usize].upper.len()));
         self.vars[v.0 as usize].upper.push(t);
-        self.grown.push(v);
     }
 
     /// Whether what is recorded now will be undone. Then levels don't matter, and a copy of a frozen

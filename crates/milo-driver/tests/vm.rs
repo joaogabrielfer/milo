@@ -89,6 +89,8 @@ fn errors_keep_what_was_printed_before() {
     stops("main () := (println \"a\"; println (show (1 / 0)))\n", "a\ninteger division by zero");
     stops("main () := (println \"a\"; println (show (1 % 0)))\n", "a\ninteger remainder by zero");
     stops("f x := x * x\nmain () := println (show (f 4_000_000_000))\n", "integer overflow in `4000000000 * 4000000000`");
+    stops("use std.math\nmain () := println (show (math.pow_int 2 63))\n", "integer overflow in `2147483648 * 4294967296`");
+    stops("use std.math\nmain () := println (show (math.pow_int 2 (-1)))\n", "panic: this was reached: pow_int takes a non-negative exponent");
     stops("f x := x - 1\nmain () := println (show (f (-9223372036854775807 - 1)))\n", "integer overflow in `-9223372036854775808 - 1`");
     stops("f x := -x\nmain () := println (show (f (-9223372036854775807 - 1)))\n", "integer overflow in unary negation");
     stops("main () := (println \"a\"; panic \"b\")\n", "a\npanic: b");

@@ -1,0 +1,64 @@
+/// Random numbers, as an effect.
+///
+/// A function that needs random numbers takes a `Random`, which others forward. At the root it is
+/// `system_random`, made from the prelude's `Entropy`.
+@module.doc = "Random numbers, as an effect"
+
+/// A source of random numbers. Whoever asks one directly gives it a range that isn't empty.
+Random :: {
+    int_in: Range -> Int
+}
+
+/// A number in `range`, with both ends included. An empty range stops the program.
+int_in .{R: Random; P: Panics} (range: Range) -> Int =
+    if range.last < range.first then P.panic "there is no number in the range $(range)"
+    else R.int_in range
+
+/// The default, from `Entropy`. Every range works, up to `std.int.MIN..=std.int.MAX`.
+@implicit
+system_random .{E: Entropy} -> Random = {
+    int_in range = in_range E range
+}
+
+/// An item of `xs`, or `None` if it is empty.
+one_of .{R: Random} (xs: List 'T) -> Option 'T = (
+    n := std.list.length xs;
+    if n == 0 then None else std.list.at xs (R.int_in (0..<n))
+)
+
+/// The items in a random order.
+shuffle .{R: Random} (xs: List 'T) -> List 'T =
+    xs
+    |> std.list.map (\x => (R.int_in (std.int.MIN..=std.int.MAX), x))
+    |> std.list.sort_by (\(key, _) => key)
+    |> std.list.map (\(_, x) => x)
+
+// ---- How `system_random` picks a number ----------------------------------------
+// `Entropy` is never negative, so one reading has 63 bits.
+
+@private
+in_range (e: Entropy) (range: Range) -> Int =
+    // More numbers than one reading has: pick one of all `Int`s until it falls in the range.
+    if range.first < 0 and range.last > std.int.MAX + range.first then wide_in e range 64
+    else (
+        steps := range.last - range.first;
+        n := e.entropy ();
+        range.first + (if steps == std.int.MAX then n else n % (steps + 1))
+    )
+
+/// At least half of the tries fall in the range. A fake `Entropy` that never does gets the first
+/// number, instead of a program that doesn't end.
+@private
+wide_in (e: Entropy) (range: Range) (tries: Int) -> Int = (
+    n := any_int e;
+    if range.first <= n and n <= range.last then n
+    else if tries == 0 then range.first
+    else wide_in e range (tries - 1)
+)
+
+/// Two readings: one for the low bits and one for the sign.
+@private
+any_int (e: Entropy) -> Int = (
+    low := e.entropy ();
+    if e.entropy () % 2 == 0 then low else low + std.int.MIN
+)
