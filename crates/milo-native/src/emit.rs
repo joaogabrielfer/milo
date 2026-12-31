@@ -89,6 +89,9 @@ struct Emit<'a, 'b> {
     helpers: HashMap<u32, FuncRef>,
     wrappers: HashMap<u32, FuncRef>,
     wrapper_sig: Option<SigRef>,
+    /// Whether slow arithmetic keeps every register. A usual call loses all the registers of floats,
+    /// but not all of the others, so without floats the wrapper costs more than it saves.
+    has_floats: bool,
     signatures: HashMap<(usize, usize), SigRef>,
     direct: HashMap<u32, FuncRef>,
     /// For values that go to `runtime.rs` in a row.
@@ -192,6 +195,7 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         helpers: HashMap::new(),
         wrappers: HashMap::new(),
         wrapper_sig: None,
+        has_floats: has_floats(env, id, &starts),
         signatures: HashMap::new(),
         direct: HashMap::new(),
         slot: None,
@@ -251,6 +255,26 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
     e.b.seal_all_blocks();
     e.b.finalize(env.config);
     addresses
+}
+
+/// Whether some register has what is a `Float` or, from what is known, a number that can be one.
+fn has_floats(env: &Env, id: usize, starts: &crate::kinds::Starts) -> bool {
+    let chunk = &env.chunks[id];
+    let float = |k: &Kinds| k & only(FLOAT) != 0 && k & !(only(INT) | only(FLOAT)) == 0;
+    starts.iter().any(|(start, regs)| {
+        let mut regs = regs.clone();
+        let mut at = *start as usize;
+        loop {
+            if regs.iter().any(float) {
+                return true;
+            }
+            let op = chunk.code[at];
+            at += 1;
+            if !env.facts.step(chunk, id, op, &mut regs, &mut |_, _| {}) || ends_block(op) || starts.contains_key(&(at as u32)) {
+                return false;
+            }
+        }
+    })
 }
 
 /// The instructions that go to one of two places. They end with both jumps.
@@ -403,8 +427,12 @@ impl Emit<'_, '_> {
         self.b.inst_results(call).to_vec()
     }
 
-    /// Calls one of the `PreserveAll` wrappers, whose results land in a stack slot.
-    fn preserved(&mut self, f: Helper, args: &[V], results: usize) -> Vec<V> {
+    /// Calls a slow helper. In code with floats it is through its `PreserveAll` wrapper, whose results
+    /// land in a stack slot. If the call is not `rare`, saving every register costs too much.
+    fn preserved(&mut self, f: Helper, rare: bool, args: &[V], results: usize) -> Vec<V> {
+        if !rare || !self.has_floats {
+            return self.helper(f, args, results);
+        }
         let id = wrapper_of(f).expect("a wrapped helper");
         let out = self.row(results as u32);
         let mut all = args.to_vec();
@@ -1368,8 +1396,10 @@ impl Emit<'_, '_> {
         }
         if let Some(other) = other {
             self.b.switch_to_block(other);
+            // The remainder of floats is always made there.
+            let rare = both != 0 && !(op == b'%' && both & only(FLOAT) != 0);
             let (runtime, op) = (self.runtime(), self.int(op.into()));
-            let v = self.preserved(Helper::arithmetic, &[runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
+            let v = self.preserved(Helper::arithmetic, rare, &[runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
             self.go_on(v[0]);
             self.give(done, v[0], v[1]);
         }
@@ -1399,7 +1429,7 @@ impl Emit<'_, '_> {
         if let Some(other) = other {
             self.b.switch_to_block(other);
             let (runtime, op) = (self.runtime(), self.int(b'&'.into()));
-            self.preserved(Helper::arithmetic, &[runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
+            self.preserved(Helper::arithmetic, true, &[runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
             self.stop_here();
         }
         let v = self.joined(done, only(INT));
@@ -1491,7 +1521,7 @@ impl Emit<'_, '_> {
         if let Some(other) = other {
             self.b.switch_to_block(other);
             let (runtime, cmp) = (self.runtime(), self.int(cmp as u64));
-            let is = self.preserved(Helper::compare, &[runtime, cmp, a.w0, a.w1, b.w0, b.w1], 1)[0];
+            let is = self.preserved(Helper::compare, both & (only(INT) | only(FLOAT)) != 0, &[runtime, cmp, a.w0, a.w1, b.w0, b.w1], 1)[0];
             let (stop, next) = (self.stop(), self.b.create_block());
             let stopped = self.b.ins().icmp_imm_s(IntCC::Equal, is, 2);
             self.b.ins().brif(stopped, stop, &[], next, &[]);

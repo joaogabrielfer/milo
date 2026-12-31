@@ -386,3 +386,27 @@ fn bits() {
         assert_eq!(run(Backend::Native, &program), vm);
     }
 }
+
+/// 18 floats change in each step of a loop, so they are in registers and not constants, while slow
+/// remainders and comparisons run. Some of the additions are of what can be an `Int` too.
+#[test]
+fn live_floats_across_slow_calls() {
+    on_a_large_stack(|| {
+        const N: usize = 18;
+        let x = |f: &dyn Fn(usize) -> String, sep: &str| (0..N).map(f).collect::<Vec<_>>().join(sep);
+        let names = x(&|i| format!("x{i}"), " ");
+        let next = x(&|i| format!("(plus (x{} * 0.5) ({} * 0.25))", (i + 1) % N, ["r", "t", &format!("x{i}")][i % 3]), " ");
+        let first = x(&|i| format!("{i}.{}", i + 10), " ");
+        let src = format!(
+            "plus a b := a + b\ngo n {names} s k := if n == 0 then ({}, k) else (\n  r := (x0 + 7.5) % 3.25;\n  t := (x5 + x17) % 1.75;\n  \
+             more := if s < \"m\" then 1 else 2;\n  go (n - 1) {next} (if more == 1 then \"z\" else \"a\") (k + more)\n)\n\
+             main () := println (show (go 500 {first} \"a\" 0, plus 1 2))\n",
+            x(&|i| format!("x{i}"), " + "),
+        );
+        let program = source(&src);
+        let vm = run(Backend::Vm, &program);
+        assert!(vm.1.is_ok(), "{vm:?}");
+        assert_eq!(run(Backend::Native, &program), vm);
+        assert_eq!(run_saved(&program), vm);
+    });
+}
