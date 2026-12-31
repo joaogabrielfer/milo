@@ -238,20 +238,20 @@ impl Drop for ManyFields {
 /// Frees what `fields` hold. If each value freed the ones inside it, a long list would need as
 /// many stack frames as it has elements.
 fn free(fields: &mut [Value]) {
-    let mut found = Unfreed { next: None, more: Vec::new() };
+    let mut found = Unfreed::new();
     found.take_from(fields);
-    while let Some(v) = found.next.take().or_else(|| found.more.pop()) {
+    while let Some(v) = found.next.take().or_else(|| found.pop_more()) {
         // Each of these is freed here if nothing else has it, with nothing left inside.
         match v {
-            Value::Ctor1(_, f) => found.take(f, |f| &mut f.0),
-            Value::Ctor2(_, f) | Value::Tuple2(f) => found.take(f, |f| &mut f.0),
-            Value::Ctor3(_, f) | Value::Tuple3(f) => found.take(f, |f| &mut f.0),
-            Value::Ctor4(_, f) | Value::Tuple4(f) => found.take(f, |f| &mut f.0),
-            Value::CtorN(_, f) | Value::TupleN(f) => found.take(f, |f| &mut f.0),
-            Value::Module(m) => found.take(m, |m| &mut m.values.0),
+            Value::Ctor1(_, f) => found.take_fields(f),
+            Value::Ctor2(_, f) | Value::Tuple2(f) => found.take_fields(f),
+            Value::Ctor3(_, f) | Value::Tuple3(f) => found.take_fields(f),
+            Value::Ctor4(_, f) | Value::Tuple4(f) => found.take_fields(f),
+            Value::CtorN(_, f) | Value::TupleN(f) => found.take_many(f),
+            Value::Module(m) => found.take_module(m),
             Value::Closure(c) => {
                 if let Some(captures) = Rc::into_inner(c).and_then(|c| c.captures) {
-                    found.take(captures, |f| &mut f.0);
+                    found.take_many(captures);
                 }
             }
             _ => {}
@@ -266,21 +266,145 @@ struct Unfreed {
 }
 
 impl Unfreed {
-    fn take_from(&mut self, fields: &mut [Value]) {
-        for v in fields {
-            if v.has_values() {
-                let v = std::mem::replace(v, Value::Unit);
-                match self.next {
-                    None => self.next = Some(v),
-                    Some(_) => self.more.push(v),
-                }
-            }
+    fn new() -> Self {
+        Self { next: None, more: Vec::new() }
+    }
+
+    fn pop_more(&mut self) -> Option<Value> {
+        self.more.pop()
+    }
+
+    #[inline(always)]
+    fn push(&mut self, v: Value) {
+        match self.next {
+            None => self.next = Some(v),
+            Some(_) => self.more.push(v),
         }
     }
 
-    fn take<T>(&mut self, rc: Rc<T>, fields: impl FnOnce(&mut T) -> &mut [Value]) {
+    /// Takes one value out: one that nothing else has is queued, a shared cell is only counted
+    /// down here without going through the queue, and plain values need nothing.
+    #[inline(always)]
+    fn take_value(&mut self, v: Value) {
+        match v {
+            Value::Ctor1(tag, f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::Ctor1(tag, f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::Ctor2(tag, f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::Ctor2(tag, f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::Ctor3(tag, f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::Ctor3(tag, f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::Ctor4(tag, f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::Ctor4(tag, f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::CtorN(tag, f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::CtorN(tag, f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::Tuple2(f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::Tuple2(f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::Tuple3(f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::Tuple3(f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::Tuple4(f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::Tuple4(f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::TupleN(f) => {
+                if Rc::strong_count(&f) == 1 {
+                    self.push(Value::TupleN(f));
+                } else {
+                    drop(f);
+                }
+            }
+            Value::Module(m) => {
+                if Rc::strong_count(&m) == 1 {
+                    self.push(Value::Module(m));
+                } else {
+                    drop(m);
+                }
+            }
+            Value::Closure(c) => {
+                if Rc::strong_count(&c) == 1 {
+                    self.push(Value::Closure(c));
+                } else {
+                    drop(c);
+                }
+            }
+            Value::String(_) | Value::Range(_) | Value::Internal(_) => drop(v),
+            _ => std::mem::forget(v),
+        }
+    }
+
+    /// Takes every value out of `fields`, so the container is left with `Unit`s.
+    fn take_from(&mut self, fields: &mut [Value]) {
+        for v in fields {
+            let v = std::mem::replace(v, Value::Unit);
+            self.take_value(v);
+        }
+    }
+
+    /// Like `take_from`, for a `Fields` that is then forgotten: every value is taken out and
+    /// dropped, so nothing is left to drop twice.
+    #[inline(always)]
+    fn take_all<const N: usize>(&mut self, fields: &mut [Value; N]) {
+        for v in fields {
+            let v = std::mem::replace(v, Value::Unit);
+            self.take_value(v);
+        }
+    }
+
+    #[inline(always)]
+    fn take_fields<const N: usize>(&mut self, rc: Rc<Fields<N>>) {
         if let Some(mut last) = Rc::into_inner(rc) {
-            self.take_from(fields(&mut last));
+            self.take_all(&mut last.0);
+            // Every field is `Unit` now.
+            std::mem::forget(last);
+        }
+    }
+
+    fn take_many(&mut self, rc: Rc<ManyFields>) {
+        if let Some(mut last) = Rc::into_inner(rc) {
+            self.take_from(&mut last.0);
+        }
+    }
+
+    fn take_module(&mut self, rc: Rc<ModuleObj>) {
+        if let Some(mut last) = Rc::into_inner(rc) {
+            self.take_from(&mut last.values.0);
         }
     }
 }
@@ -683,5 +807,168 @@ impl Test {
             Test::All(ts) => ts.iter().all(|t| t.passes(v)),
             Test::Not(t) => !t.passes(v),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use milo_ir::FnId;
+    use std::rc::Rc;
+
+    /// Runs `f` on a small stack, so freeing that recurses in Rust would overflow it.
+    fn on_small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(f)
+            .expect("a thread can start")
+            .join()
+            .expect("the test thread finished");
+    }
+
+    fn cons(head: Value, tail: Value) -> Value {
+        Value::Ctor2(CONS, Rc::new(Fields([head, tail])))
+    }
+
+    #[test]
+    fn frees_a_deep_tail_list() {
+        on_small_stack(|| {
+            const N: usize = 1_000_000;
+            let mut v = Value::Ctor0(NIL);
+            for i in 0..N {
+                v = cons(Value::Int(i as i64), v);
+            }
+            drop(v);
+        });
+    }
+
+    #[test]
+    fn frees_a_deep_head_list() {
+        on_small_stack(|| {
+            const N: usize = 1_000_000;
+            let mut v = Value::Ctor0(NIL);
+            for _ in 0..N {
+                v = cons(v, Value::Ctor0(NIL));
+            }
+            drop(v);
+        });
+    }
+
+    #[test]
+    fn frees_a_deep_tree() {
+        on_small_stack(|| {
+            const DEPTH: usize = 300_000;
+            const TAG: Tag = Tag(700);
+            let mut v = Value::Ctor0(NIL);
+            for _ in 0..DEPTH {
+                let side = Value::Tuple2(Rc::new(Fields([Value::Int(1), Value::Int(2)])));
+                v = Value::Ctor3(TAG, Rc::new(Fields([v, side, Value::Int(3)])));
+            }
+            drop(v);
+        });
+    }
+
+    #[test]
+    fn frees_a_wide_tree() {
+        on_small_stack(|| {
+            const WIDE: usize = 100_000;
+            const DEEP: usize = 10;
+            let children: Vec<Value> = (0..WIDE)
+                .map(|i| {
+                    let mut chain = Value::Ctor0(NIL);
+                    for j in 0..DEEP {
+                        chain = cons(Value::Int((i + j) as i64), chain);
+                    }
+                    chain
+                })
+                .collect();
+            let root = Value::CtorN(Tag(701), Rc::new(ManyFields(children.into_boxed_slice())));
+            drop(root);
+        });
+    }
+
+    #[test]
+    fn frees_a_closure_chain() {
+        on_small_stack(|| {
+            const DEPTH: usize = 250_000;
+            let mut v = Value::Closure(Rc::new(ClosureObj { fn_id: FnId(0), captures: None }));
+            for _ in 0..DEPTH {
+                let captures = Rc::new(ManyFields(Box::new([v])));
+                v = Value::Closure(Rc::new(ClosureObj { fn_id: FnId(0), captures: Some(captures) }));
+            }
+            drop(v);
+        });
+    }
+
+    #[test]
+    fn keeps_shared_substructure_alive() {
+        on_small_stack(|| {
+            const N: usize = 500_000;
+            let mut kept = Value::Ctor0(NIL);
+            for i in 0..N {
+                kept = cons(Value::Int(i as i64), kept);
+            }
+            let root = Value::Ctor3(
+                Tag(702),
+                Rc::new(Fields([
+                    kept.clone(),
+                    Value::Tuple2(Rc::new(Fields([kept.clone(), Value::Int(9)]))),
+                    kept.clone(),
+                ])),
+            );
+            drop(root);
+            let mut cur = &kept;
+            let mut count = 0;
+            while let Some([_, tail]) = cur.as_cons() {
+                count += 1;
+                cur = tail;
+            }
+            assert_eq!(count, N);
+            assert!(matches!(cur, Value::Ctor0(NIL)));
+            let [head, _] = kept.as_cons().expect("the list is still there");
+            assert_eq!(*head, Value::Int((N - 1) as i64));
+            drop(kept);
+        });
+    }
+
+    #[test]
+    fn frees_module_cells() {
+        on_small_stack(|| {
+            const DEPTH: usize = 250_000;
+            let shape = Rc::new(Shape::new(vec![Name::new("next"), Name::new("other")]));
+            let mut v = Value::Ctor0(NIL);
+            for i in 0..4 {
+                v = cons(Value::Int(i), v);
+            }
+            for _ in 0..DEPTH {
+                v = Value::Module(Rc::new(ModuleObj {
+                    shape: shape.clone(),
+                    values: ManyFields(Box::new([v, Value::Int(7)])),
+                }));
+            }
+            assert_eq!(Rc::strong_count(&shape), DEPTH + 1);
+            drop(v);
+            assert_eq!(Rc::strong_count(&shape), 1);
+            assert_eq!(shape.names.len(), 2);
+
+            let names = (0..64).map(|i| Name::new(&format!("f{i}"))).collect();
+            let wide_shape = Rc::new(Shape::new(names));
+            let fields: Vec<Value> = (0..64)
+                .map(|i| {
+                    let mut chain = Value::Ctor0(NIL);
+                    for j in 0..4 {
+                        chain = cons(Value::Int(i * 4 + j), chain);
+                    }
+                    chain
+                })
+                .collect();
+            let wide = Value::Module(Rc::new(ModuleObj {
+                shape: wide_shape.clone(),
+                values: ManyFields(fields.into_boxed_slice()),
+            }));
+            drop(wide);
+            assert_eq!(Rc::strong_count(&wide_shape), 1);
+            assert_eq!(wide_shape.names.len(), 64);
+        });
     }
 }
