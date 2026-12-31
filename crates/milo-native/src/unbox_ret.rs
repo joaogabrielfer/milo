@@ -46,10 +46,19 @@ pub struct ReturnPlan {
     pub try_return: Vec<HashSet<usize>>,
     /// For each function, block start indices of `Return` instructions elided by `try_return`.
     pub elided_return_blocks: Vec<HashSet<u32>>,
+    /// Whether each function has to release its frame when it stops (when the program has any
+    /// `TryFn`, whose callee returns to a caller that goes on).
+    pub release_on_stop: Vec<bool>,
 }
 
 impl ReturnPlan {
-    pub fn find(chunks: &[Chunk], num_functions: usize, facts: &Facts, borrow: &BorrowPlan) -> Self {
+    pub fn find(
+        chunks: &[Chunk],
+        functions: &[Option<milo_ir::FnId>],
+        num_functions: usize,
+        facts: &Facts,
+        borrow: &BorrowPlan,
+    ) -> Self {
         let n = chunks.len();
         let mut ret_arity = vec![1usize; n];
         // Only Milo functions (`id < num_functions`) can use unboxed returns; top-level value
@@ -292,7 +301,149 @@ impl ReturnPlan {
             }
         }
 
-        ReturnPlan { ret_arity, fused_return, call_fused, skip_op, elided_regs, try_return, elided_return_blocks }
+        // Stopping frames free what they own when a STOPPED can return to a caller that goes on
+        // (a `TryFn` callee and what it calls), and around the function that contains the attempt
+        // (whose slow path runs after the failure). Other functions keep the old, smaller exit.
+        let mut fwd: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut rev: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for id in 0..n {
+            if !facts.used[id] {
+                continue;
+            }
+            for &op in &chunks[id].code {
+                let mut edge = |to: usize| {
+                    if !fwd[id].contains(&to) {
+                        fwd[id].push(to);
+                        rev[to].push(id);
+                    }
+                };
+                match op {
+                    Op::CallFn { id: c, .. }
+                    | Op::TryFn { id: c, .. }
+                    | Op::CallSibling { id: c, .. }
+                    | Op::TailFn { id: c, .. }
+                    | Op::TailSibling { id: c, .. }
+                    | Op::Closure { id: c, .. }
+                    | Op::Sibling { id: c, .. } => edge(c as usize),
+                    Op::Global { slot, .. } => {
+                        if let Some(f) = functions.get(slot as usize).copied().flatten() {
+                            edge(f.0 as usize);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut release_on_stop = vec![false; n];
+        let mut todo = Vec::new();
+        let mut hosts = Vec::new();
+        for id in 0..n {
+            if !facts.used[id] {
+                continue;
+            }
+            for &op in &chunks[id].code {
+                if let Op::TryFn { id: callee, .. } = op {
+                    if facts.used[callee as usize] && !release_on_stop[callee as usize] {
+                        release_on_stop[callee as usize] = true;
+                        todo.push(callee as usize);
+                    }
+                    if !hosts.contains(&id) {
+                        hosts.push(id);
+                        release_on_stop[id] = true;
+                    }
+                }
+            }
+        }
+        // Callers of an attempt's function also have frames on the stack if its slow path stops.
+        let mut back = hosts.clone();
+        while let Some(id) = back.pop() {
+            for &caller in &rev[id] {
+                if !release_on_stop[caller] {
+                    release_on_stop[caller] = true;
+                    back.push(caller);
+                }
+            }
+        }
+        // A callee's callees (and closures it makes) also stop before returning to its attempt.
+        // The slow path after a failed attempt can run up to the end of its function, so mark
+        // what it calls too.
+        for &host in &hosts {
+            let chunk = &chunks[host];
+            let mut slow = vec![false; chunk.code.len()];
+            for &op in &chunk.code {
+                if let Op::TryFn { failed, .. } = op {
+                    let mut stack = vec![failed as usize];
+                    while let Some(at) = stack.pop() {
+                        if at >= chunk.code.len() || slow[at] {
+                            continue;
+                        }
+                        slow[at] = true;
+                        let op = chunk.code[at];
+                        each_target(chunk, op, &mut |t| stack.push(t as usize));
+                        let falls = !matches!(
+                            op,
+                            Op::Jump { .. }
+                                | Op::Switch { .. }
+                                | Op::Return { .. }
+                                | Op::TailCall { .. }
+                                | Op::TailFn { .. }
+                                | Op::TailSibling { .. }
+                                | Op::MatchFail
+                                | Op::Todo
+                                | Op::TodoText { .. }
+                        );
+                        if falls {
+                            stack.push(at + 1);
+                        }
+                    }
+                }
+            }
+            for (at, &op) in chunk.code.iter().enumerate() {
+                let from_slow = slow[at];
+                let mut add = |id: usize| {
+                    if facts.used[id] && !release_on_stop[id] {
+                        release_on_stop[id] = true;
+                        todo.push(id);
+                    }
+                };
+                match op {
+                    Op::Closure { id, .. } | Op::Sibling { id, .. } => add(id as usize),
+                    Op::CallFn { id, .. }
+                    | Op::TryFn { id, .. }
+                    | Op::CallSibling { id, .. }
+                    | Op::TailFn { id, .. }
+                    | Op::TailSibling { id, .. }
+                        if from_slow =>
+                    {
+                        add(id as usize)
+                    }
+                    Op::Global { slot, .. } if from_slow => {
+                        if let Some(f) = functions.get(slot as usize).copied().flatten() {
+                            add(f.0 as usize);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        while let Some(id) = todo.pop() {
+            for &to in &fwd[id] {
+                if facts.used[to] && !release_on_stop[to] {
+                    release_on_stop[to] = true;
+                    todo.push(to);
+                }
+            }
+        }
+        ReturnPlan {
+            ret_arity,
+            fused_return,
+            call_fused,
+            skip_op,
+            elided_regs,
+            try_return,
+            elided_return_blocks,
+            release_on_stop,
+        }
     }
 }
 

@@ -6,13 +6,13 @@
 // An `Rc` is a pointer, which `layout::check` looks at.
 #![allow(improper_ctypes_definitions)]
 
-use crate::layout::{own, raw, see, Raw, NOTHING, STOPPED};
+use crate::layout::{own, raw, see, Raw, INTERNAL, NOTHING, STOPPED, STRING};
 use milo_ir::{BuiltinId, FnId};
 use milo_vm::code::{Cmp, FieldUse, ModuleSpec};
 use milo_vm::machine;
 use milo_vm::value::{list, Captures, ClosureObj, Fields, Internal, ManyFields, RangeObj, Tag, Test, Value};
 use milo_vm::{cells, RuntimeError, RuntimeIo};
-use std::mem::{take, transmute};
+use std::mem::{take, transmute, MaybeUninit};
 use std::rc::Rc;
 
 type Result<T> = std::result::Result<T, RuntimeError>;
@@ -134,7 +134,7 @@ pub const ABI_MARK: [u8; 24] = {
 };
 
 helpers! {
-    drop_value drop_last drop_captures empty_fields cell1 cell2 cell3 cell4 many
+    drop_value drop_last drop_captures drop_any drop_captures_any empty_fields cell1 cell2 cell3 cell4 many
     module closure sibling range list_start list_push list_end tuple_get
     get_field get_field_borrowed has_field part part_borrowed unpack passes iterator next
     arithmetic negate not_bool compare concat concat_all apply builtin
@@ -173,6 +173,30 @@ pub unsafe extern "C" fn drop_captures(at: *mut usize) {
     unsafe {
         *at = 1;
         drop(transmute::<*mut usize, Rc<ManyFields>>(at));
+    }
+}
+
+/// Drops one owner of a value if it has one, for cold stop paths (one call per register).
+pub unsafe extern "C" fn drop_any(w0: u64, w1: u64) {
+    let raw = Raw(MaybeUninit::new(w0), MaybeUninit::new(w1));
+    let kind = raw.kind();
+    if (STRING..=INTERNAL).contains(&kind) {
+        drop(unsafe { own(raw) });
+    }
+}
+
+/// Releases one owner of a function's captures on a cold stop path.
+pub unsafe extern "C" fn drop_captures_any(at: *mut usize) {
+    if at.is_null() {
+        return;
+    }
+    unsafe {
+        let fewer = (*at).wrapping_sub(1);
+        *at = fewer;
+        if fewer == 0 {
+            *at = 1;
+            drop(transmute::<*mut usize, Rc<ManyFields>>(at));
+        }
     }
 }
 

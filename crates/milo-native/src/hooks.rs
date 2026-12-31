@@ -584,7 +584,7 @@ mod tests {
             &info.ctors,
         );
         let borrow = crate::borrow::BorrowPlan::find(&chunks, &facts);
-        let returns = crate::unbox_ret::ReturnPlan::find(&chunks, program.functions.len(), &facts, &borrow);
+        let returns = crate::unbox_ret::ReturnPlan::find(&chunks, &info.functions, program.functions.len(), &facts, &borrow);
         let isa = crate::machine("speed", "backtracking", false);
         let config = isa.frontend_config();
         let env = crate::emit::Env {

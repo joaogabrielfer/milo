@@ -101,7 +101,7 @@ fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedT
         &info.ctors,
     );
     let borrow = borrow::BorrowPlan::find(&chunks, &facts);
-    let returns = unbox_ret::ReturnPlan::find(&chunks, program.functions.len(), &facts, &borrow);
+    let returns = unbox_ret::ReturnPlan::find(&chunks, &info.functions, program.functions.len(), &facts, &borrow);
     let env = emit::Env {
         facts: &facts,
         borrow: &borrow,
