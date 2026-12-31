@@ -41,6 +41,11 @@ pub struct ReturnPlan {
     /// For each function, registers whose tuple allocation was completely elided by `TupleGets`
     /// fusion (never hold a live heap value anywhere in the function).
     pub elided_regs: Vec<Vec<bool>>,
+    /// For each function, instruction indices of `TryFn` immediately followed by a matching
+    /// `Return` (same unboxed tuple arity), so the success path returns its elements directly.
+    pub try_return: Vec<HashSet<usize>>,
+    /// For each function, block start indices of `Return` instructions elided by `try_return`.
+    pub elided_return_blocks: Vec<HashSet<u32>>,
 }
 
 impl ReturnPlan {
@@ -85,11 +90,6 @@ impl ReturnPlan {
                 }
                 for &op in &chunks[id].code {
                     match op {
-                        // It is called in a way of its own.
-                        Op::TryFn { id: callee, .. } if ret_arity[callee as usize] != 1 => {
-                            ret_arity[callee as usize] = 1;
-                            changed = true;
-                        }
                         Op::TailCall { .. } => {
                             if ret_arity[id] != 1 {
                                 ret_arity[id] = 1;
@@ -143,6 +143,34 @@ impl ReturnPlan {
                     if matches!(value.kind(), Src::COPY | Src::TAKE) && value.index() as Reg == to {
                         fused_return[id].insert(at);
                     }
+                }
+            }
+        }
+
+        // A `TryFn` directly followed by `Return` of the same tuple arity returns the callee's
+        // unboxed elements straight from the caller's success path.
+        let mut try_return = vec![HashSet::new(); n];
+        let mut elided_return_blocks = vec![HashSet::new(); n];
+        for id in 0..n {
+            if !facts.used[id] {
+                continue;
+            }
+            let chunk = &chunks[id];
+            if ret_arity[id] <= 1 {
+                continue;
+            }
+            for at in 0..chunk.code.len().saturating_sub(1) {
+                let Op::TryFn { id: callee, first, .. } = chunk.code[at] else { continue };
+                if ret_arity[callee as usize] != ret_arity[id] {
+                    continue;
+                }
+                if jump_targets[id].contains(&(at as u32 + 1)) {
+                    continue;
+                }
+                let Op::Return { value } = chunk.code[at + 1] else { continue };
+                if value.kind() == Src::TAKE && value.index() as Reg == first {
+                    try_return[id].insert(at);
+                    elided_return_blocks[id].insert(at as u32 + 1);
                 }
             }
         }
@@ -264,7 +292,7 @@ impl ReturnPlan {
             }
         }
 
-        ReturnPlan { ret_arity, fused_return, call_fused, skip_op, elided_regs }
+        ReturnPlan { ret_arity, fused_return, call_fused, skip_op, elided_regs, try_return, elided_return_blocks }
     }
 }
 

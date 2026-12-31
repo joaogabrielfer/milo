@@ -125,6 +125,8 @@ fn failed_attempts_are_freed() {
         "use std { list }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3] + 100 / (x - 4)) |> list.sum 0\nmain () := println (show (f [1, 2, 3, 4]))\n",
         // A loop whose inner attempts take the failed path thousands of times before it stops.
         "use std { list, range }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3] + 100 / (x - N)) |> list.sum 0\nmain () := println (show (f (range.to_list (1..=N))))\n",
+        // A tuple-returning fused loop that stops partway, through the unboxed STOPPED convention.
+        "use std { list }\nf xs := xs |> list.map (\\x => 100 / (x - 3)) |> list.fold (0, []) (\\(a, ys) x => (a + x, [x, ..ys]))\nmain () := println (show (f [1, 2, 3, 4]))\n",
     ];
     for src in programs {
         let [few, many] = ["40", "4_000"].map(|n| {

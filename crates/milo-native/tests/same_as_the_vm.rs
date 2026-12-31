@@ -171,6 +171,10 @@ fn errors() {
             "use std { list, range }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3] + 100 / (x - 4_000)) |> list.sum 0\nmain () := println (show (f (range.to_list (1..=4_000))))",
             "integer division by zero",
         ),
+        (
+            "use std { list }\nf xs := xs |> list.map (\\x => 100 / (x - 3)) |> list.fold (0, []) (\\(a, ys) x => (a + x, [x, ..ys]))\nmain () := println (show (f [1, 2, 3, 4]))",
+            "integer division by zero",
+        ),
         ("f n := if n == 0 then 0 else 1 + f (n - 1)\nmain () := println (show (f 2_000_000))", ""),
     ];
     for (src, expected) in programs {

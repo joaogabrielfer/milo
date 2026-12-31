@@ -108,7 +108,8 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let params = b.block_params(entry).to_vec();
-    let blocks = starts.keys().map(|at| (*at, b.create_block())).collect();
+    let elided = env.returns.elided_return_blocks[id].clone();
+    let blocks = starts.keys().filter(|at| !elided.contains(at)).map(|at| (*at, b.create_block())).collect();
     let mut e = Emit {
         env,
         chunk,
@@ -136,6 +137,9 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
     let first = e.blocks[&0];
     e.b.ins().jump(first, &[]);
     for (start, regs) in &starts {
+        if elided.contains(start) {
+            continue;
+        }
         e.b.switch_to_block(e.blocks[start]);
         e.regs = regs.clone();
         e.borrowed = env.borrow.block_starts[id][start].clone();
@@ -1986,10 +1990,11 @@ impl Emit<'_, '_> {
                 let mut args = vec![depth, self.int(0)];
                 args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
                 let f = self.function(id);
-                let words = self.b.ins().call(f, &args);
-                let &[w0, w1] = self.b.inst_results(words) else { unreachable!("one value") };
+                let call = self.b.ins().call(f, &args);
+                let words = self.b.inst_results(call).to_vec();
+                let ret_count = self.env.returns.ret_arity[id as usize];
                 let (stopped, done) = (self.cold(), self.b.create_block());
-                let kind = self.b.ins().ireduce(I32, w0);
+                let kind = self.b.ins().ireduce(I32, words[0]);
                 let is = self.b.ins().icmp_imm_s(IntCC::Equal, kind, i64::from(STOPPED));
                 self.b.ins().brif(is, stopped, &[], done, &[]);
                 self.b.switch_to_block(stopped);
@@ -2003,10 +2008,23 @@ impl Emit<'_, '_> {
                 for v in &release_after {
                     self.release(*v);
                 }
-                let v = self.val(w0, w1, self.env.facts.results[id as usize]);
-                self.set(first, v);
-                let next = self.blocks[&next];
-                self.b.ins().jump(next, &[]);
+                if ret_count == 1 {
+                    let v = self.val(words[0], words[1], self.env.facts.results[id as usize]);
+                    self.set(first, v);
+                    let next = self.blocks[&next];
+                    self.b.ins().jump(next, &[]);
+                } else if self.env.returns.try_return[self.id].contains(&at) {
+                    self.release_all();
+                    self.release_captures();
+                    self.b.ins().return_(&words);
+                } else {
+                    let elems: Vec<Val> = (0..ret_count)
+                        .map(|i| Val { w0: words[2 * i], w1: words[2 * i + 1], k: ANY })
+                        .collect();
+                    self.make(first, None, &elems);
+                    let next = self.blocks[&next];
+                    self.b.ins().jump(next, &[]);
+                }
             }
             Op::CallSibling { to, id, first } => {
                 self.call_known(at, to, id, first, self.captures, true);
