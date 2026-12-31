@@ -39,6 +39,7 @@ pub enum Address {
 #[derive(Debug, Clone, Copy)]
 pub enum Target {
     Function(u32),
+    Wrapper(u32),
     Address(Address),
 }
 
@@ -240,6 +241,7 @@ impl Writer {
             w.u64(h.addend as u64);
             let (kind, n) = match h.of {
                 Target::Function(n) => (0, n),
+                Target::Wrapper(n) => (12, n),
                 Target::Address(a) => match a {
                     Address::Runtime => (1, 0),
                     Address::Entries => (2, 0),
@@ -424,6 +426,7 @@ impl<'a> Reader<'a> {
             addend: r.u64() as i64,
             of: match (r.u8(), r.u32()) {
                 (0, n) => Target::Function(n),
+                (12, n) => Target::Wrapper(n),
                 (kind, n) => Target::Address(match kind {
                     1 => Address::Runtime,
                     2 => Address::Entries,

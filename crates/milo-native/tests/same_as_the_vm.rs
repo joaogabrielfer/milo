@@ -261,6 +261,100 @@ main () := (
     assert_eq!(run_saved(&program), vm);
 }
 
+/// Slow arithmetic and comparison go through `CallConv::PreserveAll` wrappers, so many live
+/// values stay in registers across them. Every live value is used after the slow calls.
+#[test]
+fn preserve_all_slow_paths() {
+    on_a_large_stack(|| preserve_all_slow_paths_inner());
+}
+
+fn preserve_all_slow_paths_inner() {
+    let mut src = String::from(
+        "addi a b := a + b\naddf a b := a + b\nrem a b := a % b\neqq a b := a == b\nlt a b := a < b\nmul x y := x * y\nmain () := (\n",
+    );
+    let mut ints = Vec::new();
+    let mut floats = Vec::new();
+    let mut texts = Vec::new();
+    for i in 0..20 {
+        let name = format!("i{i}");
+        src += &format!("  {name} := {};\n", i * 7 - 30);
+        ints.push(name);
+    }
+    // More than 16 live Floats, so XMM registers matter at the call site.
+    for i in 0..22 {
+        let name = format!("f{i}");
+        src += &format!("  {name} := {}.{:02};\n", i, (i * 3) % 100);
+        floats.push(name);
+    }
+    for i in 0..5 {
+        let name = format!("s{i}");
+        src += &format!("  {name} := \"text-{i}\";\n");
+        texts.push(name);
+    }
+    src += "  p := (1, \"pair\", 2.5);\n  q := (1, \"pair\", 2.5);\n";
+    let mut results = Vec::new();
+    for i in 0..11 {
+        let name = format!("r{i}");
+        src += &format!("  {name} := rem f{} f{};\n", 2 * i, 2 * i + 1);
+        results.push(name);
+    }
+    src += "  a0 := addi 40 2;\n  a1 := addf 1.25 2.5;\n  a2 := mul 3 4;\n  a3 := mul 1.5 2.0;\n";
+    results.extend((0..4).map(|i| format!("a{i}")));
+    src += "  c0 := eqq s0 s1;\n  c1 := eqq s2 s2;\n  c2 := lt s0 s4;\n  c3 := eqq p q;\n  c4 := eqq [1, 2, 3] [1, 2, 3];\n  c5 := lt \"abc\" \"abd\";\n";
+    results.extend((0..6).map(|i| format!("c{i}")));
+    let mut shown: Vec<String> = Vec::new();
+    shown.extend(ints);
+    shown.extend(floats);
+    shown.extend(texts);
+    shown.extend(["p".to_string(), "q".to_string()]);
+    shown.extend(results);
+    src += &format!("  println (show ({}))\n)\n", shown.join(", "));
+    let mut db = InMemoryDb::new();
+    let file = db.add_file("test.milo", &src);
+    same("preserve_all_slow_paths", &db, file);
+
+    let errors = [
+        ("add a b := a + b\nmain () := println (show (add 9223372036854775807 1))", "integer overflow"),
+        ("div a b := a / b\nmain () := println (show (div 1 0))", "integer division by zero"),
+        ("rem a b := a % b\nmain () := println (show (rem 1.0 2.0))", ""),
+    ];
+    for (src, expected) in errors {
+        let src = format!("{src}\n");
+        let program = source(&src);
+        let vm = run(Backend::Vm, &program);
+        assert_eq!(run(Backend::Native, &program), vm, "{src}");
+        assert_eq!(run_saved(&program), vm, "{src}");
+        if expected.is_empty() {
+            // Float `%` succeeds through the slow helper.
+            assert!(vm.1.is_ok(), "{src}: {vm:?}");
+        } else {
+            let err = vm.1.expect_err(&src);
+            assert!(err.contains(expected), "{src}: {err}");
+        }
+    }
+
+    // Kinds the type checker rejects, put straight into the IR, as `bits` does for runtime errors.
+    fn change_int(e: &mut IrExpr, from: i64, to: &IrExprKind) {
+        if matches!(&e.kind, IrExprKind::Int(n) if *n == from) {
+            e.kind = to.clone();
+        }
+        e.for_each_child_mut(&mut |c| change_int(c, from, to));
+    }
+    let mixed = [
+        ("main () := println (show (add 1 2))\nadd a b := a + b\n", IrExprKind::Float(1.0), "cannot add `1.0` and `2`"),
+        ("main () := println (show (lt 1 2))\nlt a b := a < b\n", IrExprKind::String("x".into()), "cannot compare"),
+    ];
+    for (src, to, expected) in mixed {
+        let mut program = source(src);
+        program.functions.iter_mut().for_each(|f| change_int(&mut f.body, 1, &to));
+        let vm = run(Backend::Vm, &program);
+        assert_eq!(run(Backend::Native, &program), vm, "{src}");
+        assert_eq!(run_saved(&program), vm, "{src}");
+        let err = vm.1.expect_err(src);
+        assert!(err.contains(expected), "{src}: {err}");
+    }
+}
+
 /// No program can write these, so they take the place of `*`.
 #[test]
 fn bits() {

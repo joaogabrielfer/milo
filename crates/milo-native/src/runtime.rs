@@ -97,6 +97,14 @@ pub const ABI_MARK: [u8; 24] = {
         h = mix_byte(h, 0);
         i += 1;
     }
+    // The image format with `CallConv::PreserveAll` wrappers and their relocation kind.
+    let image = b"preserve-all-wrappers-1";
+    let mut i = 0;
+    while i < image.len() {
+        h = mix_byte(h, image[i]);
+        i += 1;
+    }
+    h = mix_byte(h, 0);
     let layout_nums: [i32; 8] = [
         crate::layout::OWNED,
         crate::layout::MANY,

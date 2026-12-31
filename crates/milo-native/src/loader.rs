@@ -55,6 +55,7 @@ impl CodeMemory {
     /// executable. Returns the allocation and the entry address for each slot in `code`.
     pub fn load(
         code: &[Option<Code>],
+        wrapper_base: usize,
         mut address: impl FnMut(Address, usize) -> usize,
     ) -> (Self, Vec<*const u8>) {
         let mut offsets: Vec<Option<usize>> = Vec::with_capacity(code.len());
@@ -145,6 +146,11 @@ impl CodeMemory {
                         assert!(!target.is_null(), "what is called is used");
                         let target_addr = target as usize;
                         patch_reloc(patch_ptr, patch_addr, target_addr, hole.addend, hole.kind);
+                    }
+                    Target::Wrapper(w) => {
+                        let target = addrs[wrapper_base + w as usize];
+                        assert!(!target.is_null(), "the wrapper is there");
+                        patch_reloc(patch_ptr, patch_addr, target as usize, hole.addend, hole.kind);
                     }
                 }
             }

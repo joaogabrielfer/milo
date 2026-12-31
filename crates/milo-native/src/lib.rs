@@ -116,6 +116,11 @@ fn image(program: &IrProgram, tests: bool, good: &OwnedTargetIsa, quick: &OwnedT
         emit::emit_entry(arity, &mut ctx.func, &mut FunctionBuilderContext::new(), good.frontend_config());
         code.push(Some(parallel::one(&**good, &mut ctx, &[])));
     }
+    for id in 0..emit::WRAPPER_COUNT {
+        let mut ctx = Context::new();
+        let addresses = emit::emit_wrapper(id, &mut ctx.func, &mut FunctionBuilderContext::new(), good.frontend_config());
+        code.push(Some(parallel::one(&**good, &mut ctx, &addresses)));
+    }
     let globals = program.globals.iter().map(|g| (g.name.clone(), g.fn_id)).collect();
     Image { chunks, code, globals, values, main: program.main_fn, expects }
 }
@@ -183,7 +188,8 @@ impl Native {
         };
 
         let mut sizes: Vec<_> = code.iter().map(|c| c.as_ref().map(|c| c.bytes.len())).collect();
-        let (memory, mut addrs) = CodeMemory::load(&code, address);
+        let wrapper_base = chunks.len() + 2;
+        let (memory, mut addrs) = CodeMemory::load(&code, wrapper_base, address);
         if std::env::var_os("MILO_PERF_MAP").is_some() {
             let names: Vec<String> = chunks
                 .iter()

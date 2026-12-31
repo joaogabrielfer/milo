@@ -1,7 +1,7 @@
 //! Makes the machine code of many functions at once, since that is most of the time that it takes to
 //! start a program.
 
-use crate::emit::{self, Env, ADDRESSES, FUNCTIONS};
+use crate::emit::{self, Env, ADDRESSES, FUNCTIONS, WRAPPERS};
 use crate::hooks;
 use crate::image::{Address, Code, Hole, Target};
 use crate::NativeOptions;
@@ -161,6 +161,11 @@ fn replacement_function(
                     ));
                 }
             }
+            WRAPPERS => {
+                if name.index >= emit::WRAPPER_COUNT {
+                    return Err(format!("reference to wrapper {}, but there are only {}", name.index, emit::WRAPPER_COUNT));
+                }
+            }
             namespace => {
                 return Err(format!("external name `u{namespace}:{}` is in unknown namespace {namespace}", name.index));
             }
@@ -204,6 +209,7 @@ pub fn one(isa: &dyn TargetIsa, ctx: &mut Context, addresses: &[Address]) -> Cod
         let name = &ctx.func.params.user_named_funcs()[name];
         let of = match name.namespace {
             FUNCTIONS => Target::Function(name.index),
+            WRAPPERS => Target::Wrapper(name.index),
             _ => Target::Address(addresses[name.index as usize]),
         };
         Hole { offset: r.offset, kind: crate::image::Reloc::from_cranelift(r.kind), of, addend: r.addend }

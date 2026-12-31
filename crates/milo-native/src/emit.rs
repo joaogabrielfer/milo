@@ -12,7 +12,7 @@ use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     types, AbiParam, Block, BlockArg, ExtFuncData, ExternalName, FuncRef, Function, GlobalValue, GlobalValueData,
     InstBuilder, MemFlagsData, SigRef, Signature, StackSlot, StackSlotData, StackSlotKind, TrapCode, UserExternalName,
-    Value as V,
+    UserFuncName, Value as V,
 };
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
@@ -87,6 +87,8 @@ struct Emit<'a, 'b> {
     addresses: &'a mut Vec<Address>,
     symbols: HashMap<Address, GlobalValue>,
     helpers: HashMap<u32, FuncRef>,
+    wrappers: HashMap<u32, FuncRef>,
+    wrapper_sig: Option<SigRef>,
     signatures: HashMap<(usize, usize), SigRef>,
     direct: HashMap<u32, FuncRef>,
     /// For values that go to `runtime.rs` in a row.
@@ -97,6 +99,68 @@ struct Emit<'a, 'b> {
 pub const FUNCTIONS: u32 = 0;
 /// And its names for `Address`es are in this one, by their place in the list.
 pub const ADDRESSES: u32 = 1;
+/// Names for the `PreserveAll` wrappers of the slow arithmetic and comparison helpers.
+pub const WRAPPERS: u32 = 2;
+/// How many wrapper functions `emit_wrapper` makes.
+pub const WRAPPER_COUNT: u32 = 2;
+
+/// Which wrapper is for which slow helper: 0 is `arithmetic`, 1 is `compare`.
+pub fn wrapper_helper(id: u32) -> Helper {
+    match id {
+        0 => Helper::arithmetic,
+        1 => Helper::compare,
+        _ => unreachable!("wrapper {id}"),
+    }
+}
+
+fn wrapper_of(h: Helper) -> Option<u32> {
+    match h {
+        Helper::arithmetic => Some(0),
+        Helper::compare => Some(1),
+        _ => None,
+    }
+}
+
+/// A wrapper takes the Rust helper's arguments and an out pointer, and returns nothing.
+/// `CallConv::PreserveAll` cannot have return values, so the results go through the out pointer.
+fn wrapper_signature() -> Signature {
+    let mut sig = Signature::new(CallConv::PreserveAll);
+    sig.params = vec![AbiParam::new(I64); 7];
+    sig.returns = vec![];
+    sig
+}
+
+/// Makes one `CallConv::PreserveAll` wrapper that calls the SystemV Rust helper.
+/// Returns the addresses that its code uses.
+pub fn emit_wrapper(id: u32, func: &mut Function, ctx: &mut FunctionBuilderContext, config: TargetFrontendConfig) -> Vec<Address> {
+    let helper = wrapper_helper(id);
+    func.signature = wrapper_signature();
+    func.name = UserFuncName::user(WRAPPERS, id);
+    let addresses = vec![Address::Helper(helper as u32)];
+    let results = if helper == Helper::compare { 1 } else { 2 };
+    let mut b = FunctionBuilder::new(func, ctx);
+    let entry = b.create_block();
+    b.append_block_params_for_function_params(entry);
+    b.switch_to_block(entry);
+    let params = b.block_params(entry).to_vec();
+    let mut sig = Signature::new(config.default_call_conv);
+    sig.params = vec![AbiParam::new(I64); 6];
+    sig.returns = vec![AbiParam::new(I64); results];
+    let sig = b.import_signature(sig);
+    let name = UserExternalName { namespace: ADDRESSES, index: 0 };
+    let name = ExternalName::user(b.func.declare_imported_user_function(name));
+    let f = b.import_function(ExtFuncData { name, signature: sig, colocated: true, patchable: false });
+    let call = b.ins().call(f, &params[..6]);
+    let out = params[6];
+    let got = b.inst_results(call).to_vec();
+    for (i, v) in got.iter().enumerate() {
+        b.ins().store(TRUSTED, *v, out, 8 * i as i32);
+    }
+    b.ins().return_(&[]);
+    b.seal_all_blocks();
+    b.finalize(config);
+    addresses
+}
 
 /// Emits the code of a function, and returns the addresses in it.
 pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilderContext) -> Vec<Address> {
@@ -126,6 +190,8 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         addresses: &mut addresses,
         symbols: HashMap::new(),
         helpers: HashMap::new(),
+        wrappers: HashMap::new(),
+        wrapper_sig: None,
         signatures: HashMap::new(),
         direct: HashMap::new(),
         slot: None,
@@ -335,6 +401,36 @@ impl Emit<'_, '_> {
         };
         let call = self.b.ins().call(f, args);
         self.b.inst_results(call).to_vec()
+    }
+
+    /// Calls one of the `PreserveAll` wrappers, whose results land in a stack slot.
+    fn preserved(&mut self, f: Helper, args: &[V], results: usize) -> Vec<V> {
+        let id = wrapper_of(f).expect("a wrapped helper");
+        let out = self.row(results as u32);
+        let mut all = args.to_vec();
+        all.push(out);
+        let signature = match self.wrapper_sig {
+            Some(s) => s,
+            None => {
+                let s = self.b.import_signature(wrapper_signature());
+                self.wrapper_sig = Some(s);
+                s
+            }
+        };
+        let w = match self.wrappers.get(&id) {
+            Some(w) => *w,
+            None => {
+                let name = UserExternalName { namespace: WRAPPERS, index: id };
+                let name = ExternalName::user(self.b.func.declare_imported_user_function(name));
+                let w = self.b.import_function(ExtFuncData { name, signature, colocated: true, patchable: false });
+                self.wrappers.insert(id, w);
+                w
+            }
+        };
+        self.b.ins().call(w, &all);
+        (0..results)
+            .map(|i| self.b.ins().load(I64, TRUSTED, out, 8 * i as i32))
+            .collect()
     }
 
     /// Where the code goes when the program has stopped.
@@ -1273,7 +1369,7 @@ impl Emit<'_, '_> {
         if let Some(other) = other {
             self.b.switch_to_block(other);
             let (runtime, op) = (self.runtime(), self.int(op.into()));
-            let v = helper!(self, arithmetic, [runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
+            let v = self.preserved(Helper::arithmetic, &[runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
             self.go_on(v[0]);
             self.give(done, v[0], v[1]);
         }
@@ -1303,7 +1399,7 @@ impl Emit<'_, '_> {
         if let Some(other) = other {
             self.b.switch_to_block(other);
             let (runtime, op) = (self.runtime(), self.int(b'&'.into()));
-            helper!(self, arithmetic, [runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
+            self.preserved(Helper::arithmetic, &[runtime, op, a.w0, a.w1, b.w0, b.w1], 2);
             self.stop_here();
         }
         let v = self.joined(done, only(INT));
@@ -1395,7 +1491,7 @@ impl Emit<'_, '_> {
         if let Some(other) = other {
             self.b.switch_to_block(other);
             let (runtime, cmp) = (self.runtime(), self.int(cmp as u64));
-            let is = helper!(self, compare, [runtime, cmp, a.w0, a.w1, b.w0, b.w1], 1)[0];
+            let is = self.preserved(Helper::compare, &[runtime, cmp, a.w0, a.w1, b.w0, b.w1], 1)[0];
             let (stop, next) = (self.stop(), self.b.create_block());
             let stopped = self.b.ins().icmp_imm_s(IntCC::Equal, is, 2);
             self.b.ins().brif(stopped, stop, &[], next, &[]);
