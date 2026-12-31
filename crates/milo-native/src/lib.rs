@@ -183,10 +183,22 @@ impl Native {
         };
 
         let mut sizes: Vec<_> = code.iter().map(|c| c.as_ref().map(|c| c.bytes.len())).collect();
-        sizes.truncate(chunks.len());
         let (memory, mut addrs) = CodeMemory::load(&code, address);
+        if std::env::var_os("MILO_PERF_MAP").is_some() {
+            let names: Vec<String> = chunks
+                .iter()
+                .map(|c| c.name.clone())
+                .chain(["<entry0>".to_string(), "<entry1>".to_string()])
+                .collect();
+            let text = perf_map_lines(&names, &addrs, &sizes);
+            let path = format!("/tmp/perf-{}.map", std::process::id());
+            if let Err(e) = std::fs::write(&path, text) {
+                eprintln!("warning: could not write perf map `{path}`: {e}");
+            }
+        }
         let enter = [addrs[chunks.len()], addrs[chunks.len() + 1]];
         addrs.truncate(chunks.len());
+        sizes.truncate(chunks.len());
         runtime.entries.iter_mut().zip(&addrs).for_each(|(e, c)| e.code = *c);
         Native { _memory: memory, chunks, runtime, values, main, expects, code: addrs, sizes, enter }
     }
@@ -267,6 +279,19 @@ impl Drop for Native {
     }
 }
 
+/// Lines of a Linux perf map for the compiled functions and entry stubs.
+fn perf_map_lines(names: &[String], addrs: &[*const u8], sizes: &[Option<usize>]) -> String {
+    let mut out = String::new();
+    for (i, ((name, &addr), size)) in names.iter().zip(addrs).zip(sizes).enumerate() {
+        let Some(size) = *size else { continue };
+        if addr.is_null() || size == 0 {
+            continue;
+        }
+        out.push_str(&format!("{:x} {:x} milo::{name}#{i}\n", addr as usize, size));
+    }
+    out
+}
+
 /// What Cranelift knows about this machine, and how hard it tries. Without `all`, it uses only the
 /// instructions that every machine like this one has.
 fn machine(optimize: &str, registers: &str, all: bool) -> OwnedTargetIsa {
@@ -304,4 +329,58 @@ fn stack_end() -> usize {
     // Every thread has this much below where it is now.
     let here = 0u8;
     std::ptr::from_ref(&here) as usize - ROOM
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use milo_vm::BufferedIo;
+
+    #[test]
+    fn helper_trampolines_load_and_run_and_perf_map_formats_lines() {
+        let mut db = milo_driver::InMemoryDb::new();
+        let file = db.add_file("test.milo", "main () := println (show (1 + 2))\n");
+        let compiled = milo_driver::compile_file(&db, file);
+        let mut program = compiled.program.unwrap_or_else(|| panic!("compiles: {:?}", compiled.diagnostics));
+        milo_opt::optimize(&mut program, &milo_opt::Passes::default());
+        let good = machine("speed", "backtracking", false);
+        let img = image(&program, false, &good, &good, &NativeOptions::default());
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            #[cfg(target_arch = "x86_64")]
+            let call = image::Reloc::X86CallPCRel4;
+            #[cfg(target_arch = "aarch64")]
+            let call = image::Reloc::Arm64Call;
+            let helper_calls = img
+                .code
+                .iter()
+                .flatten()
+                .flat_map(|c| &c.holes)
+                .filter(|h| matches!(h.of, image::Target::Address(Address::Helper(_))) && h.kind == call)
+                .count();
+            assert!(helper_calls > 0, "the program calls a helper directly");
+        }
+        let mut native = Native::start(img);
+        let mut io = BufferedIo::default();
+        native.run_main(&mut io).unwrap();
+        assert_eq!(io.out, "3\n");
+
+        let names: Vec<String> = native.chunks.iter().map(|c| c.name.clone()).collect();
+        let text = perf_map_lines(&names, &native.code, &native.sizes);
+        let lines: Vec<&str> = text.lines().collect();
+        let expected = native.sizes.iter().filter(|s| matches!(s, Some(n) if *n > 0)).count();
+        assert_eq!(lines.len(), expected);
+        for line in &lines {
+            let mut parts = line.splitn(3, ' ');
+            let addr = parts.next().unwrap();
+            let size = parts.next().unwrap();
+            let symbol = parts.next().unwrap();
+            let addr = u64::from_str_radix(addr, 16).unwrap();
+            assert!(addr > 0, "{line}");
+            assert!(u64::from_str_radix(size, 16).unwrap() > 0, "{line}");
+            assert!(symbol.starts_with("milo::") && symbol.contains('#'), "{line}");
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            assert_eq!(addr % 32, 0, "functions are 32-byte aligned: {line}");
+        }
+    }
 }

@@ -23,6 +23,9 @@ unsafe_code = "forbid"
 
 [profile.release]
 strip = "symbols"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
 
 # For a profiler: as fast as a release, with the names of functions and lines.
 [profile.profiling]

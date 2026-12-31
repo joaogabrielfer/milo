@@ -210,7 +210,7 @@ pub fn one(isa: &dyn TargetIsa, ctx: &mut Context, addresses: &[Address]) -> Cod
     });
     Code {
         bytes: code.code_buffer().to_vec(),
-        alignment: u64::from(code.buffer.min_alignment).max(align).max(isa.symbol_alignment()),
+        alignment: u64::from(code.buffer.min_alignment).max(align).max(isa.symbol_alignment()).max(32),
         holes: holes.collect(),
     }
 }

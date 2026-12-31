@@ -4,7 +4,45 @@
 //! embedded by `milo build`) needs no Cranelift at all.
 
 use crate::image::{Address, Code, Reloc, Target};
+use std::collections::HashMap;
 use std::ptr;
+
+/// Each trampoline takes 16 bytes, aligned to 16, so a PC-relative call can always reach it.
+const TRAMPOLINE_SIZE: usize = 16;
+
+/// Helper targets are the same in every chunk, so they share one trampoline. Anything else is
+/// keyed by the chunk that uses it.
+fn trampoline_key(of: Address, chunk: usize) -> (Address, usize) {
+    (of, if matches!(of, Address::Helper(_)) { 0 } else { chunk })
+}
+
+/// Writes a small jump to `target` into `slot`, which has `TRAMPOLINE_SIZE` bytes. It clobbers
+/// no registers on x86-64 and only the scratch register x16 on aarch64.
+fn write_trampoline(slot: *mut u8, target: usize) {
+    let mut bytes = [0xccu8; TRAMPOLINE_SIZE];
+    #[cfg(target_arch = "x86_64")]
+    {
+        // `jmp qword ptr [rip + 0]`, followed by the 8-byte address.
+        bytes[..6].copy_from_slice(&[0xff, 0x25, 0, 0, 0, 0]);
+        bytes[6..14].copy_from_slice(&(target as u64).to_le_bytes());
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // `ldr x16, #8` then `br x16`, followed by the 8-byte address.
+        bytes[..4].copy_from_slice(&0x5800_0050u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&0xd61f_0200u32.to_le_bytes());
+        bytes[8..16].copy_from_slice(&(target as u64).to_le_bytes());
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = target;
+        unimplemented!("helper trampolines are only implemented for x86-64 and aarch64");
+    }
+    // SAFETY: `slot` starts a 16-byte trampoline slot in the RW mapping.
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr(), slot, TRAMPOLINE_SIZE);
+    }
+}
 
 /// Executable memory holding the machine code of a `Native` program.
 pub struct CodeMemory {
@@ -33,6 +71,30 @@ impl CodeMemory {
                 None => offsets.push(None),
             }
         }
+        // Every PC-relative address target is reached through a trampoline in this same mapping,
+        // so it is always within reach of the call.
+        let mut keys: Vec<(Address, usize)> = Vec::new();
+        let mut trampoline_index: HashMap<(Address, usize), usize> = HashMap::new();
+        for (i, c) in code.iter().enumerate() {
+            let Some(c) = c else { continue };
+            for hole in &c.holes {
+                let Target::Address(a) = hole.of else { continue };
+                if hole.kind == Reloc::Abs8 {
+                    continue;
+                }
+                let key = trampoline_key(a, i);
+                if !trampoline_index.contains_key(&key) {
+                    trampoline_index.insert(key, keys.len());
+                    keys.push(key);
+                }
+            }
+        }
+        total = (total + 15) & !15;
+        let mut trampoline_offsets = Vec::with_capacity(keys.len());
+        for _ in &keys {
+            trampoline_offsets.push(total);
+            total += TRAMPOLINE_SIZE;
+        }
         if total == 0 {
             return (Self { ptr: ptr::null_mut(), len: 0 }, vec![ptr::null(); code.len()]);
         }
@@ -45,6 +107,12 @@ impl CodeMemory {
                 // SAFETY: `off + bytes.len() <= total <= len`, all within the `mmap` region.
                 addrs[i] = unsafe { base.add(off) };
             }
+        }
+        for (idx, &(of, chunk)) in keys.iter().enumerate() {
+            let target = address(of, chunk);
+            // SAFETY: `trampoline_offsets[idx] + TRAMPOLINE_SIZE <= total <= len`.
+            let slot = unsafe { base.add(trampoline_offsets[idx]) };
+            write_trampoline(slot, target);
         }
         for (i, c) in code.iter().enumerate() {
             let Some(c) = c else { continue };
@@ -59,13 +127,18 @@ impl CodeMemory {
                 let patch_ptr = unsafe { fn_ptr.add(at) };
                 let patch_addr = patch_ptr as usize;
                 match hole.of {
-                    Target::Address(a) => {
-                        assert_eq!(hole.kind, Reloc::Abs8, "{hole:?}");
+                    Target::Address(a) if hole.kind == Reloc::Abs8 => {
                         let to = (address(a, i) as i64).wrapping_add(hole.addend);
                         // SAFETY: 8 bytes inside `c.bytes`.
                         unsafe {
                             ptr::copy_nonoverlapping(to.to_ne_bytes().as_ptr(), patch_ptr, 8);
                         }
+                    }
+                    Target::Address(a) => {
+                        let idx = trampoline_index[&trampoline_key(a, i)];
+                        // SAFETY: `trampoline_offsets[idx] < total <= len`.
+                        let trampoline_addr = unsafe { base.add(trampoline_offsets[idx]) } as usize;
+                        patch_reloc(patch_ptr, patch_addr, trampoline_addr, hole.addend, hole.kind);
                     }
                     Target::Function(f) => {
                         let target = addrs[f as usize];

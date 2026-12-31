@@ -26,6 +26,14 @@ const I64: types::Type = types::I64;
 const I32: types::Type = types::I32;
 /// For reading and writing what is known to be there.
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
+/// For loads of data that lives for the whole program and never changes after it starts: the
+/// `Runtime.entries` table.
+const IMMUTABLE: MemFlagsData = MemFlagsData::trusted().with_readonly(true).with_can_move(true);
+/// For loads of an object's fields that never change, but whose object the function may free (a
+/// closure's captures) or whose address is only valid after a kind check (a closure's fields):
+/// `readonly`, but not `can_move`, so the load is not rematerialized after a free or hoisted above
+/// the check.
+const READONLY: MemFlagsData = MemFlagsData::trusted().with_readonly(true);
 /// Where only a mistake of the compiler gets.
 const NEVER: TrapCode = TrapCode::unwrap_user(1);
 /// Values with more parts than this are filled and emptied by `runtime.rs`: the code for each
@@ -74,6 +82,7 @@ struct Emit<'a, 'b> {
     depth: V,
     captures: V,
     stop: Option<Block>,
+    deep: Option<Block>,
     /// What the code has the addresses of, in the order of the numbers that it uses for them.
     addresses: &'a mut Vec<Address>,
     symbols: HashMap<Address, GlobalValue>,
@@ -113,6 +122,7 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         depth: params[0],
         captures: params[1],
         stop: None,
+        deep: None,
         addresses: &mut addresses,
         symbols: HashMap::new(),
         helpers: HashMap::new(),
@@ -155,6 +165,13 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
                 break;
             }
         }
+    }
+    if let Some(deep) = e.deep {
+        e.b.switch_to_block(deep);
+        let runtime = e.runtime();
+        let args = [runtime, e.depth];
+        e.helper(Helper::too_deep, &args, 0);
+        e.stop_here();
     }
     if let Some(stop) = e.stop {
         e.b.switch_to_block(stop);
@@ -260,6 +277,11 @@ impl Emit<'_, '_> {
         self.b.ins().load(I64, TRUSTED, at, offset)
     }
 
+    /// Reads an object's field that never changes, without moving the load.
+    fn load_readonly(&mut self, at: V, offset: i32) -> V {
+        self.b.ins().load(I64, READONLY, at, offset)
+    }
+
     fn store(&mut self, v: V, at: V, offset: i32) {
         self.b.ins().store(TRUSTED, v, at, offset);
     }
@@ -306,7 +328,7 @@ impl Emit<'_, '_> {
             Some(f) => *f,
             None => {
                 let name = self.name(Address::Helper(f as u32));
-                let r = self.b.import_function(ExtFuncData { name, signature, colocated: false, patchable: false });
+                let r = self.b.import_function(ExtFuncData { name, signature, colocated: true, patchable: false });
                 self.helpers.insert(f as u32, r);
                 r
             }
@@ -330,6 +352,18 @@ impl Emit<'_, '_> {
     fn stop_here(&mut self) {
         let stop = self.stop();
         self.b.ins().jump(stop, &[]);
+    }
+
+    /// Where the code goes when calls are too deep.
+    fn deep_block(&mut self) -> Block {
+        match self.deep {
+            Some(b) => b,
+            None => {
+                let b = self.cold();
+                self.deep = Some(b);
+                b
+            }
+        }
     }
 
     /// Goes on if a call that gave `w0` didn't stop.
@@ -448,8 +482,10 @@ impl Emit<'_, '_> {
             }
             _ => {
                 let k = self.env.facts.read(self.chunk, self.id, &self.regs, s);
-                let all = self.load(self.captures, MANY);
-                self.value_at(all, 16 * s.index() as i32, k)
+                let all = self.load_readonly(self.captures, MANY);
+                let w0 = self.load_readonly(all, 16 * s.index() as i32);
+                let w1 = self.load_readonly(all, 16 * s.index() as i32 + 8);
+                self.val(w0, w1, k)
             }
         }
     }
@@ -866,7 +902,8 @@ impl Emit<'_, '_> {
 
     /// Stops the program if too many calls wait.
     fn check_depth(&mut self) -> V {
-        let (deep, shallow, next) = (self.cold(), self.b.create_block(), self.b.create_block());
+        let deep = self.deep_block();
+        let (shallow, next) = (self.b.create_block(), self.b.create_block());
         let most = self.b.ins().icmp_imm_s(IntCC::Equal, self.depth, MOST_CALLS as i64);
         self.b.ins().brif(most, deep, &[], shallow, &[]);
         self.b.switch_to_block(shallow);
@@ -874,10 +911,6 @@ impl Emit<'_, '_> {
         let end = self.address(Address::StackEnd);
         let low = self.b.ins().icmp(IntCC::UnsignedLessThan, sp, end);
         self.b.ins().brif(low, deep, &[], next, &[]);
-        self.b.switch_to_block(deep);
-        let runtime = self.runtime();
-        helper!(self, too_deep, [runtime, self.depth], 0);
-        self.stop_here();
         self.b.switch_to_block(next);
         self.b.ins().iadd_imm_s(self.depth, 1)
     }
@@ -1142,12 +1175,12 @@ impl Emit<'_, '_> {
     /// Anything else goes to `other`.
     fn closure(&mut self, callee: Val, count: u32, other: &mut Option<Block>) -> (V, V) {
         self.expect(callee, only(CLOSURE), other);
-        let id = self.b.ins().uload32(TRUSTED, callee.w1, CLOSURE_FN);
-        let captures = self.load(callee.w1, CLOSURE_CAPTURES);
+        let id = self.b.ins().uload32(READONLY, callee.w1, CLOSURE_FN);
+        let captures = self.load_readonly(callee.w1, CLOSURE_CAPTURES);
         let entries = self.address(Address::Entries);
         let offset = self.b.ins().ishl_imm_s(id, 4);
         let entry = self.b.ins().iadd(entries, offset);
-        let arity = self.load(entry, 8);
+        let arity = self.b.ins().load(I64, IMMUTABLE, entry, 8);
         let (right, wrong) = (self.b.create_block(), self.cold());
         let same = self.b.ins().icmp_imm_s(IntCC::Equal, arity, i64::from(count));
         self.b.ins().brif(same, right, &[], wrong, &[]);
@@ -1157,7 +1190,7 @@ impl Emit<'_, '_> {
         self.stop_here();
 
         self.b.switch_to_block(right);
-        let code = self.load(entry, 0);
+        let code = self.b.ins().load(I64, IMMUTABLE, entry, 0);
         let (some, done) = (self.b.create_block(), self.b.create_block());
         self.b.ins().brif(captures, some, &[], done, &[]);
         self.b.switch_to_block(some);
