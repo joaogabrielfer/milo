@@ -171,7 +171,7 @@ pub fn emit(env: &Env, id: usize, func: &mut Function, ctx: &mut FunctionBuilder
         let runtime = e.runtime();
         let args = [runtime, e.depth];
         e.helper(Helper::too_deep, &args, 0);
-        e.stop_here();
+        e.stop_here_raw();
     }
     if let Some(stop) = e.stop {
         e.b.switch_to_block(stop);
@@ -349,7 +349,22 @@ impl Emit<'_, '_> {
         }
     }
 
+    /// Releases everything the function owns, plus `extra` values that the caller has moved out
+    /// of registers but still owns (such as arguments passed to borrowed parameters).
+    fn release_frame(&mut self, extra: &[Val]) {
+        for &v in extra {
+            self.release(v);
+        }
+        self.release_all();
+        self.release_captures();
+    }
+
     fn stop_here(&mut self) {
+        self.release_frame(&[]);
+        self.stop_here_raw();
+    }
+
+    fn stop_here_raw(&mut self) {
         let stop = self.stop();
         self.b.ins().jump(stop, &[]);
     }
@@ -366,13 +381,21 @@ impl Emit<'_, '_> {
         }
     }
 
-    /// Goes on if a call that gave `w0` didn't stop.
-    fn go_on(&mut self, w0: V) {
-        let (stop, next) = (self.stop(), self.b.create_block());
+    /// Goes on if a call that gave `w0` didn't stop. If it stopped, releases `extra` and the
+    /// rest of this frame before returning `STOPPED`.
+    fn go_on_releasing(&mut self, w0: V, extra: &[Val]) {
+        let (stop_path, next) = (self.cold(), self.b.create_block());
         let kind = self.b.ins().ireduce(I32, w0);
         let stopped = self.b.ins().icmp_imm_s(IntCC::Equal, kind, i64::from(STOPPED));
-        self.b.ins().brif(stopped, stop, &[], next, &[]);
+        self.b.ins().brif(stopped, stop_path, &[], next, &[]);
+        self.b.switch_to_block(stop_path);
+        self.release_frame(extra);
+        self.stop_here_raw();
         self.b.switch_to_block(next);
+    }
+
+    fn go_on(&mut self, w0: V) {
+        self.go_on_releasing(w0, &[]);
     }
 
     fn checked(&mut self, words: Vec<V>, k: Kinds) -> Val {
@@ -903,14 +926,18 @@ impl Emit<'_, '_> {
     /// Stops the program if too many calls wait.
     fn check_depth(&mut self) -> V {
         let deep = self.deep_block();
+        let cleanup = self.cold();
         let (shallow, next) = (self.b.create_block(), self.b.create_block());
         let most = self.b.ins().icmp_imm_s(IntCC::Equal, self.depth, MOST_CALLS as i64);
-        self.b.ins().brif(most, deep, &[], shallow, &[]);
+        self.b.ins().brif(most, cleanup, &[], shallow, &[]);
         self.b.switch_to_block(shallow);
         let sp = self.b.ins().get_stack_pointer(I64);
         let end = self.address(Address::StackEnd);
         let low = self.b.ins().icmp(IntCC::UnsignedLessThan, sp, end);
-        self.b.ins().brif(low, deep, &[], next, &[]);
+        self.b.ins().brif(low, cleanup, &[], next, &[]);
+        self.b.switch_to_block(cleanup);
+        self.release_frame(&[]);
+        self.b.ins().jump(deep, &[]);
         self.b.switch_to_block(next);
         self.b.ins().iadd_imm_s(self.depth, 1)
     }
@@ -931,7 +958,9 @@ impl Emit<'_, '_> {
         }
     }
 
-    fn call_known(&mut self, at: usize, to: Reg, id: u32, first: Reg, captures: V) {
+    fn call_known(&mut self, at: usize, to: Reg, id: u32, first: Reg, captures: V, own_captures: bool) {
+        let depth = self.check_depth();
+        let captures = if own_captures { self.own_captures() } else { captures };
         let arity = self.env.chunks[id as usize].arity as usize;
         let skipped = self.skipped_args_at(at).map(|s| s.to_vec());
         let mut vals = Vec::with_capacity(arity);
@@ -954,7 +983,6 @@ impl Emit<'_, '_> {
             }
             vals.push(v);
         }
-        let depth = self.check_depth();
         let mut args = vec![depth, captures];
         args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
         let f = self.function(id);
@@ -962,13 +990,14 @@ impl Emit<'_, '_> {
         let words = self.b.inst_results(call).to_vec();
         let ret_count = self.env.returns.ret_arity[id as usize];
         if ret_count == 1 {
-            let v = self.checked(words, self.env.facts.results[id as usize]);
+            self.go_on_releasing(words[0], &release_after);
+            let v = self.val(words[0], words[1], self.env.facts.results[id as usize]);
             for arg in release_after {
                 self.release(arg);
             }
             self.set(to, v);
         } else {
-            self.go_on(words[0]);
+            self.go_on_releasing(words[0], &release_after);
             for arg in release_after {
                 self.release(arg);
             }
@@ -1097,7 +1126,9 @@ impl Emit<'_, '_> {
 
     /// Acyclic tail call that passes owned argument(s) to borrowed parameter(s): calls `id`,
     /// releases those arguments and the caller's frame after `id` returns, and returns the result.
-    fn tail_call_releasing(&mut self, id: u32, first: Reg, captures: V) {
+    fn tail_call_releasing(&mut self, id: u32, first: Reg, captures: V, own_captures: bool) {
+        let depth = self.check_depth();
+        let captures = if own_captures { self.own_captures() } else { captures };
         let arity = self.env.chunks[id as usize].arity as usize;
         let mut vals = Vec::with_capacity(arity);
         let mut release_after = Vec::new();
@@ -1116,13 +1147,12 @@ impl Emit<'_, '_> {
             }
             vals.push(v);
         }
-        let depth = self.check_depth();
         let mut args = vec![depth, captures];
         args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
         let f = self.function(id);
         let call = self.b.ins().call(f, &args);
         let words = self.b.inst_results(call).to_vec();
-        self.go_on(words[0]);
+        self.go_on_releasing(words[0], &release_after);
         for arg in release_after {
             self.release(arg);
         }
@@ -1133,7 +1163,7 @@ impl Emit<'_, '_> {
 
     fn tail_call_known(&mut self, at: usize, id: u32, first: Reg, captures: V) {
         if self.tail_as_call_at(at) {
-            return self.tail_call_releasing(id, first, captures);
+            return self.tail_call_releasing(id, first, captures, false);
         }
         let vals = self.take_tail_args(id, first);
         self.release_all();
@@ -1160,19 +1190,26 @@ impl Emit<'_, '_> {
 
     /// Captures for a function that takes the ones of this one.
     fn own_captures(&mut self) -> V {
+        let captures = self.captures;
         if self.env.facts.captured[self.id] {
-            let (some, done) = (self.b.create_block(), self.b.create_block());
-            self.b.ins().brif(self.captures, some, &[], done, &[]);
-            self.b.switch_to_block(some);
-            self.one_more(self.captures);
-            self.b.ins().jump(done, &[]);
-            self.b.switch_to_block(done);
+            self.retain_if_captures(captures);
         }
         self.captures
     }
 
-    /// Gets ready to call a closure with `count` arguments. Returns its code and its captures.
-    /// Anything else goes to `other`.
+    /// Another owner for `captures`, if there are any.
+    fn retain_if_captures(&mut self, captures: V) -> V {
+        let (some, done) = (self.b.create_block(), self.b.create_block());
+        self.b.ins().brif(captures, some, &[], done, &[]);
+        self.b.switch_to_block(some);
+        self.one_more(captures);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+        captures
+    }
+
+    /// Gets ready to call a closure with `count` arguments. Returns its code and its captures
+    /// (borrowed from the closure). Anything else goes to `other`.
     fn closure(&mut self, callee: Val, count: u32, other: &mut Option<Block>) -> (V, V) {
         self.expect(callee, only(CLOSURE), other);
         let id = self.b.ins().uload32(READONLY, callee.w1, CLOSURE_FN);
@@ -1191,12 +1228,6 @@ impl Emit<'_, '_> {
 
         self.b.switch_to_block(right);
         let code = self.b.ins().load(I64, IMMUTABLE, entry, 0);
-        let (some, done) = (self.b.create_block(), self.b.create_block());
-        self.b.ins().brif(captures, some, &[], done, &[]);
-        self.b.switch_to_block(some);
-        self.one_more(captures);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
         (code, captures)
     }
 
@@ -1396,9 +1427,12 @@ impl Emit<'_, '_> {
             self.b.switch_to_block(other);
             let (runtime, cmp) = (self.runtime(), self.int(cmp as u64));
             let is = helper!(self, compare, [runtime, cmp, a.w0, a.w1, b.w0, b.w1], 1)[0];
-            let (stop, next) = (self.stop(), self.b.create_block());
+            let (stop_path, next) = (self.cold(), self.b.create_block());
             let stopped = self.b.ins().icmp_imm_s(IntCC::Equal, is, 2);
-            self.b.ins().brif(stopped, stop, &[], next, &[]);
+            self.b.ins().brif(stopped, stop_path, &[], next, &[]);
+            self.b.switch_to_block(stop_path);
+            self.release_frame(&[]);
+            self.stop_here_raw();
             self.b.switch_to_block(next);
             self.b.ins().brif(is, yes, &[], no, &[]);
         }
@@ -1875,12 +1909,14 @@ impl Emit<'_, '_> {
 
             Op::Call { to, callee, first, count } => {
                 let callee = self.see(callee);
-                let vals = self.take_row(first, count.into());
                 let done = self.join();
+                let taken_before = self.taken.clone();
                 let mut other = None;
                 if callee.k & only(CLOSURE) != 0 {
                     let (code, captures) = self.closure(callee, count.into(), &mut other);
                     let depth = self.check_depth();
+                    let captures = self.retain_if_captures(captures);
+                    let vals = self.take_row(first, count.into());
                     let mut args = vec![depth, captures];
                     args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
                     let sig = self.b.import_signature(signature(count.into(), 1));
@@ -1894,7 +1930,9 @@ impl Emit<'_, '_> {
                     other = Some(block);
                 }
                 if let Some(other) = other {
+                    self.taken = taken_before;
                     self.b.switch_to_block(other);
+                    let vals = self.take_row(first, count.into());
                     let v = self.apply(callee, &vals);
                     self.go_on(v[0]);
                     self.give(done, v[0], v[1]);
@@ -1904,20 +1942,48 @@ impl Emit<'_, '_> {
             }
             Op::CallFn { to, id, first } => {
                 let none = self.int(0);
-                self.call_known(at, to, id, first, none);
+                self.call_known(at, to, id, first, none, false);
             }
             Op::TryFn { id, first, failed } => {
-                let vals = self.take_row(first, self.env.chunks[id as usize].arity.into());
+                let arity = self.env.chunks[id as usize].arity as usize;
                 let failed = self.blocks[&failed];
                 let (runtime, call, careful) = (self.runtime(), self.b.create_block(), self.cold());
                 let has_failed = self.b.ins().uload8(I64, TRUSTED, runtime, std::mem::offset_of!(crate::runtime::Runtime, failed) as i32);
                 self.b.ins().brif(has_failed, careful, &[], call, &[]);
                 self.b.switch_to_block(careful);
-                vals.iter().for_each(|v| self.release(*v));
+                for k in 0..arity {
+                    let r = first + k as Reg;
+                    if !self.is_borrowed(r) {
+                        let v = self.reg(r);
+                        self.release(v);
+                        if self.regs[r as usize] & SHARED != 0 {
+                            let zero = self.int(0);
+                            self.write(r, zero, zero);
+                        }
+                    }
+                }
                 self.b.ins().jump(failed, &[]);
 
                 self.b.switch_to_block(call);
-                let mut args = vec![self.check_depth(), self.int(0)];
+                let depth = self.check_depth();
+                let mut vals = Vec::with_capacity(arity);
+                let mut release_after = Vec::new();
+                for k in 0..arity {
+                    let r = first + k as Reg;
+                    let v = self.reg(r);
+                    if self.param_borrowed(id, k) {
+                        if !self.is_borrowed(r) {
+                            self.taken(r);
+                            release_after.push(v);
+                        }
+                    } else if self.is_borrowed(r) {
+                        self.retain(v);
+                    } else {
+                        self.taken(r);
+                    }
+                    vals.push(v);
+                }
+                let mut args = vec![depth, self.int(0)];
                 args.extend(vals.iter().flat_map(|v| [v.w0, v.w1]));
                 let f = self.function(id);
                 let words = self.b.ins().call(f, &args);
@@ -1927,18 +1993,23 @@ impl Emit<'_, '_> {
                 let is = self.b.ins().icmp_imm_s(IntCC::Equal, kind, i64::from(STOPPED));
                 self.b.ins().brif(is, stopped, &[], done, &[]);
                 self.b.switch_to_block(stopped);
+                for v in &release_after {
+                    self.release(*v);
+                }
                 helper!(self, attempt_failed, [runtime], 0);
                 self.b.ins().jump(failed, &[]);
 
                 self.b.switch_to_block(done);
+                for v in &release_after {
+                    self.release(*v);
+                }
                 let v = self.val(w0, w1, self.env.facts.results[id as usize]);
                 self.set(first, v);
                 let next = self.blocks[&next];
                 self.b.ins().jump(next, &[]);
             }
             Op::CallSibling { to, id, first } => {
-                let captures = self.own_captures();
-                self.call_known(at, to, id, first, captures);
+                self.call_known(at, to, id, first, self.captures, true);
             }
             Op::CallBuiltin { to, builtin, arg } => {
                 let v = self.see(arg);
@@ -1951,10 +2022,12 @@ impl Emit<'_, '_> {
             }
             Op::TailCall { callee, first, count } => {
                 let callee = self.see(callee);
-                let vals = self.take_row(first, count.into());
+                let taken_before = self.taken.clone();
                 let mut other = None;
                 if callee.k & only(CLOSURE) != 0 {
                     let (code, captures) = self.closure(callee, count.into(), &mut other);
+                    let captures = self.retain_if_captures(captures);
+                    let vals = self.take_row(first, count.into());
                     self.release_all();
                     self.release_captures();
                     let mut args = vec![self.depth, captures];
@@ -1967,7 +2040,9 @@ impl Emit<'_, '_> {
                     other = Some(block);
                 }
                 if let Some(other) = other {
+                    self.taken = taken_before;
                     self.b.switch_to_block(other);
+                    let vals = self.take_row(first, count.into());
                     let v = self.apply(callee, &vals);
                     self.go_on(v[0]);
                     self.release_all();
@@ -1985,8 +2060,7 @@ impl Emit<'_, '_> {
             }
             Op::TailSibling { id, first } => {
                 if self.tail_as_call_at(at) {
-                    let captures = self.own_captures();
-                    self.tail_call_releasing(id, first, captures);
+                    self.tail_call_releasing(id, first, self.captures, true);
                 } else {
                     self.tail_call_known(at, id, first, self.captures);
                 }
@@ -2021,7 +2095,7 @@ impl Emit<'_, '_> {
     fn tail_call_other(&mut self, at: usize, id: u32, first: Reg) {
         let none = self.int(0);
         if self.tail_as_call_at(at) {
-            self.tail_call_releasing(id, first, none);
+            self.tail_call_releasing(id, first, none, false);
         } else if self.env.facts.captured[self.id] {
             let vals = self.take_tail_args(id, first);
             self.release_all();

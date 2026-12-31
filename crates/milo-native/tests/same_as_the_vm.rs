@@ -154,6 +154,23 @@ fn errors() {
             "use std { list }\nf xs := xs |> list.map (\\x => 10 / (x - 3)) |> list.map (\\x => x % (x + 10)) |> list.sum 0\nmain () := (println \"a\"; println (show (f [2, 3])))",
             "integer division by zero",
         ),
+        // Fused loops that stop partway, with borrowed heap values the slow path uses again.
+        (
+            "use std { list }\nf s xs t g := xs |> list.map (\\x => (s <> show x, t, g x, [x], 10 / (x - 3))) |> list.filter (\\(a, b, c, d, y) => a != s and b != t and c > 0 and d != [] and y > 0) |> list.length\nmain () := (s := \"a\"; xs := [1, 2, 3, 4]; t := (\"b\", [5]); g := \\x => x + 1; println (show (f s xs t g)))",
+            "integer division by zero",
+        ),
+        (
+            "use std { list }\nf a b xs := xs |> list.map (\\x => (a <> b <> show x, 10 / (x - 3))) |> list.filter (\\(s, y) => s != \"\" and y > 0) |> list.length\nmain () := (s := \"k\"; println (show (f s s [1, 2, 3, 4])))",
+            "integer division by zero",
+        ),
+        (
+            "use std { list }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3] + 100 / (x - 4)) |> list.sum 0\nmain () := println (show (f [1, 2, 3, 4]))",
+            "integer division by zero",
+        ),
+        (
+            "use std { list, range }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3] + 100 / (x - 4_000)) |> list.sum 0\nmain () := println (show (f (range.to_list (1..=4_000))))",
+            "integer division by zero",
+        ),
         ("f n := if n == 0 then 0 else 1 + f (n - 1)\nmain () := println (show (f 2_000_000))", ""),
     ];
     for (src, expected) in programs {
@@ -174,6 +191,37 @@ fn errors() {
             assert_eq!(vm, expected, "{src}");
             assert_eq!(saved, expected, "{src}");
         }
+    }
+}
+
+/// Fused pipelines (`Attempt`/`TryFn`) that succeed, with heap values used again and again.
+#[test]
+fn attempts() {
+    let programs = [
+        (
+            "use std { list }\nmk s xs := (add := \\n => n + 1; xs |> list.map (\\x => (s <> show x, [x], add x)) |> list.filter (\\(p, _, n) => p != s and n > 0) |> list.length)\ngo n acc := if n == 0 then acc else (keep := [n]; go (n - 1) (acc + mk \"k\" keep))\nmain () := println (show (go 3 0))\n",
+            "3\n",
+        ),
+        (
+            "use std { list }\nf a b xs := xs |> list.map (\\x => a <> b <> show x) |> list.filter (_ != \"\") |> list.length\nmain () := (s := \"k\"; println (show (f s s [1, 2, 3])); println (f s s [1]))\n",
+            "3\n1\n",
+        ),
+        (
+            "use std { list }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3]) |> list.sum 0\ngo n acc := if n == 0 then acc else (xs := [n % 7, n % 5]; go (n - 1) (acc + f xs))\nmain () := println (show (go 3 0))\n",
+            "60\n",
+        ),
+        (
+            "use std { list }\nf xs := xs |> list.map (\\x => x + 1) |> list.fold (0, []) (\\(a, ys) x => (a + x, [x, ..ys]))\nmain () := println (show (f [1, 2, 3]))\n",
+            "(9, [4, 3, 2])\n",
+        ),
+    ];
+    for (src, expected) in programs {
+        let program = source(src);
+        let vm = run(Backend::Vm, &program);
+        assert_eq!(vm.0, expected, "{src}");
+        assert!(vm.1.is_ok(), "{src}");
+        assert_eq!(run(Backend::Native, &program), vm, "{src}");
+        assert_eq!(run_saved(&program), vm, "{src}, saved");
     }
 }
 

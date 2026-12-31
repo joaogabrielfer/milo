@@ -85,15 +85,6 @@ impl BorrowPlan {
             })
             .collect();
 
-        // What is attempted takes all it gets, so that nothing is left to release when it fails.
-        for id in (0..n).filter(|id| facts.used[*id]) {
-            for op in &chunks[id].code {
-                if let Op::TryFn { id: callee, .. } = op {
-                    params[*callee as usize].fill(false);
-                }
-            }
-        }
-
         // Precompute block starts from `facts` and register kinds at tail calls.
         let mut starts_all: Vec<BTreeMap<u32, Vec<Kinds>>> = vec![BTreeMap::new(); n];
         let mut op_kinds: Vec<Vec<Option<Vec<Kinds>>>> = vec![Vec::new(); n];
