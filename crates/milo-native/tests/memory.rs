@@ -30,8 +30,8 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static COUNTED: Counted = Counted;
 
-/// How many allocations are left once `main ()` has run.
-fn left(src: &str) -> i64 {
+/// How many allocations are left, and whether `main ()` succeeded.
+fn run_left(src: &str) -> (i64, bool) {
     let mut db = InMemoryDb::new();
     let file = db.add_file("test.milo", src);
     let compiled = compile_file(&db, file);
@@ -40,9 +40,20 @@ fn left(src: &str) -> i64 {
     let mut native = Native::compile(&program);
     let mut io = BufferedIo::default();
     let before = LIVE.with(Cell::get);
-    native.run_main(&mut io).unwrap_or_else(|e| panic!("{src}\n{e}"));
+    let result = native.run_main(&mut io);
     drop(io);
-    LIVE.with(Cell::get) - before
+    let left = LIVE.with(Cell::get) - before;
+    match result {
+        Ok(_) => (left, true),
+        Err(_) => (left, false),
+    }
+}
+
+/// How many allocations are left once `main ()` has run.
+fn left(src: &str) -> i64 {
+    let (left, ok) = run_left(src);
+    assert!(ok, "{src}\nmain failed");
+    left
 }
 
 #[test]
@@ -83,6 +94,12 @@ fn everything_is_freed() {
         "make2 n := if n % 2 == 0 then ([n], [n + 1]) else ([n + 2], [])\nmake3 n := ([n], n * 2, [n + 3])\ngo n acc := if n == 0 then acc else ((a, _) := make2 n; (_, m, c) := make3 n; boxed := make2 n; (x, _) := boxed; go (n - 1) (acc + m + (case (a, c, x) of\n  | ([p, .._], [q, .._], [r, .._]) => p + q + r\n  | _ => 0)))\nmain () := println (show (go N 0))\n",
         // Pipelines in one loop, with lists that go on, are left out, or belong to something else.
         "use std { list }\npair x := ([x], [x + 1])\ngo xs ys n acc := if n == 0 then acc else go xs ys (n - 1) (acc + (xs |> list.map pair |> list.filter (\\(a, _) => a != ys) |> list.filter_map (\\(a, b) => if b != ys then Some [a, ys] else Some [b]) |> list.count (\\zs => zs != [ys])))\nkeep xs n acc := if n == 0 then acc else keep xs (n - 1) (xs |> list.map (\\x => [x, n]) |> list.map (\\x => [x, x]))\nmain () := println (show (go [1, 2, 3, 4] [2] N 0, keep [1, 2] N []))\n",
+        // Fused pipelines that succeed, with a string and closure captures, the same
+        // string passed twice, an attempt inside an attempt, and a tuple result.
+        "use std { list }\nmk s xs := (add := \\n => n + 1; xs |> list.map (\\x => (s <> show x, [x], add x)) |> list.filter (\\(p, _, n) => p != s and n > 0) |> list.length)\ngo n acc := if n == 0 then acc else (keep := [n]; go (n - 1) (acc + mk \"k\" keep))\nmain () := println (show (go N 0))\n",
+        "use std { list }\nf a b xs := xs |> list.map (\\x => a <> b <> show x) |> list.filter (_ != \"\") |> list.length\ngo n acc := if n == 0 then acc else (s := \"k\"; go (n - 1) (acc + f s s [1, 2]))\nmain () := println (show (go N 0))\n",
+        "use std { list }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3]) |> list.sum 0\ngo n acc := if n == 0 then acc else (xs := [n % 7, n % 5]; go (n - 1) (acc + f xs))\nmain () := println (show (go N 0))\n",
+        "use std { list }\ntuple_fold xs := xs |> list.map (\\x => x + 1) |> list.fold (0, []) (\\(a, ys) x => (a + x, [x, ..ys]))\ngo n acc := if n == 0 then acc else (case tuple_fold [n % 7, 2, 3] of (a, ys) => (case ys of [y, .._] => go (n - 1) (acc + a + y) | [] => go (n - 1) acc))\nmain () := println (show (go N 0))\n",
     ];
     for src in programs {
         let [few, many] = ["40", "4_000"].map(|n| {
@@ -94,5 +111,33 @@ fn everything_is_freed() {
         assert_eq!(few, many, "{src}");
         // What is at the top stays as long as the program, like the module that shows a `Five`.
         assert!(many <= 10, "{many} allocations are left by\n{src}");
+    }
+}
+
+/// A program that stops leaves what its functions had, as nothing runs after it. But that can't grow
+/// with what was attempted before.
+#[test]
+fn failed_attempts_leave_little() {
+    let programs = [
+        // Stops midway, with a string, list, tuple and closure that the slow path uses again.
+        "use std { list }\nf s xs t g := xs |> list.map (\\x => (s <> show x, t, g x, [x], 10 / (x - 3))) |> list.filter (\\(a, b, c, d, y) => a != s and b != t and c > 0 and d != [] and y > 0) |> list.length\nmain () := (s := \"a\"; xs := [1, 2, 3, 4]; t := (\"b\", [5]); g := \\x => x + 1; println (show (f s xs t g)))\n",
+        // The same string passed twice to the attempted loop, which fails partway through.
+        "use std { list }\nf a b xs := xs |> list.map (\\x => (a <> b <> show x, 10 / (x - 3))) |> list.filter (\\(s, y) => s != \"\" and y > 0) |> list.length\nmain () := (s := \"k\"; println (show (f s s [1, 2, 3, 4])))\n",
+        // An attempt inside an attempt that fails after the inner one has run for its items.
+        "use std { list }\ninner ys := ys |> list.map (\\y => y + 1) |> list.sum 0\nf xs := xs |> list.map (\\x => inner [x, 2, 3] + 100 / (x - 4)) |> list.sum 0\nmain () := println (show (f [1, 2, 3, 4]))\n",
+        // Attempts that succeed, many times, before the one that stops.
+        "use std { list }\ninner ys k := ys |> list.map (\\y => 100 / (y + k)) |> list.sum 0\ngo n acc := go (n - 1) (acc + inner [1, 2, 3] n)\nmain () := println (show (go N 0))\n",
+        // A tuple-returning fused loop that stops partway.
+        "use std { list }\nf xs := xs |> list.map (\\x => 100 / (x - 3)) |> list.fold (0, []) (\\(a, ys) x => (a + x, [x, ..ys]))\nmain () := println (show (f [1, 2, 3, 4]))\n",
+    ];
+    for src in programs {
+        let [few, many] = ["40", "4_000"].map(|n| {
+            let src = src.replace('N', n);
+            // Names are kept from the first time on.
+            run_left(&src);
+            run_left(&src)
+        });
+        assert_eq!(few.0, many.0, "{src}");
+        assert!(!many.1, "it should fail\n{src}");
     }
 }
