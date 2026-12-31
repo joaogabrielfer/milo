@@ -286,86 +286,37 @@ impl Unfreed {
     /// down here without going through the queue, and plain values need nothing.
     #[inline(always)]
     fn take_value(&mut self, v: Value) {
+        macro_rules! cell {
+            ($f:expr, $v:expr) => {
+                if Rc::strong_count(&$f) == 1 {
+                    self.push($v);
+                } else {
+                    drop($f);
+                }
+            };
+        }
         match v {
-            Value::Ctor1(tag, f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::Ctor1(tag, f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::Ctor2(tag, f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::Ctor2(tag, f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::Ctor3(tag, f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::Ctor3(tag, f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::Ctor4(tag, f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::Ctor4(tag, f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::CtorN(tag, f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::CtorN(tag, f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::Tuple2(f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::Tuple2(f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::Tuple3(f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::Tuple3(f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::Tuple4(f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::Tuple4(f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::TupleN(f) => {
-                if Rc::strong_count(&f) == 1 {
-                    self.push(Value::TupleN(f));
-                } else {
-                    drop(f);
-                }
-            }
-            Value::Module(m) => {
-                if Rc::strong_count(&m) == 1 {
-                    self.push(Value::Module(m));
-                } else {
-                    drop(m);
-                }
-            }
-            Value::Closure(c) => {
-                if Rc::strong_count(&c) == 1 {
-                    self.push(Value::Closure(c));
-                } else {
-                    drop(c);
-                }
-            }
+            Value::Ctor1(tag, f) => cell!(f, Value::Ctor1(tag, f)),
+            Value::Ctor2(tag, f) => cell!(f, Value::Ctor2(tag, f)),
+            Value::Ctor3(tag, f) => cell!(f, Value::Ctor3(tag, f)),
+            Value::Ctor4(tag, f) => cell!(f, Value::Ctor4(tag, f)),
+            Value::CtorN(tag, f) => cell!(f, Value::CtorN(tag, f)),
+            Value::Tuple2(f) => cell!(f, Value::Tuple2(f)),
+            Value::Tuple3(f) => cell!(f, Value::Tuple3(f)),
+            Value::Tuple4(f) => cell!(f, Value::Tuple4(f)),
+            Value::TupleN(f) => cell!(f, Value::TupleN(f)),
+            Value::Module(m) => cell!(m, Value::Module(m)),
+            Value::Closure(c) => cell!(c, Value::Closure(c)),
             Value::String(_) | Value::Range(_) | Value::Internal(_) => drop(v),
-            _ => std::mem::forget(v),
+            // Each kind by its name: a new one that has memory would leak if it came here.
+            Value::Unit
+            | Value::Int(_)
+            | Value::Float(_)
+            | Value::Bool(_)
+            | Value::Atom(_)
+            | Value::Ctor0(_)
+            | Value::CtorFn(..)
+            | Value::Builtin(_) => std::mem::forget(v),
         }
     }
 
